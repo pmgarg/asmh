@@ -34,14 +34,16 @@ OWNER = F.OWNER["id"]
 NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest",
          "OWNER_DENIED_ESCALATION": "approval-review",       # as DENIED_ESCALATION, a question of Statements.questions
          "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
-         "RESEARCH_SOURCE_DENIED": "ENDS",
+         "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS",
+         "OWNER_QUESTION": "owner-question",
          "QA_SIGNERS_UNAVAILABLE": "NETWORK"}                # nobody's work: the run goes on when the register can be read again
+SIGNED_AS = {"owner-question": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
 # who may be asked by an approval: a role with a key, or one nobody holds a key for (named at once: P2C-05)
 NO_KEY = {"security_approver"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?
-WAITS = {"asmh/req/service.py": 2, "asmh/sched/composition.py": 6, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 3,
+WAITS = {"asmh/req/service.py": 2, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 3,
          "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1,
          "asmh/sched/phase2_constraints.py": 1, "asmh/sched/phase2_package.py": 2, "asmh/sched/phase2_product.py": 1,
          "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1}
@@ -81,7 +83,7 @@ def test_every_kind_of_question_has_an_answer_route_or_a_stated_end():
     assert set(OWN_CHANNEL) == AR.ELSEWHERE
     source, cli = (ROOT / "tools/owner_round.py").read_text(), (ROOT / "tools/reviewer_cli.py").read_text()
     for way in ({*NEEDS.values(), *OWN_CHANNEL.values(), "approval-review"} - {"ENDS", "NETWORK"}):
-        assert f'"{way}"' in source and (way in O.QA_KINDS or f'"{way}"' in cli), way
+        assert f'"{way}"' in source and (way in O.QA_KINDS or f'"{SIGNED_AS.get(way, way)}"' in cli), way
     assert ST.STATED == {ST.WAIT_SCENARIOS, ST.WAIT_ENVIRONMENTS} and len(STATED) == len(ST.STATED)
     raised = {k["kind"] for k in _questions_of_the_code()}
     assert raised == set(AR.STATEMENTS)

@@ -53,8 +53,9 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
-                           "REQUIREMENT_REVIEW_REVOKED"})
-EFFECTS = {("ESCALATION", "task"): "APPROVE reopens the failed task with a new attempt budget, as you; DENY leaves it failed",
+                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP"})      # the last: "DENY leaves it stopped" was the answer
+EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
+           "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "APPROVE releases what waits for one more bounded round; DENY keeps it held",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
            "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it",

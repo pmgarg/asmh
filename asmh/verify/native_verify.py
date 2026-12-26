@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError
+from asmh.core.api import AsmhError, Outage, ValidationError
 from asmh.verify import bounded
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
@@ -176,7 +176,9 @@ class NativeSession:
             return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"the build left a {REPORT} that is not a file", {}
         try:
             data = self._test_archives()
-        except (AsmhError, OSError) as e:
+        except (Outage, OSError):
+            raise                             # GitHub or this machine failed, not the product: waited out, never a result (SW2-04)
+        except AsmhError as e:
             return "UNVERIFIABLE", "NOT_RUN", f"a source archive the suite needs was not placed: {type(e).__name__}: {e}"[:500], {}
         r = self._sb.run_on_source(cmd, timeout=self.timeout_s, data=data)
         tail = (r.stdout + r.stderr).decode(errors="replace")[-300:]

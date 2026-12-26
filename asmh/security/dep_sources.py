@@ -26,6 +26,7 @@ registry's published sha256 is never stored, and admission binds the exact sha25
 from __future__ import annotations
 
 import http.client
+import json
 import socket
 import ssl
 import urllib.parse
@@ -169,6 +170,26 @@ class GuardedFetcher:
                 continue                    # the next hop is checked like the first (destination, address, scheme)
             return status, body, url
         raise PolicyDenied(f"more than {self.max_redirects} redirects")
+
+
+def usable(fetcher: Any, registry: str, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
+    """The fetcher's answer. A source that does not answer usably now (no connection, a cut answer, 5xx, a rate limit) is an Outage
+    (SW2-04): no fact about the dependency and no decision on it."""
+    try:
+        status, body, final = fetcher.get(url, api=api, accept=accept)
+    except (OSError, http.client.HTTPException) as e:
+        raise Outage(f"registry {registry} did not answer for {url}: {type(e).__name__}: {e}"[:500]) from e
+    if status in (408, 425, 429) or status >= 500 or (status == 403 and b"rate limit" in body[:4096].lower()):      # GitHub's 403
+        raise Outage(f"registry {registry} answered {status} for {url}")
+    return status, body, final
+
+
+def json_answer(registry: str, path: str, body: bytes) -> Any:
+    """The source's JSON document; anything else in its place (a proxy's page) is an Outage."""
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise Outage(f"registry {registry}: the answer for {path} is not JSON ({e})") from None
 
 
 # The public PyPI as an approved source (an organisation that approves it puts this in OrgContext.registry_sources).

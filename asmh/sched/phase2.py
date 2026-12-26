@@ -18,7 +18,7 @@ from subprocess import SubprocessError
 from typing import Any, Mapping
 
 from asmh.core.api import workdirs
-from asmh.core.api import AsmhError, ReadView, ValidationError
+from asmh.core.api import AsmhError, Outage, ReadView, ValidationError
 from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import MERGE_REQUEST, GateControl
@@ -92,7 +92,7 @@ class Phase2:
                          ({"step": "package"}, lambda: self.package.step(project_id))]:
             try:
                 out += step()
-            except (ExecutorUnavailable, OSError, SubprocessError) as e:         # the machine or this one's files: the others show which
+            except (ExecutorUnavailable, Outage, OSError, SubprocessError) as e:         # the machine, an index or this one's files
                 outage = outage or e
             except Exception as e:                 # its own: a request without its evidence waits, and the integration worker counts that
                 out.append({**of, "action": "WAITING" if isinstance(e, AsmhError) else "ERROR",

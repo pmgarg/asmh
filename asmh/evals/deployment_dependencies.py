@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError
+from asmh.core.api import AsmhError, Outage, ValidationError
 from asmh.security.api import GithubArchives, GuardedFetcher, OrgContext, PypiRegistry, RegistrySource, verified_policy
 
 DEPENDENCY_ENV = "ASMH_DEPENDENCY_CONFIG"
@@ -39,6 +39,7 @@ SUBJECT = {"principal": "asmh-deployment", "kind": "service", "role": "deploymen
 _ARCHIVE = {"repository", "commit", "tree", "sha256"}
 _KEYS = {"format", "admission_policy", "wheelhouse", "registries", "licence_profile", "source_archives"}
 
+OUTAGE_RETRY_S = 30
 RETRY_S = 300            # a request that failed (GitHub not reachable, a pin that does not match) is made again after this
 log = logging.getLogger("asmh.deployment")
 
@@ -93,6 +94,8 @@ class DependencyStatus:
     _admitted: dict[str, str] = field(default_factory=dict, repr=False)
     _last: dict[str, str] = field(default_factory=dict, repr=False)            # why the last request failed, and when it is made again
     _later: dict[str, float] = field(default_factory=dict, repr=False)
+    _waits: dict[str, str] = field(default_factory=dict, repr=False)           # what a decision or an outage still holds, by repository
+    _down: set[str] = field(default_factory=set, repr=False)
     _state_of: Callable[[str], str] | None = field(default=None, repr=False)
 
     def as_report(self) -> dict[str, Any]:
@@ -111,7 +114,7 @@ class DependencyStatus:
         """Ask for each named archive once; again only after the owner decided. Every answer that is no admission is a named problem."""
         if self.archives is None:
             return
-        self.archive_problems = []
+        self.archive_problems, self._waits = [], {}
         for a in self._wanted:
             repo = a["repository"]
             if repo in self._admitted:
@@ -120,25 +123,42 @@ class DependencyStatus:
             state = self._state_of(self.approvals[repo]) if repo in self.approvals else None
             if state == "REQUESTED":
                 self.archive_problems.append(waits)
+                self._waits[repo] = waits
                 continue
             if state == "DENIED":
                 self.archive_problems.append(f"{repo}: the owner denied its admission (approval {self.approvals[repo]})")
                 continue
             if time.monotonic() < self._later.get(repo, 0):
                 self.archive_problems.append(self._last[repo])
+                self._waits.update({repo: self._last[repo]} if repo in self._down else {})
                 continue
+            self._down.discard(repo)
             try:
                 out = self.archives.request([{"name": repo, "version": f"{a['commit']}.{a['tree']}"}], root=repo, subject=dict(SUBJECT),
                                             expected_sha256={repo: a["sha256"]})
             except (AsmhError, OSError) as e:
-                self._last[repo], self._later[repo] = f"{repo}: not admitted: {e}"[:500], time.monotonic() + RETRY_S
+                down = isinstance(e, (Outage, OSError))                # its source or this machine: nothing was found out about the archive
+                self._last[repo] = f"{repo}: not admitted: {e}"[:500]
+                self._later[repo] = time.monotonic() + (OUTAGE_RETRY_S if down else RETRY_S)
                 self.archive_problems.append(self._last[repo])
+                if down:
+                    self._down.add(repo)
+                    self._waits[repo] = self._last[repo]
                 continue
             if out.status == "ADMITTED":
                 self._admitted[repo] = out.admission_id
             else:
                 self.approvals[repo] = out.approval_id
-                self.archive_problems.append(f"{repo}: the owner has not decided its admission yet (approval {out.approval_id})")
+                self._waits[repo] = f"{repo}: the owner has not decided its admission yet (approval {out.approval_id})"
+                self.archive_problems.append(self._waits[repo])
+
+    def waiting(self, product: Mapping | None) -> str | None:
+        """Why a build of ``product`` is not verified now: an archive its test command reads waits for the owner or for its source. The build
+        waits, counted; it is never judged without its data. An archive that is refused or denied is no wait: the suite says so."""
+        native = (product or {}).get("native")
+        if not self._waits or not isinstance(native, Mapping) or not native.get("test_command"):
+            return None
+        return "the test command's source archives: " + "; ".join(self._waits.values())
 
     def product_of(self, product_of: Callable[[str], Mapping]) -> Callable[[str], Mapping]:
         """The deployment's product configuration with the admissions its test command reads. An archive that is not admitted keeps its

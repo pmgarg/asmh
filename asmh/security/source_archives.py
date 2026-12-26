@@ -22,10 +22,10 @@ Trusted: the organisation's configuration, the policy bundle, the approval recor
 data: only regular files and folders are placed, never a link, a device or a path outside the target, and nothing in it runs here."""
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import io
-import json
 import shutil
 import tarfile
 import zlib
@@ -39,7 +39,7 @@ from asmh.security.admission import NA
 from asmh.security.dep_controller import CONTROLLER_ACTOR, DependencyController, DependencyOutcome, FetchedArtifact
 from asmh.security.dep_install import SOURCE_ECOSYSTEM, SOURCE_PIN, TEST_SCOPE, InstallRefused, InstallReport, _norm
 from asmh.security.dep_proposals import _derived_id
-from asmh.security.dep_sources import GuardedFetcher, RegistrySource
+from asmh.security.dep_sources import GuardedFetcher, RegistrySource, json_answer, usable
 
 GITHUB = RegistrySource(SOURCE_ECOSYSTEM, "github.com", "https://api.github.com", ("codeload.github.com:443",))
 CLAUSE = {"ecosystem": SOURCE_ECOSYSTEM, "scope": TEST_SCOPE, "decided_by": "owner"}
@@ -52,6 +52,7 @@ MAX_FILES, MAX_BYTES = 100_000, 1024 ** 3
 MAX_ENTRIES, MAX_HEADER = 2 * MAX_FILES, 64 * 1024      # files and folders; one read of anything but a file's content (a long name)
 MAX_STREAM = MAX_BYTES + 4096 * MAX_ENTRIES              # everything decompressed, headers and padding included
 MAX_TAG_PAGES = 10
+NAMES = (errno.ENAMETOOLONG, errno.EINVAL, errno.EISDIR, errno.ENOTDIR, errno.EEXIST)      # what a file name in the archive causes
 
 
 class _Bounded(io.RawIOBase):
@@ -154,12 +155,12 @@ class GithubArchives:
             raise ValidationError("source repositories are distinct 'owner/name' values")
 
     def _json(self, path: str) -> Any:
-        status, body, _ = self.fetcher.get(self.source.api + path, api=True, accept="application/vnd.github+json")
+        status, body, _ = usable(self.fetcher, self.registry, self.source.api + path, api=True, accept="application/vnd.github+json")
         if status in (404, 422):                     # 422: GitHub's answer for a commit id it does not have
             return None
         if status != 200:
             raise PolicyDenied(f"{self.registry} answered {status} for {path} (facts unknown)")
-        return json.loads(body)
+        return json_answer(self.registry, path, body)
 
     def _in_history(self, repo: str, commit: str, branch: Any) -> str | None:
         """Where the repository itself (not a fork of it) has the commit: "default branch", "tag", or None. The answers name no branch or
@@ -191,7 +192,7 @@ class GithubArchives:
             return None
         stated = ((got.get("commit") or {}).get("tree") or {}).get("sha")
         host = self.source.artefact_hosts[0].rpartition(":")[0]
-        status, blob, _ = self.fetcher.get(f"https://{host}/{repo}/tar.gz/{commit}", api=False)
+        status, blob, _ = usable(self.fetcher, self.registry, f"https://{host}/{repo}/tar.gz/{commit}", api=False)
         if status != 200:
             raise PolicyDenied(f"{repo}@{commit}: download answered {status}")
         digest = hashlib.sha256(blob).hexdigest()
@@ -294,6 +295,8 @@ class SourceArchiveController(DependencyController):
                     p.chmod(0o555 if exe else 0o444)
             except OSError as e:
                 shutil.rmtree(target, ignore_errors=True)
+                if e.errno not in NAMES:
+                    raise                       # this machine's trouble (a full disk) says nothing about the archive
                 raise InstallRefused(f"{art.name}: not placed ({type(e).__name__})") from e
             return InstallReport(admission_id, ca.digest, str(target), ((art.name, art.version, art.sha256),), ())
         return self._admitted(self.admissions.requester(admission_id), write, None)

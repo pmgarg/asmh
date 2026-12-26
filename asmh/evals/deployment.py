@@ -353,6 +353,10 @@ def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners,
             mine["merge_ports"] = {**dict(ports.get("merge_ports") or {}), "dependency_check_of": cp.dependency_check_of}
         plane = verification_plane(cp, project_id, qa_signers=qa_signers, merges=True, **mine)
         plane.dependencies = deps
+        held = getattr(plane.controller, "environment_problem_of", None)
+        if isinstance(held, dict) and callable(product_of := ports.get("product_of")):
+            env = held.get(project_id, lambda **_k: None)
+            held[project_id] = lambda **k: env(**k) or deps.waiting(product_of(project_id))     # its data is part of what a suite runs in
         return plane
     return plane_of
 
