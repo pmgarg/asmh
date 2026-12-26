@@ -22,6 +22,7 @@ repo, no design compilation, no protected store or no product configuration.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
@@ -50,11 +51,12 @@ def default_run_result(view: Any, task: Mapping, run_id: str) -> Mapping | None:
 
 def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
     """K1 claims are strings. A claim names the criterion it claims by its id (``req_<ULID>.AC<n>``); a claim that names
-    none of the task's criteria cannot be supported by any result and stays a gap (C13.2 unsupported claims)."""
+    none of the task's criteria cannot be supported by any result and stays a gap (C13.2 unsupported claims). An id ends where
+    its number ends: a claim for ``.AC10`` does not name ``.AC1`` (SW1-14)."""
     out = []
     for c in result.get("claims") or []:
         text = str(c)
-        named = [k for k in criteria if k in text]
+        named = [k for k in criteria if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text)]
         out.append({"text": text, "criterion": named[0] if len(named) == 1 else None})
     return tuple(out)
 
