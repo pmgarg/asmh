@@ -108,11 +108,17 @@ def overlay_validator(kind: str):
     return None if ov is None else Draft202012Validator(ov, registry=k5().registry)
 
 
+def _controller_only(schema: Any) -> bool:
+    der = schema.get("x-asmh-derived") if isinstance(schema, dict) else None
+    return isinstance(der, dict) and der.get("agent_may_set") is None
+
+
 @lru_cache(maxsize=None)
 def _body_schema(kind: str, frozen: bool = False) -> str:
     """Self-contained copy of the kind's body schema (its overlay when one is in force, unless `frozen`): every
     reference (other files, local `$defs`) becomes an entry of the root `$defs` and a `#/$defs/<name>` reference, so
-    recursive definitions stay exact."""
+    recursive definitions stay exact. Unless `frozen`, a field that only the control plane sets (SR-00, SW4-09) is left
+    out: an agent that sends one is refused, so it is not offered."""
     schemas = k5()
     root_key = schema_key(kind)
     root = None if frozen else _overlay(kind)
@@ -142,6 +148,8 @@ def _body_schema(kind: str, frozen: bool = False) -> str:
                     out[k] = f"#/$defs/{name}"
                 elif k in ("$defs", "$id", "$schema"):
                     continue                                    # local $defs are reached through references only
+                elif k == "properties" and isinstance(v, dict) and not frozen:
+                    out[k] = {n: rewrite(s, base_key) for n, s in v.items() if not _controller_only(s)}
                 else:
                     out[k] = rewrite(v, base_key)
             return out
