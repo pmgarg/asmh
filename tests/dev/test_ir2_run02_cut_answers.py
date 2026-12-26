@@ -13,7 +13,9 @@ import pytest
 
 from asmh.adapters.pi import runtime as R
 from asmh.adapters.pi.channel import ModelTap
+from asmh.adapters.pi.model_channel import sse_error
 from asmh.context.api import LoopDetector
+from asmh.security.gateway import assess_usage
 from tests.dev.k1_support import Sink
 from tests.dev.scripted_model import _sse, turn_events
 from tests.dev.test_pi_adapter import Env, pi_image  # noqa: F401 - the fixture
@@ -107,10 +109,10 @@ def test_a_failed_call_is_no_malformed_answer_and_a_refused_one_is_asked_again()
 
 @pytest.mark.parametrize("error,model,after", [("budget_exhausted", None, 1), ("gateway_refused", None, 1),
                                                ("gateway_upstream_error", None, 2), ("overloaded_error", "m", 2),
-                                               ("incomplete_answer", "m", 2)])
+                                               ("incomplete_answer", "m", 2), ("http_502", None, 2), ("timeout_error", None, 2)])
 def test_pi_is_stopped_when_asking_again_cannot_help_or_costs_the_maximum_each_time(error, model, after):
     rt = runtime()
-    call = {"start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model}
+    call = {"start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model, "lost": after == 2}
     for n in range(1, after + 1):
         assert not rt.killed
         rt.model_call(call)
@@ -120,6 +122,44 @@ def test_pi_is_stopped_when_asking_again_cannot_help_or_costs_the_maximum_each_t
         for c in (call, tapped(_sse(turn_events({"text": "ok"}, 0))), call):
             rt.model_call(c)
         assert not rt.killed
+
+
+ERR = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}, "request_id": "req_1"})
+SAID = {                                              # V-RA-01, V-RA-02: status, content type, body -> booked at the maximum?
+    "a documented refusal": (529, "application/json", ERR, False),
+    "a documented refusal with a charset": (529, "application/json; charset=utf-8", ERR, False),
+    "our gateway's refusal": (403, "application/json", '{"error": {"type": "gateway_refused", "message": "no"}}', False),
+    "our gateway could not connect": (502, "application/json", '{"error": {"type": "gateway_unreachable", "message": "x"}}', False),
+    "our gateway lost the answer": (502, "application/json", '{"error": {"type": "gateway_upstream_error", "message": "x"}}', True),
+    "a proxy's page": (502, "text/html", "<html>502 Bad Gateway</html>", True),
+    "a proxy's page with 529": (529, "text/html", ERR, True),
+    "the provider had begun": (504, "application/json", ERR.replace("overloaded", "timeout"), True),
+    "a usage beside the error": (529, "application/json", ERR.replace('"request_id"', '"usage": {}, "request_id"'), True),
+    "the documented type without its shape": (529, "application/json", '{"error": {"type": "overloaded_error"}}', True),
+    "an error as the first event": (200, "text/event-stream", f"event: error\ndata: {ERR}\n\n", True),
+    "an error object with 200": (200, "application/json", ERR, True),
+    "an empty stream": (200, "text/event-stream", "", True),
+    "a page with 200": (200, "text/html", "<html>ok</html>", True)}
+
+
+@pytest.mark.parametrize("name", SAID)
+def test_the_runtime_calls_lost_exactly_what_the_gateway_books_at_the_maximum(name):
+    status, ctype, body, lost = SAID[name]
+    call = tapped(body.encode(), status, ctype)
+    assert call["error"] and call["lost"] is lost
+    if "our gateway" not in name:
+        assert assess_usage(status, ctype, body.encode()).complete is not lost
+    if status != 200:                                 # said later, inside a stream that was already begun (run 42): the same
+        late = tapped(sse_error(status, ctype, body.encode()))
+        assert late["error"] and late["lost"] is lost
+    rt = runtime()
+    rt.model_call(call)
+    assert rt.failed_last_call() is not None          # never a completion
+
+
+def test_a_whole_answer_without_streaming_is_no_failed_call():
+    assert tapped(b'{"type": "message", "model": "m", "stop_reason": "end_turn"}', 200, "application/json")["error"] is None
+    assert tapped(b'{"type": "message", "model": "m", "stop_reason": null}', 200, "application/json")["lost"] is True
 
 
 def test_pi_has_one_retry_layer():
@@ -215,6 +255,22 @@ def test_a_provider_that_loses_its_answers_is_asked_twice_and_the_run_ends_as_an
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
         assert len(env.model.requests) == R.LOST_ANSWERS, logs
+        assert env.sink.results == [("FAILED", "INFRASTRUCTURE")], logs
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("name", ["a proxy's page", "the provider had begun", "an error as the first event",
+                                  "an error object with 200", "an empty stream"])
+def test_an_outage_of_any_shape_is_paid_for_twice_at_most(pi_image, tmp_path, name):  # noqa: F811
+    """V-RA-01, V-RA-02: after a first answer that wrote half the work, the provider only fails."""
+    half = {"tools": [{"name": "write", "input": {"path": "half.py", "content": "x = 1\n"}}]}
+    env = Env(tmp_path, [half] + [{"bytes": list(SAID[name][:3])}] * 8, sink=ResultSink())
+    try:
+        env.seed({"calc.py": "x = 1\n"})
+        assert env.start()["status"] == "STARTED"
+        logs = env.wait()
+        assert 2 <= len(env.model.requests) <= 1 + R.LOST_ANSWERS, logs     # Pi itself gives up at once on a 200 without an answer
         assert env.sink.results == [("FAILED", "INFRASTRUCTURE")], logs
     finally:
         env.close()

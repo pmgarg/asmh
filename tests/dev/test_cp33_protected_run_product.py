@@ -163,6 +163,8 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
         ordered = [thaw(t.data)["test_order"] for t in p.tasks("VERIFICATION_JOB")]
         served = {i for i, (_t, c) in P.approved_cases(p).items() if c.calls}
         assert {c for o in ordered for c in o["criteria"]} == served and len(ordered) == len({o["obligation_id"] for o in ordered})
+        # one protected test per criterion a request can show (E2E-04)
+        assert len(p.tasks("VERIFICATION_JOB")) == sum(1 for _t, _s, _c, cases, _p in P.REQUIREMENTS for c in cases if c.calls)
         (sv,) = p.listing("record:system_verification")
         assert sv.data["outcome"] == "PASS"
         (man,) = p.listing("record:runtime_manifest")

@@ -610,10 +610,11 @@ def run_state(ledger_run: str) -> Path:
 # CP20-05: then the directory's owner is checked (its identity record names the complete reservation, and a resume's
 # continuation reservation must be the next unconsumed one), so no key kept for another reservation whose id shares
 # the abbreviated state id is ever loaded or made there
+STANDING_JOB_WAIT_S = 60.0           # V-RB-07: the hourly data-protection job holds an idle trial's lock for some seconds
 PROCESS_LOCK = None
 if os.environ.get("ASMH_LEDGER_RUN"):
     _LEDGER_RUN = os.environ["ASMH_LEDGER_RUN"]
-    PROCESS_LOCK = TR.lock_state(run_state(_LEDGER_RUN))
+    PROCESS_LOCK = TR.lock_state(run_state(_LEDGER_RUN), wait_s=STANDING_JOB_WAIT_S)
     TR.check_owner(run_state(_LEDGER_RUN), base_reservation(_LEDGER_RUN), resume=is_resume(_LEDGER_RUN),
                    preexisting=KEPT_BEFORE_BEGIN, reservation_id=_LEDGER_RUN if is_resume(_LEDGER_RUN) else None)
     if not os.environ.get("ASMH_DEV_KEY_ROOT"):
@@ -1042,7 +1043,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
         report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
-    lock = TR.lock_state(state)
+    lock = TR.lock_state(state, wait_s=STANDING_JOB_WAIT_S)
     try:
         with OrderlyStop() as stop:
             g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,

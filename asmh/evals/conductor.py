@@ -770,6 +770,9 @@ class Conductor:
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
         if getattr(self.cp, "phase2_research", None) is not None:
             out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval
+        pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
+        if callable(getattr(pv, "human_needs", None)):
+            out["defect ticket to close"] = pv.human_needs                  # VER-04
         stops = getattr(self.cp, "lapsed_questions", None)
         if callable(getattr(stops, "refused_stops", None)):
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation

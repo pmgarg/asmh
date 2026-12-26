@@ -14,12 +14,15 @@ token holder before expiry and never extends a lease beyond the policy TTL from 
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from asmh.core.api import Command, Conflict, EffectContext, GuardContext, NotFound, TransitionEngine, thaw
+from asmh.core.api import (Command, Conflict, EffectContext, GuardContext, NotFound, PolicyDenied, TransitionEngine,
+                           thaw)
 
+log = logging.getLogger("asmh.sched.leases")
 LEASE_TTL = 300.0          # NFR-RE-02 default 5 minutes (configurable)
 HEARTBEAT = 30.0           # NFR-RE-02 default 30 seconds
 EXPIRY_LIMIT = 3           # LLD C03.3: above 3 expiries the task fails with class INFRASTRUCTURE (TBC)
@@ -211,7 +214,13 @@ class LeaseManager:
                 continue
             run = runs.get(t.entity_id)
             if run is not None and run.state == "REQUESTED":
-                run = self._open_for_expiry(t, run, lease)          # SW3-06
+                try:
+                    run = self._open_for_expiry(t, run, lease)      # SW3-06
+                except (PolicyDenied, Conflict) as e:
+                    # nothing may start now (no usable phase profile), or the launcher took it this moment: it is reaped on a
+                    # later pass, and never keeps the leases of the runs that did start from ending
+                    log.warning("lease of never started run %s not ended yet: %s", run.entity_id, e)
+                    continue
             if run is None or "R14" not in self.engine.k2.machine("execution_run").transitions or \
                     run.state not in self.engine.k2.transition("R14").from_states:
                 continue

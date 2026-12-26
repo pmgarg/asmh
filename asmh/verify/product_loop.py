@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evaluation_of, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, evaluation_of, thaw
 from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations, design_state
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
@@ -269,7 +269,8 @@ class ProductValidation:
                                                               scope=ev["slice"], signers=self._register_now(),
                                                               operator_allowed=operator_allowed, criteria_texts=texts,
                                                               require_use="QUALIFIED" if ev.get("registration")
-                                                              else None)
+                                                              else None,
+                                                              open_defect_obligations=self._open_obligations(project_id))
 
     def qa_packet(self, project_id: str) -> dict | None:
         """CP33-IR04: what a human QA needs to write this project's runtime manifest, from committed state: the criteria
@@ -287,7 +288,7 @@ class ProductValidation:
             return criteria_texts(v, project_id), rules
         texts, rules = self._view(read)
         interfaces = [thaw(i) for i in req.approved_interfaces]
-        previous = self.registry(project_id).previous_obligations()
+        previous, tickets = self.registry(project_id).previous_obligations(), sorted(self._open_obligations(project_id))
         cli = set(cli_only_criteria(interfaces, phase=self.engine.deployed_phase))
         return thaw({"format": QA_PACKET_FORMAT, "project_id": project_id, "requirements_digest": req.digest,
                      "criteria": {c: texts[c] for c in sorted(set(req.mandatory_criteria) | cli) if c in texts},
@@ -295,7 +296,9 @@ class ProductValidation:
                      "prohibitions": {p: rules.get(p, "") for p in sorted(req.mandatory_prohibitions)},
                      "design_state": design_state(interfaces), "interfaces": interfaces,
                      # EV2-02: what the new manifest must keep or list as replaced; absent for a project's first one
-                     **({"previous": previous} if previous else {})})
+                     **({"previous": previous} if previous else {}),
+                     # VER-04: an open defect ticket is about these; a new manifest keeps or replaces them whatever their criteria are
+                     **({"open_defects": tickets} if tickets else {})})
 
     def register_signed(self, project_id: str, manifest: Mapping, signed: Mapping, *, registrar: Mapping,
                         require_use: str | None = None):
@@ -307,7 +310,35 @@ class ProductValidation:
             raise PolicyDenied("signed QA manifest refused: no approved requirements with a current design")
         return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
                                                          registrar=registrar, signers=self._register_now(),
-                                                         require_use=require_use)
+                                                         require_use=require_use,
+                                                         open_defect_obligations=self._open_obligations(project_id))
+
+    def _open_obligations(self, project_id: str) -> set[str]:
+        return self.service(project_id).open_defect_obligations()
+
+    # ------------------------------------------------------------------ VER-04: the tickets only a person can close
+    def human_needs(self, project_id: str) -> list[dict]:
+        """The defect tickets that a passing session of the same tree leaves for a person to close (the conductor's human
+        dependency; the owner operation DEFECT_TICKET / close)."""
+        return [{"kind": "DEFECT_TICKET", "ticket": t.id, "session": s.id, "class": t.record["class"], "where": t.record.get("where"),
+                 "action": "the owner signs an owner operation DEFECT_TICKET / close naming the ticket, this session and a reason "
+                           "(tools/reviewer_cli.py owner-operation)"}
+                for t, s in self.service(project_id).closable_tickets()]
+
+    def close_ticket(self, project_id: str, target: Mapping, principal: Mapping) -> dict:
+        """Close one ticket by the owner's authenticated decision about exactly the PASS session they were shown."""
+        if set(target) != {"ticket", "session", "reason"}:
+            raise ValidationError("closing a defect ticket names exactly the ticket, the passing session and the reason")
+        service = self.service(project_id)
+        done = service.tickets.get(str(target["ticket"]))
+        if done is not None and done.status == "CLOSED" and done.record.get("closed_by") == target["session"] and done.record.get(
+                "close_reason") == target["reason"] and (done.record.get("closed_by_human") or {}).get("id") == principal.get("id"):
+            return {"ticket": done.id, "closed_by": target["session"]}       # a crash came between the close and its record
+        shown = {t.id: s.id for t, s in service.closable_tickets()}
+        if shown.get(str(target["ticket"])) != target["session"]:
+            raise ValidationError(f"ticket {target['ticket']} is not waiting for a decision about session {target['session']}")
+        t = service.close_ticket(str(target["ticket"]), principal, str(target["reason"]))
+        return {"ticket": t.id, "closed_by": t.record["closed_by"]}
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
         """An ACTIVE manifest bound to the current requirements that still meets every registration rule over the

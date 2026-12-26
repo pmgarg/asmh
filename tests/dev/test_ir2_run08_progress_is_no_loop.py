@@ -92,6 +92,22 @@ def reminders(request: dict) -> list[tuple[int, str]]:
             if b.get("type") == "text" and "[asmh reminder]" in b["text"]]
 
 
+def test_a_trials_own_route_names_the_effort_of_every_model_a_dispatch_may_name():
+    from asmh.router.api import ModelProfiles
+    from asmh.security.gateway import Price
+    from tests.dev import kvm_real_model_trial as K
+    from tests.dev import test_integration_flow as F
+    from tests.dev.test_pi_adapter import PROFILE
+
+    def params(profile):
+        profiles = ModelProfiles({PROFILE: profile})
+        return [e["params"] for e in F.trial_routing(profiles, profile, PROFILE, {})["table"]["entries"].values()]
+    for model in K.PRICES:
+        said = params(K.documented_profile(model, Price(*K.PRICES[model][:2]), ["SPEC"]))
+        assert len(said) == len(F.TASK_KINDS) and all(p == {"effort": "high"} for p in said)
+    assert all(p == {} for p in params(F.scripted_profile()))           # a model without effort levels: nothing is named
+
+
 def test_pi_sends_the_reminder_as_a_turn_of_its_own_and_the_effort_in_every_request(pi_image, tmp_path):  # noqa: F811
     view = {"tools": [{"name": "view", "input": {"path": "calc.py"}}]}
     env = Env(tmp_path, [view, view, view, {"tools": [{"name": "search", "input": {"term": "x"}}]}, {"text": "Done."}])

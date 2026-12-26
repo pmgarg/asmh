@@ -559,14 +559,19 @@ _FOREIGN_FOLDED = frozenset(n.casefold() for n in FOREIGN_MANIFESTS)
 
 def _pip_reads(data: bytes) -> bool:
     """Whether pip could read this as a requirements file: pip stops at the first line that is neither a requirement, an
-    option nor a path, so prose is no dependency declaration whatever its name (V-SB-10)."""
-    text = re.sub(r"\\\r?\n", " ", data.decode("utf-8", "replace").removeprefix("\ufeff"))
+    option nor a path, so prose is no dependency declaration whatever its name (V-SB-10). pip reads other encodings too: what is
+    not UTF-8 counts as one (V-RB-05)."""
+    try:
+        text = re.sub(r"\\\r?\n", " ", data.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return True
     lines = [x for x in (re.sub(r"(^|\s)#.*$", "", raw).strip() for raw in text.splitlines()) if x]
     return bool(lines) and all(_pip_line(x) for x in lines)
 
 
 def _pip_line(line: str) -> bool:
-    if line.startswith("-") or not re.search(r"\s", line) or "@" in line:       # an option, one word (a name, path or address), a URL
+    # an option, a path that may hold spaces, one word (a name, path or address), a URL
+    if line.startswith(("-", ".", "/")) or not re.search(r"\s", line) or "@" in line:
         return True
     try:
         _name, spec, _marker = parse_requirement(re.split(r"\s--", line)[0])

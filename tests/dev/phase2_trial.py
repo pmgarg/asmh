@@ -49,6 +49,8 @@ def trial_design(p, t):
     """The planner's submission in the phase 2 trial: one interface per operation and per script."""
     text = {}
     for r in p.listing("requirement"):
+        if r.state == "SUPERSEDED":                  # after a changed requirement the design realises the new version only
+            continue
         for c in thaw(r.data).get("acceptance_criteria") or ():
             text[c["id"]] = c["when"]
     by = lambda *words: sorted(c for c, w in text.items() if any(x in w for x in words))      # noqa: E731

@@ -13,9 +13,9 @@ from datetime import timedelta
 import pytest
 
 from asmh.api import usage as U
-from asmh.core.api import PolicyDenied, ReadView, new_id, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, new_id, provider_refusal, record_digest, thaw
 from asmh.sched.api import OwnerOperations
-from asmh.security.gateway import NotSent, PinnedHTTPS, _ticket_bound, provider_refusal
+from asmh.security.gateway import NotSent, PinnedHTTPS, _ticket_bound
 from tests.dev.owner_signing import owner_register, signed_operation
 from tests.dev.test_cp23_usage_completeness import COMPLETE_SSE, Provider, entry, gateway, ledger_file, req
 from tests.dev.test_cp23_usage_completeness import RR

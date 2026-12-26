@@ -19,8 +19,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Mapping
 
-from asmh.adapters.pi.channel import _UnixConn, _UnixHTTPServer
-from asmh.core.api import body_length
+from asmh.adapters.pi.channel import NOTHING, _UnixConn, _UnixHTTPServer
+from asmh.core.api import body_length, cost_nothing
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
 MAX_BODY = 8_000_000
@@ -61,8 +61,9 @@ def wants_stream(body: bytes) -> bool:
         return False
 
 
-def sse_error(status: int, out: bytes) -> bytes:
-    """The gateway's non-stream answer as one Anthropic SSE error event."""
+def sse_error(status: int, ctype: str, out: bytes) -> bytes:
+    """The gateway's non-stream answer as one Anthropic SSE error event, which says when the call was booked at nothing (its status
+    and shape, which say it otherwise, do not reach the runtime this way)."""
     try:
         err = json.loads(out).get("error") or {}
     except (ValueError, AttributeError):
@@ -71,7 +72,7 @@ def sse_error(status: int, out: bytes) -> bytes:
         err = {}
     data = {"type": "error", "error": {"type": str(err.get("type") or f"http_{status}"),
                                        "message": str(err.get("message") or f"gateway status {status}")[:2000],
-                                       "status": status}}
+                                       "status": status, **({"booked": NOTHING} if cost_nothing(status, ctype, out) else {})}}
     return b"event: error\ndata: " + json.dumps(data).encode() + b"\n\n"
 
 
@@ -144,7 +145,8 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 while not done.wait(ping_every):
                     self._chunk(PING)
                 status, ctype, out = got[0]
-                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "") else sse_error(status, out))
+                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "") 
+                            else sse_error(status, ctype, out))
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except OSError:

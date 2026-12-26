@@ -52,7 +52,8 @@ SCRIPTED_MODEL = "scripted-double"
 # used up the generation suspends as before (a resume then continues it). Durable: counted over all generations.
 HUMAN_WAIT_S = 3600.0
 POLL_S = 10.0       # every poll uses one of the trial's 1500 rounds: the whole wall time stays well below it
-CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 1500.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S,
+# the machine's own part: one protected test per criterion (E2E-04), each run against five null candidates in its own microVM
+CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 3000.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S,
                   "poll_s": POLL_S}
 
 

@@ -72,6 +72,7 @@ import os
 import pickle
 import secrets
 import stat
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,6 +80,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.evals import execution_identity as EI
 
+STANDING_JOB = "standing data-protection job"
 FORMAT = "asmh-trial-state/2"
 UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
 RECONCILIATION_FORMAT = "asmh-trial-reconciliation/2"           # signed by a registered owner key (CP21 N2-08)
@@ -428,10 +430,12 @@ def check_state_dirs(state_dir: Path, *, create: bool = False) -> None:
         os.chmod(state_dir, 0o700, follow_symlinks=False)
 
 
-def lock_state(state_dir: Path) -> StateLock:
+def lock_state(state_dir: Path, *, purpose: str = "", wait_s: float = 0.0) -> StateLock:
     """Take the trial's exclusive lock for this process, without waiting: another process holding it (a concurrent
     begin or resume of the same trial) is refused with TrialStateError and nothing is read or written. The state root
-    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there."""
+    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there.
+    ``wait_s``: how long to wait for a holder whose ``purpose`` is STANDING_JOB, and for no other (V-RB-07: the hourly job holds
+    the lock of an idle trial for some seconds)."""
     state_dir = Path(state_dir)
     check_state_dirs(state_dir, create=True)
     path = os.path.realpath(state_dir / LOCK_FILE)
@@ -439,20 +443,27 @@ def lock_state(state_dir: Path) -> StateLock:
         _HELD[path][1] += 1
         return StateLock(path)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    until, holder = time.monotonic() + wait_s, None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                before, holder = holder, os.pread(fd, 64, 0).decode(errors="replace").strip()
+                # a holder names itself just after it took the lock: the name before it is read twice at most
+                if time.monotonic() >= until or STANDING_JOB not in holder and before == holder:
+                    raise
+                time.sleep(0.2)
     except BlockingIOError:
-        try:
-            holder = os.pread(fd, 64, 0).decode(errors="replace").strip()
-        finally:
-            os.close(fd)
+        os.close(fd)
         raise TrialStateError(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
                               "two processes never drive or resume one trial at once") from None
     except BaseException:
         os.close(fd)
         raise
     os.ftruncate(fd, 0)
-    os.pwrite(fd, f"pid {os.getpid()}\n".encode(), 0)
+    os.pwrite(fd, f"pid {os.getpid()} {purpose}".strip().encode() + b"\n", 0)
     _HELD[path] = [fd, 1]
     return StateLock(path)
 

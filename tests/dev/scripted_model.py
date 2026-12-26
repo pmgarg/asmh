@@ -95,8 +95,12 @@ class ScriptedModel:
                 if turn.get("refused"):             # {"refused": [529, "overloaded_error"]}: the provider's error object
                     data = json.dumps({"type": "error", "error": {"type": turn["refused"][1], "message": "scripted"},
                                        "request_id": f"req_{n}"}).encode()
-                self.send_response(turn["refused"][0] if turn.get("refused") else 200)
-                self.send_header("Content-Type", "application/json" if turn.get("refused") else "text/event-stream")
+                status = turn["refused"][0] if turn.get("refused") else 200
+                ctype = "application/json" if turn.get("refused") else "text/event-stream"
+                if turn.get("bytes"):               # {"bytes": [status, content type, text]}: whatever a provider or proxy sent
+                    status, ctype, data = turn["bytes"][0], turn["bytes"][1], turn["bytes"][2].encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Connection", "close")
                 self.end_headers()

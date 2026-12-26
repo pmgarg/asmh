@@ -3153,14 +3153,19 @@ TASK_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN", "IMP
               "VERIFICATION_JOB")        # K5 common taskKind
 
 
+TRIAL_EFFORT = "high"       # RUN-04: said in every request of a paid run, never left to the provider's default of the day
+
+
 def trial_routing(profiles, model_doc, profile_ref, prices) -> dict:
     """The routing port a trial binds (S1.6.5, FR-MR-01): one pinned entry per K5 task kind naming the trial's model
     and its profile from the C05.2 store under its digest, the providers allowed per data class, and the gateway's
     served models. The accepted table is this one, so routing_gate records it for the project and refuses any later
     change that comes without an evaluation report (FR-MR-03)."""
+    reasoning = (profiles(profile_ref) or {}).get("reasoning") or {}
+    effort = {"effort": TRIAL_EFFORT} if TRIAL_EFFORT in (reasoning.get("levels") or ()) else {}
     pin = {"provider": model_doc["provider"], "model_id": model_doc["model_id"],
            "model_version": model_doc["model_version"],
-           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": {}}
+           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": effort}
     classes = ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "TEST_DATA")
     table = {"entries": {k: dict(pin) for k in TASK_KINDS},
              "data_class_providers": {c: [model_doc["provider"]] for c in classes},

@@ -183,5 +183,8 @@ def test_prose_with_a_name_like_pips_is_no_manifest_and_what_pip_reads_is(tmp_pa
                 "x @ https://e.org/x.whl\n", "./vendor/thing\n", "\ufeffflask[async]>=3\n", "requests (>=2)\n"):
         f.write_text(pip)
         assert merge_dependency_problems(tmp_path, None, subject={}), pip
+    for raw in ("numpy >= 1.0\n".encode("utf-16"), b"./my pkgs/foo\n", b"/srv/my pkgs/foo\n"):                   # V-RB-05
+        f.write_bytes(raw)
+        assert merge_dependency_problems(tmp_path, None, subject={}), raw
     assert is_dependency_manifest(path) and is_dependency_manifest(path, lambda p: None)            # not readable: refused
     assert is_dependency_manifest("requirements.txt", lambda p: b"any words at all")
