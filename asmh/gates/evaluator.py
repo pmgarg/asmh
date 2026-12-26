@@ -69,6 +69,8 @@ class ItemEvidence:
     status: str                  # CURRENT | STALE | REVOKED (derived, never taken from the signed record)
     signature_verified: bool     # DSSE signature, canonical form and signer checked by the evidence store
     verifier: str                # signer identity
+    created_at: str = ""         # when the record was signed ("": unknown, it supersedes nothing and is not superseded)
+    suite: str = ""              # its test suite id
 
     def __post_init__(self):
         if self.outcome not in EVIDENCE_OUTCOMES:
@@ -178,13 +180,24 @@ def _allowed(spec) -> frozenset[str]:
 def _item_outcome(item: GateItem, evs: list[ItemEvidence], trusted: frozenset[str]) -> tuple[ItemOutcome, bool]:
     """-> (outcome, stale). Only CURRENT, signature-verified evidence by a trusted verifier decides an item; a REVOKED
     record makes the item UNVERIFIABLE (K3 section 4: the gate turns STALE or FAIL); STALE evidence makes the gate
-    STALE. Several CURRENT records: the worst outcome wins (a FAIL is never hidden by a later PASS)."""
+    STALE. Several CURRENT records: the worst outcome wins (a FAIL is never hidden by a later PASS). VER-03: new evidence
+    replaces what decided nothing: a REVOKED, STALE or UNVERIFIABLE record is superseded by a CURRENT one of the same
+    suite recorded strictly later (FR-VR-11); never a CURRENT FAIL."""
     notes, ids, stale = [], [], False
     usable = []
+    latest: dict[str, datetime] = {}                     # per suite, the newest trusted CURRENT record
+    for e in evs:
+        if e.signature_verified and e.verifier in trusted and e.status == "CURRENT" and e.suite and e.created_at:
+            latest[e.suite] = max(latest.get(e.suite, parse_time(e.created_at)), parse_time(e.created_at))
     for e in sorted(evs, key=lambda x: x.evidence_id):
         ids.append(e.evidence_id)
         if not e.signature_verified or e.verifier not in trusted:
             notes.append(f"{e.evidence_id}: not signed by a trusted verifier, ignored")
+            continue
+        undecided = e.status != "CURRENT" or e.outcome not in ("PASS", "FAIL")
+        if undecided and e.created_at and e.suite in latest and parse_time(e.created_at) < latest[e.suite]:
+            notes.append(f"{e.evidence_id}: {e.outcome if e.status == 'CURRENT' else e.status}, superseded by later "
+                         "evidence of the same suite")
             continue
         if e.status == "STALE":
             stale = True
