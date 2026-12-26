@@ -27,6 +27,13 @@ be re-verified later without the protected criterion content.
 signer identity that is not the body's QA, a body whose digest does not match what was signed (any edit, even with
 every internal digest recomputed), a malformed body.
 
+Independent review CP33-IR04: a project whose requirements are its own (no fixed slice) is attested LIVE, once its requirements and
+design are approved: ``project_attestation_body`` (asmh-qa-project-attestation/1) binds the exact QA packet (project, requirements
+digest, criterion texts, prohibitions, design interfaces), the whole manifest and every obligation, and the acceptance suite the
+checks come from; and after the run ``verdict_body`` (asmh-qa-verdict/1) binds the QA person's PASS or FAIL to the exact evidence
+packet (requirements, manifest, delivered commit and tree, product session and evidence). Formats are part of what is signed, so
+none of the three signatures verifies as another.
+
 CLI for the QA human (their own machine; the private key never leaves it):
   python -m asmh.verify.qa_signers prepare --template T.json --criteria C.json --identity ID --public-key K.pub \\
       --protocol-digest sha256:... --scope SLICE-1 --out body.json
@@ -53,6 +60,9 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
 BODY_FORMAT = "asmh-qa-attestation/1"
+PROJECT_FORMAT = "asmh-qa-project-attestation/1"
+VERDICT_FORMAT = "asmh-qa-verdict/1"
+VERDICTS = ("PASS", "FAIL")
 ROLE = "QA"
 SSH_ED25519 = "SSH-ED25519"
 USES = ("QUALIFIED", "DEVELOPMENT")
@@ -181,6 +191,42 @@ def attestation_body(template: Mapping, *, qa_identity: str, key_id: str, criter
             "scope": {"slice": scope, "projects": "EVALUATION"}, "use": use}
 
 
+def _signer(qa_identity: str, key_id: str) -> dict:
+    return {"identity": qa_identity, "key_id": key_id, "kind": "human", "role": ROLE}
+
+
+def project_attestation_body(manifest: Mapping, packet: Mapping, *, qa_identity: str, key_id: str, attested_at: str, use: str,
+                             acceptance: Mapping | None = None) -> dict:
+    """What a QA human signs for ONE project's runtime manifest (CP33-IR04). ``packet``: the plane's QA packet
+    (ProductValidation.qa_packet); ``acceptance``: {format, digest, checks} of the independent acceptance suite the checks
+    were taken from (digests and ids only), None when the QA person wrote every check themselves."""
+    obl = template_obligations(manifest)
+    ids = [o.get("id") for o in obl]
+    if not obl or len(ids) != len(set(ids)) or not all(isinstance(i, str) and i for i in ids):
+        raise ValidationError("an attested manifest needs obligations with unique ids")
+    if use not in USES:
+        raise ValidationError(f"an attestation names its use, one of {USES}")
+    for k in ("project_id", "requirements_digest"):
+        if not isinstance(packet.get(k), str) or not packet[k]:
+            raise ValidationError(f"the QA packet names no {k}")
+    return {"format": PROJECT_FORMAT, "qa": _signer(qa_identity, key_id), "attested_at": attested_at,
+            "project_id": packet["project_id"], "requirements_digest": packet["requirements_digest"],
+            "packet_digest": record_digest(thaw(dict(packet))), "manifest_digest": template_digest(manifest),
+            "obligations": {o["id"]: obligation_digest(o) for o in obl},
+            "acceptance": thaw(dict(acceptance)) if acceptance is not None else None, "use": use}
+
+
+def verdict_body(packet: Mapping, *, verdict: str, notes: str, qa_identity: str, key_id: str, decided_at: str, use: str) -> dict:
+    """What a QA human signs after the run (CP33-IR04): their verdict on exactly this evidence packet."""
+    if verdict not in VERDICTS:
+        raise ValidationError(f"a QA verdict is one of {VERDICTS}")
+    if use not in USES:
+        raise ValidationError(f"a verdict names its use, one of {USES}")
+    return {"format": VERDICT_FORMAT, "qa": _signer(qa_identity, key_id), "decided_at": decided_at,
+            "packet_digest": record_digest(thaw(dict(packet))), "verdict": verdict, "notes": str(notes)[:2000], "use": use,
+            **{k: packet.get(k) for k in ("project_id", "requirements_digest")}}
+
+
 def sign_attestation(body: Mapping, private_key: Path) -> dict:
     """The QA human signs on their own machine (ssh-keygen reads the private key and asks for its passphrase)."""
     d = record_digest(thaw(dict(body)))
@@ -204,16 +250,18 @@ def signature_valid(public_key: str, body_digest: str, signature: str) -> bool:
     return out.returncode == 0
 
 
-def verify_attestation(att: Mapping, register: QaSignerRegister | None, *, require_use: str | None = None) -> list[str]:
+def verify_attestation(att: Mapping, register: QaSignerRegister | None, *, require_use: str | None = None,
+                       fmt: str = BODY_FORMAT) -> list[str]:
     """Problems with ``att`` ({body, signature}); empty when a registered, ACTIVE human QA key signed exactly this body,
-    the body's use is the key's use, and (``require_use``) the use a qualified check needs."""
+    the body's use is the key's use, and (``require_use``) the use a qualified check needs. ``fmt``: which signed statement
+    is expected (a slice attestation, a project attestation or a verdict); a signature for another one is refused."""
     if register is None:
         return ["no QA signer register composed (fail closed)"]
     if not isinstance(att, Mapping) or not isinstance(att.get("body"), Mapping):
         return ["not a signed QA attestation ({body, signature})"]
     body = thaw(dict(att["body"]))
-    if body.get("format") != BODY_FORMAT:
-        return [f"attestation body format is not {BODY_FORMAT}"]
+    if body.get("format") != fmt:
+        return [f"attestation body format is not {fmt}"]
     qa = body.get("qa") if isinstance(body.get("qa"), Mapping) else {}
     if qa.get("kind") != "human" or qa.get("role") != ROLE or str(qa.get("identity", "")).lower() in NOT_QA:
         return ["the attester is not a human in the QA role (K07: the operator or a service never attests)"]
@@ -275,5 +323,6 @@ if __name__ == "__main__":
     sys.exit(_main())
 
 
-__all__ = ["BODY_FORMAT", "NAMESPACE", "USES", "QaSignerRegister", "attestation_body", "register_entry", "sign_attestation",
-           "signature_valid", "template_digests", "verify_attestation"]
+__all__ = ["BODY_FORMAT", "NAMESPACE", "PROJECT_FORMAT", "USES", "VERDICTS", "VERDICT_FORMAT", "QaSignerRegister",
+           "attestation_body", "project_attestation_body", "register_entry", "sign_attestation", "signature_valid",
+           "template_digests", "verdict_body", "verify_attestation"]

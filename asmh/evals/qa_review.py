@@ -1,0 +1,419 @@
+"""The human QA channel of a development trial whose product and acceptance checks the builder did not write (independent review
+CP33-IR04), in the pattern of the requirement and source reviews (files on the runner, the key only on the person's machine).
+
+1. **Independent intake.** An acceptance suite (``asmh-e07-acceptance/1``: HTTP requests with the exact answers expected) and its
+   task text are written by the independent reviewer and read by the runner from the owner's own file (:func:`load_suite`).
+   Nothing here prints, logs or uploads a check; every agent run sees the task (its request) and never the suite.
+2. **QA manifest.** Once the requirements and design are approved, :class:`QaManifestChannel` writes the plane's QA packet
+   (ProductValidation.qa_packet: criteria, prohibitions, interfaces). On their own machine the QA person maps every criterion to
+   the checks that show it (:func:`answer`), and signs the whole runtime manifest for exactly this packet with their QA key. The
+   runner registers it through ``ProductValidation.register_signed``: key and signature against the protected QA signer register,
+   packet and requirements recomputed from committed state, and every check of the suite present and unchanged.
+   The suite supplements the product's build, installation, port and source checks (the manifest holds the packaging journey and
+   the source review of every prohibition; the protected tests stay as they are); it replaces none of them.
+3. **QA verdict.** After the run :func:`verdict_packet` names exactly what was delivered and what proves it; the QA person signs
+   PASS or FAIL for that packet, and :func:`verdict_problems` checks it. No verdict is ever derived from a green run.
+
+A refused answer is moved aside with its reason and the project keeps waiting for a person. Nothing here holds or makes a key.
+
+  python -m asmh.evals.qa_review answer  --packet P --suite S --identity ID --key K --use USE --out decision.json
+  python -m asmh.evals.qa_review verdict --packet V --identity ID --key K --use USE --out verdict.json
+  python -m asmh.evals.qa_review check-verdict --packet V --verdict F --register qa-signers.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
+from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
+                             sign_attestation, verdict_body, verify_attestation)
+
+SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
+VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
+QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
+VERDICT_PACKET_FILE = "verdict-packet.json"
+CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)$")
+SOURCE_ITEM = "the source and the packaged product satisfy criterion "
+
+
+# ---------------------------------------------------------------------------------------------- the independent suite
+def _suite(raw: bytes) -> dict:
+    try:
+        s = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ValidationError("the acceptance suite is not JSON") from None
+    checks = s.get("checks") if isinstance(s, dict) else None
+    if not isinstance(s, dict) or s.get("format") != SUITE_FORMAT or not isinstance(checks, list) or not checks:
+        raise ValidationError(f"not an acceptance suite ({SUITE_FORMAT} with a non-empty checks list)")
+    seen: set[str] = set()
+    for n, c in enumerate(checks, 1):          # a problem names the position only: the content never reaches a log
+        ok = isinstance(c, dict) and isinstance(c.get("id"), str) and CHECK_ID.match(c["id"]) and c["id"] not in seen \
+            and c.get("method") == "GET" and c.get("body") is None \
+            and isinstance(c.get("path"), str) and c["path"].startswith("/") and not re.search(r"\s", c["path"])
+        exp = c.get("expect") if ok else None
+        if not ok or not isinstance(exp, list) or not exp or any(
+                not isinstance(e, dict) or set(e) != {"field", "equals"} or not FIELD.match(str(e["field"])) for e in exp) \
+                or len({e["field"] for e in exp}) != len(exp):
+            raise ValidationError(f"check {n} of the acceptance suite is not a GET request with exact expected answers")
+        seen.add(c["id"])
+    return s
+
+
+def load_suite(path: Any, *, sha256: str | None = None) -> dict:
+    """{"task", "suite", "digest", "file_sha256"} of a suite file: a ZIP holding task.txt and checks.json, or checks.json alone
+    (task None). ``sha256``: the committed hash of the file; any other file is refused."""
+    import hashlib
+    raw = Path(path).read_bytes()
+    got = hashlib.sha256(raw).hexdigest()
+    if sha256 is not None and got != sha256:
+        raise PolicyDenied("the acceptance suite file is not the one whose hash is recorded")
+    task = None
+    if zipfile.is_zipfile(Path(path)):
+        with zipfile.ZipFile(path) as z:
+            by = {}
+            for i in z.infolist():
+                if not i.is_dir() and Path(i.filename).name in ("task.txt", "checks.json"):
+                    if Path(i.filename).name in by or i.file_size > 1_000_000:
+                        raise ValidationError("the acceptance suite ZIP holds task.txt and checks.json once each")
+                    by[Path(i.filename).name] = z.read(i)
+        if set(by) != {"task.txt", "checks.json"}:
+            raise ValidationError("the acceptance suite ZIP holds task.txt and checks.json once each")
+        task, raw = by["task.txt"].decode("utf-8").strip(), by["checks.json"]
+        if not task:
+            raise ValidationError("the acceptance suite's task is empty")
+    s = _suite(raw)
+    return {"task": task, "suite": s, "digest": record_digest(s), "file_sha256": got}
+
+
+def suite_checks(suite: Mapping) -> list[dict]:
+    """The suite as runtime-manifest checks without criteria: one per expected value, so a failure names exactly one."""
+    return [{"id": f"{c['id']}.{e['field']}", "channel": "API", "mandatory": True,
+             "actions": [{"op": "api", "method": c["method"], "path": c["path"]}],
+             "oracle": {"type": "EXPECTED_OUTPUT", "field": e["field"], "expected": e["equals"]}}
+            for c in suite["checks"] for e in c["expect"]]
+
+
+def suite_problems(manifest: Mapping, suite: Mapping) -> list[str]:
+    """Why ``manifest`` does not run the whole independent suite unchanged (ids only, never a request or an answer)."""
+    have = {c.get("id"): {k: v for k, v in c.items() if k != "criteria"} for c in manifest.get("checks") or []
+            if isinstance(c, Mapping)}
+    out = []
+    for c in suite_checks(suite):
+        got = have.get(c["id"])
+        if got is None:
+            out.append(f"independent check {c['id']} is missing")
+        elif got != c:
+            out.append(f"independent check {c['id']} was changed")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- the manifest QA signs
+# What the independent reviewer fixed for every such product (Dec 26 2026): one Python standard-library HTTP service, server.py,
+# port 8080 or $PORT, GET /health answers 200 when ready, build.sh writes dist/product.tar.gz, install.sh ARTIFACT TARGET
+_SAME = "import sys; a, b = (open(x, 'rb').read() for x in sys.argv[1:]); sys.exit(a != b)"
+_PACKED = ("import sys, tarfile; t = tarfile.open(sys.argv[1]); "
+           "sys.exit(t.extractfile('server.py').read() != open(sys.argv[2], 'rb').read())")
+
+
+def _packaging(criteria: list[str]) -> tuple[list[dict], dict]:
+    """The commands and the journey that build the package, install it both ways and compare every installed server.py with the
+    source, before and after a restart (CR-0018: what verifies a criterion only a script realises)."""
+    py = ["python", "-I", "-c"]
+    built = "{target}/built/dist/product.tar.gz"
+    cmds = [("install", ["sh", "{source}/install.sh", "{artifact}", "{target}"]),
+            ("build-package", ["sh", "-c", 'cd "$1" && ASMH_BUILD_OUT="$2" sh build.sh', "sh", "{source}", "{target}/built"]),
+            ("package-holds-source", [*py, _PACKED, built, "{source}/server.py"]),
+            ("install-package", ["sh", "{source}/install.sh", built, "{target}/from-package"]),
+            ("installed-package-is-source", [*py, _SAME, "{target}/from-package/server.py", "{source}/server.py"]),
+            ("install-directory", ["sh", "{source}/install.sh", "{source}", "{target}/from-directory"]),
+            ("installed-directory-is-source", [*py, _SAME, "{target}/from-directory/server.py", "{source}/server.py"])]
+    steps = [{"do": "cli", "command": n} for n, _argv in cmds]
+    steps += [{"do": "expect_stored", "file": {"path": f"{d}/server.py", "contains": "PORT"}}
+              for d in ("from-package", "from-directory")]
+    steps += [{"do": "restart"}, {"do": "expect_stored", "file": {"path": "server.py", "contains": "PORT"}}]
+    return ([{"name": n, "argv": argv, "timeout_s": 120} for n, argv in cmds],
+            {"id": "qa-package-and-install", "criteria": criteria, "mandatory": True, "steps": steps})
+
+
+def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterable[str]], by_source: Iterable[str] = ()) -> dict:
+    """The runtime manifest the QA person's answers describe. ``mapping``: criterion -> the suite check ids that show it;
+    ``by_source``: criteria no request can show, judged by a person in the source review. Every check of the suite is in the
+    manifest and mandatory, whether or not a criterion names it."""
+    crit, cli = set(packet["criteria"]), set(packet["cli_only_criteria"])
+    ids = [c["id"] for c in suite["checks"]]
+    by_source = sorted(set(by_source))
+    bad = sorted((set(mapping) | set(by_source)) - (crit - cli)) + sorted({i for v in mapping.values() for i in v} - set(ids))
+    if bad:
+        raise ValidationError(f"the QA answers name unknown criteria or checks: {bad}")
+    open_ = sorted(c for c in crit - cli if not list(mapping.get(c) or ()) and c not in by_source)
+    if open_:
+        raise ValidationError(f"no check shows criteria {open_}: name checks, or leave them to the source review")
+    shown = {i: sorted(c for c, v in mapping.items() if i in set(v)) for i in ids}
+    checks = [dict(c, criteria=shown[c["id"].split(".", 1)[0]]) for c in suite_checks(suite)]       # an id holds no dot
+    oracles = ["EXPECTED_OUTPUT"]
+    items = [{"item": f"the source honours specification prohibition {p}", "critical": True, "prohibition": p}
+             for p in sorted(packet["prohibitions"])] + [{"item": SOURCE_ITEM + c, "critical": True} for c in by_source]
+    if items:
+        checks.append({"id": "qa-source-review", "criteria": by_source, "channel": "API", "mandatory": True, "actions": [],
+                       "corroborate": [{"op": "source"}],
+                       "oracle": {"type": "JUDGED", "family": "code-review", "checklist": items}})
+        oracles.append("JUDGED")
+    commands, journey = _packaging(sorted(cli))
+    oracles.append("STATE_MODEL")
+    return {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
+            "startup": {"command": ["python", "-I", "server.py"], "env": {"PORT": "8080"}}, "dependencies": [],
+            "readiness": {"port": 8080, "ready_path": "/health", "health_path": "/health", "dependencies_path": "/health",
+                          "timeout_s": 20},
+            "interfaces": {"api": [], "pages": {}, "page_views": {}, "cli": commands, "devices": []},
+            "journeys": [journey], "checks": checks, "resource_budgets": {}, "monitoring": {}, "cleanup": {},
+            "environment": {"network": "DENY_EXCEPT_DECLARED"},
+            "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": oracles}}
+
+
+# ---------------------------------------------------------------------------------------------- on the runner
+class QaManifestChannel:
+    """A conductor worker (``step``) and human dependency (``needs``) for one plane's ProductValidation. ``require_use``:
+    QUALIFIED for a run with the owner's own QA key; a rehearsal with a synthetic key names DEVELOPMENT."""
+
+    def __init__(self, review_dir: Any, signers: Callable[[], QaSignerRegister | None], suite: Mapping, *, require_use: str,
+                 log: Callable[[str], None] = print):
+        self.dir, self.signers, self.suite, self.require_use, self.log = Path(review_dir), signers, suite, require_use, log
+
+    def folder(self, project_id: str) -> Path:
+        return self.dir / project_id / QA_DIR
+
+    def step(self, pv: Any, project_id: str) -> list[str]:
+        packet = pv.qa_packet(project_id)
+        if packet is None or pv.manifest_ready(project_id)[0]:
+            return []
+        d, out = self.folder(project_id), []
+        d.mkdir(parents=True, exist_ok=True)
+        pf, f = d / PACKET_FILE, d / DECISION_FILE
+        if not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet:
+            write_json_atomic(pf, packet)
+            self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
+            out.append(f"QA packet written for {len(packet['criteria'])} criteria")
+        try:
+            raw = f.read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            return out
+        try:
+            a = json.loads(raw.decode("utf-8"))
+            if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict):
+                raise ValidationError("not a signed QA manifest answer")
+            why = suite_problems(a["manifest"], self.suite["suite"])
+            acc = ((a.get("signed") or {}).get("body") or {}).get("acceptance") or {}
+            if acc.get("digest") != self.suite["digest"]:
+                why.append("it was signed for another acceptance suite")
+            if why:
+                raise PolicyDenied("; ".join(why), problems=why)
+            r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
+                                   require_use=self.require_use)
+        except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
+            refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
+            return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
+        move_aside(f, raw, "ingested")
+        return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
+
+    def needs(self, pv: Any, project_id: str) -> list[dict]:
+        if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
+            return []
+        return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
+
+
+def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, isolation: Mapping[str, str]) -> dict:
+    """What the QA verdict is about, from committed state: the requirements, the signed manifest, the delivered commit and tree,
+    the product session that ran on that tree in this environment, the signed evidence, and the isolation of every execution."""
+    from asmh.sched.api import latest_verified_baseline
+    from asmh.verify.api import manifest_attestation
+    req = pv.requirements(project_id)
+    base = latest_verified_baseline(cp.engine, project_id) or {}
+    s = pv.current_merge_session(project_id, base["tree"]) if int(base.get("sequence") or 0) >= 1 else None
+    rec = s.record if s is not None else {}
+    with cp.store.read() as u:
+        p = u.projections.get("project", project_id)
+        jobs = {t.entity_id: {k: (t.data.get("verification_job") or {}).get(k) for k in ("candidate", "candidate_digest",
+                                                                                      "environment_digest")}
+                | {"evidence": sorted(o.get("evidence_id") for o in (t.data.get("obligation_set") or {}).get("observed") or [])}
+                for t in u.projections.list("task") if t.data.get("project_id") == project_id and t.data.get("verification_job")}
+    return thaw({"format": VERDICT_PACKET_FORMAT, "project_id": project_id, "project_state": p.state if p is not None else None,
+                 "requirements_digest": req.digest, "criteria": sorted(req.mandatory_criteria),
+                 "manifest": manifest_attestation(cp.engine, project_id),
+                 "delivered": {k: base.get(k) for k in ("sequence", "commit", "tree")},
+                 "session": {"id": s.id, "verdict": s.verdict, "evidence_digest": rec["evidence_digest"],
+                             "environment": s.environment, "attempt": s.attempt_id, "executed": s.executed,
+                             "phases": rec["phases"], "checks": {c["id"]: c["verdict"] for c in rec.get("checks") or []},
+                             "journeys": {j["id"]: j["verdict"] for j in rec.get("journeys") or []}} if s is not None else None,
+                 "verification": jobs, "isolation": dict(sorted(isolation.items())),
+                 "acceptance": {"format": SUITE_FORMAT, "digest": suite["digest"]} if suite is not None else None})
+
+
+def readiness_problems(packet: Mapping) -> list[str]:
+    """Why no QA person should sign PASS for this packet (shown to them; a PASS over any of these is refused)."""
+    out = []
+    m, s, d = packet.get("manifest") or {}, packet.get("session") or {}, packet.get("delivered") or {}
+    if packet.get("project_state") != "DONE":
+        out.append(f"the project is {packet.get('project_state')}, not DONE")
+    if m.get("use") not in ("QUALIFIED", "DEVELOPMENT") or m.get("requirements_digest") != packet.get("requirements_digest") \
+            or (m.get("acceptance") or {}).get("digest") != (packet.get("acceptance") or {}).get("digest"):
+        out.append("the runtime manifest is not the QA-signed one of these requirements and this acceptance suite")
+    if not d.get("commit") or not d.get("tree"):
+        out.append("nothing was delivered")
+    if s.get("verdict") != "PASS" or s.get("executed") is not True or not s.get("checks") \
+            or {*s["checks"].values(), *(s.get("journeys") or {}).values()} != {"PASS"}:
+        out.append("no executed product session in which every check and journey passed on the delivered tree")
+    if not packet.get("verification") or any(not j.get("evidence") for j in packet["verification"].values()):
+        out.append("a verified task has no signed evidence")
+    if not packet.get("isolation") or any(str(v).startswith(("UNAUTHENTICATED", "UNDECLARED", "UNVERIFIED"))
+                                          for v in packet["isolation"].values()):
+        out.append("an execution has no authenticated isolation record")
+    elif m.get("use") == "QUALIFIED" and any(v != "MICROVM" for v in packet["isolation"].values()):
+        out.append("an execution ran outside a microVM, which a qualified run does not allow")
+    return out
+
+
+def verdict_problems(packet: Mapping, signed: Mapping, signers: QaSignerRegister | None, *, require_use: str | None = None
+                     ) -> list[str]:
+    """Why ``signed`` is no QA PASS for exactly ``packet`` (empty: an ACTIVE, registered QA key signed PASS for it)."""
+    bad = verify_attestation(signed, signers, require_use=require_use, fmt=VERDICT_FORMAT)
+    if bad:
+        return bad
+    body = signed["body"]
+    out = []
+    if body.get("packet_digest") != record_digest(thaw(dict(packet))):
+        out.append("the verdict was signed for another evidence packet")
+    if body.get("verdict") != "PASS":
+        out.append(f"the QA verdict is {body.get('verdict')}")
+    return out + readiness_problems(packet)
+
+
+# ---------------------------------------------------------------------------------------------- the QA person's own machine
+def _tty(text: str) -> str:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("signing needs an interactive terminal")
+    sys.stderr.write(text)
+    sys.stderr.flush()
+    return input("> ").strip()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _confirm(body: Mapping, ask: Callable[[str], str], what: str) -> None:
+    phrase = "SIGN " + record_digest(thaw(dict(body))).split(":", 1)[1][:12]
+    if ask(f"\n{what}\nType exactly: {phrase}\n") != phrase:
+        raise PolicyDenied("not confirmed: nothing was signed")
+
+
+def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
+           ask: Callable[[str], str] = _tty) -> dict:
+    """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest."""
+    checks = suite["suite"]["checks"]
+    listing = "\nThe independent checks:\n" + "".join(f"  {n}. {c.get('behaviour') or c['id']}\n" for n, c in enumerate(checks, 1))
+    cli, mapping, by_source = set(packet["cli_only_criteria"]), {}, []
+    ask(listing + "\nFor each criterion you will be asked which of these checks show it. Press Enter to start ")
+    todo = [c for c in sorted(packet["criteria"]) if c not in cli]
+    for n, c in enumerate(todo, 1):
+        t, note = packet["criteria"][c], ""
+        while True:
+            a = ask(f"{note}\nCriterion {n} of {len(todo)}\n  Given {t.get('given')}\n  when {t.get('when')}\n"
+                    f"  then {t.get('then')}\n"
+                    "Which checks show it? Type their numbers with commas, ALL, LIST to see the checks again, or SOURCE if only "
+                    "reading the source can show it ").strip()
+            nums = [x.strip() for x in a.split(",") if x.strip()]
+            if a.upper() == "LIST":
+                note = listing
+                continue
+            if a.upper() == "SOURCE":
+                by_source.append(c)
+                break
+            if a.upper() == "ALL":
+                nums = [str(i) for i in range(1, len(checks) + 1)]
+            if nums and all(x.isdigit() and 1 <= int(x) <= len(checks) for x in nums):
+                mapping[c] = [checks[int(x) - 1]["id"] for x in nums]
+                break
+            note = "\n>>> Not taken.\n"
+    manifest = build_manifest(packet, suite["suite"], mapping, by_source)
+    body = project_attestation_body(manifest, packet, qa_identity=identity, key_id=key_id, attested_at=_now(), use=use,
+                                    acceptance={"format": SUITE_FORMAT, "digest": suite["digest"],
+                                                "checks": [c["id"] for c in checks]})
+    _confirm(body, ask, f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
+                        f"source review), {len(cli)} packaging criteria by the build and install journey, "
+                        f"{len(packet['prohibitions'])} prohibitions by the source review.")
+    return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}
+
+
+def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
+           ask: Callable[[str], str] = _tty) -> dict:
+    """The QA person's signed verdict on the evidence packet of a finished run."""
+    why = readiness_problems(packet)
+    s = packet.get("session") or {}
+    checked = s.get("checks") or {}
+    text = (f"\nDelivered commit {(packet.get('delivered') or {}).get('commit')}\n"
+            f"Product session {s.get('id')}: {s.get('verdict')}, "
+            f"{sum(v == 'PASS' for v in checked.values())} of {len(checked)} checks passed\n"
+            f"Isolation: {sorted(set((packet.get('isolation') or {}).values()))}\n"
+            + "".join(f"PROBLEM: {w}\n" for w in why))
+    note = ""
+    while True:
+        v, _, notes = ask(f"{note}{text}Your verdict: PASS or FAIL, then what you checked on the same line ").partition(" ")
+        if v.upper() in ("PASS", "FAIL") and notes.strip() and not (why and v.upper() == "PASS"):
+            break
+        note = "\n>>> Not taken: " + ("this packet has problems, so only FAIL can be signed.\n" if why and v.upper() == "PASS"
+                                      else "start with PASS or FAIL and add what you checked.\n")
+    body = verdict_body(packet, verdict=v.upper(), notes=notes.strip(), qa_identity=identity, key_id=key_id, decided_at=_now(),
+                        use=use)
+    _confirm(body, ask, f"You sign {v.upper()} for this evidence packet.")
+    return dict(sign(body))
+
+
+def _key_id(key: Path) -> str:
+    return parse_public_key(Path(f"{key}.pub").read_text(encoding="utf-8"))[1]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m asmh.evals.qa_review", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("answer", "verdict"):
+        p = sub.add_parser(name)
+        for x in ("--packet", "--identity", "--key", "--use", "--out", *(("--suite",) if name == "answer" else ())):
+            p.add_argument(x, required=True)
+    p = sub.add_parser("check-verdict")
+    for x in ("--packet", "--verdict", "--register"):
+        p.add_argument(x, required=True)
+    a = ap.parse_args(argv)
+    packet = json.loads(Path(a.packet).read_text(encoding="utf-8"))
+    try:
+        if a.cmd == "check-verdict":
+            why = verdict_problems(packet, json.loads(Path(a.verdict).read_text(encoding="utf-8")),
+                                   QaSignerRegister.load(Path(a.register)), require_use="QUALIFIED")
+            print("\n".join(why) or "VALID: a QUALIFIED QA key signed PASS for exactly this packet")
+            return 1 if why else 0
+        key = Path(a.key).expanduser()
+        who = {"identity": a.identity, "key_id": _key_id(key), "use": a.use, "sign": lambda body: sign_attestation(body, key)}
+        got = answer(packet, load_suite(a.suite), **who) if a.cmd == "answer" else decide(packet, **who)
+        write_json_atomic(Path(a.out), got)
+        print(f"signed: {a.out}")
+        return 0
+    except (AsmhError, OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = ["QaManifestChannel", "answer", "build_manifest", "decide", "load_suite", "readiness_problems", "suite_checks",
+           "suite_problems", "verdict_packet", "verdict_problems"]

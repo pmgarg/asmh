@@ -38,7 +38,7 @@ UNCALIBRATED_ORACLES = {
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
 from asmh.verify.obligations import cli_only_criteria
-from asmh.verify.qa_signers import (QaSignerRegister, signature_valid, template_digest, template_obligations,
+from asmh.verify.qa_signers import (PROJECT_FORMAT, QaSignerRegister, signature_valid, template_digest, template_obligations,
                                     verify_attestation)
 
 MANIFEST_KEYS = ("build", "install", "startup", "dependencies", "readiness", "interfaces", "journeys", "resource_budgets",
@@ -639,6 +639,52 @@ class RuntimeManifestRegistry:
                            extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings,
                                   "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
 
+    # ------------------------------------------------------------------ CP33-IR04: signed live for this project
+    def register_signed(self, manifest: Mapping, signed: Mapping, packet: Mapping, req: RequirementsView, *,
+                        registrar: Mapping, signers: QaSignerRegister | None, require_use: str | None = None
+                        ) -> RegisteredManifest:
+        """Register the runtime manifest a human QA wrote and SIGNED for exactly this project, its requirements and its
+        design in force now (``packet``: ProductValidation.qa_packet recomputed by the caller from committed state, never
+        the caller's copy). The registrar is the verification controller, which attests nothing: the obligations count
+        as QA-attested only because their digests are in the body a registered, ACTIVE QA key signed. Every ordinary
+        registration rule applies (coverage of every mandatory criterion, CLI-only journeys, prohibitions, durable
+        state). Each criterion maps to itself, so ``current_problems`` re-verifies the key and signature at every merge."""
+        from asmh.verify.service import CONTROLLER
+        if dict(registrar or {}) != CONTROLLER:
+            raise PolicyDenied("K07: only the verification controller registers a signed QA manifest")
+        bad = [f"K07: {b}" for b in verify_attestation(signed, signers, require_use=require_use, fmt=PROJECT_FORMAT)]
+        if bad:
+            raise PolicyDenied("signed QA manifest refused: " + "; ".join(bad), problems=bad)
+        body = thaw(dict(signed["body"]))
+        why = []
+        if body.get("project_id") != self.project_id or packet.get("project_id") != self.project_id:
+            why.append("it was signed for another project")
+        if body.get("requirements_digest") != req.digest or packet.get("requirements_digest") != req.digest:
+            why.append("it was signed for other requirements than the ones in force (stale)")
+        if body.get("packet_digest") != record_digest(thaw(dict(packet))):
+            why.append("it answers another QA packet: the criteria, prohibitions or design in force are not the ones reviewed")
+        if body.get("manifest_digest") != template_digest(manifest):
+            why.append("the manifest differs from the one QA signed")
+        obl = {o.get("id"): obligation_digest(dict(o)) for o in template_obligations(manifest)}
+        if obl != dict(body.get("obligations") or {}):
+            why.append("the manifest's obligations are not exactly the signed ones")
+        if why:
+            raise PolicyDenied("signed QA manifest refused: " + "; ".join(why), problems=why)
+        att = set(obl.values())
+        E, m = self.problems(manifest, req, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
+                             and obligation_digest(dict(o)) in att)
+        if E:
+            raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
+        attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
+                       "attested_at": body["attested_at"], "body_digest": record_digest(body),
+                       "signature": signed["signature"], "template_digest": body["manifest_digest"],
+                       "packet_digest": body["packet_digest"], "acceptance": body.get("acceptance"), "use": body["use"]}
+        named = sorted({c for o in template_obligations(manifest) for c in o.get("criteria") or []} | set(req.mandatory_criteria))
+        return self._store(m, req, produced_by=registrar,
+                           extra={"attestation": attestation, "registrar": dict(registrar),
+                                  "mappings": [{"criterion": c, "reference_criterion": c} for c in named],
+                                  "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
+
     # ------------------------------------------------------------------ queries
     def versions(self) -> tuple[RegisteredManifest, ...]:
         return tuple(self._versions)
@@ -763,8 +809,12 @@ def manifest_attestation(engine: Any, project_id: str) -> dict | None:
     use = r.get("attestation_use")
     att = r.get("attestation") if isinstance(r.get("attestation"), Mapping) else {}
     signed = use in ("QUALIFIED", "DEVELOPMENT") and att.get("use") == use and att.get("key_id") == r.get("attestation_key")
-    return {"use": use if signed else UNSIGNED, "key": r.get("attestation_key") if signed else None,
-            "digest": r.get("digest"), "id": r.get("id"), "manifest_version": r["record"]["manifest_version"]}
+    out = {"use": use if signed else UNSIGNED, "key": r.get("attestation_key") if signed else None,
+           "digest": r.get("digest"), "id": r.get("id"), "manifest_version": r["record"]["manifest_version"]}
+    if signed and att.get("packet_digest"):              # CP33-IR04: signed live for this project's own requirements
+        out |= {"signer": att["qa"]["id"], "requirements_digest": r["record"]["requirements_digest"],
+                **{k: att.get(k) for k in ("packet_digest", "body_digest", "acceptance")}}
+    return out
 
 
 def runtime_manifest_current(registry: RuntimeManifestRegistry, requirements_digest: str) -> bool:
