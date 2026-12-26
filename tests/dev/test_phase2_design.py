@@ -220,7 +220,10 @@ def test_the_author_is_told_in_the_run_what_does_not_compile():
      "NUMERICAL")])
 def test_non_web_domains_compile_through_the_same_stage(domain, kinds, level):             # AT-FR-AC-07
     p, c = designing()
-    rec = submit(p, submission(p, [iface(f"IF-X{n}", k, s, [c]) for n, (k, s) in enumerate(kinds)], domain))
+    comp = submission(p, [iface(f"IF-X{n}", k, s, [c]) for n, (k, s) in enumerate(kinds)], domain)
+    with pytest.raises(ValidationError, match="no verifier route can observe it.*Try once"):          # CR-0090: the author's one attempt
+        submit(p, comp)
+    rec = submit(p, comp)
     comp = thaw(rec.data)["content"]
     p.cp.design_stage.step(p.prj)
     assert problem(p) is None and comp["domain_profile"] == domain
