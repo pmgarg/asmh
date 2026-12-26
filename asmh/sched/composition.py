@@ -1250,13 +1250,16 @@ class ControlPlane:
         def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
             if custody is None:
                 return kms
-            if not m.get("kms_custody"):
+            copy = m.get("kms_custody")
+            if copy and copy not in custody.backups():      # V-RB-04: rotated away meanwhile, by another plane's clock
+                copy = custody.holding(logged_projects(Path(clean) / "state.db"))
+            if not copy:
                 raise PolicyDenied("no KMS custodian backup to restore the data keys from")
-            key = (os.fspath(clean), m["kms_custody"])
+            key = (os.fspath(clean), copy)
             if key not in restored_kms:                   # one restored KMS per drill and custodian copy, never the live KMS
                 if not any(k[0] == key[0] for k in restored_kms):
                     restored_kms.clear()
-                restored_kms[key] = custody.restore(m["kms_custody"], clean / f"kms-restored-{len(restored_kms)}.sqlite")
+                restored_kms[key] = custody.restore(copy, clean / f"kms-restored-{len(restored_kms)}.sqlite")
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:

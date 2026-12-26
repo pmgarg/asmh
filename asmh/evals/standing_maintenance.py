@@ -26,10 +26,11 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
 from asmh.verify.api import drop_protected_copies
 
 STORE_FILE = "trial.db"
+DEPLOYMENT = "deployment"
 WAITS = "WAITS until the trial is resumed:"
 JOBS = (*DATA_PROTECTION_JOBS, "owner_operations")
 
@@ -56,7 +57,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
     from asmh.sched.api import OwnerOperations, data_protection_plane
     from asmh.policy.api import Directory
     try:
-        lock = TR.lock_state(state)
+        lock = TR.lock_state(state, purpose=TR.STANDING_JOB)
     except TR.TrialStateError as e:
         return {"skipped": str(e)}
     with lock:
@@ -73,7 +74,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
             inbox = state / "owner-operations"
             if rec["status"] != TR.FINISHED:
-                return _of_waiting(cp, inbox)
+                return {**_of_waiting(cp, inbox), **_unprotected(cp)}
             cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
             jobs = cp.maintenance(cp.data_protection.project)
             for name in set(jobs.jobs) - set(JOBS):              # the project's other jobs belong to its control plane
@@ -82,7 +83,13 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             for project in sorted({f.parent.name for f in inbox.glob("prj_*/*.json")} - {cp.data_protection.project}):
                 ran[f"owner_operations of {project}"] = _said(cp.owner_operations.step(project))      # V-SB-03
             anchor.anchor(store)
-            return ran
+            return {**ran, **_unprotected(cp)}
+
+
+def _unprotected(cp: Any) -> dict[str, str]:
+    """V-RB-03: what does not hold for this store after its jobs, e.g. that it lies on no encrypted volume."""
+    bad = cp.data_protection_problems()
+    return {"data_protection": "FAILED: " + "; ".join(bad)} if bad else {}
 
 
 def _of_waiting(cp: Any, inbox: Path) -> dict[str, str]:
@@ -102,9 +109,26 @@ def _said(lines: list[str]) -> str:
     return f"FAILED: {text}" if ": waits: " in text else text
 
 
+def deployment_problems(state_root: str | os.PathLike, config: str | os.PathLike, *, checkout: Path | str | None = None,
+                        encryption_status: Callable[..., Any] | None = None) -> list[str]:
+    from asmh.security.api import unencrypted_paths
+    doc, bad = data_protection_config_problems(config, checkout=checkout)
+    if doc is not None and not bad:
+        bad = unencrypted_paths({k: doc[k] for k in PATH_KEYS}, status=encryption_status)
+    root = Path(state_root).expanduser()
+    if not root.is_dir():
+        bad.append(f"the state root {root} does not exist: is the data volume open?")
+    return bad
+
+
 def maintain(state_root: str | os.PathLike, config: str | os.PathLike, **kw: Any) -> dict[str, dict[str, str]]:
     """Every trial store under `state_root`: directory name -> maintain_store's answer, or {"refused": why}. One store that is
-    refused never keeps the others from their backup."""
+    refused never keeps the others from their backup. Nothing is touched, and DEPLOYMENT is refused, while the configuration or
+    the state root is absent or a directory of the configuration is on no encrypted volume (V-RB-03): a closed volume looks like
+    that, and what is written under its mount point is lost from sight when it opens."""
+    bad = deployment_problems(state_root, config, checkout=kw.get("checkout"), encryption_status=kw.get("encryption_status"))
+    if bad:
+        return {DEPLOYMENT: {"refused": "; ".join(bad)}}
     out: dict[str, dict[str, str]] = {}
     for db in sorted(Path(state_root).glob(f"*/{STORE_FILE}")):
         try:
@@ -148,7 +172,7 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
             ) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written."""
-    from asmh.security.api import KmsCustody, ProjectCipher, logged_projects, restore_backup, shipped_path
+    from asmh.security.api import KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
     doc = _config(config, checkout)
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
@@ -172,6 +196,7 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
     for f in dest.glob("kms.sqlite*"):
         f.rename(dest / "data" / f.name)
     (dest / "restore.json").write_text(json.dumps(out, indent=1, sort_keys=True))
+    make_private(dest)
     return out
 
 
