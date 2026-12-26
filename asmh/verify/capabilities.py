@@ -115,8 +115,14 @@ UNRESOLVED = "names no interface of the design"        # the reason TEXT of a de
 # design" stays a capability gap.
 
 DESIGN_DEFECT, CAPABILITY_GAP = "DESIGN_DEFECT", "CAPABILITY_GAP"
+# E2E-05: a contract the design agent wrote in a form the obligation's route does not take, although the route can observe what
+# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion.
+# The design submit refuses it (design_stage.contract_slips), so the agent corrects it in the same run; it stays "no route"
+# at every other gate, and a design recorded with one is still escalated (capability_gaps reads everything but DESIGN_DEFECT)
+CONTRACT_SLIP = "CONTRACT_SLIP"
 ROUTE_UNRESOLVED = "ROUTE_UNRESOLVED"       # an interface the obligation names is not in the design (SR-01's to refuse)
-# every code a routing reason carries -> what it is. Only ROUTE_UNRESOLVED is a design defect the design checks refuse;
+# every code a routing reason carries -> what it is. Only ROUTE_UNRESOLVED is a design defect the design checks refuse; a
+# CONTRACT_SLIP is refused at the design submit;
 # every other code, a code not named here and a reason without a code are capability gaps (fail closed: escalated to
 # the owner, a test for the obligation refused, never admitted)
 ROUTE_REASON_KINDS: Mapping[str, str] = {
@@ -125,20 +131,21 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         "NEED_CRITERION_TEXT", "NEED_TRIGGER", "NEED_JOURNEY", "NEED_OPERATOR", "NEED_EVENTS", "NEED_OBSERVATION",
         "NEED_SIDE_EFFECT", "NEED_DISK_VIEW", "NEED_RESTART", "NEED_LEVEL", "NEED_TIMING", "NEED_CONCURRENCY",
         "NEED_DEPENDENCY", "NEED_LANGUAGE", "NEED_CONTROLLER_OBSERVATION", "NEED_NETWORK_INTERFACE", "NEED_INTERFACE",
-        "NEED_TRIGGER_KIND", "NEED_TRIGGER_TARGET",
+        "NEED_TRIGGER_TARGET",
         # CP22-05 (checkpoint 23): an obligation mapping no current approved criterion, a criterion of another
         # requirement version than the design was compiled from, no assertion, a hardware need written in text, and
         # text whose meaning for a need class is unresolved (clarification needed: never routed as covered)
-        "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_ASSERTION", "NEED_HARDWARE",
+        "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_HARDWARE",
         "NEED_CLARIFICATION",
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
+    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION")},
 }
 
 
 def route_reason_kind(reason: Any) -> str:
-    """DESIGN_DEFECT or CAPABILITY_GAP, by the reason's CODE (ROUTE_REASON_KINDS), never by its wording; a reason
+    """DESIGN_DEFECT, CONTRACT_SLIP or CAPABILITY_GAP, by the reason's CODE (ROUTE_REASON_KINDS), never by its wording; a reason
     without a code (a plain string) is a CAPABILITY_GAP."""
     return ROUTE_REASON_KINDS.get(getattr(reason, "code", None) or "", CAPABILITY_GAP)
 
@@ -748,11 +755,11 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
     mine, foreign = _trigger_targets(ref, obligation, compilation)
     if not mine:
         if foreign:
-            return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names interface(s) "
+            return _r("NEED_TRIGGER_REF", f"{oid}: trigger ref {ref!r} names interface(s) "
                                              f"{sorted(str(i.get('id')) for i in foreign)}, which the obligation does "
                                              "not list; an obligation lists every interface it exercises")
-        # C1-08: the ref is design-authored text inside the reason; the CODE says this is a capability gap
-        return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
+        # C1-08: the ref is design-authored text inside the reason; the CODE says this is not an unresolved interface
+        return _r("NEED_TRIGGER_REF", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
                                          f"name, operation or HTTP path); name the interface the {kind} trigger acts "
                                          f"on, one of {[str(i.get('id')) for i in ifs]}")
     bad = [(i, why) for i in mine if (why := _can_trigger(route, i))]
@@ -1152,7 +1159,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
                 lim))
     cov = coverage_problem(route, obligation, compilation)
     out.append(({"NEED_CONTROLLER_OBSERVATION": "observation", "NEED_TRIGGER_KIND": "trigger",
-                 "NEED_TRIGGER_TARGET": "trigger"}.get(getattr(cov, "code", ""), "interface"), cov))
+                 "NEED_TRIGGER_REF": "trigger", "NEED_TRIGGER_TARGET": "trigger"}.get(getattr(cov, "code", ""), "interface"), cov))
     # CP22-05: the mapping is complete and current, there is something to assert, and every field's own text
     out.append(("criteria", criteria_mapping_problem(obligation, compilation, criteria_texts)))
     asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]

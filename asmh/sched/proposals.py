@@ -343,7 +343,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
                         "accepted (requirements must be approved or the owner must resolve the part first): "
                         + "; ".join(uncovered[:8]))
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
-        errs += validate_design_compilation(content) or DS.configuration_problems(content)
+        shape = validate_design_compilation(content)
+        errs += shape or DS.configuration_problems(content)
+        if not shape:                                # E2E-05: a contract its route cannot take as it is written
+            with engine.store.read() as u:
+                errs += DS.contract_slips(content, criteria_texts=DS.approved_criterion_texts(ReadView(u), ctx.run.project_id))
         if errs:                                     # told in run: only the author can fix what the design binds
             raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
