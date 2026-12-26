@@ -67,6 +67,11 @@ class Operation:
     pattern: re.Pattern[str]
 
 
+def known_roles() -> frozenset[str]:
+    """Every role a K4 operation asks of a person."""
+    return ORG_WIDE | frozenset().union(*(o.roles for o in operations() if o.principal == "human"))
+
+
 @dataclass(frozen=True)
 class HumanToken:
     """Verified OIDC claims: subject id, org roles, and roles per project id."""

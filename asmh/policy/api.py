@@ -20,7 +20,7 @@ from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalG
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
                                    escalation_in_transaction, k5_view, make_effects, non_waivable,
                                    operator_overlay as approval_operator_overlay)
-from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
+from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation, known_roles,  # noqa: F401
                                K4_OVERLAYS, RunToken, api_request_schema_files, enforced_openapi, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
                                   load_matrix)
@@ -36,7 +36,7 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
            "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
-           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
+           "Forbidden", "HumanToken", "Operation", "known_roles", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
            "enforced_openapi", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
 from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402

@@ -977,6 +977,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     resume = res is not None
     gateways: list = []
     evidence = port = p = op = agents = channel = qa = None
+    served: list = []                   # the plane's API server, when the deployment configures one
     try:
         if g["reconciliation"] is not None:          # applied once: a later resume never reuses it
             g["reconciliation"].rename(state / f"reconciliation-applied-{meta['generation']}.json")
@@ -1029,6 +1030,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
         def before_first_call(new_plane):
             """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
+            serve_api(new_plane.cp, report, served)
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
                                                         policy_digest=(report.get("policy_activation") or {}).get("digest"))
@@ -1082,6 +1084,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         finally:
             _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
                             carry_of=carry_of, port=port)
+            for srv in served:
+                srv.shutdown()
             for closing in (evidence, store):
                 if closing is not None:
                     try:
@@ -1145,6 +1149,15 @@ def owner_trust():
         return PolicyTrust.from_records(json.loads(protected_register())["signers"])
     except OwnerPolicyRefused as e:
         raise Unavailable(str(e)) from None
+
+
+def serve_api(cp, report: dict, served: list) -> None:
+    """SEC-08: the plane's K4 API for people, when the deployment's owner configured one ($ASMH_API_CONFIG); an incomplete
+    configuration refuses the generation, so nobody waits for an answer through a server that is not there."""
+    from asmh.api import deployment as A
+    if os.environ.get(A.API_CONFIG_ENV):
+        srv, report["api"] = A.serve(cp, os.environ[A.API_CONFIG_ENV], checkout=ROOT)
+        served.append(srv)
 
 
 def protected_evidence(evidence, dp) -> None:
