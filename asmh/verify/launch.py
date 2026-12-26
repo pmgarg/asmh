@@ -35,7 +35,7 @@ import re
 from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, canonical_json, record_digest, thaw
+from asmh.core.api import ValidationError, canonical_json, patterns, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify.disk import DISK_SCHEMA
 
@@ -201,9 +201,11 @@ def value_problem(setting: Mapping, value: Any) -> str | None:
     pat = setting.get("pattern")
     if pat is not None:
         try:
-            if not re.fullmatch(pat, value):
+            if not patterns.matches(pat, [value], whole=True)[0]:
                 return f"{n}: {value!r} does not match the declared pattern"
-        except re.error:
+        except patterns.PatternTooSlow as e:
+            return f"{n}: {e}"
+        except ValidationError:
             return f"{n}: the declared pattern is not a valid regular expression"
     return None
 

@@ -48,7 +48,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, patterns, record_digest, thaw
 
 PRIORITIES = ("MANDATORY", "PREFERRED")
 CHECK_KINDS = ("RULE", "TEST", "LLM_JUDGE", "MANUAL")
@@ -226,9 +226,9 @@ def _validate_params(name: str, p: Mapping[str, Any]) -> None:
             if not isinstance(p[k], str) or not p[k]:
                 raise ValidationError(f"{k} must be a non-empty regular expression")
             try:
-                re.compile(p[k])
-            except re.error as e:
-                raise ValidationError(f"{k} is not a valid regular expression: {e}") from e
+                patterns.compiled(p[k])
+            except ValidationError as e:
+                raise ValidationError(f"{k} is {e}") from e
     for k in ("present", "required", "must_match", "forbidden") if name not in ("dependency_set",) else ("present",):
         if k in p and not isinstance(p[k], bool):
             raise ValidationError(f"{k} must be a boolean")
@@ -352,6 +352,8 @@ def _issued(words: list[str], depth: int = 0) -> tuple[list[tuple[list[str], boo
         if name == "env" and any(re.match(r"-\w*S|--split-string", w) for w in words[1:]):
             return [(words, True)], False
         words = _after_options(words[1:], _WRAPPERS[name])
+        if name == "env" and words[:1] == ["-"]:       # the short form of `env -i`
+            words = _after_options(words[1:], _WRAPPERS[name])
         if name == "timeout":
             words = words[1:]
     if not words:
@@ -602,7 +604,10 @@ def run_checker(constraint: Mapping[str, Any], ev: CheckEvidence) -> dict[str, A
             return _result(out, [f"verifier test outcome for {_key(constraint)}: {out}"])
         return _result(UNKNOWN, [f"no verifier test outcome for {_key(constraint)}"])
     name, p, et = constraint["checker"]["name"], constraint["checker"]["params"], constraint["evidence_type"]
-    return _CHECKERS[name](p, ev, et)
+    try:
+        return _CHECKERS[name](p, ev, et)
+    except patterns.PatternTooSlow as e:
+        return _result(UNKNOWN, [str(e)])
 
 
 def _need(value: Any, what: str) -> dict[str, Any] | None:
@@ -709,14 +714,19 @@ def _ck_import_check(p, ev, _et):
     return _result(UNKNOWN if hidden else "FAIL", hidden or [f"no selected file imports {mod}"])
 
 
+def _found(pattern: str, texts: Mapping[str, str]) -> list[str]:
+    """The names of the texts an agent-written pattern is found in."""
+    return [k for k, hit in zip(texts, patterns.matches(pattern, list(texts.values()), re.MULTILINE)) if hit]
+
+
 def _ck_regex_match(p, ev, et):
-    rx, must = re.compile(p["pattern"], re.MULTILINE), p.get("must_match", True)
+    must = p.get("must_match", True)
     if et == "SOURCE":
         if (r := _need(ev.files, "SOURCE")) is not None:
             return r
         texts = {f: ev.files[f] for f in _in_scope(ev.files, _globs(p.get("paths"), "paths"))}
         gone = _not_read(ev, _globs(p.get("paths"), "paths"))
-        if not texts or gone and not any(rx.search(t) for t in texts.values()):
+        if not texts or gone and not _found(p["pattern"], texts):
             return _result(UNKNOWN, gone or ["no file of the tree is in the rule's scope"])
     elif et == "DIFF":                       # DIFF evidence carries paths only: the pattern matches changed paths
         if (r := _need(ev.changed, "DIFF")) is not None:
@@ -728,7 +738,7 @@ def _ck_regex_match(p, ev, et):
         if (r := _need(text, et)) is not None:
             return r
         texts = {et: text}
-    hits = [k for k, t in texts.items() if rx.search(t)]
+    hits = _found(p["pattern"], texts)
     ok = bool(hits) if must else not hits
     return _result("PASS" if ok else "FAIL", [f"{'matched' if hits else 'no match'} in {hits or sorted(texts)[:5]}"])
 
@@ -736,7 +746,7 @@ def _ck_regex_match(p, ev, et):
 def _ck_commit_message(p, ev, _et):
     if (r := _need(ev.commit_message, "COMMIT_MESSAGE")) is not None:
         return r
-    ok = re.search(p["pattern"], ev.commit_message, re.MULTILINE) is not None
+    ok = bool(_found(p["pattern"], {"COMMIT_MESSAGE": ev.commit_message}))
     return _result("PASS" if ok else "FAIL", [f"commit message {'matches' if ok else 'does not match'} {p['pattern']!r}"])
 
 

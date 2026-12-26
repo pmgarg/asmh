@@ -29,7 +29,8 @@ OTHER_SOURCE = {**{e: e[1:] for e in UNSUPPORTED_SOURCE}, ".pyw": "python", ".py
                 ".el": "lisp", ".scm": "scheme", ".rkt": "racket", ".nim": "nim", ".v": "verilog", ".sv": "verilog", ".vhd": "vhdl",
                 ".vhdl": "vhdl", ".awk": "awk", ".phtml": "php", ".jsp": "jsp", ".asp": "asp", ".aspx": "asp", ".erb": "ruby", ".rake": "ruby",
                 ".pm": "perl", ".mli": "ml", ".fsx": "fs", ".hrl": "erl", ".lhs": "hs", ".adb": "ada", ".ads": "ada", ".cob": "cobol",
-                ".cbl": "cobol", ".sol": "solidity", ".astro": "astro", ".d": "d", ".bzl": "starlark", ".star": "starlark"}
+                ".cbl": "cobol", ".sol": "solidity", ".astro": "astro", ".d": "d", ".bzl": "starlark", ".star": "starlark",
+                ".wsgi": "python", ".tf": "hcl", ".hcl": "hcl", ".robot": "robot", ".nix": "nix"}
 MARKUP = (".html", ".htm", ".xhtml", ".svg", ".j2", ".jinja", ".jinja2", ".tmpl", ".mustache", ".hbs")     # source only with a script in it
 _SCRIPT = re.compile(r"<script\b[^>]*>\s*[^\s<]", re.I)
 _ROUTINE = re.compile(r"\bcreate\s+(?:or\s+\w+\s+)?(?:\w+\s+)?(?:function|procedure|package|trigger)\b", re.I)    # else .sql states tables and data
@@ -37,10 +38,11 @@ DATA = frozenset((
     ".md .rst .txt .adoc .tex .bib .log .json .jsonl .json5 .jsonc .yaml .yml .toml .ini .cfg .conf .config .properties .env .xml .xsd .xsl .csv .tsv "
     ".css .scss .sass .less .lock .sum .mod .work .in .typed .pem .crt .cer .key .pub .asc .sig .sha256 .graphql .avsc .po .pot .diff .patch .map .cmake "
     ".mk .ninja .pc .editorconfig .example .sample .template .dockerfile .service .plist .http .feature .snap .golden .out .expected .dat .license "
-    ".markdown .rtf .webmanifest .geojson .ndjson .md5 .sha1 .sha512").split())
+    ".markdown .rtf .webmanifest .geojson .ndjson .md5 .sha1 .sha512 .prisma .styl .org .ics .vcf .eml .mbox .vtt .srt .gpx .kml .har .drawio .rng .dtd .mo .ftl "
+    ".strings .resx .approved .received .rest .dist .timer .socket .target .desktop .rules .toc .bnf .ebnf .puml .mmd .dot .wat").split())
 NAMES = frozenset((
     "todo makefile gnumakefile dockerfile containerfile "
-    "procfile manifest pipfile .gitignore .gitattributes .gitkeep .gitmodules .mailmap .dockerignore .npmignore .npmrc .nvmrc .env "
+    "procfile caddyfile crontab hosts manifest pipfile .gitignore .gitattributes .gitkeep .gitmodules .mailmap .dockerignore .npmignore .npmrc .nvmrc .env "
     ".editorconfig .prettierrc .eslintrc .babelrc .flake8 .coveragerc .pylintrc .python-version .tool-versions").split())
 # files of a tool that hold source in its language, whatever their extension
 SOURCE_NAMES = {"jenkinsfile": "groovy", "gemfile": "ruby", "rakefile": "ruby", "vagrantfile": "ruby", "podfile": "ruby", "brewfile": "ruby",
@@ -103,6 +105,12 @@ def _prose(text: str) -> bool:
         and not _shows_code(text)
 
 
+def _word_list(text: str) -> bool:
+    """Whether a text is a sorted list of ten or more different words, one on a line: a dictionary. Commands stand in the order they run in."""
+    lines = [x.casefold() for x in text.split("\n") if x]
+    return len(lines) >= 10 and len(set(lines)) == len(lines) and lines == sorted(lines) and all(re.fullmatch(r"[^\W\d_]+(?:['-][^\W\d_]+)*", x) for x in lines)
+
+
 def language(path: str, text: str) -> str | None:
     """The source language of a file, None for a file that holds no source (data, prose, configuration, a binary), ``UNKNOWN`` when neither
     its name nor its content says which."""
@@ -127,7 +135,7 @@ def language(path: str, text: str) -> str | None:
         return None
     if _DOCUMENT.fullmatch(name) and not _shows_code(text) or _SETTINGS.fullmatch(name) and not _shows_code(text, settings=True):
         return None
-    return None if not ext and _prose(text) else UNKNOWN
+    return None if not ext and (_prose(text) or _word_list(text)) else UNKNOWN
 
 
 __all__ = ["UNKNOWN", "git_text", "language", "tree_file"]

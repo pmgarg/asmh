@@ -199,7 +199,7 @@ def fits(schema: Mapping[str, Any], value: Any) -> bool:
     try:
         Draft202012Validator.check_schema(dict(schema))
         return Draft202012Validator(dict(schema)).is_valid(value)
-    except (SchemaError, re.error):
+    except (SchemaError, re.error, OverflowError, RecursionError):
         return False
 
 

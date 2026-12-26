@@ -11,6 +11,8 @@ from asmh.arch.api import read_pdf
 from asmh.core.api import ValidationError, new_id
 from asmh.repo.api import build_index, diff_change, discover, language_symbols
 from asmh.repo.coverage import changed_since
+from asmh.repo.sources import UNKNOWN as UNKNOWN_SOURCE
+from asmh.repo.sources import language
 from asmh.req.constraint_graph import CheckEvidence, diff_evidence, run_checker
 from asmh.sched import phase2_repo
 from asmh.sched.integration.githost import TRAILER, GitHost
@@ -97,7 +99,16 @@ def test_a_transition_the_machine_does_not_have_fails_beside_an_object_that_is_r
     contract = B.with_machine({"interfaces": ["IF-USER"], "contract": REACTIVATE}, [USERS])
     both = users((1, "SUSPENDED"), (1, "ACTIVE"), (2, "ACTIVE"), (2, "CLOSED"), (2, "SUSPENDED"))
     got = transition(contract, both)
-    assert got["verdict"] == "FAIL" and "no ACTIVE -> CLOSED" in got["why"], got
+    assert got["verdict"] == "FAIL" and "no way CLOSED -> SUSPENDED" in got["why"], got
+
+
+def test_a_state_of_another_object_that_nobody_looked_at_is_no_missing_transition():
+    """User 2 went over REVIEW, whose answer had no body; a way the machine doesn't have at all still fails."""
+    machine = {"id": "IF-USER", "kind": "STATE_MACHINE", "signature": {"transitions": ["ACTIVE -> REVIEW", "REVIEW -> SUSPENDED", "SUSPENDED -> ACTIVE", "SUSPENDED -> CLOSED"]}}
+    contract = B.with_machine({"interfaces": ["IF-USER"], "contract": REACTIVATE}, [machine])
+    right = ((1, "SUSPENDED"), (1, "ACTIVE"))
+    assert transition(contract, users(*right, (2, "ACTIVE"), (2, "SUSPENDED")))["verdict"] == "PASS"
+    assert transition(contract, users(*right, (2, "ACTIVE"), (2, "SUSPENDED"), (2, "CLOSED"), (2, "ACTIVE")))["verdict"] == "FAIL"
 
 
 def test_one_stated_path_does_not_answer_for_another(machine):
@@ -415,7 +426,7 @@ def test_a_command_is_present_when_it_surely_ran(script, want):
 @pytest.mark.parametrize("script", [
     "git -C sub push", "git -c push.default=current push origin", "git --git-dir=.git --work-tree . push", "git --git-dir .git --no-pager push", "/usr/bin/git -C a -C b push>log",
     "make && git push", "false && git push", "make || git push", "if make; then git push; fi", "p() { git push; }; p", "case $1 in a) git push;; esac",
-    "sudo -u ci git push", "env -u HOME git -C a push", "echo $(git -C a push)", "echo \"`git push`\"", "echo a # b\ngit push", "x=1 git push", "nice -n 5 git push", "exit 0; git push"])
+    "sudo -u ci git push", "env -u HOME git -C a push", "env - git push", "env - -u X A=1 git push", "env -i git push", "echo $(git -C a push)", "echo \"`git push`\"", "echo a # b\ngit push", "x=1 git push", "nice -n 5 git push", "exit 0; git push"])
 def test_a_forbidden_command_is_seen_however_it_is_written(script):
     assert banned(script, "git push") == "FAIL"
     assert banned(["git", "-C", "sub", "push"], "git push") == "FAIL"
@@ -628,3 +639,21 @@ def test_an_outage_is_the_rounds_error_after_the_others_had_their_turn(outage):
     with pytest.raises(type(outage)):
         r.work("p")
     assert r.turns == ALL
+
+
+# ---------------------------------------------------------------- SW1-13: a common file that is no source stops no size count
+@pytest.mark.parametrize("path", "prisma/schema.prisma Caddyfile crontab notes.org a.styl fixtures/sample.ics fixtures/mail.eml po/de.mo etc/hosts i18n/de.ftl "
+                         "a.vtt track.gpx a.har a.drawio a.kml a.vcf a.srt a.rest a.timer a.desktop a.dist a.rng x.approved".split())
+def test_a_common_file_that_holds_no_source_is_known_as_that(path):
+    assert language(path, "key value\nother text\n") is None
+
+
+def test_source_of_the_newly_known_kinds_is_counted_and_an_unknown_one_stays_unknown():
+    assert [language(p, "a = 1\n") for p in ("docs/api.wsgi", "infra/main.tf", "x.hcl", "suite.robot")] == ["python", "hcl", "hcl", "robot"]
+    assert language("a.zzz", "a = 1\n") == language("tool", "make\nclean\n") == UNKNOWN_SOURCE
+
+
+def test_a_dictionary_is_data_and_a_script_of_bare_commands_is_not():
+    words = "apple\nbread\ncat\ndoor\negg\nfish\ngoat\nhouse\nice\njam\n"
+    assert language("data/words", words) is None
+    assert language("data/words", "\n".join(reversed(words.split()))) == language("run", "build\nclean\ntest\n") == UNKNOWN_SOURCE
