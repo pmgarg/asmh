@@ -174,6 +174,21 @@ def _temporal(obs, spec):
 
 
 def _performance(obs, spec):
+    """VER-05: how fast the product answers, not how fast it fails: one action it did not answer, or answered with a server
+    error, is a FAIL; an unmeasured request, or answers that are all refusals, is no measurement. Nothing is dropped."""
+    def said(o):
+        a = o.get("observation") if isinstance(o.get("observation"), dict) else {}
+        r = a.get("response") if isinstance(a.get("response"), dict) else a
+        return a.get("status"), r["code"] if isinstance(r.get("code"), int) else 0
+    failed = [(i, s or c) for i, (s, c) in enumerate(map(said, obs)) if s in ("DOWN", "FAIL", "TIMEOUT") or c >= 500]
+    if failed:
+        return "FAIL", f"{len(failed)} of {len(obs)} actions not answered or answered with a server error: {failed[:3]}"
+    lost = [i for i, o in enumerate(obs) if said(o)[0] == "UNKNOWN" or (o.get("action") or {}).get("op") == "api"
+            and not isinstance(o.get("latency_ms"), (int, float))]
+    if lost:
+        raise Unverifiable(f"no latency measured for action(s) {lost[:5]}")
+    if obs and all(said(o)[1] >= 400 for o in obs if (o.get("action") or {}).get("op") != "restart"):
+        raise Unverifiable("the product refused every request: nothing was measured")
     lat = [o.get("latency_ms") for o in obs if isinstance(o.get("latency_ms"), (int, float))]
     n = int(spec.get("min_samples", 20))
     q, bound = _num(spec.get("quantile", 0.95), "quantile"), _num(spec.get("max_ms"), "max_ms")
