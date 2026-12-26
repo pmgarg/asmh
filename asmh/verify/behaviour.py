@@ -1087,6 +1087,8 @@ def _named_states(names: Sequence[str], text: str, outcome: bool = False) -> str
     say so (denied, "only", an attribute of other things), so nothing is stated from them. ``outcome``: the text is what holds
     afterwards, and a state counts only where it is plainly said (:data:`_SAID`) by a text that refuses nothing."""
     found: set[str] = set()
+    if outcome:                                      # "moves from open to paid" says where it was, too
+        text = re.sub(r"\bfrom\s+[\"'`]?(?:" + "|".join(map(re.escape, names)) + r")[\"'`]?(?=\s+to\b)", "", text)
     other = re.sub("|".join(rf"(?<![\w-]){re.escape(s)}(?![\w-])" for s in names) or r"(?!)", " ", text)   # a state may be called "rejected"
     unsure = outcome and _REFUSED.search(other) is not None
     for clause in re.split(r"[.;,]\s+|\s+(?:and|but)\s+", text):

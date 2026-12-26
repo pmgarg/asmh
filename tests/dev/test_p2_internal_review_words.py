@@ -151,3 +151,47 @@ def test_a_new_state_is_stated_only_where_the_outcome_plainly_says_it(then, want
     from asmh.verify.behaviour import stated
     got = stated({"given": "order 1 is open", "when": "the customer pays", "then": then}, [_ORDER])
     assert got.get("state_changes") == want, (then, got)
+
+
+@pytest.mark.parametrize("levels,read", [(200, "whole"), (201, "whole"), (202, "cut"), (980, "cut"), (200000, "text")])
+def test_an_answer_nested_without_end_is_read_to_a_depth_every_reader_follows(levels, read):
+    """V-RF-01: the comparison, the evidence and its digest read every value to its last level."""
+    import http.server
+    import json
+    import subprocess
+    import sys
+    import threading
+    from asmh.verify.product_runtime import _HTTP
+    sent = "[" * levels + "]" * levels
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(sent.encode())
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ask = {"url": f"http://127.0.0.1:{srv.server_address[1]}/", "max": 1 << 20}
+        got = json.loads(subprocess.run([sys.executable, "-c", _HTTP], input=json.dumps(ask) + "\n", capture_output=True, text=True,
+                                        timeout=60, env={"no_proxy": "*"}).stdout)
+    finally:
+        srv.shutdown()
+    assert got["code"] == 200 and ("body" in got) is (read != "text") and (read != "text" or got["text"] == sent)
+    if read != "text":
+        assert ("$nested" in json.dumps(got["body"])) is (read == "cut") and digest(got["body"]).startswith("sha256:")
+
+
+def test_what_lies_below_the_depth_is_still_compared():
+    from asmh.verify.jcs_values import readable
+
+    def nest(x, n):
+        for _ in range(n):
+            x = {"name": "a", "answers": [x]}
+        return x
+    a, same, other = (readable({"id": 1, "thread": nest(x, 400)}) for x in ("yes", "yes", "no"))
+    assert a == same != other and a["id"] == 1 and a["thread"]["answers"][0]["name"] == "a"
+    assert readable(nest("yes", 90)) == nest("yes", 90)
