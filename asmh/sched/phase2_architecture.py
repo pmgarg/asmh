@@ -51,7 +51,7 @@ def shape(interfaces: Iterable[Mapping[str, Any]], modes: Iterable[Mapping[str, 
     """What makes two designs different architectures: kinds, signatures, events, who realises what, and which realiser
     is selected. Ids, names, locations and wording are not."""
     ifs = list(interfaces)
-    sig = {i["id"]: record_digest({"k": i["kind"], "s": repr(normalise_signature(i.get("signature") or {})),
+    sig = {i["id"]: record_digest({"k": i["kind"], "s": repr(normalise_signature(i.get("signature") or {}, i["kind"])),
                                    "p": sorted(i.get("produces") or ()), "c": sorted(i.get("consumes") or ()),
                                    "r": sorted(i.get("realises") or ())}) for i in ifs}
     return record_digest({"i": sorted(sig.values()), "m": sorted(

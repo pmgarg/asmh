@@ -611,7 +611,7 @@ def declared_tests(source: str) -> int:
     """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return 0
     n = 0
     for node in tree.body:
@@ -628,7 +628,7 @@ def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | 
     root: module-level ``test*`` -> (module, name); ``Test*`` class methods -> (module.Class, name). None if unparseable."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return None
     ids = set()
     for node in tree.body:

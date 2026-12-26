@@ -130,6 +130,17 @@ jobs:
           export ASMH_REPO_CXX_ROOTFS="$RUNNER_TEMP/rootfs/repo-cxx-rootfs.ext4" ASMH_DISCOVERY_TESTS=tests/dev/kvm_repo_discovery.py
           PYTHON="$PWD/.venv/bin/python" bash tools/discovery_eval_repos.sh "$HOME/.cache/asmh-simdjson" -q -s --basetemp=/tmp/kx \
             --junitxml="$RUNNER_TEMP/kvm-results/cxx-discovery.xml" -k cxx
+      # containers only, no microVM: the real library's change task and the hidden ABI break that must be refused (S2.7.4)
+      - name: The simdjson change task with a scripted agent, and the hidden defect it must refuse
+        if: always() && steps.cxxroot.outcome == 'success'
+        run: |
+          export ASMH_DISCOVERY_TESTS=tests/dev/slice2_dry_run.py
+          PYTHON="$PWD/.venv/bin/python" bash tools/discovery_eval_repos.sh "$HOME/.cache/asmh-simdjson" -q -s --basetemp=/tmp/ky \
+            --junitxml="$RUNNER_TEMP/kvm-results/slice2-dry-run.xml"
+      # what ran is in the artifact: a green job asked for the product legs only never stands for the others (review SW4-08)
+      - name: Which legs ran and passed
+        if: always() && steps.legs.outcome == 'success'
+        run: uv run --frozen python -I -B tools/kvm_phase2_legs.py write "$RUNNER_TEMP/kvm-results" --requested "${{ steps.legs.outputs.run }}"
       - name: KVM evidence artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
