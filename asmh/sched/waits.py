@@ -189,6 +189,33 @@ class WaitBounds:
         ``_release``) and released the hold: the escalating controller may take the decided step (e.g. re-run)."""
         return self.released_decision(project_id, key) == "GRANTED"
 
+    def decided_hold(self, project_id: str) -> tuple[int, list[str]] | None:
+        """(project version, the granted approval ids) when the project is on hold BY a wait of this module and the owner
+        decided every wait that holds it, at least one with GRANTED: the hold may be lifted for them. None: no hold, a
+        hold somebody else set (its reason names no escalated wait), an ask still open or lapsed, or only denials. A
+        grant from before the hold (a released wait nobody consumed yet) answers nothing. Read only."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            if prj is None or not prj.data.get("on_hold"):
+                return None
+            waits = [p for p in view.projections(f"record:{WAIT_RECORD}") if p.data.get("project_id") == project_id
+                     and p.data.get("status") == "ESCALATED" and self._holds(p.data)]
+            now = {k: prj.data.get(k) for k in ("on_hold", "hold_reason", "hold_detail")}
+            setter = [p for p in waits if {"hold_detail": None, **self._hold_of(p.data)} == now]
+            asks = {p.entity_id: self._own_ask(view, p.data, p.entity_id) for p in waits}
+            if not setter or any(a is None or a.state not in ("GRANTED", "DENIED") for a in asks.values()):
+                return None
+            since = min(_parse(p.data["escalation"]["at"]) for p in setter)
+            granted = [asks[p.entity_id].entity_id for p in waits if asks[p.entity_id].state == "GRANTED"
+                       and _parse(p.data["escalation"]["at"]) >= since]
+            return (prj.version, sorted(granted)) if granted else None
+
+    @staticmethod
+    def _hold_of(data: Mapping) -> dict:
+        """The project's hold fields when this wait holds it."""
+        return hold_fields(data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}")
+
     @staticmethod
     def _own_ask(view: Any, data: Mapping, record_id: str | None) -> Any:
         """The escalation approval the record names, only when it IS this wait's: an ESCALATION of this project whose
@@ -433,7 +460,7 @@ class WaitBounds:
         prj = ctx.view.projection("project", project_id)
         if prj is not None and not prj.data.get("on_hold") and self._holds(data):
             ctx.put_entity("project", project_id, prj.state,
-                           {**thaw(prj.data), **hold_fields(data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}")},
+                           {**thaw(prj.data), **self._hold_of(data)},
                            prj.version)
         esc = data["escalation"]
         escalation_in_transaction(ctx, esc["approval"], subject=(WAIT_SUBJECT, rid),
