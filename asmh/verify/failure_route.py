@@ -44,7 +44,7 @@ from asmh.verify.recovery import DiagnosisBook, FailureFacts
 from asmh.verify.regression import (INTEGRATION_BASELINE, START_BASELINE, observe_pass_to_pass,
                                     with_pass_to_pass)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
-from asmh.verify.service import LEVEL4_AWAITING_PREFIX
+from asmh.verify.service import LEVEL4_AWAITING_PREFIX, TREE_REFUSED
 
 DELIVER_EFFECT, DELIVER_OWNER = "defect_report.deliver", "C13.sanitizer"
 REPORT_RECORD, DELIVERY_RECORD = "defect_report", "defect_report_delivery"
@@ -404,8 +404,10 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
     d = thaw(p.data)
     run_id = d.get("current_run_id")
     attempt = int(d.get("attempt", 0) or 0)
-    classes = tuple(sorted({c for f in failed for c in f["failure_classes"]} if failed
-                           else {str(f["failure_class"]) for f in own}))
+    # V-RD-04: nothing of a candidate whose tree was refused was built, so that is the failure, not "it did not build"
+    tree = next((f for f in own_tests_failed(obs) if f.get("failure_class") == TREE_REFUSED and f.get("reason")), None)
+    classes = (TREE_REFUSED,) if tree is not None else tuple(sorted(
+        {c for f in failed for c in f["failure_classes"]} if failed else {str(f["failure_class"]) for f in own}))
     facts = FailureFacts(task_id, attempt, obs.get("candidate"), classes, run_id)
     book = DiagnosisBook(project_id=d["project_id"], clock=clock, engine=engine)
     diag = book.current_for(facts) or book.record(facts)
@@ -469,7 +471,9 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             # tests, so none of it reaches the builder (the sanitizer would degrade it anyway).
             nr = next((f for f in failed if "SERVICE_NOT_READY" in f["failure_classes"] and f.get("facts")), None)
             try:
-                if nr is not None:
+                if tree is not None:        # the controller's own sentence about the builder's own files
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message=tree["reason"])
+                elif nr is not None:
                     crit = nr["criteria"][0] if nr["criteria"] else crit
                     ob = not_ready_observation(_requirement_ref(d, crit, obs), crit, rclass, nr["facts"])
                 elif failed:

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
 from asmh.schemas import k5
 from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
@@ -125,7 +125,7 @@ def _hash_tree(root: Path) -> dict[str, str]:
             rel = p.relative_to(root).as_posix()
             rel = shown_path(rel)
             if rel in out:
-                raise ValidationError(f"two files of the tree are both named {rel}")
+                raise TreeRefused(f"two files of the tree are both named {rel}: rename one (UTF-8 names)")
             out[rel] = "sha256:" + (hashlib.sha256(os.fsencode(os.readlink(p))) if p.is_symlink() else BOUNDED.sha256(p)).hexdigest()
     return dict(sorted(out.items()))
 
@@ -826,11 +826,15 @@ def level_gaps(results: Iterable["CheckResult"]) -> tuple[str, ...]:
                  for r in results if r.level in (1, 3, 4, 5) and r.outcome != "PASS")
 
 
+TREE_REFUSED = "CANDIDATE_TREE"         # V-RD-04: the candidate's own tree is refused; the reason goes to its builder
+
+
 def own_test_failures(results: Iterable["CheckResult"]) -> list[dict]:
     """The level 1 checks the CANDIDATE failed (rebuild or its own tests: FAIL or ERROR), for the failure route, which
     sends them to repair like a failing obligation (LLD C13.4/C13.10). An UNVERIFIABLE level 1 check is not a candidate
     failure: it stays a gap and ends the task like any other unverifiable result."""
-    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED"}
+    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED",
+             **({"reason": r.detail} if r.failure_class == TREE_REFUSED else {})}
             for r in results if r.level == 1 and r.outcome in ("FAIL", "ERROR")]
 
 
@@ -1040,7 +1044,13 @@ class VerifierService:
                    candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
                    test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
                    release_scope: bool) -> VerificationRun:
-        fc = freeze(repo, commit, base / "candidate")
+        refused = None
+        try:
+            fc = freeze(repo, commit, base / "candidate")
+        except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
+            refused = str(e)
+            (base / "refused").mkdir()
+            fc = FrozenCandidate(commit, _git(repo, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []
@@ -1050,6 +1060,9 @@ class VerifierService:
         except ValidationError as e:
             deps = None
             results.append(CheckResult(1, "build", "FAIL", PD.FAILURE, str(e)[-300:]))
+        if refused is not None:
+            deps = None
+            results.append(CheckResult(1, "build", "FAIL", TREE_REFUSED, refused[:400]))
         if deps is not None and deps.admissions:
             plan = replace(plan, pythonpath=tuple(plan.pythonpath) + deps.pythonpath)
         # per verification: a shared service holds no run state; owner decision 8: every job runs on a recorded
@@ -1082,7 +1095,8 @@ class VerifierService:
             results += me._level3(fc, base, plan, build_ok, set(protected_handles))
         for lv in levels:
             if lv == 4:
-                results.append(me._level4(fc, plan))
+                results.append(me._level4(fc, plan) if refused is None else CheckResult(
+                    4, "semantic", "UNVERIFIABLE", "NOT_RUN", "the candidate's tree was refused: nothing to review"))
             if lv == 5:
                 results.append(CheckResult(5, "level-5", "UNVERIFIABLE", "NOT_RUN",
                                            "release verification is disabled until phase 4"))

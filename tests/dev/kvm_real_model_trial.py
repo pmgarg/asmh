@@ -757,22 +757,30 @@ def _requirement_review(report: dict, state: Path):
 
 DATA_ADMISSION_DATASET = {"description": "the trial's own request (synthetic) and the product built from it",
                           "source": "tests/dev/kvm_real_model_trial.py"}
+DATA_ADMISSION_WAIT_S = 900.0             # beside the trial's own wall limit: an attended trial's job has room for both
 
 
-def _data_admission(report: dict, state: Path, channel):
-    """SW4-07 (CR-0029): with ASMH_DATA_ADMISSION=owner the project's data are admitted only by the owner's own signed file, put at
+def _data_admission(report: dict, state: Path, channel, *, owner_only: bool = False, acceptance: dict | None = None):
+    """SW4-07 (CR-0029; owner decision 21 of 2026-12-27): the project's data are admitted only by the owner's own signed file, put at
     <state>/data-admission/<project>/admission.json while this generation waits ($ASMH_DATA_ADMISSION_WAIT_S, before its first
-    model call). Unset or `synthetic`: the driver's synthetic owner key admits the synthetic request, and the report says so."""
+    model call; tools/owner_round.py brings it). `owner_only` (a paid generation, or one that requires data protection): always.
+    Any other generation is a labelled development one: the driver's synthetic owner key admits its synthetic request, and the
+    report says so, unless ASMH_DATA_ADMISSION=owner."""
     from asmh.evals.api import DataAdmissionChannel
-    mode = os.environ.get("ASMH_DATA_ADMISSION") or "synthetic"
+    mode = os.environ.get("ASMH_DATA_ADMISSION") or ("owner" if owner_only else "synthetic")
     if mode not in ("synthetic", "owner"):
         raise RuntimeError(f"ASMH_DATA_ADMISSION is owner or synthetic, not {mode!r}")
     if mode == "synthetic":
+        if owner_only:
+            raise RuntimeError("a paid or protected generation takes only the owner's own signed data admission, not a synthetic one")
         return None
     if channel is None or not channel.principals:
         raise RuntimeError("ASMH_DATA_ADMISSION=owner needs the governance register's owners (the requirement review channel)")
-    return DataAdmissionChannel(state / "data-admission", provenance="SYNTHETIC_FIXTURE", dataset=DATA_ADMISSION_DATASET,
-                                wait_s=float(os.environ.get("ASMH_DATA_ADMISSION_WAIT_S") or 3600))
+    dataset = DATA_ADMISSION_DATASET if acceptance is None else {
+        "description": f"the task of the independent acceptance suite {acceptance['name']} (synthetic) and the product built from it",
+        "source": "governance/acceptance-suites.json"}
+    return DataAdmissionChannel(state / "data-admission", provenance="SYNTHETIC_FIXTURE", dataset=dataset,
+                                wait_s=float(os.environ.get("ASMH_DATA_ADMISSION_WAIT_S") or DATA_ADMISSION_WAIT_S))
 
 
 def _admission_signer(cp, project: str, channel) -> tuple[dict, dict | None, bool]:
@@ -887,6 +895,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
     from tests.dev.owner_policy import owner_signed_policy
     owner_trust, owner_bundle, activation = owner_signed_policy()
+    from tests.dev.owner_protocol import owner_signed_protocol
+    protocol = owner_signed_protocol(base_reservation(ledger_run))       # EV2-09: signed for exactly this run, or it does not open
     require_protected_runner()
     require_product_vm(artefacts, rootfs)
     prechecks = None
@@ -906,7 +916,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                          environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image, acceptance),
                          plane=plane, carry_of=_pi_carry,
                          process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
-                         anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance, prechecks=prechecks)
+                         anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance, protocol=protocol,
+                         prechecks=prechecks)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -997,7 +1008,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
                 requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
-                data_protection_required: bool = False, acceptance: dict | None = None, prechecks: dict | None = None) -> dict:
+                data_protection_required: bool = False, acceptance: dict | None = None, protocol=None,
+                prechecks: dict | None = None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -1016,6 +1028,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     PROTECTED one: its evidence is signed by the deployed signer zone (tests/dev/protected_composition.SignerZone), never by the
     fixture keys behind `producer` and `verifier`, and a paid one needs a verifier qualification in force. `prechecks`: what the
     driver showed before the trial opened, for the report.
+    `protocol` (tests/dev/owner_protocol.OwnerProtocol, owner decision EV2-09): the owner's signed review of the evaluation protocol
+    for this reservation; a paid generation without it makes no provider call. None: a development run on a synthetic review.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -1031,6 +1045,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "dispatch_budget_usd": budget, "ledger_run": ledger_run,
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
+                    "protocol_review": protocol.as_report() if protocol is not None else
+                    {"key": "SYNTHETIC (labelled free development run)", "scope": []},
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
     # owner decision 22 of 2026-12-27 (E2E-09): said in every report, so that a run is never read as evidence for it
     report["context_management"] = {"FR-CX-02": "NOT MET", "deferred_to": "phase 2",
@@ -1051,7 +1067,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                             report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                             monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
                             rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
-                            data_protection_required=data_protection_required, acceptance=acceptance,
+                            data_protection_required=data_protection_required, acceptance=acceptance, protocol=protocol,
                             witnessed=anchor_witness is not None, stop=stop)
     finally:
         lock.release()
@@ -1090,7 +1106,7 @@ class OrderlyStop:
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
                     requirement_review, data_protection_required: bool = False, acceptance: dict | None = None,
-                    witnessed: bool = False, stop: OrderlyStop | None = None) -> None:
+                    protocol=None, witnessed: bool = False, stop: OrderlyStop | None = None) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order. What a resume
     needs is kept first (the log anchor's inventory entry, then the identity record with the carried state); the diagnostics
     come after it and cannot cost the trial its resume (CORE-01). `witnessed`: a resume of this trial is checked against the
@@ -1150,7 +1166,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)
         channel = requirement_review(report, state)
-        admission = _data_admission(report, state, channel)
+        agent_side = plane(allowance, trial_budget, gateways)
+        admission = _data_admission(report, state, channel, owner_only=paid(agent_side) or data_protection_required, acceptance=acceptance)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost
             # abruptly): the plane clock moves forward to the latest committed event, never backwards. The kept
@@ -1161,7 +1178,6 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     "the kept trial store does not hold the identity record's project"
         # checkpoint 23 F-core-02: the kept store is verified against the trial's signed log anchor (composed from
         # the runner's state; witness outside the state directory) in ControlPlane.start, on begin and on resume
-        agent_side = plane(allowance, trial_budget, gateways)
 
         def protect(new_plane):
             """The composed plane's data protection, before its first write; a paid generation is refused without it."""
@@ -1190,7 +1206,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             serve_api(new_plane.cp, report, served)
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
-                                                        policy_digest=(report.get("policy_activation") or {}).get("digest"))
+                                                        policy_digest=(report.get("policy_activation") or {}).get("digest"),
+                                                        protocol=protocol, owners=channel.trust if channel is not None else None)
             if acceptance is not None:                       # EV2-08 (FR-VR-19): stated, never assumed
                 from tests.dev.acceptance_run import verifier_qualification
                 report["verifier_qualification"] = verifier_qualification(
@@ -1209,6 +1226,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      log_anchor=anchor, requirement_review=channel,
                                      project_id=project,
                                      project_owners=sorted(channel.principals) if admission is not None else None,
+                                     protocol_review=(protocol.protocol, protocol.review) if protocol is not None else None,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
@@ -1266,12 +1284,15 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
-def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy_digest: str | None = None) -> dict:
+def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy_digest: str | None = None, protocol=None,
+                    owners=None) -> dict:
     """What must hold on the composed plane before a generation's first provider call (independent review CP33-IR02), in this
-    order: data protection holds; the project's data admission verifies against this plane's register (SW4-07); the durable recovery ran in this process and accepted the store against its signed log anchor
+    order: data protection holds; the project's data admission verifies against this plane's register and, where `required`, was signed
+    by an owner of the governance register (SW4-07); the durable recovery ran in this process and accepted the store against its signed log anchor
     and separate witness (FR-CP-05; a resume's owner-checkpointed witness, CR-0070, was verified before the store was opened);
     the policy in force is the activated, signed bundle (FR-POL-03/04; the owner's digest when the driver names one); the
-    ledger's reservation admits this generation's allowance under the TRIAL purpose. Returns what held, for the report.
+    ledger's reservation admits this generation's allowance under the TRIAL purpose; the owner's signed protocol review covers that
+    reservation and its key is still in the register (`protocol`, `owners`; EV2-09). Returns what held, for the report.
     ``required`` (a paid generation, or the protected free run): any problem refuses the generation, with no provider call."""
     from asmh.core.api import PolicyDenied
     problems: list[str] = []
@@ -1280,6 +1301,8 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
         problems.append("data protection does not hold")
     problems += p.cp.recovery_problems()
     problems += p.cp.data_admission_problems(p.prj)
+    if required and (report.get("data_admission") or {}).get("key") != "GOVERNANCE":
+        problems.append("the data admission is not signed by an owner of the governance register")
     active = p.policy_registry.active() if p.policy_registry is not None else None
     digest = active[0].digest if active else None
     if active is None:
@@ -1295,6 +1318,8 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
         out["reservation"] = {"run": rm["ledger_run"], "usd": report["budget_usd"], "admitted": bool(v.ok)}
         if not v.ok:
             problems.append(f"the reservation does not admit this generation: {v.reason}")
+        problems += protocol.problems(base_reservation(rm["ledger_run"]), owners) if protocol is not None else [
+            "no evaluation protocol signed by the owner for this run"]
     out["problems"] = problems
     if required and problems:
         raise PolicyDenied("a paid generation needs its recovery, policy and reservation in order; no provider call was made: "

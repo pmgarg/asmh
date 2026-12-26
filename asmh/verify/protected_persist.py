@@ -182,7 +182,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
             with closing(self._connect()) as c:
                 c.executescript(SCHEMA)
                 meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
-                tests = c.execute("SELECT handle, record, body, critical, reviewed_by, stale, authored_by FROM tests"
+                tests = c.execute("SELECT handle, record, body, critical, reviewed_by, stale, authored_by FROM tests ORDER BY rowid"
                                   ).fetchall()
                 versions = c.execute("SELECT requirement, version FROM req_versions").fetchall()
                 refs = c.execute("SELECT ref, handle FROM refs").fetchall()

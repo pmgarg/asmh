@@ -53,8 +53,8 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # ------------------------------------------------------------------ 1. classification
 # Verifier-only failure classes the reference kernel does not produce (its table above stays identical): a black-box
 # run whose candidate service never accepted a connection on the declared test interface (run 24) is an interface the
-# candidate does not serve.
-VERIFIER_RULE_LABELS = {"SERVICE_NOT_READY": "INTERFACE_MISMATCH"}
+# candidate does not serve. V-RD-04: a candidate whose own tree is refused cannot be built, for a reason its builder can remove.
+VERIFIER_RULE_LABELS = {"SERVICE_NOT_READY": "INTERFACE_MISMATCH", "CANDIDATE_TREE": "COMPILE_ERROR"}
 # A FAILED agent run (A's CP19-01 drill; asmh.verify.run_failures): the K5 failureClass (C03.5) or reference
 # trigger-fact class its failure reported, observed as "run:<class>" -> RULE label whose diagnosis-table row gives the
 # recovery class C03.5 names. A class without a row here stays UNKNOWN (DIAGNOSE once, then escalate).

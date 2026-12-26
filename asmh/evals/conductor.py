@@ -33,7 +33,8 @@ expires and the next round's reaper reclaims it (R14 + T05/T08/T10, the retry po
 ran out before a round and that the round did not reclaim is LOST (an infrastructure failure, never a stall).
 
 When nothing moved and no run is live the conductor classifies why (E09), in this order:
-BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result), INFRASTRUCTURE_FAILURE
+BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result; AWAITING_HUMAN where the owner can
+raise it, CR-0082), INFRASTRUCTURE_FAILURE
 (the launcher raised, a task failed for an infrastructure class, or a run was lost), AWAITING_HUMAN (an open approval of the project
 or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
 and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
@@ -761,7 +762,7 @@ class Conductor:
         with self.cp.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
         if any(t.state == "SUSPENDED" and t.data.get("suspension_reason") in BUDGET_REASONS for t in tasks):
-            return "BUDGET_EXHAUSTED"
+            return "AWAITING_HUMAN" if self._budget_needs(self.project_id) else "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
                 t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
@@ -800,9 +801,12 @@ class Conductor:
             out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
             out["question to the owner"] = req.open_questions               # RUN-05
+            from asmh.req.api import pending_owner_changes
+            out["refused requirement change"] = lambda pid: pending_owner_changes(req, pid)       # CR-0083
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        out["task budget to raise"] = self._budget_needs                    # SW3-12, CR-0082
         pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
         if callable(getattr(pv, "human_needs", None)):
             out["defect ticket to close"] = pv.human_needs                  # VER-04
@@ -811,6 +815,8 @@ class Conductor:
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
         if callable(getattr(self.cp, "intent_needs", None)):
             out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
+        if callable(getattr(self.cp, "charge_needs", None)):
+            out["model charge without proof"] = self.cp.charge_needs        # CR-0074
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
@@ -819,6 +825,12 @@ class Conductor:
                            f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
         return out
+
+    def _budget_needs(self, project_id: str) -> list[dict]:
+        """The tasks stopped by their own budget that the owner can raise on this plane; none where no signed operation is taken."""
+        if getattr(self.cp, "owner_operations", None) is None:
+            return []
+        return self.cp.budget_raises.needs(project_id)
 
     def _seq(self) -> int:
         with self.cp.store.read() as u:

@@ -227,7 +227,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
-                                           environment_digest_of=env_of, product_suite_of=pv.product_suite)
+                                           environment_digest_of=env_of, product_suite_of=pv.product_suite,
+                                           product_suite_was=pv.product_suite_was)
     versions = plane.versions
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
