@@ -1029,6 +1029,11 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
                                                         policy_digest=(report.get("policy_activation") or {}).get("digest"))
+            if acceptance is not None:                       # EV2-08 (FR-VR-19): stated, never assumed
+                from tests.dev.acceptance_run import verifier_qualification
+                report["verifier_qualification"] = verifier_qualification(
+                    new_plane.cp.verification_executor(**(agent_side.get("microvm") or {})))
+                print(f"VERIFIER QUALIFICATION: {report['verifier_qualification']}", flush=True)
             if paid(agent_side):
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)

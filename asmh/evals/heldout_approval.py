@@ -16,7 +16,8 @@ qualify by itself (``asmh.verify.qualification.result_problems``). Bodies are bu
 suite or of the raw result that is not named here cannot reach a record.
 
 On the owner's runner: ``python -m asmh.evals.heldout_approval request`` prints what to approve, ``aggregate`` reduces a raw
-result to what may be shared. ``tools/reviewer_cli.py heldout-approve | heldout-revoke | heldout-result`` signs.
+result to what may be shared, ``status`` answers whether the signed result is in force for the verifier of this checkout.
+Every protected trial states the same answer in its report (``tests/dev/acceptance_run.verifier_qualification``). ``tools/reviewer_cli.py heldout-approve | heldout-revoke | heldout-result`` signs.
 """
 from __future__ import annotations
 
@@ -206,8 +207,15 @@ def record_problems(record: Any, fmt: str, trust: Any) -> list[str]:
 def load_approvals(path: Path | str) -> dict:
     """The approvals file as fetched from the protected governance ref; anything else is refused."""
     try:
-        m = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        return parse_approvals(Path(path).read_bytes())
+    except OSError as e:
+        raise ValidationError(f"the held-out suite approvals are unreadable ({type(e).__name__})") from None
+
+
+def parse_approvals(raw: bytes) -> dict:
+    try:
+        m = json.loads(raw.decode("utf-8"))
+    except ValueError as e:
         raise ValidationError(f"the held-out suite approvals are unreadable ({type(e).__name__})") from None
     if not isinstance(m, dict) or set(m) != {"format", "approvals", "revocations"} or m["format"] != APPROVALS_FORMAT \
             or not isinstance(m["approvals"], list) or not isinstance(m["revocations"], list):
@@ -252,9 +260,19 @@ def qualification_status(result: Any, approvals: Mapping, executor: Any, trust: 
     if bad:
         return [f"the qualification result: {b}" for b in bad]
     body = result["body"]
-    out = approval_problems(approvals, str(body["approval"]), verifier_version(executor), trust, now=now)
-    approved = next((a["body"]["suite"] for a in approvals.get("approvals") or ()
+    t = now or datetime.now(timezone.utc)
+    out = approval_problems(approvals, str(body["approval"]), verifier_version(executor), trust, now=t)
+    approval = next((a["body"] for a in approvals.get("approvals") or ()
                      if isinstance(a, Mapping) and digest_of(a.get("body")) == body["approval"]), {})
+    approved = approval.get("suite") or {}
+    if approval:
+        try:
+            if not _time(approval["decided_at"]) <= _time(body["decided_at"]) < _time(approval["expires_at"]):
+                out.append(f"the result was signed on {body['decided_at']}, outside the validity of its approval")
+            if _time(body["decided_at"]) > t:
+                out.append(f"the result is dated in the future ({body['decided_at']})")
+        except ValueError:
+            out.append("the result or its approval states no time")
     if body["incomplete_candidates"] != 0:
         out.append(f"the verifier did not complete on {body['incomplete_candidates']} candidate(s): repair it and run the suite again")
     ran = (body["report"].get("suite") or {}) if isinstance(body["report"], Mapping) else {}
@@ -263,6 +281,26 @@ def qualification_status(result: Any, approvals: Mapping, executor: Any, trust: 
         out.append("the run did not cover every candidate of the approved suite")
     return out + qualification_result_problems(body["report"], body, executor, [approved.get("digest")] if approved else [],
                                                required_isolation=REQUIRED_ISOLATION)
+
+
+def qualification_report(result: Path | str, approvals: Path | str | bytes | None, executor: Any, trust: Any, *,
+                         now: datetime | None = None) -> dict:
+    """:func:`qualification_status` of the owner's result file, for a person or a run's report: ``in_force`` only when nothing
+    is wrong, and every reason otherwise. A missing or unreadable file is a reason, never an error or a pass."""
+    try:
+        if approvals is None:
+            raise ValidationError(f"the protected governance ref has no {APPROVALS_GOVERNANCE_PATH}")
+        listed = parse_approvals(approvals) if isinstance(approvals, bytes) else load_approvals(approvals)
+        try:
+            signed = json.loads(Path(result).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise ValidationError("no signed qualification result: the held-out suite was not run on this verifier") from None
+        except (OSError, ValueError) as e:
+            raise ValidationError(f"the signed qualification result is unreadable ({type(e).__name__})") from None
+        problems = qualification_status(signed, listed, executor, trust, now=now)
+    except AsmhError as e:
+        return {"in_force": False, "problems": [str(e)]}
+    return {"in_force": not problems, "problems": problems}
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -274,8 +312,29 @@ def _main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("aggregate", help="reduce a raw result to the counts that may be shared")
     for a in ("--raw", "--out"):
         g.add_argument(a, required=True)
+    s = sub.add_parser("status", help="is the owner's signed result in force for this verifier? (exit 1: no, with the reasons)")
+    s.add_argument("--result", required=True, help="the result signed with reviewer_cli.py heldout-result")
+    s.add_argument("--approvals", required=True, help=f"{APPROVALS_GOVERNANCE_PATH}, copied from governance/phase1-controls")
+    s.add_argument("--register", required=True, help="governance/reviewers/register.json, copied from governance/phase1-controls")
+    for a in ("--microvm-artefacts", "--microvm-rootfs"):
+        s.add_argument(a, required=True)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "status":
+            from asmh.evals.reviewers import ReviewerTrust
+            from asmh.evals.trial_resume import TrialStateError, governance_register
+            from asmh.verify.api import FirecrackerExecutor
+            checkout = Path(__file__).resolve().parents[2]
+            if Path(a.approvals).resolve().is_relative_to(checkout):
+                raise ValidationError("--approvals lies inside the checkout: copy it from the protected governance ref")
+            try:
+                register = governance_register(a.register, checkout=checkout)
+            except TrialStateError as e:
+                raise ValidationError(str(e)) from None
+            got = qualification_report(a.result, a.approvals, FirecrackerExecutor(Path(a.microvm_artefacts), Path(a.microvm_rootfs)),
+                                       ReviewerTrust(register))
+            print("IN FORCE" if got["in_force"] else "NOT IN FORCE: " + "; ".join(got["problems"]))
+            return 0 if got["in_force"] else 1
         if a.cmd == "request":
             from asmh.verify.api import FirecrackerExecutor, qualification_approval_packet
             out = approval_request(qualification_approval_packet(Path(a.suite)),
@@ -296,5 +355,5 @@ if __name__ == "__main__":
 
 
 __all__ = ["APPROVALS_FORMAT", "APPROVALS_GOVERNANCE_PATH", "APPROVAL_FORMAT", "RESULT_FORMAT", "REVOCATION_FORMAT", "aggregate",
-           "approval_problems", "approval_request", "digest_of", "load_approvals", "phrase", "qualification_status",
+           "approval_problems", "approval_request", "digest_of", "load_approvals", "parse_approvals", "phrase", "qualification_report", "qualification_status",
            "record_problems", "sign_approval", "sign_result", "sign_revocation", "suite_identity"]
