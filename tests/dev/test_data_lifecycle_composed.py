@@ -15,10 +15,10 @@ from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, Kms, LifecycleJob, Protecte
                                SigningService, verify_envelope)
 from asmh.security.privacy import DELETION_PREDICATE, DELETION_RECORD
 from tests.dev.test_evidence import TRUST
+from tests.dev.test_privacy import _recorded
 from tests.dev.test_integration_flow import SVC, Clock, Platform
 from tests.dev.k5_fixtures import k5_project
 
-HUMAN = {"id": "olivia", "kind": "human"}
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_
     trace = store.write(pid, "PROMPT_TRACE", b"prompt: approve expense 42")
     held = store.write(pid, "PROMPT_TRACE", b"prompt under investigation")
     spec = store.write(pid, "SPEC", b"managers approve expenses")
-    store.place_hold(pid, held, by=HUMAN, reason="incident 7")
+    store.place_hold(pid, held, record=_recorded(store, pid, held, "hold"))    # SEC-04: a recorded owner decision
     kms.backup()
     assert jobs.run_due()["data_lifecycle"] == "RAN" and proofs(p) == []          # nothing expired yet
     clock.advance(days=2)
@@ -76,7 +76,7 @@ def test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_
     jobs.run_due()
     assert kms.backups_containing(trace) == 0
     # the hold is released by a human; the next run deletes the record and proves it
-    store.release_hold(pid, held, by=HUMAN)
+    store.release_hold(pid, held, record=_recorded(store, pid, held, "release_hold"))
     clock.advance(days=1)
     jobs.run_due()
     assert {o["record"]: o["outcome"] for o in proofs(p)[-1]["outcomes"]} == {held: "DELETED"}
