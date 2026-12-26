@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
@@ -75,6 +75,9 @@ def decision_ack_id(digest: str) -> str:
     return new_id("art", ms=0, rand=h[:10])
 
 
+FINISHED_TASK = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
+
+
 class ApprovalPort(Protocol):
     def request(self, kind: str, subject: Mapping[str, Any], *, binds_digest: str, requested_by: str,
                 must_acknowledge: list[str] = ...) -> str: ...
@@ -89,7 +92,8 @@ class RequirementsService:
                  clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
                  checkpoint: Callable[[str], Any] | None = None,
                  human_roles: Callable[[str], Any] | None = None, reviewer_trust: Any = None,
-                 waits: Any = None):
+                 waits: Any = None, task_ask: Callable[[str, str], str] | None = None,
+                 ask_state: Callable[[str, str], str] | None = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
@@ -112,6 +116,9 @@ class RequirementsService:
         # whose REVIEW approval lapsed is asked again at most MAX_REVIEW_REASKS times, then escalated to the owner (a
         # GRANTED escalation allows another bounded round of re-asks); never a silent dead end.
         self.waits = waits
+        # RUN-05: the plane's ASK for one consultation of a task: `task_ask(task, consultation)` requests it bound to the
+        # task's CURRENT binds, which is what A01 compares a grant with; `ask_state(task, approval)` is LIVE, ENDED or STALE.
+        self.task_ask, self.ask_state = task_ask, ask_state
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -1280,12 +1287,15 @@ class RequirementsService:
     def _request_ask(self, task_id: str, cid: str) -> str:
         """The owner's ASK for one recorded consultation, bound to the record as it was proposed (without its
         `approval`). An ASK already requested for exactly that record (a crash before it was written back) is
-        reused, so the owner is never asked twice."""
+        reused, so the owner is never asked twice; one that expired, or is bound to an earlier state of the task, is asked
+        again (the question is still open)."""
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
         rec = cons[cid]
-        if rec.get("approval"):
+        if rec.get("approval") and (self.ask_state is None or self.ask_state(task_id, rec["approval"]) != "STALE"):
             return rec["approval"]
+        if self.task_ask is not None:
+            return self._ask_recorded(task_id, cid, self.task_ask(task_id, cid))
         digest = record_digest({k: v for k, v in rec.items() if k != "approval"})
         with self.engine.store.read() as u:
             prior = sorted(a.entity_id for a in u.projections.list("approval")
@@ -1294,25 +1304,78 @@ class RequirementsService:
                            and digest in list((a.data.get("binds") or {}).get("artifact_digests") or ()))
         aid = prior[0] if prior else self.approvals.request("ASK", {"type": "task", "id": task_id},
                                                             binds_digest=digest, requested_by=task_id)
+        return self._ask_recorded(task_id, cid, aid)
+
+    def _ask_recorded(self, task_id: str, cid: str, aid: str) -> str:
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
-        cons[cid] = {**cons[cid], "approval": aid}
+        prior = [a for a in [*(cons[cid].get("asks") or []), cons[cid].get("approval")] if a and a != aid]
+        cons[cid] = {**cons[cid], "approval": aid, **({"asks": prior} if prior else {})}
         self._put("task", task_id, {"consultations": cons}, "consultation ASK recorded")
         return aid
 
     def ensure_consultation_asks(self, project_id: str) -> list[str]:
         """Maintenance (cp22 F-runtime-04): request the ASK of every OPEN consultation of the project's tasks that has
-        none (a crash between T07, or the record, and the request). Returns the consultation ids it completed."""
+        none (a crash between T07, or the record, and the request) or, of a task not finished yet, whose ASK lapsed. A
+        recovery consultation has its own job. Returns the consultation ids it completed."""
         with self.engine.store.read() as u:
             tasks = [p for p in u.projections.list("task")
                      if p.data.get("project_id") == project_id and p.data.get("consultations")]
         done = []
         for p in tasks:
             for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items()):
-                if rec.get("status") == "OPEN" and not rec.get("approval"):
+                aid = rec.get("approval")
+                if rec.get("status") == "OPEN" and not rec.get("recovery") and (
+                        not aid or p.state not in FINISHED_TASK and self.ask_state is not None
+                        and self.ask_state(p.entity_id, aid) == "STALE"):
                     self._request_ask(p.entity_id, cid)
                     done.append(cid)
         return done
+
+    def open_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """RUN-05: the agents' blocking questions the owner has not answered, with what a signed answer names (the
+        conductor's human dependency; the owner operation CONSULTATION / answer)."""
+        with self.engine.store.read() as u:
+            tasks = [p for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and p.state not in FINISHED_TASK]
+        return [{"kind": "OWNER_QUESTION", "task": p.entity_id, "consultation": cid, "question": rec["question"],
+                 "options": list(rec["options"]), "digest": intake.question_digest(rec),
+                 "action": "the owner signs an owner operation CONSULTATION / answer naming the consultation, this digest and one "
+                           "option as its choice (tools/reviewer_cli.py owner-operation)"}
+                for p in tasks for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items())
+                if rec.get("status") == "OPEN" and rec.get("blocking") and not rec.get("recovery")]
+
+    def answer_question(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
+        """RUN-05 (FR-RQ-06): the owner's authenticated answer (a signed owner operation): the consultation's ASK is granted by
+        the owner and the option they chose recorded with it; T11 then resumes a suspended task, whose next run reads the
+        answer. The grant comes first: a refused one (not an authorised human, a denied ask) records nothing. Safe to repeat."""
+        if set(target) != {"consultation", "digest", "choice"}:
+            raise ValidationError("an answer names exactly the consultation, its digest and the choice")
+        cid = str(target["consultation"])
+        with self.engine.store.read() as u:
+            found = [(p.entity_id, p.state, thaw(p.data)["consultations"][cid]) for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and cid in (p.data.get("consultations") or {})]
+        if not found:
+            raise NotFound(f"consultation {cid} of project {project_id}")
+        task_id, state, rec = found[0]
+        if rec.get("recovery"):
+            raise ValidationError(f"consultation {cid} is a recovery consultation: the owner's grant of its ASK answers it")
+        if intake.question_digest(rec) != target["digest"]:
+            raise ValidationError(f"consultation {cid} is not the question this answer was signed for (another digest)")
+        if rec["status"] == "ANSWERED" and rec["answer"] == target["choice"]:
+            return rec
+        intake.answer_consultation(rec, choice=target["choice"], principal=principal, at=self.now())    # refused: nothing done
+        if state not in FINISHED_TASK:
+            ask = self.get("approval", self._request_ask(task_id, cid))
+            if ask.state == "REQUESTED":
+                try:
+                    self.approvals.grant(ask.entity_id, principal, ask.data["binds_digest"])
+                except PreconditionFailed as e:
+                    raise PolicyDenied(f"{principal.get('id')} may not answer consultation {cid}: "
+                                       f"{(e.extensions or {}).get('failed') or e}"[:1000]) from None
+            elif ask.state != "GRANTED":
+                raise ValidationError(f"the ASK {ask.entity_id} of consultation {cid} is {ask.state}")
+        return self.answer(task_id, cid, choice=target["choice"], principal=principal)
 
     def open_recovery_consultation(self, task_id: str, recovery: Mapping[str, Any], *,
                                    ask: Callable[[], str], ask_state: Callable[[str], str]) -> dict[str, Any]:

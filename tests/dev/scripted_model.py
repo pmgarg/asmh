@@ -52,7 +52,7 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[d
         ev += [{"type": "content_block_start", "index": i,
                 "content_block": {"type": "tool_use", "id": f"toolu_{n}_{k}", "name": call["name"], "input": {}}},
                {"type": "content_block_delta", "index": i,
-                "delta": {"type": "input_json_delta", "partial_json": json.dumps(call["input"])}},
+                "delta": {"type": "input_json_delta", "partial_json": call["raw"] if "raw" in call else json.dumps(call["input"])}},
                {"type": "content_block_stop", "index": i}]
         i += 1
     if turn.get("text"):
@@ -88,9 +88,15 @@ class ScriptedModel:
                     outer.requests.append(body)
                     turn, n = outer._next(body)
                 m = body.get("model") if isinstance(body, dict) else None
-                data = _sse(turn_events(turn, n, m if isinstance(m, str) and m else "scripted"))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
+                events = turn_events(turn, n, m if isinstance(m, str) and m else "scripted")
+                if turn.get("broken"):              # the provider's stream ends on an error event, the answer unfinished
+                    events = [*events[:-2], {"type": "error", "error": {"type": turn["broken"], "message": "scripted"}}]
+                data = _sse(events)
+                if turn.get("refused"):             # {"refused": [529, "overloaded_error"]}: the provider's error object
+                    data = json.dumps({"type": "error", "error": {"type": turn["refused"][1], "message": "scripted"},
+                                       "request_id": f"req_{n}"}).encode()
+                self.send_response(turn["refused"][0] if turn.get("refused") else 200)
+                self.send_header("Content-Type", "application/json" if turn.get("refused") else "text/event-stream")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Connection", "close")
                 self.end_headers()

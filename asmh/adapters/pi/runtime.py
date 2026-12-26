@@ -34,7 +34,7 @@ from typing import Any, Mapping
 from asmh.adapters import proposal_tool as PT
 from asmh.adapters import tools as T
 from asmh.adapters.container.stores import OUTPUTS_ROOT
-from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
@@ -69,13 +69,20 @@ def workspace_pi_config(ws: Path) -> list[str]:
     return sorted(str(p.relative_to(ws)) for p in d.rglob("*"))[:5] or [PI_CONFIG_DIR + "/"]
 
 
+# RUN-01: one retry layer. Pi's own default is 3 provider tries inside each of 4 agent tries, 12 calls for one failure within
+# 21 seconds; here Pi asks again after 4, 8, 16, 32 and 64 seconds (two minutes), and its provider client never does.
+PI_RETRY = {"enabled": True, "maxRetries": 5, "baseDelayMs": 4000, "provider": {"maxRetries": 0}}
+
+
 def pi_settings(strategy: Mapping[str, Any]) -> dict[str, Any]:
     """Pi's global settings for the run (S1.8.2): compaction on or off as the adapter's selected context strategy
-    says. A run config without that strategy is refused (the runtime never falls back to Pi's own default)."""
+    says, and the retries. A run config without that strategy is refused (the runtime never falls back to Pi's own
+    default)."""
     comp = (strategy.get("pi_settings") or {}).get("compaction")
     if not isinstance(comp, Mapping) or not isinstance(comp.get("enabled"), bool):
         raise SystemExit("asmh: the run config carries no context strategy for Pi (S1.8.2); refusing to start")
-    return {"compaction": {"enabled": comp["enabled"]}}
+    return {"compaction": {"enabled": comp["enabled"]}, "retry": PI_RETRY}
+
 
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -182,6 +189,9 @@ class Runtime:
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
         self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
+        self.lost_answers = 0                     # model calls in a row whose outcome is unknown (each booked at its maximum)
+        self._answered: dict[str, str | None] = {}           # tool call id -> why its call must not run (None: it may)
+        self._answers = threading.Condition()
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -227,10 +237,35 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        self.last_model_call = {"status": call.get("status"), "error": call.get("error")}
-        if call.get("stop_reason") == "max_tokens":    # run 20: a cut-off answer is never silent
-            print(f"asmh: model call stopped at max_tokens ({self.cfg.get('max_tokens')}): the "
+        self.last_model_call = {k: call.get(k) for k in ("status", "error", "stop_reason")}
+        cut = call.get("stop_reason") in CUT_OFF
+        if cut:                                        # run 20: a cut-off answer is never silent
+            print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
                   "answer, including any tool call in it, is truncated", file=sys.stderr)
+        tools = call.get("tools") or {}
+        with self._answers:                            # RUN-02: known before Pi can ask for any of these tool calls
+            self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
+            self._answers.notify_all()
+        error, status = call.get("error"), call.get("status")
+        lost = error in LOST or (bool(error) and call.get("model") is not None)
+        self.lost_answers = self.lost_answers + 1 if lost else 0
+        if error in FINAL_ERRORS or self.lost_answers >= LOST_ANSWERS:
+            self._kill_pi()                            # RUN-01: asking again cannot help, or is paid for each time
+        elif not error and status == 200:              # RUN-12 (LLD C12.3): the limit on malformed answers
+            with self._lock:
+                v = self.loop.observe_model_response(well_formed=not cut and all(tools.values()))
+                if v.action == "SUSPEND" and not self.suspended:
+                    self.suspended = v.reason
+            if v.action == "SUSPEND":
+                self._kill_pi()
+
+    def call_problem(self, call_id: str) -> str | None:
+        """RUN-02: why this tool call must not run. Pi repairs a tool call that was cut off or is not valid JSON and asks for
+        it as if it were whole; the tap saw what the model really sent. Pi can act on the last event before the tap has the
+        end of the response, so an id not known yet is waited for; one that stays unknown is refused."""
+        with self._answers:
+            self._answers.wait_for(lambda: call_id in self._answered, timeout=ANSWER_WAIT_S)
+            return self._answered.get(call_id, UNKNOWN_CALL)
 
     def _kill_pi(self) -> None:
         p = self.pi
@@ -256,8 +291,18 @@ class Runtime:
             return T.reader(OUTPUTS)(path[len("outputs/"):])
         return T.reader(self.ws)(path)
 
-    def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        """One tool call from Pi: policy, loop detector, execution, secret scan. Returns {text, isError}."""
+    def tool(self, name: str, args: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:
+        """One tool call from Pi: whole as the model sent it (`call_id`), policy, loop detector, execution, secret scan.
+        Returns {text, isError} and, when the loop detector has one, a `reminder` for the start of the next model turn."""
+        problem = self.call_problem(call_id) if call_id is not None else None
+        if problem:
+            self.calls.append({"tool": name, "decision": "NOT_WHOLE", "executed": False})
+            return {"isError": True, "text": problem}
+        out = self._tool(name, args)
+        reminders = self.loop.turn_preamble()
+        return {**out, "reminder": "\n".join(reminders)} if reminders else out
+
+    def _tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if self.suspended:
                 return {"isError": True, "text": f"[asmh: run suspended ({self.suspended})]"}
@@ -329,9 +374,6 @@ class Runtime:
                                                  "asmh.tool.exit_code": code,
                                                  "asmh.tool.output_bytes": len(text.encode()),
                                                  "asmh.tool.redactions": hits})
-        warn = self.loop.turn_preamble()
-        if warn:
-            text = "\n".join(warn) + "\n" + text
         self.calls.append({"tool": name, "decision": "ALLOW", "executed": True, "redactions": hits})
         return {"isError": err, "text": text}
 
@@ -412,9 +454,6 @@ class Runtime:
             if outcome != "ACCEPTED":     # run 18: a refusal seen only inside the VM is now on the span (redacted text)
                 attrs["asmh.tool.refusal"] = f"{str(kind)[:100]}: {text[:REFUSAL_SPAN_CHARS]}"
         self.span("asmh.tool", t1, time.time(), attrs)
-        warn = self.loop.turn_preamble()
-        if warn:
-            text = "\n".join(warn) + "\n" + text
         self.calls.append({"tool": name, "decision": "PIPELINE", "executed": True, "redactions": hits})
         return {"isError": err, "text": text}
 
@@ -443,7 +482,7 @@ class Runtime:
         def handler(path, headers, body):
             if path != "/tool" or not isinstance(body, dict):
                 return 404, {"isError": True, "text": "unknown"}
-            return 200, self.tool(str(body.get("tool")), dict(body.get("args") or {}))
+            return 200, self.tool(str(body.get("tool")), dict(body.get("args") or {}), str(body.get("id")))
         self._srv, _ = serve_json(TOOL_SOCK, handler)
 
     # ------------------------------------------------------------------------------------------- run
@@ -554,15 +593,20 @@ class Runtime:
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
                "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ()),
-               "ASMH_MAX_TOKENS": str(int(self.cfg["max_tokens"]))}           # run 20: the profile's, every request
+               "ASMH_MAX_TOKENS": str(int(self.cfg["max_tokens"])),           # run 20: the profile's, every request
+               "ASMH_ADAPTIVE_THINKING": "1" if self.cfg.get("adaptive_thinking") else "0",     # RUN-04
+               "ASMH_EFFORT": str(self.cfg.get("effort") or ""), "ASMH_REMINDERS": str(agent_dir / "reminders.json")}
         Path(SESSION_DIR).mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + float(self.cfg.get("run_timeout_s", 1800))
         limit = int(self.cfg.get("completion_gate_refusals", COMPLETION_GATE_REFUSALS))
-        refusals, feedback, texts, code = 0, None, [], 0
+        refusals, cuts, feedback, texts, code = 0, 0, None, [], 0
         try:
             while True:
                 out, timed_out = self._run_pi(env, deadline - time.monotonic(), feedback)
                 texts.append(redact(out.decode("utf-8", errors="replace"), self.cfg.get("canaries", []))[0])
+                if self.cut_off(timed_out) and cuts < CUT_CONTINUES:
+                    cuts, feedback = cuts + 1, CUT_FEEDBACK
+                    continue
                 status, failure, body = self._outcome(timed_out, before, t0, "\n".join(texts))
                 ack = self._submit(status, failure, body, refusals)
                 if ack is None:
@@ -590,6 +634,11 @@ class Runtime:
             self.shim.stop_heartbeats()
         return code
 
+    def cut_off(self, timed_out: bool = False) -> bool:
+        """Pi ended normally on an answer that was cut off: what the run says it did is not the model's whole answer."""
+        return not (timed_out or self.suspended or self.config_refused or self.start_failed) and self.pi.returncode == 0 \
+            and (self.last_model_call or {}).get("stop_reason") in CUT_OFF
+
     def _outcome(self, timed_out: bool, before: Mapping[str, Any], t0: float, text: str):
         """The K1 status, failure and result body of what Pi did so far (all of its turns)."""
         after = snapshot(self.ws)
@@ -603,7 +652,7 @@ class Runtime:
         failure, commit = None, None
         failed_call = self.failed_last_call()
         if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
-                and self.pi.returncode == 0 and failed_call is None:
+                and self.pi.returncode == 0 and failed_call is None and not self.cut_off():
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
         if self.config_refused:
@@ -615,10 +664,16 @@ class Runtime:
         elif timed_out:
             status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}
         elif self.pi.returncode != 0:
-            status, failure = "FAILED", {"class": gateway_failure_class(text),
-                                         "detail": f"pi exited {self.pi.returncode}"}
+            # RUN-01: the last model call says why when it failed; Pi's own text only when it says nothing
+            cls = gateway_failure_class(text) if failed_call is None or failed_call["class"] == "UNKNOWN" else None
+            status, failure = "FAILED", {"class": cls or failed_call["class"], "detail": (
+                f"pi exited {self.pi.returncode}" + (f": {failed_call['detail']}" if failed_call else ""))[:2000]}
         elif failed_call is not None:
             status, failure = "FAILED", failed_call
+        elif self.cut_off():
+            status, failure = "FAILED", {"class": "OUTPUT_INVALID", "detail": (
+                f"the last answer was cut off ({self.last_model_call['stop_reason']}), after {CUT_CONTINUES} requests to finish "
+                "it in smaller parts")}
         elif commit is None:
             status, failure = "FAILED", {"class": "ENVIRONMENT",
                                          "detail": "workspace is not a git repository or the commit failed"}
@@ -635,12 +690,13 @@ class Runtime:
         status = c.get("status") if c else None
         if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
             return None
-        cls = {413: "POLICY", 403: "POLICY", 429: "BUDGET_EXHAUSTED"}.get(status) if isinstance(status, int) else None
+        cls = dict(GATEWAY_ERRORS).get(str(c.get("error")))
         if cls is None and re.search(r"413|too_large", str(c.get("error"))):
             cls = "POLICY"
-        if cls is None:
-            cls = "INFRASTRUCTURE" if isinstance(status, int) and status >= 500 else "UNKNOWN"
-        return {"class": cls, "detail": f"pi exited without an answer: its last model call failed (status {status}, "
+        if cls is None and isinstance(status, int):
+            cls = {413: "POLICY", 403: "POLICY", 429: "INFRASTRUCTURE"}.get(status) or (
+                "INFRASTRUCTURE" if status >= 500 else None)
+        return {"class": cls or "UNKNOWN", "detail": f"no answer: the last model call failed (status {status}, "
                                         f"{c.get('error')})"[:2000]}
 
     def _submit(self, status: str, failure: Mapping[str, str] | None, body: Mapping[str, Any],
@@ -668,7 +724,26 @@ class Runtime:
 GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
                   ("gateway_refused", "POLICY"),                  # route, model, inventory or request policy
                   ("request_too_large", "POLICY"),                # over the gateway's or channel's size limit
-                  ("gateway_upstream_error", "INFRASTRUCTURE"))   # the provider could not be reached
+                  ("gateway_unreachable", "INFRASTRUCTURE"),      # the request never left the gateway
+                  ("gateway_upstream_error", "INFRASTRUCTURE"),   # the provider's answer was lost
+                  (INCOMPLETE_ANSWER, "INFRASTRUCTURE"),          # the answer broke off
+                  ("overloaded_error", "INFRASTRUCTURE"), ("rate_limit_error", "INFRASTRUCTURE"),   # the provider's own
+                  ("api_error", "INFRASTRUCTURE"), ("timeout_error", "INFRASTRUCTURE"),             # documented errors
+                  ("authentication_error", "ENVIRONMENT"), ("billing_error", "ENVIRONMENT"),
+                  ("permission_error", "ENVIRONMENT"))
+FINAL_ERRORS = ("budget_exhausted", "gateway_refused")             # the same request is refused again: Pi is stopped
+LOST = ("gateway_upstream_error", INCOMPLETE_ANSWER)               # sent, outcome unknown: booked at the maximum
+LOST_ANSWERS = 2                                                   # in a row: one lost answer is asked for again, once
+# RUN-02: an answer that stopped for its length is not whole
+CUT_OFF = ("max_tokens", "model_context_window_exceeded")
+CUT_CONTINUES = 2
+ANSWER_WAIT_S = 2.0
+CUT_CALL = ("[asmh: your answer was cut off at the output limit, so this call is not whole; nothing was run and no file was "
+            "changed. Send it again in smaller parts (for a file: write the first part, then add the rest with edits).]")
+BROKEN_CALL = "[asmh: the arguments of this call are not valid JSON; nothing was run and no file was changed. Send it again.]"
+UNKNOWN_CALL = "[asmh: this call was not seen in a model answer; nothing was run.]"
+CUT_FEEDBACK = ("Your last answer was cut off at the output limit, so it does not count. Continue the task from where you were, in "
+                "smaller parts, and end with a short final answer.")
 
 
 def gateway_failure_class(output: str) -> str:

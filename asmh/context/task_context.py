@@ -707,6 +707,8 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+            if kind != "VERIFICATION_JOB":
+                items += self._owner_answers(u, pid, kind, task)
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
@@ -731,6 +733,29 @@ class TaskContext:
         return build_bundle(role=role, task_kind=kind, model=model, model_profile=profile, items=items,
                             gateway_allows=self.gateway_allows, canaries=self.canaries,
                             bundle_id=new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]))
+
+    def _owner_answers(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """RUN-05 (FR-RQ-06): the owner's answers to the questions agents asked: this task's own (the run that asked was
+        suspended for it and reads the answer here) and, for the work that writes requirements, every task's of the project."""
+        out = []
+        for t in u.projections.list("task"):
+            own = t.entity_id == task.get("id")
+            if t.data.get("project_id") != pid or not (own or kind in ("DISCOVERY", "ELICITATION")):
+                continue
+            for cid, r in sorted((thaw(t.data).get("consultations") or {}).items()):
+                if r.get("status") != "ANSWERED" or r.get("recovery"):
+                    continue
+                ref = r.get("requirement_ref")
+                asker = "this task" if own else f"task {t.entity_id}"
+                lines = [f"The owner answered a question {asker} asked (consultation {cid}).",
+                         f"Question: {r['question']}", f"Options: {_json(r['options'])}", f"Answer: {r['answer']}",
+                         "Work by this answer; do not ask it again."]
+                if ref and own and not r.get("used"):
+                    lines.append(f"It is about requirement {ref['id']}: apply it with `requirement.clarify` naming "
+                                 f"consultation_id {cid}.")
+                out.append(CandidateItem("REQUIREMENT", f"owner-answer/{cid}", _cap("\n".join(lines), self.max_chars), "SPEC",
+                                         pinned=True))
+        return out
 
     def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
         """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,

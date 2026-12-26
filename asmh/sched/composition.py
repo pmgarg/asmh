@@ -1070,6 +1070,8 @@ class ControlPlane:
                                                 reviewer_trust=self.reviewer_trust,
                                                 # Fcold-03: a lapsed decided review is re-asked, then escalated
                                                 waits=self.waits,
+                                                # RUN-05: an agent's question is asked on the task's current binds
+                                                task_ask=self._request_task_ask, ask_state=self._task_ask_state,
                                                 # C batch 22: a blocking consultation checkpoints its run just
                                                 # before T07 (guard checkpoint_current); without a work tree port
                                                 # nothing is checkpointed and T07 stays refused (fail closed)
@@ -2142,11 +2144,14 @@ class ControlPlane:
             return "LIVE"
         return "STALE"
 
-    def _request_task_ask(self, task_id: str) -> str:
-        """The owner's ASK of the task for its recovery consultation, bound to the task's CURRENT binds (B's
+    def _request_task_ask(self, task_id: str, consultation: str | None = None) -> str:
+        """The owner's ASK of the task for its recovery consultation, or for one question (`consultation`) an agent asked
+        while working on it (RUN-05; requested in the task's name), bound to the task's CURRENT binds (B's
         task_binds: basis, failure facts, attempt budget), so the owner's GRANT is current exactly while the failure it
         answers is. An ASK of the task already REQUESTED for exactly these binds (a crash before it was recorded on the
         consultation) is reused: the owner is never asked twice."""
+        by = {"id": task_id, "kind": "agent_role"} if consultation else dict(PROTECTED_CONTROLLER)
+        scope = {"action": "approve.ASK", "target": f"task/{task_id}" + (f"/consultation/{consultation}" if consultation else "")}
         with self.store.read() as u:
             view = ReadView(u)
             t = view.projection("task", task_id)
@@ -2156,14 +2161,13 @@ class ControlPlane:
                            if a.data.get("kind") == "ASK" and a.state == "REQUESTED"
                            and thaw(a.data.get("subject") or {}) == {"type": "task", "id": task_id}
                            and a.data.get("binds_digest") == current
-                           and dict(a.data.get("created_by") or {}) == dict(PROTECTED_CONTROLLER))
+                           and dict(a.data.get("created_by") or {}) == by and thaw(a.data.get("scope")) == scope)
         if t is None or binds is None:
-            raise Unavailable(f"task {task_id}: no binds for its recovery consultation ASK (fail closed)")
+            raise Unavailable(f"task {task_id}: no binds for its consultation ASK (fail closed)")
         if prior:
             return prior[0]
         return self.approvals.request(project_id=t.data["project_id"], kind="ASK",
-                                      scope={"action": "approve.ASK", "target": f"task/{task_id}"}, binds=binds,
-                                      subject=("task", task_id), requested_by=dict(PROTECTED_CONTROLLER),
+                                      scope=scope, binds=binds, subject=("task", task_id), requested_by=by,
                                       expires_in_s=RECOVERY_ASK_EXPIRY_S)
 
     def _verification_guards(self) -> dict[str, Callable]:

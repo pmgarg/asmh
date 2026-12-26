@@ -68,12 +68,12 @@ __all__ += ["OWNER_RESOLUTION_KIND", "OWNER_RESOLUTION_ROLE", "OWNER_RESOLUTION_
 from asmh.policy.approvals import (TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,  # noqa: F401,E402
                                    TEST_REVIEW_QUALIFICATION_SUBJECT, TEST_REVIEW_SUBJECT)
 __all__ += ["TEST_REVIEW_AUTOMATED", "TEST_REVIEW_HUMAN", "TEST_REVIEW_QUALIFICATION_SUBJECT", "TEST_REVIEW_SUBJECT"]
-from asmh.policy.waiver_authority import (EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVERY, OWNER_OPERATIONS,  # noqa: F401,E402
-                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+from asmh.policy.waiver_authority import (CONSULTATION, EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVERY, OWNER_OPERATIONS,  # noqa: F401,E402
+                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, USAGE_RESOLUTION,
                                          data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
                                          verify_owner_authorization, operation_claims, sign_owner_operation)
-__all__ += ["LEGAL_HOLD", "PLANE_OPERATIONS", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
+__all__ += ["CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
             "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402

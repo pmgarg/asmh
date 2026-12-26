@@ -3,8 +3,11 @@
 Fingerprint = sha256(tool name || canonical JSON of the arguments) over a sliding window of the last 20 calls.
 The third identical fingerprint in the window queues a warning that is injected at the START of the next model turn
 (warnings appended to tool output are ignored by models, P22 App C); the fourth suspends the run with reason
-LOOP_DETECTED. Also suspended: 3 consecutive malformed model responses (MALFORMED_RESPONSES) and a run whose wall
-clock exceeds its cap (WALL_CLOCK_CAP). The detector is deterministic code; no model call decides a loop.
+LOOP_DETECTED. A new change to a file is progress (CR-0075, review finding RUN-08): the identical calls before it that
+change no file (a test command, a view) no longer count, so edit, test, edit, test ... is not a loop. The same change made
+again is no progress, and identical changes are counted like any other call. Also suspended: 3 consecutive malformed model
+responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is deterministic
+code; no model call decides a loop.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ WINDOW = 20
 WARN_AT = 3
 SUSPEND_AT = 4
 MAX_MALFORMED = 3
+FILE_CHANGES = frozenset({"write", "edit", "write_file", "edit_file"})     # the runtime's names and the registered ones
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class LoopDetector:
         self._malformed = 0
         self._pending: list[str] = []
         self._warned: set[str] = set()
+        self._changes: set[str] = set()              # the fingerprints seen that change a file
         self.suspended: LoopVerdict | None = None
 
     def _suspend(self, v: LoopVerdict) -> LoopVerdict:
@@ -60,6 +65,11 @@ class LoopDetector:
         if wall.action == "SUSPEND":
             return wall
         fp = fingerprint(tool, args)
+        if tool in FILE_CHANGES:
+            if fp not in self._window:
+                self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
+                self._warned &= self._changes
+            self._changes.add(fp)
         self._window.append(fp)
         n = Counter(self._window)[fp]
         if n >= SUSPEND_AT:

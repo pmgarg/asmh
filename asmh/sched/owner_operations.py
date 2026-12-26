@@ -17,6 +17,14 @@ EVIDENCE_REVOCATION / ``revoke``, target ``{evidence_id, reason}``: the verifica
 record in the owner's name (``revoked_by``), it is appended to the project's evidence store, whose listeners move every
 gate that rests on the record to STALE, and the capability register is derived again at once (FR-TG-08).
 
+USAGE_RESOLUTION / ``accept``, target ``{usage_record, digest, reason}`` (CR-0074): one model call whose cost no complete usage
+proves stays booked at its maximum and no longer stops the plane's next paid run (asmh.api.usage.paid_accounting_problems, whose
+refusal names the record and digest to sign). The usage record itself is never changed, and every report keeps naming it.
+
+CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review finding RUN-05, FR-RQ-06): the owner's answer to a
+question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
+question then resumes, and its next run reads the answer.
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -62,7 +70,9 @@ class OwnerOperations:
         """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use."""
         self.cp, self.dir, self.trust_of = cp, Path(directory), trust_of
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
-            ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence}
+            ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
+            ("USAGE_RESOLUTION", "accept"): self._accept_usage,
+            ("CONSULTATION", "answer"): self._answer_question}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -167,6 +177,19 @@ class OwnerOperations:
                   "shred": cp.shred_project}[claim["operation"]]
         out = method(subject, reason=reason, authorization=envelope)
         return out["record"] if isinstance(out, Mapping) else out
+
+    def _answer_question(self, project_id: str, target: dict, grant: dict) -> dict:
+        rec = self.cp.requirements.answer_question(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+        return {"consultation": rec["id"], "task": rec["task"], "answer": rec["answer"]}
+
+    def _accept_usage(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.api.api import resolution_problem
+        from asmh.core.api import ReadView
+        with self.cp.store.read() as u:
+            why = resolution_problem(ReadView(u), project_id, target)
+        if why:
+            raise ValidationError(why)
+        return {"usage_record": target["usage_record"], "booked": "at its maximum"}
 
     def _revoke_evidence(self, project_id: str, target: dict, grant: dict) -> dict:
         cp = self.cp
