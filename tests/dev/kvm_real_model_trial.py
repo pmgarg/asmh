@@ -61,6 +61,7 @@ from tests.dev import test_integration_flow as F  # noqa: E402
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401,E402 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Evidence  # noqa: E402
 from tests.dev.test_pi_composed import pi_image  # noqa: F401,E402 (fixture)
+from tests.dev.trial_accounting import earlier_generations, provider_total  # noqa: E402
 
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
@@ -250,14 +251,15 @@ def require_product_vm(artefacts: Path, rootfs: Path) -> dict:
 def _usage(p, run_ids) -> dict:
     """S1.14.4 on the real run: per-run usage records (priced from the pinned profile) against the ledger's settled
     model spend (AT-FR-EV-11, 1%). Reported, not asserted: a reconciliation problem is a finding, not a crash."""
-    from asmh.api.api import reconcile_run, usage_records_of
+    from asmh.api.api import owner_resolved, reconcile_run, usage_records_of
     from tests.dev.test_integration_flow import ReadViewOf
     out = {"records": 0, "problems": []}
     with p.store.read() as u:
         view = ReadViewOf(u)
+        accepted = owner_resolved(view)
         for rid in run_ids:
             out["records"] += len(usage_records_of(view, rid))
-            rec = reconcile_run(view, rid, profiles=getattr(getattr(p, "cp", None), "model_profiles", None))
+            rec = reconcile_run(view, rid, profiles=getattr(getattr(p, "cp", None), "model_profiles", None), accepted=accepted)
             out["problems"] += [f"{rid}: {x}" for x in rec.problems]
     return out
 
@@ -270,10 +272,17 @@ def _accounting(p, report: dict, run_ids) -> dict:
     with p.store.read() as u:
         view = ReadViewOf(u)
         records = {rid: usage_records_of(view, rid) for rid in run_ids}
+        accepted = _accepted_calls(view)
     return accounting(records, report["model_provenance"], budget_account_usd=report["budget_account_usd"],
                       gateway_calls=report.get("calls") or (), usage_problems=report["usage"]["problems"],
-                      probe_usd=None if is_resume(str(report.get("ledger_run"))) else
-                      float((report.get("protocol_probe") or {}).get("usd") or 0.0))
+                      probe_usd=float((report.get("protocol_probe") or {}).get("usd") or 0.0),
+                      earlier=report.get("earlier_generations"), accepted_by_owner=accepted)
+
+
+def _accepted_calls(view) -> list[str]:
+    """The calls whose uncertain charge the owner accepted with a signed USAGE_RESOLUTION (CR-0074)."""
+    from asmh.api.api import USAGE_RECORD, owner_resolved
+    return [str(view.projection(f"record:{USAGE_RECORD}", rid).data["call_id"]) for rid in sorted(owner_resolved(view))]
 
 
 def _settle_isolation(p, timeout_s: float = 120.0) -> None:
@@ -840,6 +849,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert report["charged_usd"] <= allowance, (report["charged_usd"], allowance)
     assert float(report.get("charged_usd_cumulative") or 0.0) <= trial_budget + 1e-6, report.get("charged_usd_cumulative")
     assert microvm_problems(report) == [], microvm_problems(report)
+    # CP33-IR07: provider money, usage records and budget account agree call by call, over every generation of the trial
+    assert (report.get("accounting") or {}).get("ok") is True, (report.get("accounting") or {}).get("problems", "no accounting")
     thaw(report)
     return report
 
@@ -995,6 +1006,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         report["request"] = F.TRIAL_REQUEST["text"]
         if resume:
             prev = meta["history"][-1]
+            report["earlier_generations"] = earlier_generations(meta)
             report.update(resumed_from={"github_run": prev.get("github_run"), "ledger_run": prev.get("ledger_run"),
                                         "reservation_id": prev.get("reservation_id"), "ended": prev.get("ended"),
                                         "recovery": res.recovery, "charged_usd_before": res.charged_usd,
@@ -1301,6 +1313,7 @@ def _end_generation(report: dict, *, state: Path, reservation: str, store, p, ag
                 report["store_spend"] = f"NOT READ: {str(exc)[:300]}"
         carried = {"source_review_dir": str(port.review_dir)} if port is not None and \
             getattr(port, "review_dir", None) is not None else None
+        carried = {**(carried or {}), "provider": provider_total(report, report.get("earlier_generations"))}
         fin = TR.finalize(state, reservation=reservation, outcome=report.get("outcome"),
                           charged_usd=float(report.get("charged_upper_usd") or 0.0), project_id=project,
                           carry_bytes=None if carry is None else pickle.dumps(carry), carried=carried,
