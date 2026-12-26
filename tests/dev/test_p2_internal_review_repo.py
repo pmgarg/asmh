@@ -388,7 +388,7 @@ def test_a_task_whose_job_raises_does_not_take_the_next_ones_turn(two):
 def test_an_outage_of_the_machine_is_still_the_rounds_error(two):
     """Not a fact of one task: the round reports it (asmh.evals.conductor), and no task is charged with it."""
     down = ExecutorUnavailable("no docker")
-    assert two(down, None) == (down, 1)
+    assert two(down, None) == (down, 2)                   # raised once the other tasks had their turn (SW2-05)
     full = OSError(28, "No space left on device")
     assert two(full, None) == (full, 2)
 

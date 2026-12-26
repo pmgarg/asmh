@@ -1071,11 +1071,24 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
 _ENDS = r"(?=\W*$|\s*[.,;:!)\"'`]|\s+(?:and|or|as|at|by|for|from|in|on|to|with|within|when|while|then|now|again|after|before|until|since|state|status)\b)"
 
 
+# SW1-05: how an outcome plainly says that something IS in a state now. The words that take it back have no end ("can't be", "nobody has",
+# "fails to become", "must be"), so only these forms say it, and every other mention of a state leaves the outcome open.
+_SAID = re.compile(r"(?:(?:\b(?:is|are|was|were|becomes|became|remains|stays|gets|got)|'s)(?:\s+(?:now|then|still|already|marked|shown|set|recorded|"
+                   r"listed|saved|stored|reported|displayed|returned|moved|changed|switched|put))*(?:\s+(?:as|to|in|into))?"
+                   r"|\b(?:changes|moves|goes|turns|switches|transitions|passes|changed|moved|went|turned|switched)(?:\s+(?:from\s+[\w\"'`-]+\s+)?"
+                   r"(?:to|into))?|\b(?:state|status)\b[\"'`]?\s*(?:=|:|of|as)?)\s*(?:the\s+(?:state|status)\s+)?[\"'`]?$", re.I)
+# an answer that refuses may name a state as its reason ("HTTP 409: the order is paid"): what holds afterwards is open
+_REFUSED = re.compile(r"(?<![\w.])[45]\d\d(?![\w.])|\b(?:errors?|refus\w+|reject\w+|den(?:y|ies|ied)|fail\w*|forbid\w*|forbidden|invalid|conflicts?|"
+                      r"\w+n't|cannot|nobody|none|nothing|must|should|could|would|may|might)\b", re.I)
+
+
 def _named_states(names: Sequence[str], text: str, outcome: bool = False) -> str | None:
     """The one state the text says something is in. "": it names none; None: it names one, or several, in words that do not surely
-    say so (denied, "only", an attribute of other things), so nothing is stated from them."""
+    say so (denied, "only", an attribute of other things), so nothing is stated from them. ``outcome``: the text is what holds
+    afterwards, and a state counts only where it is plainly said (:data:`_SAID`) by a text that refuses nothing."""
     found: set[str] = set()
-    unsure = False
+    other = re.sub("|".join(rf"(?<![\w-]){re.escape(s)}(?![\w-])" for s in names) or r"(?!)", " ", text)   # a state may be called "rejected"
+    unsure = outcome and _REFUSED.search(other) is not None
     for clause in re.split(r"[.;,]\s+|\s+(?:and|but)\s+", text):
         for s in names:
             for m in re.finditer(rf"(?<![\w-]){re.escape(s)}(?![\w-])", clause):
@@ -1083,7 +1096,7 @@ def _named_states(names: Sequence[str], text: str, outcome: bool = False) -> str
                 attribute = not re.match(_ENDS, clause[m.end():])
                 if attribute and not outcome:        # "a pending order 7 exists" says what it is; "pending orders are listed" doesn't
                     attribute = not re.search(r"\b(?:an?|the|one)\s+$", clause[:m.start()], re.I)
-                if sure and not attribute:
+                if sure and not attribute and (not outcome or _SAID.search(clause[:m.start()])):
                     found.add(s)
                 else:
                     unsure = True

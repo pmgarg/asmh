@@ -438,7 +438,7 @@ def test_a_restart_whose_checkpoint_cannot_be_restored_never_boots(tmp_path, pro
 
 
 # ================================================================== the real Pi DAG trial (E03/E05, CP26-05)
-class ProcessLost(RuntimeError):
+class ProcessLost(BaseException):
     """The trial process died here (nothing after it ran); everything committed stays on disk."""
 
 

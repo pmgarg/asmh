@@ -128,3 +128,26 @@ def test_a_target_in_usual_words_is_read_as_its_operator_form(text, read, how):
 @pytest.mark.parametrize("text", ["fast", "under 200 ms", "95% of users are happy", "latency between 100 and 200 ms", "p95 latency not under 200 or over 300 ms"])
 def test_a_target_that_names_no_single_bound_stays_unread(text):
     assert "metric" not in nfr_of_requirement("r", {"target": text})
+
+
+# ------------------------------------------------------------------ SW1-05, second part: a state counts only where the text plainly says it
+_ORDER = {"kind": "STATE_MACHINE", "signature": {"transitions": [
+    {"from": "open", "to": "paid", "on": "pay"}, {"from": "paid", "to": "shipped", "on": "ship"},
+    {"from": "open", "to": "rejected", "on": "reject"}]}}
+
+
+@pytest.mark.parametrize("then,want", [
+    *[(t, ["open -> paid"]) for t in (
+        "the order is paid", "it's paid", "the order becomes paid", "its state is paid", 'the response state is "paid"', "the order is now paid",
+        "the order is marked as paid", "the order changes to paid", "the order moves from open to paid", "status: paid", "HTTP 200 and the order is paid")],
+    ("the order is rejected", ["open -> rejected"]),                          # a state's own name is no refusal
+    *[(t, None) for t in (
+        "HTTP 409 because the order must be paid", "the order can't be paid", "nobody has paid", "the order fails to become paid",
+        "the answer refuses to mark it as paid", "HTTP 409 with the message: order is paid", "an error says the order is paid",
+        "the order should become paid", "the order cannot become paid", "the order isn't paid yet", "paying is refused, the order is paid already",
+        "the page lists paid orders", "the order is paid and shipped", "the clerk may see that it is paid")],
+])
+def test_a_new_state_is_stated_only_where_the_outcome_plainly_says_it(then, want):
+    from asmh.verify.behaviour import stated
+    got = stated({"given": "order 1 is open", "when": "the customer pays", "then": then}, [_ORDER])
+    assert got.get("state_changes") == want, (then, got)
