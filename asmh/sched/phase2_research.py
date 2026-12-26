@@ -724,7 +724,9 @@ class ResearchPlane:
         pid, kind = str(task.get("project_id")), task.get("kind")
         if kind == "VERIFICATION_JOB":
             return []
-        named = {str(d) for d in task.get("depends_on") or ()}
+        with self.cp.store.read() as u:              # a repeated question is answered by the task that repeats it
+            view = ReadView(u)
+            named = {R.repeated_by(view, pid, str(d)) for d in task.get("depends_on") or ()}
         out = []
         for t in self._research_tasks(pid):
             if t.data.get(R.RESEARCH_OF) or t.entity_id == task.get("id") or not (kind == "DESIGN" or t.entity_id in named):

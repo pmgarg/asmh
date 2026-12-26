@@ -140,6 +140,8 @@ def test_p2a_05_a_source_the_owner_supplies_is_researched_again_and_unblocks_wha
     f.check_run(again.entity_id)
     f.step()
     assert f.cp.research.outcome(f.prj, again.entity_id) == "SUFFICIENT" and f.state(build) == "LEASED"
+    # VIR-05: the builder waits for the first task by its id and is given what the repeating one found
+    assert [ref for ref, _text in f.research.findings({**f.data(build), "id": build})] == [f"research-findings/{again.entity_id}"]
     assert len([t for t in f.p.tasks("RESEARCH") if t.data.get("repeats")]) == 1
 
 

@@ -500,6 +500,7 @@ class ResearchController:
         if decision != "PASS":
             d.update(status="REJECTED", decided_by=dict(principal))
             return self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
+        self._checked_ledger(d, "HUMAN")             # verdicts that can't be recorded are refused here, before they count as decided
         d.update(status="PENDING_APPLY", decided_by=dict(principal))
         self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
         return self._apply(project_id, check_id, method="HUMAN", key=f"apply:{idempotency_key}")
@@ -512,8 +513,8 @@ class ResearchController:
             raise NotFound(f"no claim check {check_id} decided by this person and waiting to be applied")
         return self._apply(project_id, check_id, method="HUMAN", key=f"resume:{check_id}")
 
-    def _apply(self, project_id: str, check_id: str, *, method: str, key: str):
-        chk = thaw(self._get(CLAIM_CHECK, check_id).data)
+    def _checked_ledger(self, chk: Mapping, method: str) -> tuple[Any, dict, dict]:
+        """(the ledger's record, the ledger with the check's verdicts applied, its derivations); nothing is written."""
         rec = self._get(CLAIM_LEDGER, chk["ledger_id"])
         if ledger_digest(rec.data) != chk["ledger_digest"]:
             raise ValidationError("SR-12: ledger changed since the claim check")
@@ -531,8 +532,7 @@ class ResearchController:
                       else list(addr) if len(addr) == 1 else [])
                 ans.append({"subtask_id": st, "subtask_digest": S.subtask_spec_digest(nodes[st]), "unknowns": us})
             cl["answers"] = ans
-            cl["passage_verdicts"] = [{k: v[k] for k in ("source_id", "side", "valid_quote", "entailment")}
-                                      for v in chk["verdicts"] if v["claim_id"] == cl["id"]]
+            cl["passage_verdicts"] = S.refile(cl, [v for v in chk["verdicts"] if v["claim_id"] == cl["id"]])
             cl["applicability"]["match"] = S.worst_applicability(v for v in chk["verdicts"] if v["claim_id"] == cl["id"])
             for v in chk["verdicts"]:
                 if v["claim_id"] == cl["id"] and v.get("checked_origin") and v["source_id"] in der:
@@ -545,6 +545,12 @@ class ResearchController:
         if errs:
             raise ValidationError("SR-12 refused: " + "; ".join(errs), issues=errs)
         self._validate("claim-ledger", led)
+        return rec, led, der
+
+    def _apply(self, project_id: str, check_id: str, *, method: str, key: str):
+        chk = thaw(self._get(CLAIM_CHECK, check_id).data)
+        task_id = chk["task_id"]
+        rec, led, der = self._checked_ledger(chk, method)
         out = self._put(CLAIM_LEDGER, rec.entity_id, {"ledger": led, "derivations": der, "task_id": task_id},
                         project_id, CONTROLLER, key)
         if chk.get("report_statements") is not None:

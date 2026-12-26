@@ -15,8 +15,8 @@ Additions over the reference, all in the stricter direction:
   per unknown, so a contested DECISIVE claim beside a supported one was SUFFICIENT there.
 * `worst_applicability` (deviation DEV-RS-2): the applicability of a claim is the worst value over ALL its passages,
   independent of their order (LLD C09.14 G15 "matching applicability"). The reference takes the first passage's.
-* `derive_claim` (deviation DEV-RS-3): a valid passage the independent check found contradicting contradicts the claim on
-  whichever side the research agent filed it (LLD C09.5). The reference ignores one filed as support.
+* `refile` (addition): a passage the independent check found contradicting is recorded as contradicting, whichever side the
+  research agent filed it on (LLD C09.5). `derive_claim` itself is the reference's.
 * `ledger_shape_problems`, `verdict_problems` (additions): duplicate ids and passages without exactly one verdict are
   refused; the reference reads the last duplicate and ignores a missing verdict.
 """
@@ -343,12 +343,10 @@ def _passage_keys(p: Mapping, sources: Mapping) -> set:
 
 def derive_claim(claim: Mapping, sources: Mapping[str, Mapping]) -> dict:
     """SR-12 claim status from the independent check's passage verdicts and the controller-derived sources
-    (H03 eligibility allow-list, RV9-H03 independence by shared identity key). C09.5: a valid passage the checker found
-    contradicting contradicts the claim, on whichever side the research agent filed it (DEV-RS-3: the reference kernel
-    counts it only where the agent filed it as contradicting)."""
+    (H03 eligibility allow-list, RV9-H03 independence by shared identity key)."""
     pv = claim.get("passage_verdicts") or []
     sup = [p for p in pv if p["side"] == "SUPPORTING" and p["valid_quote"] and p["entailment"] == "SUPPORTS"]
-    con = [p for p in pv if p["valid_quote"] and p["entailment"] == "CONTRADICTS"]
+    con = [p for p in pv if p["side"] == "CONTRADICTING" and p["valid_quote"] and p["entailment"] == "CONTRADICTS"]
     elig = [p for p in sup if p["source_id"] in sources and sources[p["source_id"]].get("quality") in ELIGIBLE_QUALITY]
     groups: list[set] = []
     for p in elig:
@@ -406,24 +404,42 @@ def ledger_shape_problems(ledger: Mapping) -> list[str]:
     return E
 
 
+def refile(claim: dict, verdicts: Iterable[Mapping]) -> list[dict]:
+    """The verdicts of one claim as the ledger records them. The agent chose the side of each passage, the check decides what
+    it says: a valid passage filed as support that contradicts the claim moves to `contradicting`, with its verdict, so the
+    claim is derived, shown and kept as contradicted by it. Verdict n of (source, side) is about that key's passage n."""
+    queue: dict[tuple, list] = {}
+    for v in verdicts:
+        queue.setdefault((v["source_id"], v["side"]), []).append({k: v[k] for k in ("source_id", "side", "valid_quote", "entailment")})
+    support, against, out = [], list(claim.get("contradicting") or []), []
+    for p in claim.get("supporting") or []:
+        q = queue.get((p["source_id"], "SUPPORTING"))
+        v = q.pop(0) if q else None
+        if v is not None and v["valid_quote"] and v["entailment"] == "CONTRADICTS":
+            v["side"] = "CONTRADICTING"
+            against.append(p)
+        else:
+            support.append(p)
+        if v is not None:
+            out.append(v)
+    claim["supporting"], claim["contradicting"] = support, against
+    # the verdicts of passages already filed as contradicting come first, in the order of `contradicting`
+    filed = [v for q in queue.values() for v in q]
+    return [v for v in out if v["side"] == "SUPPORTING"] + filed + [v for v in out if v["side"] == "CONTRADICTING"]
+
+
 def dropped_contradictions(prior: Mapping | None, ledger: Mapping) -> list[str]:
     """Contradicting evidence stays recorded (FR-RS-06): a claim the independent check found CONTESTED or CONTRADICTED
-    keeps its id, and every contradicting passage it had, in every later ledger of the task: those filed as contradicting stay
-    there, and those of a source the check found contradicting although they were filed as support stay on either side."""
+    keeps its id, and every contradicting passage it had, in every later ledger of the task."""
     now = {c.get("id"): c for c in ledger.get("claims") or []}
     key = lambda p: (p.get("source_id"), p.get("quote_digest"))
     E = []
     for c in (prior or {}).get("claims") or []:
-        against = {v["source_id"] for v in c.get("passage_verdicts") or [] if v["side"] == "SUPPORTING" and v["valid_quote"]
-                   and v["entailment"] == "CONTRADICTS"}
-        misfiled = [p for p in c.get("supporting") or [] if p.get("source_id") in against]
-        if not c.get("contradicting") and not misfiled:
+        if not c.get("contradicting"):
             continue
-        kept = now.get(c["id"]) or {}
-        left = {key(p) for p in kept.get("contradicting") or []}
-        both = left | {key(p) for p in kept.get("supporting") or []}
-        if any(key(p) not in left for p in c.get("contradicting") or []) or any(key(p) not in both for p in misfiled):
-            E.append(f"SR-12: contradicting evidence of claim {c['id']} was dropped; it stays recorded")
+        left = {key(p) for p in (now.get(c["id"]) or {}).get("contradicting") or []}
+        if any(key(p) not in left for p in c["contradicting"]):
+            E.append(f"SR-12: contradicting evidence of claim {c['id']} was dropped; it stays recorded under contradicting")
         elif c.get("materiality") == "DECISIVE" and now[c["id"]].get("materiality") != "DECISIVE":
             E.append(f"SR-12: claim {c['id']} is DECISIVE and has contradicting evidence; its materiality stays")
     return E

@@ -18,8 +18,8 @@ Everything is active only on a ControlPlane with `deployed_phase >= 2` (default 
   ledger, with the committed task objective as the question.
 * A run that commits a plan ends SUCCEEDED, so SPIKE nodes run in one follow-up RESEARCH task (`research_of`) under
   `research_experiment`, with its own grant reserved in T03.
-* Deviations from the reference kernel: DEV-RS-1 (a DECISIVE claim not SUPPORTED prevents SUFFICIENT), DEV-RS-2 (worst
-  applicability over all passages) and DEV-RS-3 (a passage found contradicting counts on whichever side it was filed); the differential tests count exactly these.
+* Deviations from the reference kernel: DEV-RS-1 (a DECISIVE claim not SUPPORTED prevents SUFFICIENT) and DEV-RS-2 (worst
+  applicability over all passages); the differential tests count exactly these.
 * Every claim check waits for a human QA decision until phase 4 (calibrated_judge).
 
 ## Open

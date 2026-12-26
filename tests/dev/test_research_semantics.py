@@ -345,9 +345,7 @@ def test_differential_claims_reports_spikes():
                "entailment": rng.choice(["SUPPORTS", "CONTRADICTS", "NEUTRAL"])} for _ in range(rng.randint(0, 4))]
         c = {"id": "CLM-1", "materiality": rng.choice(["DECISIVE", "CONTEXT"]), "passage_verdicts": pv,
              "applicability": {"match": rng.choice(["MATCH", "UNKNOWN"])}, "experimental_strength": {"grade": rng.choice(["MODERATE", "NONE"])}}
-        # DEV-RS-3: a passage found contradicting contradicts, so the reference is asked with it on that side
-        filed = dict(c, passage_verdicts=[dict(p, side="CONTRADICTING") if p["entailment"] == "CONTRADICTS" else p for p in pv])
-        assert S.derive_claim(c, srcs) == RS.derive_claim(filed, srcs)
+        assert S.derive_claim(c, srcs) == RS.derive_claim(c, srcs)
         led = {"claims": [{"id": f"CLM-{i}", "status": rng.choice(["SUPPORTED", "CONTESTED", "UNSUPPORTED"]),
                            "materiality": rng.choice(["DECISIVE", "SUPPORTING"])} for i in range(3)]}
         st = [{"text": rng.choice(["Adopt X", "X is fast", "maybe"]), "material": rng.random() < 0.7,
