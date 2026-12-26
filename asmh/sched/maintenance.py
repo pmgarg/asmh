@@ -46,11 +46,15 @@ ASK_AFTER_S = 900.0         # ... over at least this many plane-clock seconds, b
 
 class MaintenanceJobs:
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float],
-                 on_failing: Callable[[str, Mapping[str, Any]], Any] | None = None):
+                 on_failing: Callable[[str, Mapping[str, Any]], Any] | None = None,
+                 on_recovered: Callable[[str, Mapping[str, Any]], Any] | None = None):
         """``on_failing(name, record)`` (SW2-06): called when a job has failed ASK_AFTER_FAILURES times in a row over at
-        least ASK_AFTER_S; the composition asks the owner. The record's ``failing_since`` names the streak."""
+        least ASK_AFTER_S; the composition asks the owner. The record's ``failing_since`` names the streak.
+        ``on_recovered(name, record)`` (V-RD-03): called with the last record of the streak when the job works again,
+        before the streak is closed; the composition withdraws its question. When it raises it is called again at the
+        job's next good run, after ``retry_s``."""
         self.engine, self.project_id, self.clock = engine, project_id, clock
-        self.on_failing = on_failing
+        self.on_failing, self.on_recovered = on_failing, on_recovered
         self.jobs: dict[str, Job] = {}
 
     def register(self, name: str, every_s: float, fn: Callable[[], Any], *, retry_s: float | None = None,
@@ -82,7 +86,7 @@ class MaintenanceJobs:
     def is_due(self, job: Job, data: Mapping[str, Any], now: float) -> bool:
         if data.get("status") == "RUNNING":
             return now - float(data["started_at"]) >= job.timeout_s          # interrupted run: claim again
-        if data.get("status") == "FAILED":
+        if data.get("status") == "FAILED" or data.get("failing_since") is not None:    # or its question is not withdrawn yet
             return now - float(data["started_at"]) >= job.retry_s
         last_ok = data.get("last_ok_started_at")
         if last_ok is None or now - float(last_ok) >= job.every_s:
@@ -108,7 +112,8 @@ class MaintenanceJobs:
             try:
                 job.fn()
                 done = {**claim, "status": "OK", "finished_at": self.clock(), "last_ok_started_at": now,
-                        "last_error": None, "failures": 0, "failing_since": None}
+                        "last_error": None, "failures": 0,
+                        "failing_since": None if self._recovered(name, data) else data["failing_since"]}
                 out[name] = "RAN"
             except Exception as e:                                          # recorded, never stops other jobs
                 err = f"{type(e).__name__}: {e}"[:500]
@@ -131,6 +136,16 @@ class MaintenanceJobs:
             self.on_failing(name, done)
         except Exception:                                   # asked again at the next failure; the other jobs go on
             log.exception("maintenance job %s of project %s: the owner could not be asked", name, self.project_id)
+
+    def _recovered(self, name: str, data: Mapping[str, Any]) -> bool:
+        if self.on_recovered is None or data.get("failing_since") is None:
+            return True
+        try:
+            self.on_recovered(name, data)
+            return True
+        except Exception:                                   # the job itself worked: tried again at its next good run
+            log.exception("maintenance job %s of project %s: its question could not be withdrawn", name, self.project_id)
+            return False
 
     def _put(self, name: str, data: Mapping[str, Any], version: int, key: str):
         return self.engine.put_record(RECORD, self.record_id(name), dict(data), project_id=self.project_id,
