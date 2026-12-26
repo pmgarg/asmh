@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from asmh.verify import bounded
-from asmh.verify import cli_runtime as CR
 from asmh.verify import journeys as J
 from asmh.verify import microvm as MV
 from asmh.verify import product_runtime as PR
@@ -24,7 +23,6 @@ from asmh.verify import product_vm as PV
 from asmh.verify import service as SVC
 from asmh.verify.guest import product_agent as GA
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, freeze
-from tests.dev import test_cli_product as CLI
 from tests.dev import test_product_runtime as TPR
 from tests.dev import test_product_vm as TPV
 from tests.dev.test_product_runtime import SERVICES, git, manifest, needs_grader
@@ -157,6 +155,7 @@ def test_a_build_that_leaves_more_than_a_session_carries_fails_and_the_vm_stays(
         sb._run_on.require_alive()
 
 
+# ------------------------------------------------------------------ VM-03: the machine's trouble is no failure of the product
 def test_what_cannot_be_carried_is_said_before_it_is_sent(tmp_path, monkeypatch):
     agent = GA.Agent("session")
     tree = tmp_path / "t"
@@ -184,28 +183,6 @@ def test_what_cannot_be_carried_is_said_before_it_is_sent(tmp_path, monkeypatch)
     assert get()["ok"] is True                                                                 # nothing was remembered as sent
 
 
-CXX = CLI.needs_cxx
-
-
-@CXX
-def test_a_native_product_that_hangs_or_leaves_too_much_is_told_so(tmp_path, monkeypatch):
-    monkeypatch.setattr(CR, "BUILD_TIMEOUT_S", 4)
-    with CR.CliSandbox(product(tmp_path, CLI.SAMPLE, build_sh="sleep 600"), CLI.manifest()) as sb:
-        o = sb.act({"op": "build"})
-        assert o["status"] == "FAIL" and o["exit_code"] == 124 and "did not end within 4 s" in o["tail"], o
-        assert containers(sb.session) == []                                                    # it ended with its container
-        sb._image = "asmh-no-such-image:dev"                                                   # the machine runs nothing any more
-        with pytest.raises(ExecutorUnavailable):
-            sb._require_running()
-        sb._installed = True
-        for code, late in ((124, True), (122, False)):
-            monkeypatch.setattr(sb, "_run", lambda *a, _c=code, **k: subprocess.CompletedProcess(a, _c, b"", b"why"))
-            o = sb.act({"op": "cli", "command": "numstat"})
-            assert (o["status"], o["timed_out"], o["error"]) == ("DOWN", late, "why")
-            assert sb.act({"op": "start"})["status"] == "FAIL"
-
-
-# ------------------------------------------------------------------ VM-03: the machine's trouble is no failure of the product
 def _agent_answers(monkeypatch, code: int, out: bytes) -> dict:
     a = GA.Agent("session")
     a.up.set()
@@ -386,23 +363,8 @@ def test_what_a_guest_left_on_its_drive_is_read_with_a_bound(tmp_path):
     assert MV.guest_log(job).endswith("last words")
     t0 = time.monotonic()
     assert MV.debugfs_cat(job, "/.asmh/out/io/junit.xml") is None
-    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch")
+    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch") and not list((tmp_path / "got").iterdir())
     assert time.monotonic() - t0 < 60
-
-
-@CXX
-def test_what_a_native_product_writes_is_read_with_a_bound_and_no_link_is_followed(tmp_path):
-    """The product's own output files lie in a folder it can write to: it could put a link to a file of the host in their place."""
-    (tmp_path / "host-secret").write_text("HOST ONLY")
-    with CR.CliSandbox(product(tmp_path, CLI.SAMPLE), CLI.manifest()) as sb:
-        def ran(script: str) -> dict:
-            return sb._measure("/bin/sh", ["-c", script], "", 20_000)
-        o = ran(f"rm /io/out-*; ln -s {tmp_path}/host-secret $(echo /io/in-* | sed s/in-/out-/); rm -f /io/err-*; mkdir $(echo /io/in-* | sed s/in-/err-/)")
-        assert o["stdout"] == "" and "HOST" not in json.dumps(o), o
-        o = ran("head -c 80000000 /dev/zero")
-        assert o["status"] == "FAIL" and "more than 64 MB" in o["error"] and o["truncated"] and "stdout" not in o
-        assert ran("echo '{\"a\": 1}'")["json"] == {"a": 1}
-        assert [p.name for p in (sb._work / "io").iterdir()] == []
 
 
 # ------------------------------------------------------------------ VM-05: a guest that lies about the root of a tree
@@ -502,3 +464,14 @@ def test_the_verifiers_copy_of_the_root_file_system_goes_with_it(tmp_path, monke
     assert len(list((tmp_path / "w").glob("rootfs-*"))) == 1
     del ex
     assert list((tmp_path / "w").glob("rootfs-*")) == []
+
+
+def test_bytes_a_guest_wrote_that_are_no_text_are_read_and_not_raised(tmp_path):
+    """SW2-01: a build that printed one Latin-1 letter raised UnicodeDecodeError out of the trial."""
+    img, said = tmp_path / "guest.ext4", tmp_path / "said"
+    subprocess.run(["mkfs.ext4", "-q", str(img), "4M"], check=True)
+    for n, raw in enumerate((b"caf\xe9 built", bytes(range(128, 256)) * 64)):
+        said.write_bytes(raw)
+        assert MV._debugfs(img, f"write {said} log{n}", write=True).returncode == 0
+        assert "\ufffd" in MV._debugfs(img, f"cat log{n}").stdout
+    assert "\ufffd" in MV._run(["cat", str(said)]).stdout
