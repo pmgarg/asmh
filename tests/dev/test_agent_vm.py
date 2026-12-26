@@ -326,6 +326,18 @@ def test_rw_drive_is_copied_back_and_replaces_the_host_tree(tmp_path):
     assert not stat.S_ISLNK(os.lstat(host / "new.txt").st_mode)
 
 
+def test_a_folder_the_agent_writes_has_room_for_a_large_environment_and_costs_the_host_only_what_is_written(tmp_path):
+    """VM-08: 512 MiB of room was too little for a large virtual environment or a C++ build."""
+    seed, img = tmp_path / "ws", tmp_path / "ws.ext4"
+    seed.mkdir()
+    (seed / "a.py").write_text("x = 1\n")
+    av.make_drive(img, seed, spare_mib=av.WORK_SPARE_MIB)
+    said = dict(line.split(":", 1) for line in subprocess.run(["dumpe2fs", "-h", str(img)], capture_output=True, text=True,
+                                                              env={"PATH": "/usr/sbin:/sbin:/usr/bin:/bin"}).stdout.splitlines() if ":" in line)
+    assert int(said["Free blocks"]) * int(said["Block size"]) > 3 << 30 and int(said["Free inodes"]) > 200_000
+    assert img.stat().st_blocks * 512 < 200 << 20
+
+
 def test_image_symlinks_are_never_followed_on_the_host(tmp_path):
     tree = tmp_path / "tree"
     (tree / "usr" / "bin").mkdir(parents=True)
