@@ -32,12 +32,13 @@ Nothing here calls an adapter directly: only the adapter manager does, from the 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import (Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
-                           TransitionEngine, thaw)
+from asmh.core.api import (AsmhError, Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
+                           TransitionEngine, Unavailable, thaw)
 from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities, subagents_off_problem
 from asmh.adapters.endpoints import RunView
@@ -321,7 +322,7 @@ class RunLauncher:
         chosen = run.data.get("runtime")
         if chosen:                    # selected before (e.g. by an earlier process): still qualified now? (C1)
             why = self.catalogue.qualification_problem(self.catalogue.declaration(chosen.get("adapter_digest", "")))
-            if why:
+            if why:                   # nothing started on it (no R01): never used; its lease ends the run (SW3-06)
                 raise PolicyDenied(f"R01 {run_id}: runtime {chosen.get('name')} not qualified: {why}")
         if not chosen:
             sel = self.catalogue.select(task.data)
@@ -341,9 +342,22 @@ class RunLauncher:
                                        fencing_token=token))
 
     def launch_all(self, project_id: str) -> list[str]:
-        out = self.requested(project_id)
-        for rid in out:
-            self.launch(rid)
+        """R01 for every REQUESTED run; the ids of those launched. SW3-06: a run that cannot start (its runtime is gone, no
+        route for its task type) never keeps the others from starting: it is logged and tried again next time, and its
+        lease ends it (LeaseManager.reap). When nothing could start, the first refusal is raised: the caller's launcher
+        turn failed. An outage of the plane itself ends the turn at once, as before."""
+        out, refused = [], []
+        for rid in self.requested(project_id):
+            try:
+                self.launch(rid)
+                out.append(rid)
+            except Unavailable:
+                raise
+            except AsmhError as e:
+                logging.getLogger("asmh.runflow").warning("run %s cannot start: %s: %s", rid, type(e).__name__, e)
+                refused.append(e)
+        if refused and not out:
+            raise refused[0]
         return out
 
     def relaunch_requested(self) -> list[str]:
