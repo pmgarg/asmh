@@ -202,3 +202,42 @@ def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatc
     assert p.proj("side_effect_intent", iid).data["resolution"]["observed"] == "ABSENT" and pending() == []
     assert sum(target.calls.values()) == 1                                   # never tried again by itself
     assert _post(app, path, "t-olivia", says).status == 409                  # settled once
+
+
+# ------------------------------------------------------------------ SW3-09: a new version replaces the old requirement
+def test_sw3_09_an_approved_new_version_supersedes_the_old_one_and_sends_the_project_back_once(p):
+    rid, impl = F.to_implementation(p)
+    p.tick()
+    assert p.cp.triggers.advance(p.prj) == []
+    new = F.approved_new_version(p, rid)                                     # the owner approved the changed rule
+    fired = p.cp.triggers.advance(p.prj)
+    assert ("requirement", rid, "Q04") in fired and ("project", p.prj, "P06") in fired
+    assert fired.index(("requirement", rid, "Q04")) < fired.index(("project", p.prj, "P06"))
+    assert p.state("requirement", rid) == "SUPERSEDED" and p.state("requirement", new) == "APPROVED"
+    assert p.state("task", impl) == "INVALIDATED"                            # the build of the old rule ended
+    assert p.state("project", p.prj) in ("RESEARCH", "DESIGN")               # and the new rule is designed
+    for _ in range(3):
+        p.tick()
+        assert not [f for f in p.cp.triggers.advance(p.prj) if f[2] in ("P06", "Q04")]      # once per change
+    with p.store.read() as u:
+        assert len([e for e in u.events.since(0, project_id=p.prj) if e.transition_id == "P06"]) == 1
+
+
+def test_sw3_09_a_withdrawal_during_the_build_sends_the_project_back_and_one_before_it_does_not(p):
+    elic = F.to_requirements(p)
+    rid, apr = F.approved_requirement(p, elic)
+    extra = p.req.draft({**F.thaw(elic.data), "id": elic.entity_id}, {
+        "title": "Export expenses", "statement": "A manager can export the expenses.", "kind": "FUNCTIONAL",
+        "priority": "OPTIONAL", "acceptance_criteria": [F.crit("the export file is returned")], "assumption_ids": [],
+        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}]}, idempotency_key="d-extra")
+
+    def withdraw(r):
+        p.eng.transition(F.Command("requirement", r, "Q05", p.proj("requirement", r).version, F.OWNER, f"q05-{r}", p.prj,
+                                   guard_inputs={"session": True}))
+    withdraw(extra)                                                          # before anything rests on it
+    p.grant(apr)
+    fired = [t for _ in range(3) for _, _, t in p.cp.triggers.advance(p.prj)]
+    assert p.state("project", p.prj) in ("RESEARCH", "DESIGN") and "P06" not in fired
+    withdraw(rid)                                                            # now the design rests on it
+    assert "P06" in [t for _, _, t in p.cp.triggers.advance(p.prj)] and p.state("project", p.prj) == "REQUIREMENTS"
+    assert p.cp.triggers.advance(p.prj) == []

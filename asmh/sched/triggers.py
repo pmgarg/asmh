@@ -3,14 +3,19 @@
 K2 names a trigger for every transition. Agent results (C's run sink), human acts (K4 API), the scheduler, the
 outbox and the clock jobs fire their own. What is left are the transitions whose trigger is a CONDITION over
 committed state rather than an act: discovery.approved (P02), spec.approved (P03/P04), research.concluded (P05),
-design.compiled (P07), increment.complete (P10), a SPEC approval granted (Q02) or denied (Q03), and a suspended task
+design.compiled (P07), increment.complete (P10), a SPEC approval granted (Q02) or denied (Q03), an approved requirement
+whose newer version is approved too (Q04, SW3-09), and a suspended task
 whose suspension is resolved (T11/T22). `TriggerRouter.advance(project_id)` evaluates them after every step of the
 loop.
 
-Event triggers are NOT conditions and stay with their sources: requirement.change_needed (P06), research.needed
-(P08), redesign.needed (P09) and verification.failed (P11). Their guards read standing facts (a SUPERSEDED
-requirement, the depth selector) or the triggering report carried by the command, so firing them on a poll would
-loop: P05 then P08 for as long as the project is new, P06 for as long as a superseded requirement exists. A test
+requirement.change_needed (P06) is fired for one case, whose source is committed state itself (SW3-09): a requirement was
+superseded (Q04) or withdrawn (Q05) AFTER the project last left REQUIREMENTS (P03/P04), so the work in progress rests on
+a requirement no longer in force. Going back to REQUIREMENTS and leaving it again ends the condition, so each change
+sends the project back once. A pending change of a consultation answer is not such a case: no new version exists yet.
+
+The other event triggers are NOT conditions and stay with their sources: research.needed (P08), redesign.needed (P09) and verification.failed (P11). Their guards read standing facts (a SUPERSEDED
+requirement, the depth selector) or the triggering report carried by the command, so firing them on their guard alone
+would loop: P05 then P08 for as long as the project is new, P06 for as long as a superseded requirement exists. A test
 pins that loop and the router refuses any firing that would return an entity to a state it already left in the
 same advance (cycle guard).
 
@@ -31,6 +36,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, Command, thaw
+from asmh.sched.predicates import _supersedes
 
 ROUTER = {"id": "asmh-trigger-router", "kind": "service"}
 PROJECT = {
@@ -40,7 +46,9 @@ PROJECT = {
     "DESIGN": ("P07",),
     "IMPLEMENTATION": ("P10",),
 }
-REQUIREMENT = {"PROPOSED": ("Q02", "Q03")}
+REQUIREMENT = {"PROPOSED": ("Q02", "Q03"), "APPROVED": ("Q04",)}
+LEFT_REQUIREMENTS = ("P03", "P04")
+CHANGED = {"SUPERSEDED": "Q04", "WITHDRAWN": "Q05"}      # requirement state -> the transition that ended it
 TASK = {"SUSPENDED": ("T11", "T22")}
 MAX_ROUNDS = 25
 
@@ -82,17 +90,32 @@ class TriggerRouter:
             out = []
             if pj is not None:
                 out += [("project", project_id, t, pj.version, pj.state) for t in PROJECT.get(pj.state, ())]
-            for r in u.projections.list("requirement"):
-                if r.data.get("project_id") != project_id:
-                    continue
+            reqs = [r for r in u.projections.list("requirement") if r.data.get("project_id") == project_id]
+            if pj is not None and pj.state in self.engine.k2.transition("P06").from_states and _changed_since(u, pj, reqs):
+                # before the project moves on with what changed
+                out.insert(0, ("project", project_id, "P06", pj.version, pj.state))
+            for r in reqs:
                 for t in REQUIREMENT.get(r.state, ()):
                     if t == "Q03" and not _spec_denied(u, r):
+                        continue
+                    if t == "Q04" and not any(_supersedes(n.data) == r.entity_id for n in reqs):
                         continue
                     out.append(("requirement", r.entity_id, t, r.version, r.state))
             for task in u.projections.list("task"):
                 if task.data.get("project_id") == project_id:
                     out += [("task", task.entity_id, t, task.version, task.state) for t in TASK.get(task.state, ())]
         return out
+
+
+def _changed_since(u: Any, project: Any, reqs: list) -> bool:
+    """A requirement was superseded or withdrawn after the project last left REQUIREMENTS (the event log decides)."""
+    changed = [r for r in reqs if r.state in CHANGED]
+    if not changed:
+        return False
+    left = max((e.seq for e in u.events.of_subject("project", project.entity_id)
+                if e.transition_id in LEFT_REQUIREMENTS), default=None)
+    return left is not None and any(e.seq > left for r in changed for e in u.events.of_subject("requirement", r.entity_id)
+                                    if e.transition_id == CHANGED[r.state])
 
 
 def _spec_denied(u: Any, req: Any) -> bool:
