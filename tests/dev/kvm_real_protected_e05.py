@@ -123,7 +123,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                            plane=plane, carry_of=K._pi_carry,
                            process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
                            anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True,
-                           conductor_opts=CONDUCTOR_OPTS, acceptance=acceptance)
+                           conductor_opts=CONDUCTOR_OPTS, provider=False, acceptance=acceptance)
     # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
     # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
     # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.

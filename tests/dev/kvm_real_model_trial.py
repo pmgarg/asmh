@@ -613,6 +613,15 @@ TRIAL_ROUNDS = 1500
 CONDUCTOR_OPTS = {"durable_limits": True}
 
 
+def limits_problem(opts: dict, *, provider: bool = True) -> str | None:
+    """CORE-03: why a trial under these conductor options would use its rounds up before its wall time. A wait uses one round per poll,
+    and ROUND_LIMIT is final: the trial would end for good while a person still has time to answer, instead of being suspended."""
+    poll, wall = (F.REAL_MODEL_POLL_S, F.REAL_MODEL_WALL_S) if provider else (F.SCRIPTED_PI_POLL_S, F.SCRIPTED_PI_WALL_S)
+    poll, wall = float(opts.get("poll_s", poll)), float(opts.get("wall_limit_s", wall))
+    return None if TRIAL_ROUNDS * poll >= wall else (f"{TRIAL_ROUNDS} rounds of {poll:g} s are {TRIAL_ROUNDS * poll:g} s, less than the wall limit of "
+                                                     f"{wall:g} s: the rounds would run out while the trial waits (poll every {wall / TRIAL_ROUNDS:g} s or less often)")
+
+
 def _pi_image_id(name: str) -> str | None:
     """The content id of the Pi runtime image `name` (None when Docker does not have it: a null runtime identity,
     which no trial begins or resumes on)."""
@@ -917,7 +926,7 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
-                rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
+                rounds: int | None = None, provider: bool = True, conductor_opts: dict | None = None, process: dict | None = None,
                 requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
                 data_protection_required: bool = False, acceptance: dict | None = None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
@@ -933,6 +942,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     driver asks for it (`data_protection_required`: the protected free run); a paid generation's tiny first call
     (`protocol_probe`) comes only after that check, the plane's durable recovery against its signed anchor, the policy activation
     and the reservation check passed (`pre_call_checks`, independent review CP33-IR02).
+    `provider` False: the scripted double on Pi, whose default limits differ (limits_problem).
     `acceptance` (tests/dev/acceptance_run.acceptance_for, independent review CP33-IR04): the independent reviewer's task and checks
     instead of the driver's own request, and the QA person's signed manifest instead of the development stand-in.
 
@@ -941,6 +951,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     before any model call is an orderly STOPPED with no spend (resumed as ORDERLY_STOP), never an abrupt loss. After
     a resume the carried plane clock is reconciled with the store's latest committed event (P2-2)."""
     conductor_opts = dict(CONDUCTOR_OPTS if conductor_opts is None else conductor_opts)
+    if rounds is None:              # a driver; a $0 drill states its own rounds and runs on a scripted clock
+        if why := limits_problem(conductor_opts, provider=provider):
+            raise ValueError(f"refused before the trial opens: {why}")
+        rounds = TRIAL_ROUNDS
     source_review = source_review or _source_review
     requirement_review = requirement_review or _requirement_review
     key = TR.key_file()
