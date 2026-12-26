@@ -498,17 +498,42 @@ FOREIGN_MANIFESTS = frozenset({
 # pip's own names, alone or as a part (requirements-dev.txt, dev-requirements.txt, requirements/dev.txt), and .NET projects
 FOREIGN_RE = re.compile(r"(^|/)([^/]*[-_.])?(requirements|constraints)[^/]*\.(txt|in)$|(^|/)requirements(/[^/]+\.(txt|in))?$"
                         r"|\.(csproj|fsproj|vbproj)$")
+_PIP_NAMES = frozenset({"requirements.txt", "requirements.in", "constraints.txt", "constraints.in"})
 _FOREIGN_FOLDED = frozenset(n.casefold() for n in FOREIGN_MANIFESTS)
 
 
-def foreign_manifest(path: str) -> bool:
+def _pip_reads(data: bytes) -> bool:
+    """Whether pip could read this as a requirements file: pip stops at the first line that is neither a requirement, an
+    option nor a path, so prose is no dependency declaration whatever its name (V-SB-10)."""
+    text = re.sub(r"\\\r?\n", " ", data.decode("utf-8", "replace").removeprefix("\ufeff"))
+    lines = [x for x in (re.sub(r"(^|\s)#.*$", "", raw).strip() for raw in text.splitlines()) if x]
+    return bool(lines) and all(_pip_line(x) for x in lines)
+
+
+def _pip_line(line: str) -> bool:
+    if line.startswith("-") or not re.search(r"\s", line) or "@" in line:       # an option, one word (a name, path or address), a URL
+        return True
+    try:
+        _name, spec, _marker = parse_requirement(re.split(r"\s--", line)[0])
+    except ValidationError:
+        return False
+    return not spec or re.fullmatch(r"\s*(~=|===?|!=|<=?|>=?)[^,]+(,\s*(~=|===?|!=|<=?|>=?)[^,]+)*,?\s*", spec) is not None
+
+
+def foreign_manifest(path: str, read: Callable[[str], bytes | None] | None = None) -> bool:
     """Whether `path` declares dependencies of a tool the controller does not mediate. Read without regard to case: a
     package manager on a file system that ignores case takes `Package.json` for package.json (SEC-12). A pyproject.toml
-    or asmh.deps.json in another case is one too: the checks read only the exact name."""
+    or asmh.deps.json in another case is one too: the checks read only the exact name. `read` gives the content of the
+    text files whose name only resembles pip's (docs/non-functional-requirements.txt); without it, or when it cannot be read,
+    such a file counts as a manifest."""
     folded = path.casefold()
     name, own = folded.rsplit("/", 1)[-1], path.rsplit("/", 1)[-1]
-    return name in _FOREIGN_FOLDED or bool(FOREIGN_RE.search(folded)) \
-        or (name in ("pyproject.toml", DEPS_FILE) and own != name)
+    if name in _FOREIGN_FOLDED or name in _PIP_NAMES or (name in ("pyproject.toml", DEPS_FILE) and own != name):
+        return True
+    if not FOREIGN_RE.search(folded):
+        return False
+    data = read(path) if read is not None and name.endswith((".txt", ".in")) else None
+    return data is None or _pip_reads(data)
 
 
 def _pyproject_problems(path: Path) -> list[str]:
@@ -536,7 +561,7 @@ def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subjec
         rel = p.relative_to(tree)
         if ".git" in rel.parts or not p.is_file():
             continue
-        if foreign_manifest(rel.as_posix()):
+        if foreign_manifest(rel.as_posix(), lambda _p, p=p: p.read_bytes()):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
                             f"or installer): refused")
         elif p.name == "pyproject.toml":

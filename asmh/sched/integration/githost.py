@@ -18,6 +18,7 @@ through its API and is phase 4 work (SLSA source track L3).
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -45,14 +46,25 @@ class MergeTree:
     conflicts: tuple[str, ...]
 
 
+def _names(out: str) -> list[str]:
+    """The names of a -z listing. One that is not UTF-8 is refused with the reason: no record could hold it (V-IC-04)."""
+    names = sorted(x for x in out.split("\0") if x)
+    for n in names:
+        try:
+            n.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValidationError(f"a file name is not UTF-8: {os.fsencode(n)!r}") from None
+    return names
+
+
 @dataclass
 class GitHost:
     repo: Path
 
     def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
-        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
-                           input=stdin)
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, encoding="utf-8",
+                           errors="surrogateescape", timeout=120, env=e, input=stdin)
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -72,6 +84,7 @@ class GitHost:
         """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
         r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",      # -z: names unquoted
                       _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
+        _names(r.stdout)
         lines = r.stdout.split("\0")
         if r.returncode == 1:
             return MergeTree(None, tuple(sorted({x for x in lines[1:] if x})) or ("unknown",))
@@ -138,12 +151,22 @@ class GitHost:
         """Paths the candidate changed since its merge base with the target revision (what a merge would bring in)."""
         base = self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
+
+    def file_reader(self, treeish: str) -> Callable[[str], bytes | None]:
+        """path -> its content in the commit or tree `treeish` (None: no file there)."""
+        sha = _sha(treeish, "commit or tree")
+
+        def read(path: str) -> bytes | None:
+            r = subprocess.run(["git", "-C", str(self.repo), "cat-file", "blob", f"{sha}:{path}"], capture_output=True, timeout=120,
+                               env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+            return r.stdout if r.returncode == 0 else None
+        return read
 
     def tree_paths(self, tree: str) -> list[str]:
         """Every file path in ``tree`` (the exact merge tree), recursively."""
         out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
 
     def export_tree(self, tree: str, dest: Path) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
