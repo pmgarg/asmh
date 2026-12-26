@@ -37,16 +37,19 @@ from typing import Any, Mapping, Sequence
 
 from asmh.arch.api import (ARC1_KINDS, compile_adr_checks, adr_check_items, current_design_record, import_graph, inline_rule, quality_gate, rule_spec_problems,
                            run_adr_check, adr_suite_problems, set_before_coding, unread_imports, unread_source)
-from asmh.core.api import workdirs
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw, workdirs
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.repo.api import UNKNOWN_LANGUAGE, source_language
-from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, compilation_of, content_digest
+from asmh.sched import phase2_adaptation as AD
+from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, MAX_REWORK, acceptance_id, compilation_of, content_digest
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
+from asmh.sched.project import open_planning_task
 from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, ExecutorUnavailable, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
                              obligation_route, of_run, of_tree)
 
+ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
+RULE_REASON = "ARCHITECTURE_RULE"                          # why a repair of what the target branch already broke is planned (CR-0078)
 RULE_SPEC, EVALUATION, BROKEN = "architecture_rule_spec", "quality_evaluation", "architecture_evaluation"
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 _EXIT = re.compile(r" -> exit -?\d+$")                       # a command that failed before and after is one violation
@@ -325,11 +328,40 @@ class GateControl:
         broken = [{"check_id": k, "adr": dict(r["adr"]), "kind": r["kind"], "evidence": new} for k, r in sorted(failed.items()) if (
             new := [e for e in r["evidence"] if _EXIT.sub("", e) not in before.get(k, ())
                     and not (r["kind"] == "CONTRACT_TEST" and e.partition(": ")[0] in later)])]
-        rid = self._broken_id(project_id, mr, suite)
+        rid, already = self._broken_id(project_id, mr, suite), sorted(set(failed) - {b["check_id"] for b in broken})
+        old = [r for r in failed.values() if r["check_id"] in {k for k, e in before.items() if e}]
         self.cp.engine.put_record(BROKEN, rid, {
             "project_id": project_id, "commit": mr.requested_commit, "tree": mr.integration.record["tree"], "target_revision": target, "suite": suite,
-            "broken": broken, "already": sorted(set(failed) - {b["check_id"] for b in broken})}, project_id=project_id, actor=VERIFIER,
-            idempotency_key=f"architecture:{rid}", expected_version=0)
+            "broken": broken, "already": already}, project_id=project_id, actor=VERIFIER,
+            idempotency_key=f"architecture:{rid}", expected_version=0, then=(lambda ctx: self._plan_repair(ctx, project_id, old, mr.task)) if old else None)
+        for r in old:
+            busy, planned = self._repairs(project_id, r["check_id"], mr.task)
+            if not busy and planned >= MAX_REWORK:
+                self.cp.waits.escalate(project_id, f"architecture-rule:{r['check_id']}", (
+                    f"the code has broken the accepted architecture rule {r['adr'].get('id')} ({r['check_id']}) since before the current changes, and "
+                    f"{MAX_REWORK} planned repairs did not end it: {'; '.join(r['evidence'][:3])}. The owner changes the decision or the plan; GRANT "
+                    "and DENY both leave the rule in force and the gate item FAIL")[:1500], details={"check_id": r["check_id"]}, hold=False)
+
+    def _repairs(self, project_id: str, check_id: str, merging: str | None, view: Any = None) -> tuple[bool, int]:
+        """(whether a planned repair of this rule may still be under way, how many were planned); ``merging``: the task whose change is judged now."""
+        def of(v: Any) -> tuple[bool, int]:
+            mine = [t for t in v.projections("task") if t.data.get("project_id") == project_id and any(
+                isinstance(x, Mapping) and x.get("type") == RULE_REASON and x.get("id") == check_id for x in t.data.get("reason") or ())]
+            building = any(t.data.get("project_id") == project_id and t.data.get("kind") in AD.BUILDS and t.state not in ENDED
+                           and t.entity_id != merging for t in v.projections("task"))
+            return bool(mine) and (building or any(t.state not in ENDED for t in mine)), len(mine)
+        if view is not None:
+            return of(view)
+        with self.cp.store.read() as u:
+            return of(ReadView(u))
+
+    def _plan_repair(self, ctx: Any, project_id: str, old: Sequence[Mapping[str, Any]], merging: str | None) -> None:
+        """A rule the target branch already breaks is not this change's to repair, and not only reported either: its repair is planned, once at a
+        time and at most ``MAX_REWORK`` times (then the owner is told)."""
+        due = [r for r in old if not (now := self._repairs(project_id, r["check_id"], merging, ctx.view))[0] and now[1] < MAX_REWORK]
+        if due:
+            open_planning_task(ctx, project_id, "PLANNING", reason=[
+                {"type": RULE_REASON, "id": r["check_id"], "adr": dict(r["adr"]), "evidence": list(r["evidence"])[:20]} for r in due])
 
     def broken_rules(self, project_id: str, mr_id: str | None) -> list[Reason]:
         """CR-0078: a merge request that breaks an accepted architecture rule is the builder's to repair. A check that could not be decided, a

@@ -60,6 +60,11 @@ def test_what_the_target_branch_already_broke_does_not_refuse_the_change(flow, m
     (rec,) = f.rows("architecture_evaluation")
     assert rec["broken"] == [] and len(rec["already"]) == 1
     assert f.gate_items("ARC-1")[0]["result"]["outcome"] == "FAIL"           # the signed evidence still says so
+    planned = lambda: [t.data for t in f.p.listing("task") if any(x.get("type") == "ARCHITECTURE_RULE" for x in t.data.get("reason") or ())]  # noqa: E731
+    (repair,) = planned()                                                    # and it is not only reported: its repair is planned, once
+    assert repair["kind"] == "PLANNING" and rec["already"] == [x["id"] for x in repair["reason"]] and "calc.deep" in str(repair["reason"])
+    f.worker("phase2")
+    assert len(planned()) == 1
 
 
 @needs_grader
@@ -83,6 +88,8 @@ def test_a_missing_operation_counts_once_its_task_is_merged(monkeypatch, have, b
     g._results = lambda *_a: [row(before)] if before else [{**row([]), "verdict": "UNVERIFIABLE"}]
 
     class Read:
+        projections = SimpleNamespace(list=lambda _t: [])                    # no task yet
+
         def __enter__(self):
             return self
 
@@ -98,3 +105,28 @@ def test_a_missing_operation_counts_once_its_task_is_merged(monkeypatch, have, b
 
 def test_a_command_that_failed_before_and_after_is_one_violation():
     assert _EXIT.sub("", "alembic check -> exit 1") == _EXIT.sub("", "alembic check -> exit -9") == "alembic check"
+
+
+def test_a_repair_of_old_code_is_planned_once_at_a_time_and_ends_with_the_owner():
+    tasks, asked, opened = [], [], []
+    task = lambda i, kind, state, why=(): SimpleNamespace(entity_id=i, state=state, data={"project_id": "p", "kind": kind, "reason": list(why)})  # noqa: E731
+    why, old = [{"type": "ARCHITECTURE_RULE", "id": "C1"}], [{"check_id": "C1", "adr": {"id": "ADR-1"}, "evidence": ["a imports b"]}]
+    view = SimpleNamespace(projections=lambda _t: tasks)
+    g = GateControl.__new__(GateControl)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("asmh.sched.phase2_gates.open_planning_task", lambda ctx, pid, kind, reason: opened.append((kind, reason)))
+        plan = lambda: g._plan_repair(SimpleNamespace(view=view), "p", old, "now")  # noqa: E731
+        tasks.append(task("now", "IMPLEMENTATION", "AWAITING_MERGE"))
+        plan()
+        assert [k for k, _r in opened] == ["PLANNING"] and opened[0][1][0]["evidence"] == ["a imports b"]
+        tasks.append(task("t1", "PLANNING", "RUNNING", why))
+        plan()                                                       # it is being planned
+        tasks[-1].state = "SUCCEEDED"
+        tasks.append(task("t2", "REPAIR", "READY"))
+        plan()                                                       # it is being built
+        assert len(opened) == 1 and g._repairs("p", "C1", "now", view) == (True, 1)
+        tasks[-1].state = "SUCCEEDED"
+        plan()                                                       # the rule is still broken: one more
+        tasks.append(task("t3", "PLANNING", "SUCCEEDED", why))
+        plan()
+        assert len(opened) == 2 and g._repairs("p", "C1", "now", view) == (False, 2) and not asked      # now the owner is told
