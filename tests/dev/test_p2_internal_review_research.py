@@ -83,3 +83,49 @@ def test_a_second_source_that_contradicts_makes_the_claim_contested_however_it_w
 def test_a_number_no_one_can_hold_is_never_stated_and_never_an_error(text):
     Q.spans(text)
     assert not Q.stated(text, "0 s") and not Q.stated(text, "1 rows")
+
+
+@pytest.mark.parametrize("side", ["supporting", "contradicting"])
+@pytest.mark.parametrize("entailment, status", [("CONTRADICTS", "CONTESTED"), ("SUPPORTS", "SUPPORTED")])
+def test_a_quote_with_another_quantity_can_contradict_the_claim_but_never_support_it(plane, side, entailment, status):  # noqa: F811
+    """V-RE-01: the quote was refused as support for its other number, so the contradiction it shows was never recorded."""
+    says, other = "The default page size is 500 rows.", "The default page size is 300 rows, not more."
+    f = plane(contested_settings(pg=says, lab=other))
+    tid, _build = f.brownfield()
+    f.step()
+    w = f.bodies()
+    row = w.pg_claim(subtasks=["Q"], statement="The default page size is 500 rows")
+    row["supporting"] = [w.passage("SRC-1", says)]
+    row[side] = [*row.get(side, ()), w.passage("SRC-2", other)]
+    r, tok = f.start(tid)
+    for url in (PG_DOC, LAB_DOC):
+        f.research.fetch(r, tok, url)
+    lab = {"source_id": "SRC-2", "version": "1", "origin_experiment": "o-lab", "identity": {"authors_or_org": LAB, "url": LAB_DOC}}
+    assert f.propose(tid, r, tok, "research_evidence.add", f.evidence_body(r, [row], [w.pg_source(), lab]))["status"] == "ACCEPTED"
+    f.finish(tid, r, tok)
+    f.step()
+    real = f.verdict_body
+
+    def said(*a, **k):                    # what a model answers: every quote is valid, and what it reads in it
+        body = real(*a, **k)
+        for v in body["verdicts"]:
+            v.update({"valid_quote": True, "entailment": entailment, "applicability": "MATCH"} if v["source_id"] == "SRC-2" else {})
+        return body
+    f.verdict_body = said
+    f.check_run(tid, ScriptedJudge(entail={(row["statement"], other): entailment}))
+    f.step()
+    led, _ = f.cp.research.ledger(f.cp.research.control(f.prj, tid)["ledger_id"])
+    assert led["claims"][0]["status"] == status, led["claims"][0]
+    assert not any(v["valid_quote"] and v["entailment"] == "SUPPORTS" and v["side"] == "SUPPORTING" and v["source_id"] == "SRC-2"
+                   for v in led["claims"][0]["passage_verdicts"])
+
+
+@pytest.mark.parametrize("answer, valid, kept", [("CONTRADICTS", True, "CONTRADICTS"), ("SUPPORTS", False, "ABSTAIN"), ("NEUTRAL", False, "ABSTAIN")])
+def test_the_checker_judges_a_genuine_quote_with_another_quantity(answer, valid, kept):
+    from asmh.core.api import bytes_digest
+    from asmh.research.checker import ClaimChecker
+    quote = "The limit is 300 rows."
+    c = ClaimChecker("chk", "ses", ScriptedJudge(entail={("The limit is 500 rows", quote): answer}), lambda _d: f"Intro. {quote} End.")
+    p = {"source_id": "SRC-1", "quote": quote, "quote_digest": bytes_digest(quote.encode())}
+    v = c._passage({"id": "C", "statement": "The limit is 500 rows"}, p, "SUPPORTING", {"SRC-1": {}}, {"SRC-1": "sha256:0"})
+    assert (v["valid_quote"], v["entailment"], c.calls) == (valid, kept, 1)

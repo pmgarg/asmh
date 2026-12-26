@@ -34,10 +34,10 @@ def settings(pages=None, transport=None, **kw):
                             claim_check_budget=dict(IF.BUDGET), **kw)
 
 
-def contested_settings(**kw):
+def contested_settings(pg=PG_TEXT, lab=LAB_NO, **kw):
     """Two catalogued publishers whose pages disagree."""
     return ResearchSettings(catalog=R.SourceCatalog.from_mapping({**CATALOG, LAB: {"quality": "PRIMARY_PEER_REVIEWED", "domains": ["lab.example.org"]}}),
-                            transport=DictTransport({PG_DOC: PG_TEXT, LAB_DOC: f"A field study.\n{LAB_NO}\nEND"}),
+                            transport=DictTransport({PG_DOC: pg, LAB_DOC: f"A field study.\n{lab}\nEND"}),
                             claim_check_budget=dict(IF.BUDGET), **kw)
 
 

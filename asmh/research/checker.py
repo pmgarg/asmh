@@ -14,12 +14,12 @@ Deterministic first (SI-01 #1): for every passage
 3. numeric statements: every quantity in the claim statement (number with its unit, sign, exponent; version; name with
    digits) must be stated by the quote (asmh.research.quantities; NUMERIC_RECOMPUTE in its simplest sound form: a
    quantity the source does not state cannot be supported by it), and the quote may not cut a word or quantity of the
-   source ("5 ms" out of "95 ms").
+   source ("5 ms" out of "95 ms"). A quote with other quantities is still judged: it may contradict the statement.
 
 `passage_problem` is these checks as one pure function: the controller runs it again on its own snapshot for every
 submitted verdict (ResearchController.submit_claim_check), so a job cannot declare an invalid quote valid.
 
-Only valid passages go to the entailment judge (the model call), and only one call per valid passage. Relevance
+Only passages of the snapshot go to the entailment judge (the model call), with one call each. Relevance
 (J05) is judged per (claim, subtask the claim names), bound by the controller to the subtask specification digest.
 The judge is a port; whether its verdicts may set claim status is decided by the controller from the judge's
 calibration (C13.9): before phase 4 every check waits for a human QA decision.
@@ -81,9 +81,11 @@ def numbers_stated(statement: str, quote: str) -> bool:
     return Q.stated(statement, quote)
 
 
-def passage_problem(claim: Mapping, passage: Mapping, side: str, sources: Any, text: str | None) -> str | None:
+def passage_problem(claim: Mapping, passage: Mapping, side: str, sources: Any, text: str | None,
+                    entailment: str | None = None) -> str | None:
     """Why a passage is not a valid quote for its claim (None = valid). `text` is the snapshot of the passage's source
-    (None: no snapshot)."""
+    (None: no snapshot). `entailment`: what the check read in it. A quote that contradicts the statement states other quantities than
+    the statement does, so the rule about quantities is not for it, on whichever side the agent filed it."""
     quote = passage.get("quote") or ""
     if passage.get("source_id") not in sources:
         return "the passage names no source of the ledger"
@@ -93,7 +95,7 @@ def passage_problem(claim: Mapping, passage: Mapping, side: str, sources: Any, t
         return "the quote digest does not match the quote"
     if not quote_in_snapshot(text, quote, passage.get("locator")):
         return "the quote is not in the snapshot at its locator"
-    if side == "SUPPORTING" and not numbers_stated(claim["statement"], quote):
+    if side == "SUPPORTING" and entailment != "CONTRADICTS" and not numbers_stated(claim["statement"], quote):
         return "the quote does not state every quantity of the statement"
     return None
 
@@ -140,16 +142,17 @@ class ClaimChecker:
         v = {"claim_id": c["id"], "source_id": sid, "side": side, "valid_quote": False, "entailment": "ABSTAIN"}
         d = snaps.get(sid)
         text = self.snapshot(d) if d else None
-        if passage_problem(c, p, side, sources, text) is not None:
-            return v
-        v["valid_quote"] = True
-        if self.judge is None:
+        ok = passage_problem(c, p, side, sources, text) is None
+        # a genuine quote with other quantities than the statement's cannot support it, but the judge may find that it contradicts it
+        if self.judge is None or passage_problem(c, p, side, sources, text, "CONTRADICTS") is not None:
+            v["valid_quote"] = ok
             return v
         self.calls += 1
         url = (sources[sid].get("identity") or {}).get("url", "")
         wrapped = self.envelope(url, d, p.get("quote") or "")
         e = self.judge.entailment(c["statement"], wrapped)
-        v["entailment"] = e if e in ENTAILMENTS else "ABSTAIN"
+        v["valid_quote"] = ok or e == "CONTRADICTS"
+        v["entailment"] = e if e in ENTAILMENTS and v["valid_quote"] else "ABSTAIN"
         if side == "SUPPORTING" and v["entailment"] == "SUPPORTS" and hasattr(self.judge, "applicability"):
             self.calls += 1           # C09.15 applicability (environment, scale, versions) against the claim's context
             a = self.judge.applicability(c["statement"], dict(c.get("applicability") or {}, match=None), wrapped)

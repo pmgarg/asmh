@@ -476,7 +476,7 @@ class ResearchController:
             dg = (der.get(v["source_id"]) or {}).get("snapshot_digest")
             if v["source_id"] not in texts:
                 texts[v["source_id"]] = snapshot_text(self._view if self._view is not None else self.engine, dg) if dg else None
-            why = passage_problem(c, p, v["side"], der, texts[v["source_id"]])
+            why = passage_problem(c, p, v["side"], der, texts[v["source_id"]], v.get("entailment"))
             w = dict(v)
             if why is not None or v.get("valid_quote") is not True:
                 w.update(valid_quote=False, entailment="ABSTAIN")
