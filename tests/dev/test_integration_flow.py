@@ -567,6 +567,16 @@ def protected_tests(p, content):
                     critical=False)
 
 
+def review_design(p, rec):
+    """A reviewer GRANTS the REVIEW bound to this design record's digest."""
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{rec.entity_id}"},
+                              binds={"artifact_digests": [design_record_digest(rec.data)]},
+                              subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+    return apr
+
+
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
     put_record, K5 content) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's
@@ -577,10 +587,7 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
     if review:
-        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                  "target": f"artifact/{rid}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
-                                  subject=("artifact", rid), requested_by=SVC, required_role="reviewer")
-        p.grant(apr, REVIEWER)
+        review_design(p, rec)
     DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
     protected_tests(p, content)
     return rid

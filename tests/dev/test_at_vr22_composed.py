@@ -119,9 +119,9 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     # ---------------------------------------------------------------- (1)+(2) the controller orders; ISO-5 on the plane
     from tests.dev.test_verify_test_jobs import compilation
     # a new design record with a tier-2 obligation no protected test covers yet (P07's need for a TEST_AUTHORING job)
-    p.eng.put_record("design_compilation", new_id("art"), {"project_id": p.prj, "content": compilation(
+    IF.review_design(p, p.eng.put_record("design_compilation", new_id("art"), {"project_id": p.prj, "content": compilation(
         p.prj, rid, [("TO-AUTHOR", 2, [f"{rid}.AC1"])])}, project_id=p.prj, actor=IF.DESIGNER,
-        idempotency_key=new_id("evt"))
+        idempotency_key=new_id("evt")))
     jobs = p.cp.protected_test_jobs(BUDGET)
     acts = jobs.order_missing(p.prj)
     ordered = p.tasks("VERIFICATION_JOB")
