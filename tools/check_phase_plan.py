@@ -227,13 +227,17 @@ def _owner_of(plan: dict, f: str) -> str | None:
 
 
 def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
-    """ref -> {path: blob} for every given ref (one ls-tree per ref)."""
+    """ref -> {path: "mode blob"} for every given ref (one ls-tree per ref). The mode counts: a script made executable, or a
+    file turned into a link, is a change (V-IA-06)."""
     out = {}
     for ref in pattern_refs:
         r = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=ROOT, capture_output=True)
         if r.returncode == 0:
-            out[ref] = {ln.split("\t", 1)[1]: ln.split()[2] for ln in os.fsdecode(r.stdout).split("\0") if "\t" in ln}
+            out[ref] = {ln.split("\t", 1)[1]: " ".join(ln.split()[0:3:2]) for ln in os.fsdecode(r.stdout).split("\0") if "\t" in ln}
     return out
+
+
+GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
 
 
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
@@ -349,16 +353,33 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
 
 
 def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
-    """Rule 5b (SW4-06): on a branch in no lane, a protected path is as on a governance branch, exactly."""
+    """Rule 5b (SW4-06): on a branch in no lane, a protected path is as on a governance branch, exactly. V-IA-06: as on the
+    current governance line (GOVERNANCE_LINE), or as on a governance branch whose version was made on top of the line's latest
+    change of that file: an old copy that some earlier governance branch still holds is not a current decision of the owner."""
     hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
     if not hit:
         return []
     refs = _origin_refs(("governance/",))
     trees = _trees(refs + ([head] if head else []))
     here = trees.get(head, {}) if head else {}
-    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from every governance "
-            f"branch; change it on a governance/* branch for the owner to review" for f in hit
-            if here.get(f) is None or not any(trees.get(r, {}).get(f) == here[f] for r in refs)]   # a deletion never
+
+    def current(f: str) -> bool:
+        same = [r for r in refs if trees.get(r, {}).get(f) == here[f]]
+        return GOVERNANCE_LINE in same or any(_built_on_line(r, f) for r in same)
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the governance line "
+            f"and from every governance branch made on top of it; change it on a governance/* branch for the owner to review"
+            for f in hit if here.get(f) is None or not current(f)]                                  # a deletion never
+
+
+def _built_on_line(ref: str, f: str) -> bool:
+    """Whether `ref` contains the governance line's latest change of `f`. No line, or a history cut short: False."""
+    last = subprocess.run(["git", "log", "-1", "--format=%H", GOVERNANCE_LINE, "--", f], cwd=ROOT, capture_output=True, text=True)
+    commit = last.stdout.strip()
+    if last.returncode != 0:
+        return False
+    if not commit:                                   # a file the line never had: any governance branch may introduce it
+        return True
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=ROOT, capture_output=True).returncode == 0
 
 
 def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None,
