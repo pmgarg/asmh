@@ -194,18 +194,21 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
         drive(None)
 
 
-def test_evidence_of_a_protected_run_is_accepted_only_with_all_three():
+def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     good = {"evidence_signing": {"mode": PC.DEPLOYED, "project_id": PRJ,
                                  "keys": [{"identity": PC.CONTROLLER, "project_id": PRJ, "keyid": "k", "status": "ACTIVE"}]},
-            "security_boundaries": {"verdict": "PASS"}, "verifier_qualification": {"in_force": True}, "model_calls": 3}
+            "security_boundaries": {"verdict": "PASS"}, "verifier_qualification": {"in_force": True}, "model_calls": 3,
+            "data_admission": {"key": "GOVERNANCE", "problems": []}, "protocol_review": {"key": "GOVERNANCE"}}
     assert PC.evidence_problems(good) == []
-    free = {**good, "model_calls": 0, "verifier_qualification": {"in_force": False}}
+    free = {**good, "model_calls": 0, "verifier_qualification": {"in_force": False}, "protocol_review": {"key": "SYNTHETIC (free)"}}
     assert PC.evidence_problems(free) == []
     other = json.loads(json.dumps(good))
     other["evidence_signing"]["project_id"] = OPS
     for bad in ({**good, "evidence_signing": {**good["evidence_signing"], "mode": PC.TEST_KEYS}}, other, {**good, "security_boundaries": {}},
                 {k: v for k, v in good.items() if k != "evidence_signing"}, {**good, "verifier_qualification": {"in_force": False}},
-                {**good, "verifier_qualification": {}}):
+                {**good, "verifier_qualification": {}}, {**good, "protocol_review": {"key": "SYNTHETIC"}},
+                {**good, "data_admission": {"key": "SYNTHETIC (made by the driver)", "problems": []}},
+                {**good, "data_admission": {"key": "GOVERNANCE", "problems": ["expired"]}}, {**free, "data_admission": {}}):
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
