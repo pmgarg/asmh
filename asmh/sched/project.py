@@ -18,7 +18,7 @@ cancelled through the run (R09 then T19), the cancellation path of S1.2.6.
 """
 from __future__ import annotations
 
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import Command, EffectContext, GuardContext, PolicyDenied, TransitionEngine, new_id, thaw
 from asmh.sched.scheduler import task_kinds

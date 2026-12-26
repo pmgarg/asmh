@@ -52,7 +52,7 @@ import re
 from datetime import datetime
 from types import MappingProxyType
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.api import (TRIAL_RUNNER, FrozenDict, PolicyDenied, ReadView, ValidationError, budget_account,
                            evaluation_of, freeze, record_digest, thaw)
