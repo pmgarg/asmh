@@ -12,7 +12,7 @@ import pytest
 from asmh.adapters.pi import channel, model_channel
 from asmh.api.http import serve_in_thread
 from asmh.sched.integration.controller import is_dependency_manifest
-from asmh.security import gateway
+from asmh.security import connect as C, gateway
 from asmh.security.dep_controller import merge_dependency_problems
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.connect import connect_checked
@@ -129,15 +129,15 @@ def test_the_provider_transport_reaches_a_provider_whose_first_address_is_unreac
 
     def connect(address, timeout=None):
         tried.append(address[0])
-        if ":" in address[0]:
-            raise OSError("no IPv6 route")
+        if ":" not in address[0]:
+            raise OSError("no IPv4 route")
         return a
-    monkeypatch.setattr(gateway, "socket", SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(C, "socket", SimpleNamespace(create_connection=connect))       # where every way out connects (P2C-04)
     monkeypatch.setattr(gateway, "_CALL_TICKET", SimpleNamespace(get=lambda: "ticket"))
     t = PinnedHTTPS("api.anthropic.com", 443, EgressPolicy(["api.anthropic.com:443"]),
                     resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"],
                     context=SimpleNamespace(wrap_socket=lambda s, server_hostname: s))
-    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["2606:4700::1", "8.8.8.8"]
+    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["8.8.8.8", "2606:4700::1"]
     b.close()
 
 
