@@ -54,6 +54,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
@@ -326,8 +327,52 @@ class Conductor:
                 return self._end(rec)
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
-        last_mark, last_moved = None, self.monotonic()
-        outage_since, outage_paused, outage_n = None, 0.0, 0        # SW2-03: the outage the rounds are in now
+        s = SimpleNamespace(started=started, last_mark=None, last_moved=self.monotonic(),
+                            outage_since=None, outage_paused=0.0, outage_n=0)       # SW2-03: the outage it is in now
+        while True:
+            try:
+                if s.outage_n:
+                    if (self._durable_limits() or {}).get("outcome") in KEPT_OUTCOMES:
+                        return self._end(rec)       # the refused write was the one after the outcome: it stands
+                    self._save(rec, round_open=None, wait_open_at=None)     # this process still counts: nothing is open
+                return self._loop(rec, s)
+            except (Outage, *_infrastructure_errors()) as exc:
+                # V-H2-03: the store refuses the conductor's OWN reads and writes (a full disk, a locked database), not
+                # an actor's: the same outage, waited out the same way. Every such write is a compare-and-set of what
+                # is committed, so doing it again after a refusal, or after a commit whose answer was lost, is safe.
+                logging.getLogger("asmh.evals.conductor").warning("trial %s: the store refused the conductor: %s: %s",
+                                                                  self.project_id, type(exc).__name__, exc)
+                rec.errors.append({"round": rec.rounds, "actor": "conductor", "infrastructure": True,
+                                   "error": f"{type(exc).__name__}: {exc}"[:2000]})
+                rec.outcome, rec.blockers = "RUNNING", []
+                s.outage_since = self.monotonic() if s.outage_since is None else s.outage_since
+                if self._outage_lasted(s):
+                    return self._end_unrecorded(rec, exc)
+                self._outage_pause(s)
+
+    def _outage_lasted(self, s: Any) -> bool:
+        # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
+        return max(self.monotonic() - s.outage_since, s.outage_paused) >= self.outage_limit_s
+
+    def _outage_pause(self, s: Any) -> None:
+        pause = INFRA_PAUSES_S[min(s.outage_n, len(INFRA_PAUSES_S) - 1)]
+        s.outage_n, s.outage_paused = s.outage_n + 1, s.outage_paused + pause
+        self.wait(pause)
+        s.last_moved += pause                   # the outage's own pause is no idling of the agents (idle_limit_s)
+
+    def _end_unrecorded(self, rec: TrialRecord, exc: BaseException) -> TrialRecord:
+        """V-H2-03: the outage lasted and the store still refuses, so the outcome cannot be committed: the caller gets it,
+        with a completion fact that fails, and the committed limits stay as they are (a later conductor continues them)."""
+        try:
+            return self._end_outage(rec)
+        except (Outage, *_infrastructure_errors()):
+            why = f"{type(exc).__name__}: {exc}"[:2000]
+            rec.outcome, rec.blockers = "INFRASTRUCTURE_FAILURE", [{"infrastructure": "conductor", "error": why}]
+            rec.completion = {"store": f"the store refused the conductor's writes: {why}"}
+            rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED", **rec.labels}
+            return rec
+
+    def _loop(self, rec: TrialRecord, s: Any) -> TrialRecord:
         while True:
             self._save(rec)
             state = self._project_state()
@@ -349,14 +394,18 @@ class Conductor:
                     rec.outcome = None
                     continue
             limit = "ROUND_LIMIT" if rec.rounds >= self.max_rounds else \
-                "WALL_LIMIT" if self.monotonic() - started > self.wall_limit_s or self.past_deadline() else None
+                "WALL_LIMIT" if self.monotonic() - s.started > self.wall_limit_s or self.past_deadline() else None
             if limit is not None:
                 if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
                     return self._end_outage(rec)        # reached inside an outage: never the arm's own result
                 rec.outcome = limit
                 return self._end(rec)
             rec.rounds += 1
-            self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
+            try:
+                self._save(rec, round_open=rec.rounds)  # CP15-05: the round is committed as used before any work
+            except BaseException:
+                rec.rounds -= 1                         # V-H2-03: not committed, so not used: no work was done
+                raise
             round_began = self.monotonic()
             moved = self.round(rec)
             self._save(rec, round_open=None)
@@ -365,28 +414,24 @@ class Conductor:
             # means when it lasts is decided as before (no_progress_reason)
             unavailable = not moved and any(e["round"] == rec.rounds and e.get("unavailable") for e in rec.errors)
             if not infra_rounds and not unavailable:
-                outage_since, outage_paused, outage_n = None, 0.0, 0
+                s.outage_since, s.outage_paused, s.outage_n = None, 0.0, 0
             else:
-                outage_since = round_began if outage_since is None else outage_since
+                s.outage_since = round_began if s.outage_since is None else s.outage_since
                 # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
-                lasted = max(self.monotonic() - outage_since, outage_paused)
-                if lasted < self.outage_limit_s or 0 < infra_rounds < INFRA_ERROR_ROUNDS:
-                    pause = INFRA_PAUSES_S[min(outage_n, len(INFRA_PAUSES_S) - 1)]
-                    outage_n, outage_paused = outage_n + 1, outage_paused + pause
-                    self.wait(pause)
-                    last_moved += pause             # the outage's own pause is no idling of the agents (idle_limit_s)
+                if not self._outage_lasted(s) or 0 < infra_rounds < INFRA_ERROR_ROUNDS:
+                    self._outage_pause(s)
                     continue
             if infra_rounds:
                 return self._end_outage(rec)
             if self.idle_limit_s is not None:
                 mark = self.milestones()
-                if mark != last_mark:
-                    last_mark, last_moved = mark, self.monotonic()
-                elif self.monotonic() - last_moved > self.idle_limit_s and self.live_runs():
+                if mark != s.last_mark:
+                    s.last_mark, s.last_moved = mark, self.monotonic()
+                elif self.monotonic() - s.last_moved > self.idle_limit_s and self.live_runs():
                     # checked before `moved`: committed events alone (an agent looping on refusals) are not progress
                     rec.final_state = self._project_state()
                     rec.outcome = "NO_PROGRESS"
-                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - last_moved)}
+                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - s.last_moved)}
                                                       for r in self.live_runs()]
                     return self._end(rec)
             if moved:
