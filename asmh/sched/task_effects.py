@@ -13,7 +13,8 @@ authoriser read them (checkpoint 1 rule: the task holds the lease token, the run
   resumed (R08 then supersedes it in the same transaction); START otherwise (FR-SM-11). The outbox effect runtime.negotiate follows from R01, never from here.
 * run.create_restart (R10): a new REQUESTED run (mode RESTART) under the SAME lease token, from the superseded one.
 * attempt.increment (T14) / attempt.reset (T17): the repair-attempt counter; a reopened task (T17, owner decision)
-  also gets a fresh lease-expiry budget (as asmh_ref eff_attempt_reset).
+  also gets a fresh lease-expiry budget (as asmh_ref eff_attempt_reset) and a new generation of its other per-task
+  bounds: defect reports, UNKNOWN diagnoses, rejected runtimes (SW3-03, SW3-07).
 * dependants.block (T10, T15, T18, T19, T21): direct and transitive PENDING/READY dependants become BLOCKED in the
   same transaction (FR-SM-06); the scheduler's T01 unblocks them only when their dependencies succeed, so a reopened
   task (T17) that later succeeds releases them.
@@ -29,7 +30,7 @@ the run restarts from its checkpoint instead of resuming without a token).
 from __future__ import annotations
 
 from collections import namedtuple
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
 
@@ -322,7 +323,22 @@ class TaskRunEffects:
     def attempt_reset(self, ctx: EffectContext) -> None:
         self._task(ctx)
         # SW3-03: a reopened task may be negotiated with every runtime again (T21 would end it at once otherwise)
-        ctx.patch(attempt=0, lease_expiries=0, retry_backoff=None, rejected_runtimes=[])
+        patch: dict[str, Any] = {"attempt": 0, "lease_expiries": 0, "retry_backoff": None, "rejected_runtimes": []}
+        # SW3-07: the new attempt budget starts its other bounds again too. Before, the defect report cap and the UNKNOWN
+        # diagnoses counted over the task's whole life, so a task reopened after its cap had no report, no T10 and no ask
+        # left. The ended generation is kept as history, never counted again.
+        defects = thaw(self._task(ctx).data.get("defect_reports")) or {}
+        if defects.get("count") or defects.get("cap_reached_at"):
+            earlier = defects.pop("earlier", [])
+            patch["defect_reports"] = {"count": 0, "reports": [], "earlier": [*earlier, defects]}
+        if self._task(ctx).data.get("unknown_diagnoses"):
+            patch["unknown_diagnoses"] = 0
+            # a second consecutive UNKNOWN escalates: the ended generation's is not the first of this one. Any other
+            # diagnosis stays (a held regression is restored from it before the next lease)
+            diag = (thaw(self._task(ctx).data.get("current_diagnosis")) or {}).get("result") or {}
+            if diag.get("recovery_class") == "UNKNOWN":
+                patch["current_diagnosis"] = None
+        ctx.patch(**patch)
 
     # ------------------------------------------------------------------------------------------------ dependants
     def dependants_block(self, ctx: EffectContext) -> None:

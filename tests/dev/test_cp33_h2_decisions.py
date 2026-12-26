@@ -16,7 +16,11 @@ from asmh.evals.conductor import Conductor
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
 from asmh.sched.integration.githost import GitHost
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from asmh.verify.api import DefectReportDesk
+from asmh.verify.jobs import CONTROLLER
 from tests.dev.test_integration_flow import OWNER, SVC, evidence  # noqa: F401
+from tests.dev.test_verification_failure_route import b, failing  # noqa: F401
+from tests.dev.test_verify_service import needs_grader
 
 
 @pytest.fixture
@@ -277,3 +281,61 @@ def test_sw3_03_a_task_every_runtime_rejected_asks_the_owner_and_a_reopened_one_
     finally:
         p.close()
         s.close()
+
+
+# ------------------------------------------------------------------------------------------------------------- SW3-07
+@needs_grader
+def test_sw3_07_a_task_reopened_after_its_report_cap_starts_a_new_generation_and_can_end_again(b, tmp_path):  # noqa: F811
+    p = b.p
+    b.design()
+    failing(b, tmp_path)
+    b.vc.defects = DefectReportDesk(p.eng, p.clock.iso, cap=1)
+    q = p.proj("task", b.task)
+    p.eng.record_data("task", b.task, {"defect_reports": {"count": 1, "reports": [
+        {"report_no": 1, "attempt": 9, "report_id": "art_01J00000000000000000000001", "digest": "sha256:" + "0" * 64}]},
+        "unknown_diagnoses": 1}, expected_version=q.version, project_id=p.prj, actor=dict(CONTROLLER), note="earlier")
+    (a,) = b.vc.work(p.prj, build_job=b.jobs())
+    assert (a["route"]["action"], p.state("task", b.task)) == ("T10", "FAILED_TERMINAL")
+
+    def fail_again():
+        while p.state("task", b.task) != "LEASED":                       # T14 after its backoff, then the lease
+            p.clock.advance(minutes=30)
+            p.tick()
+        p.fire("task", b.task, "T06", F.RUNTIME, token=F.run_task(p, b.task))
+        p.cp.dispatcher.drain()
+        (a,) = b.vc.work(p.prj, build_job=b.jobs())
+        return a["route"]["action"], p.state("task", b.task)
+
+    def reopen():
+        ask = [x for x in asks(p, "ESCALATION", "task") if x.state == "REQUESTED"][-1]
+        p.grant(ask.entity_id)
+        p.fire("task", b.task, "T17", OWNER)
+        d = thaw(p.proj("task", b.task).data)
+        assert d["defect_reports"]["count"] == 0 and "cap_reached_at" not in d["defect_reports"]
+        assert d["unknown_diagnoses"] == 0 and d["defect_reports"]["earlier"][-1]["cap_reached_at"]
+    reopen()
+    assert fail_again() == ("T13", "FAILED_RETRYABLE")                   # a report of its own for the first failure
+    assert p.proj("task", b.task).data["defect_reports"]["count"] == 1
+    assert fail_again() == ("T10", "FAILED_TERMINAL")                    # its next failure: the cap again, and T10 again
+    reopen()
+    assert fail_again() == ("T13", "FAILED_RETRYABLE")
+    assert len(p.proj("task", b.task).data["defect_reports"]["earlier"]) == 2
+
+
+@needs_grader
+def test_sw3_07_a_stop_between_the_cap_and_its_t10_is_finished_by_the_next_round(b, tmp_path, monkeypatch):  # noqa: F811
+    import asmh.verify.enforcement as E
+    p = b.p
+    b.design()
+    failing(b, tmp_path)
+    b.vc.defects = DefectReportDesk(p.eng, p.clock.iso, cap=1)
+    q = p.proj("task", b.task)
+    p.eng.record_data("task", b.task, {"defect_reports": {"count": 1, "reports": []}}, expected_version=q.version,
+                      project_id=p.prj, actor=dict(CONTROLLER), note="earlier")
+    real = E._terminal
+    monkeypatch.setattr(E, "_terminal", lambda *a: None)                 # the T10 is lost
+    (a,) = b.vc.work(p.prj, build_job=b.jobs())
+    assert a["route"]["action"] == "T10_REFUSED", a
+    monkeypatch.setattr(E, "_terminal", real)
+    (a,) = b.vc.work(p.prj, build_job=b.jobs())
+    assert (a["route"]["action"], p.state("task", b.task)) == ("T10", "FAILED_TERMINAL")
