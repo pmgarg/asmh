@@ -6,7 +6,6 @@ import subprocess
 
 import pytest
 
-from asmh.core.api import ValidationError
 from asmh.core.checkpoints import dir_digest, tree_digest
 from asmh.sched.integration.githost import GitHost
 from tools import check_phase_plan as cpp
@@ -67,14 +66,13 @@ def test_a_link_to_a_folder_is_part_of_the_digest(repo):
     assert tree_digest(repo.path, c) == dir_digest(repo.path)
 
 
-def test_a_name_that_is_not_utf8_is_recorded_as_its_escape(repo):
-    """V-IC-04: it raised UnicodeDecodeError through the merge worker. A record can hold the escape (phase 2: such a name
-    in a repository that already exists stops nothing)."""
+def test_a_name_that_is_not_utf8_is_read_with_its_bytes_escaped(repo):
+    """V-IC-04, SW2-07: it raised UnicodeDecodeError through the merge worker."""
     base = repo.commit({"a.txt": "a"})
     c = repo.commit({os.fsdecode(b"bad\xff.txt"): "x"})
     host = GitHost(repo.path)
-    for ask in (lambda: host.changed_paths(base, c), lambda: host.tree_paths(repo("rev-parse", f"{c}^{{tree}}"))):
-        assert "bad\\xff.txt" in ask()
+    assert host.changed_paths(base, c) == ["bad\\xff.txt"]
+    assert host.tree_paths(repo("rev-parse", f"{c}^{{tree}}")) == ["a.txt", "bad\\xff.txt"]
     assert host.file_reader(c)("a.txt") == b"a" and host.file_reader(c)("none") is None
 
 

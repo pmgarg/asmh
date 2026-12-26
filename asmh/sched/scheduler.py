@@ -392,7 +392,8 @@ class Scheduler:
 
     def tick(self) -> dict[str, list[str]]:
         """One scheduler pass (LLD C03.2). Returns the task ids moved per transition."""
-        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": []}
+        moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": [],
+                                       "T21": []}
         with self.engine.store.read() as u:
             project = u.projections.get("project", self.project_id)
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
@@ -444,6 +445,11 @@ class Scheduler:
                     self._port(self.on_leased, t.entity_id)
             elif failed:
                 self._log_runtime_rejection(t, failed)
+                # LLD C03.2, K2 T21 (SW3-03): negotiation rejected every registered runtime for this task, so no later
+                # tick can lease it: it ends with the owner's escalation instead of staying READY unasked
+                none_left = self._cmd(t, "T21", f"T21:{t.entity_id}:{t.version}")
+                if not self.engine.check(none_left):
+                    self._fire(none_left, moved)
         return moved
 
     def _room_for(self, t) -> bool:

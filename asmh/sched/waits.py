@@ -73,6 +73,13 @@ def wait_record_id(project_id: str, key: str) -> str:
     return new_id("art", ms=0, rand=h[:10])
 
 
+def integration_incident_wait_key(inc: Mapping[str, Any]) -> str:
+    """WaitBounds key of an integration incident's owner escalation (checkpoint 23 pass 3): one per incident kind,
+    target branch and MERGE intent (or merge request), so the same incident again finds its own wait."""
+    subj = inc.get("intent") or inc.get("merge_request") or inc.get("merge_commit") or ""
+    return f"integration-incident:{inc.get('kind')}:{inc.get('target_branch')}:{subj}"
+
+
 def wait_binds(view: Any, record_id: str) -> Mapping[str, Any] | None:
     """Binds provider of the WAIT_SUBJECT approval: the digest of the escalation the record names (None: nothing
     escalated, a decision is refused)."""
@@ -470,4 +477,4 @@ class WaitBounds:
 
 
 __all__ = ["ESCALATION_EXPIRES_S", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "PARKED_DISPOSITION", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
-           "WaitBounds", "parked_disposition_id", "wait_binds", "wait_record_id"]
+           "WaitBounds", "integration_incident_wait_key", "parked_disposition_id", "wait_binds", "wait_record_id"]

@@ -58,7 +58,10 @@ class DefectReportDesk:
         refusal, moves the task to FAILED_TERMINAL (T10, UNRECOVERABLE, escalation) and raises CapReached."""
         p = _task(self.engine, task_id)
         d = thaw(p.data.get(DEFECTS)) or {"count": 0, "reports": []}
+        end = f"defect-cap:{task_id}:{p.data.get('current_run_id')}"         # one T10 per candidate, not per task
         if d.get("cap_reached_at"):
+            if p.state in TERMINAL_FROM:                 # a stop between the record below and its T10
+                _terminal(self.engine, p, "UNRECOVERABLE", end)
             raise CapReached(f"task {task_id} already reached its defect report cap")
         n = int(d.get("count", 0)) + 1
         pid, attempt = p.data["project_id"], int(p.data.get("attempt", 0)) + 1
@@ -71,7 +74,7 @@ class DefectReportDesk:
                                     actor=dict(CONTROLLER), note="verification controller: defect report cap reached")
             p = _task(self.engine, task_id)
             if p.state in TERMINAL_FROM:
-                _terminal(self.engine, p, "UNRECOVERABLE", f"defect-cap:{task_id}")
+                _terminal(self.engine, p, "UNRECOVERABLE", end)
             raise
         d["count"] = n
         d.setdefault("reports", []).append({"report_no": n, "attempt": attempt, "report_id": rep.report["id"], "digest": record_digest(rep.report), "minimal": rep.minimal,
