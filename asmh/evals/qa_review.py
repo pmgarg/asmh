@@ -266,8 +266,17 @@ def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, 
     with cp.store.read() as u:
         p = u.projections.get("project", project_id)
         jobs = {t.entity_id: {k: (t.data.get("verification_job") or {}).get(k) for k in ("candidate", "candidate_digest",
+def _signed_evidence(obligation_set: Mapping | None) -> dict:
+    """The evidence records of a task's current obligation set and the outcome each one states (worst first if it has several)."""
+    said: dict[str, set] = {}
+    for o in (obligation_set or {}).get("observed") or []:
+        if o.get("evidence_id"):
+            said.setdefault(str(o["evidence_id"]), set()).add(str(o.get("outcome")))
+    return {"evidence": sorted(said), "outcomes": {e: min(x - {"PASS"} or x) for e, x in sorted(said.items())}}
+
+
                                                                                       "environment_digest")}
-                | {"evidence": sorted(o.get("evidence_id") for o in (t.data.get("obligation_set") or {}).get("observed") or [])}
+                | {"state": t.state, **_signed_evidence(t.data.get("obligation_set"))}
                 for t in u.projections.list("task") if t.data.get("project_id") == project_id and t.data.get("verification_job")}
     return thaw({"format": VERDICT_PACKET_FORMAT, "project_id": project_id, "project_state": p.state if p is not None else None,
                  "completion": completion_facts(cp, project_id),
@@ -296,8 +305,10 @@ def readiness_problems(packet: Mapping) -> list[str]:
     if s.get("verdict") != "PASS" or s.get("executed") is not True or not s.get("checks") \
             or {*s["checks"].values(), *(s.get("journeys") or {}).values()} != {"PASS"}:
         out.append("no executed product session in which every check and journey passed on the delivered tree")
-    if not packet.get("verification") or any(not j.get("evidence") for j in packet["verification"].values()):
-        out.append("a verified task has no signed evidence")
+    # EV2-10: a cancelled, invalidated or replaced task delivered nothing; it is listed with its state and needs no evidence
+    done = {t: j for t, j in (packet.get("verification") or {}).items() if j.get("state", "SUCCEEDED") == "SUCCEEDED"}
+    if not done or any(not j.get("evidence") or "state" in j and "PASS" not in (j.get("outcomes") or {}).values() for j in done.values()):
+        out.append("a verified task has no signed evidence that passed")
     if not packet.get("isolation") or any(str(v).startswith(("UNAUTHENTICATED", "UNDECLARED", "UNVERIFIED"))
                                           for v in packet["isolation"].values()):
         out.append("an execution has no authenticated isolation record")
@@ -331,6 +342,8 @@ def _tty(text: str) -> str:
 
 
 def _now() -> str:
+    if require_use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != "QUALIFIED":       # EV2-06
+        out.append(f"the runtime manifest was signed for {(packet.get('manifest') or {}).get('use')} use: no qualified verdict over it")
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -404,6 +417,12 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
     _confirm(body, ask, f"You sign {v.upper()} for this evidence packet.")
     return dict(sign(body))
 
+            f"Runtime manifest signed for: {(packet.get('manifest') or {}).get('use')} use\n"
+            + (f"NOTE: a {use} verdict over it does not count\n" if use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != use else "")
+            + "".join(f"NOTE: task {t} is {j['state']}: it delivered nothing\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      if j.get("state", "SUCCEEDED") != "SUCCEEDED")
+            + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
 
 def key_id_of(key: Path) -> str:
     return parse_public_key(Path(f"{key}.pub").read_text(encoding="utf-8"))[1]
