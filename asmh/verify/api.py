@@ -15,7 +15,7 @@ from asmh.verify.jobs import (ASSURANCE, Mount, allowed_proposals, assurance_inp
 from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAST_LABEL_ONLY, build_diagnosis,
                                    check_diagnosis, map_diagnosis, rule_label)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
-from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
+from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, run_context, scan
 from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTestStore, sr15_problems
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
@@ -53,7 +53,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "refuse_job_proposal", "DIAG_CONFIDENCE", "DIAG_MARGIN", "DIAG_TABLE", "MAST_LABEL_ONLY", "build_diagnosis",
            "check_diagnosis", "map_diagnosis", "rule_label",
            "CapReached", "Observation", "ProtectedMaterial", "SanitizedReport", "leaks", "sanitize",
-           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "scan",
+           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "run_context", "scan",
            "AccessRecord", "ProtectedTestStore", "sr15_problems",
            "ACTION_TRANSITION", "RECOVERY_GUARDS", "RULE_FAILURE_LABELS", "AccuracyReport", "DiagnosisBook",
            "FailureFacts", "RecordedDiagnosis", "Route", "canonical_labels", "classifier_accuracy", "failure_key",

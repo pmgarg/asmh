@@ -3286,6 +3286,22 @@ class ControlPlane:
         locate, rid = self.run_work_tree_of, (run or {}).get("id")
         return locate(rid) if locate is not None and isinstance(rid, str) else None
 
+    def _monitor_context(self, task: Mapping[str, Any]) -> Any:
+        """The trajectory monitor's ``task_context`` port (review finding VER-07; FR-VR-13): which test runner files the
+        project was TAKEN IN with (its CR-0010 baseline 0 commit; a greenfield project: none) and what the run's own HEAD
+        contains, so an honest builder's own product files and commits are never read as tampering. No baseline 0, no
+        work tree or an unreadable one: unknown, the monitor's stricter reading."""
+        from asmh.verify.api import run_context
+        with self.store.read() as u:
+            zero = [b.data for b in ReadView(u).projections(f"record:{BASELINE_RECORD}")
+                    if b.data.get("project_id") == task.get("project_id") and b.data.get("sequence") == 0]
+        try:
+            tree = self._run_tree_of_run({"id": task.get("current_run_id")})
+        except (AsmhError, OSError):
+            tree = None
+        return run_context(tree, intake_commit=zero[0].get("commit") if len(zero) == 1 else None,
+                           greenfield=len(zero) == 1 and zero[0].get("intake") == "GREENFIELD_EMPTY_INITIAL_COMMIT")
+
     def _rejection_limit_at_expiry(self, task: Any, run: Any) -> bool:
         """The lease reaper's `at_expiry` hook (cold review 26, FR-POL-08): a run whose lease expired at its rejection
         limit (its DENYs in this plane's durable decision log) is never restarted. Its task goes through K2 T10
@@ -4185,7 +4201,8 @@ class ControlPlane:
         # checkpoint 30 (CP26-02): a run's proposals are admitted only under its CURRENT data admission (the same
         # run_data_admission as its permission requests, runtime start and model calls)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
-                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem)
+                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem,
+                             task_context=self._monitor_context)
         # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
         # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)
         decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory,
