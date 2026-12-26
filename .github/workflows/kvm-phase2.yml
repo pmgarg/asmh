@@ -44,11 +44,50 @@ jobs:
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
-      - name: Runner and Pi images
-        id: ready
+      - name: Which legs the request asks for (its last line; "legs=product" alone, or every leg)
+        id: legs
         run: |
-          bash tools/build_runner_image.sh
-          bash tools/build_pi_image.sh
+          last="$(tail -n 1 tests/dev/data/kvm_phase2_request.txt)"
+          case "$last" in *legs=product*) echo "run=product" ;; *) echo "run=all" ;; esac | tee -a "$GITHUB_OUTPUT"
+      - name: Runner image
+        id: runner
+        run: bash tools/build_runner_image.sh
+      - name: Pi image
+        id: ready
+        if: steps.legs.outputs.run == 'all'
+        run: bash tools/build_pi_image.sh
+      # the finished product's own check (independent reviewer, 2026-12-26): build, install, start, commands and pages in a microVM
+      - name: Product microVM (its root file system and the images of its sessions)
+        id: product
+        if: always() && steps.runner.outcome == 'success'
+        run: |
+          free -m; nproc
+          bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+          bash asmh/verify/images/product-vm/build.sh "$RUNNER_TEMP/rootfs"
+          bash asmh/verify/images/browser/build.sh
+          bash asmh/verify/images/abi/build.sh
+          bash asmh/verify/images/cxx-verifier/build.sh
+      - name: A product session in a real microVM, and what it refuses
+        id: productvm
+        if: always() && steps.product.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
+          export ASMH_PRODUCT_VM_ROOTFS="$RUNNER_TEMP/rootfs/product-vm-rootfs.ext4" ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-results/product-vm.json"
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/kv --junitxml="$RUNNER_TEMP/kvm-results/product-vm.xml" tests/dev/kvm_product_vm.py
+          cat "$ASMH_KVM_REPORT"
+      - name: The ordinary product tests, every session of them in a microVM
+        if: always() && steps.productvm.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+          ASMH_PRODUCT_VM_TESTS: firecracker
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_PRODUCT_VM_ROOTFS="$RUNNER_TEMP/rootfs/product-vm-rootfs.ext4"
+          uv run --frozen python -m pytest -q -p no:cacheprovider -p tests.dev.product_vm_everywhere --basetemp=/tmp/kw --durations=15 \
+            --junitxml="$RUNNER_TEMP/kvm-results/product-tests-in-vm.xml" -k "not signing_service" \
+            tests/dev/test_product_runtime.py tests/dev/test_product_browser.py tests/dev/test_installer_state.py tests/dev/test_cli_product.py \
+            tests/dev/test_testhost_product.py tests/dev/test_native_verify.py tests/dev/test_abi_analyzer.py
       - name: A comparison-arm session in its own microVM
         if: always() && steps.ready.outcome == 'success'
         env:
@@ -65,9 +104,8 @@ jobs:
           uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/ke --junitxml="$RUNNER_TEMP/kvm-results/research-experiment.xml" tests/dev/kvm_research_experiment.py
       - name: Discovery rootfs
         id: rootfs
-        if: always() && steps.ready.outcome == 'success'
+        if: always() && steps.ready.outcome == 'success' && steps.product.outcome == 'success'
         run: |
-          bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
           bash asmh/verify/images/repo-python/rootfs.sh "$RUNNER_TEMP/rootfs"
       - name: The discovered commands of the evaluation repositories in microVMs
         if: always() && steps.rootfs.outcome == 'success'
@@ -82,7 +120,6 @@ jobs:
         id: cxxroot
         if: always() && steps.rootfs.outcome == 'success'
         run: |
-          bash asmh/verify/images/cxx-verifier/build.sh
           bash asmh/verify/images/cxx-verifier/rootfs.sh "$RUNNER_TEMP/rootfs"
       - name: The discovered commands of the C++ library and of simdjson in microVMs
         if: always() && steps.cxxroot.outcome == 'success'
