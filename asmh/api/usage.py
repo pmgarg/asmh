@@ -743,17 +743,21 @@ def _body(p: Any) -> dict[str, Any]:
     return thaw(p.data)
 
 
-def _accepted(view: Any) -> set[str]:
-    """The usage records whose uncertain charge does not stop a paid run (CR-0074): resolved by the owner (the record is still
-    the one signed for), and the plane's first LOST_ANSWERS lost answers."""
+def owner_resolved(view: Any) -> set[str]:
+    """The usage records whose uncertain charge the owner accepted with a signed USAGE_RESOLUTION; the record is still the one signed for."""
     signed = {o.data["target"]["usage_record"]: o.data["target"]["digest"] for o in view.projections("record:owner_operation")
               if o.data.get("capability") == RESOLUTION}
-    out, lost = set(), []
+    return {p.entity_id for p in view.projections(f"record:{USAGE_RECORD}")
+            if p.entity_id in signed and record_digest(_body(p)) == signed[p.entity_id]}
+
+
+def _accepted(view: Any) -> set[str]:
+    """The usage records whose uncertain charge does not stop a paid run (CR-0074): resolved by the owner, and the plane's first
+    LOST_ANSWERS lost answers."""
+    out, lost = owner_resolved(view), []
     for p in view.projections(f"record:{USAGE_RECORD}"):
         st = p.data.get("settlement") or {}
-        if p.entity_id in signed and record_digest(_body(p)) == signed[p.entity_id]:
-            out.add(p.entity_id)
-        elif st.get("basis") == "MAXIMUM" and st.get("usage_status") in LOST:
+        if p.entity_id not in out and st.get("basis") == "MAXIMUM" and st.get("usage_status") in LOST:
             lost.append(p.entity_id)
     return out | set(lost if len(lost) <= LOST_ANSWERS else ())
 
@@ -858,13 +862,14 @@ def ledger_model_spend(view: Any, run_id: str) -> float:
 
 
 def reconcile_run(view: Any, run_id: str, *, account: str = "PROJECT",
-                  tolerance: float = RECONCILE_TOLERANCE, profiles: Any = None) -> Reconciliation:
+                  tolerance: float = RECONCILE_TOLERANCE, profiles: Any = None,
+                  accepted: Iterable[str] = ()) -> Reconciliation:
     """AT-FR-EV-11 / AT-FR-CP-07 on a real run: the run's usage records (their settled amounts) against the ledger's
     settled model spend within 1%, AND every call exactly (settlement_problems), every record on `account`. The
-    account row's `settled_usd` is the records' settled total."""
+    account row's `settled_usd` is the records' settled total. ``accepted``: as in settlement_problems."""
     recs = usage_records_of(view, run_id)
     rc = reconcile(recs, {account: ledger_model_spend(view, run_id)}, tolerance=tolerance)
-    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id, profiles=profiles)]
+    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id, profiles=profiles, accepted=accepted)]
     extra += [f"run {run_id} call {r['call_id']}: account {r['account']!r} is not {account!r}"
               for r in recs if r["account"] != account]
     rows = {k: dict(v) for k, v in rc.by_account.items()}

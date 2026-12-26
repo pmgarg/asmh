@@ -34,12 +34,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from urllib.parse import quote
 
 from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, new_id, rebuild, thaw
-from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped
+from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
 
 BACKUP_RECORD = "backup"
 DRILL_RECORD = "restore_drill"
+IDLE_OF = "idle_of"           # in the notes of a copy the store itself does not record (BackupSchedule.copy_idle)
 ACTOR = {"id": "asmh-backup", "kind": "service"}
 DAY_S = 86400.0
 RPO_TARGET_S = 5.0            # how long a committed event may exist only on the data volume (shipping takes a fraction of 1 s)
@@ -79,8 +81,20 @@ def _sha256(path: Path) -> str:
 
 
 def _is_sqlite(path: Path) -> bool:
-    with open(path, "rb") as f:
-        return f.read(16) == b"SQLite format 3\0"
+    """Asked through SQLite, never with a plain open: closing ANY descriptor of a file ends all POSIX locks this process has on
+    it, so SQLite's own locks on a live database were lost, and another process then deleted its write-ahead log (V-SA-05)."""
+    if path.stat().st_size < 512:                       # less than one page: no database
+        return False
+    c = sqlite3.connect(f"file:{quote(os.fspath(path.resolve()))}?mode=ro", uri=True)
+    try:
+        c.execute("PRAGMA schema_version").fetchone()
+        return True
+    except sqlite3.DatabaseError as e:
+        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_NOTADB:
+            return False
+        raise                                            # locked, unreadable: a problem of the backup, not "another file"
+    finally:
+        c.close()
 
 
 def tree_files(root: str | os.PathLike) -> list[str]:
@@ -105,7 +119,7 @@ def _backup_tree(root: Path, target: Path) -> dict[str, dict[str, Any]]:
         if db:
             _copy(src, dest)
         else:
-            shutil.copyfile(src, dest)
+            shutil.copy2(src, dest)                      # with its time: the retention check reads it
         files[rel] = {"sha256": _sha256(dest), **({"counts": _counts(dest)} if db else {})}
     return files
 
@@ -158,7 +172,7 @@ def _restore_files(b: Path, clean: Path) -> tuple[dict[str, Any], list[str]]:
                 problems.append(f"{name}/{rel}: missing from the backup or its digest differs from the manifest")
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest)
+            shutil.copy2(src, dest)
             if "counts" in m and _counts(dest) != m["counts"]:
                 problems.append(f"{name}/{rel}: restored row counts differ from the manifest")
     return manifest, problems
@@ -301,6 +315,11 @@ def _still_lost(records: list[dict[str, Any]], newest: Path) -> list[str]:
     return sorted({str(x["file"]) for r in records for x in r.get("lost") or () if not _holds(m, x)})
 
 
+def _age_order(b: Mapping[str, Any]) -> tuple[int, float]:
+    """Backups of ONE log, oldest first: by its length, which only grows. A trial's own clock and the maintenance job's differ."""
+    return b["events"], b["taken_at"]
+
+
 class DrillFailed(RuntimeError):
     """A restore drill that did not PASS (the job is recorded FAILED and retried)."""
 
@@ -375,14 +394,43 @@ class BackupSchedule:
         if self.kms_custody is not None:
             data["kms_custody"] = self.kms_custody()          # after the data copy: every backed-up key is in it
         self._put(BACKUP_RECORD, data)
-        recorded = sorted(self._records(BACKUP_RECORD), key=lambda r: (r["taken_at"], r["events"]))
+        recorded = sorted(self._records(BACKUP_RECORD), key=_age_order)
         for old in recorded[:-self.keep]:                     # retention: the newest `keep` backups stay on disk
             shutil.rmtree(self.backups_root / old["dir"], ignore_errors=True)
+        for old in self._idle_copies():                       # this backup holds what they do
+            shutil.rmtree(old, ignore_errors=True)
         return data
+
+    def copy_idle(self) -> bool:
+        """V-SA-02: a full copy of a store whose trial may still be resumed. Nothing is written to that store: an event of a
+        maintenance process would move the resumed trial's clock. The copy is known by its own manifest (`notes.idle_of`: the
+        log). Nobody writes to the store meanwhile, so one copy per wait is enough. False: there is one already."""
+        log_ = shipped_path(self.backups_root, self.stores["state"])
+        if log_ is None:
+            return False
+        copies = self._idle_copies()
+        with self.engine.store.read() as u:
+            last = u.events.last_seq()
+        if any(json.loads((d / "manifest.json").read_text())["notes"]["last_event"] == last for d in copies):
+            return False
+        now = self.clock()
+        self.backups_root.mkdir(parents=True, exist_ok=True)
+        backup_all(self.stores, self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}", clock=lambda: now,
+                   notes={**self.notes, IDLE_OF: log_.stem, "last_event": last}, trees=self.trees)
+        if self.kms_custody is not None:
+            self.kms_custody()
+        for old in copies:
+            shutil.rmtree(old, ignore_errors=True)
+        return True
+
+    def _idle_copies(self) -> list[Path]:
+        log_ = shipped_path(self.backups_root, self.stores["state"])
+        return [m.parent for m in sorted(self.backups_root.glob("backup-*/manifest.json"))
+                if log_ is not None and (json.loads(m.read_text()).get("notes") or {}).get(IDLE_OF) == log_.stem]
 
     def _newest(self) -> dict[str, Any] | None:
         rows = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()]
-        return max(rows, key=lambda r: (r["taken_at"], r["events"])) if rows else None
+        return max(rows, key=_age_order) if rows else None
 
     def _lag(self) -> tuple[int, float]:
         """What the shipping has not copied now, after the pass that is under way (a commit is shipped within a fraction
@@ -416,7 +464,7 @@ class BackupSchedule:
         elif not live:
             problems.append("no recorded backup on disk to restore")
         else:
-            newest = max(live, key=lambda r: (r["taken_at"], r["events"]))
+            newest = max(live, key=_age_order)
             b = self.backups_root / newest["dir"]
             if hashlib.sha256((b / "manifest.json").read_bytes()).hexdigest() != newest["manifest_sha256"]:
                 problems.append(f"{newest['dir']}: manifest differs from the recorded backup")

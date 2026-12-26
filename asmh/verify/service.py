@@ -906,6 +906,19 @@ class _ReadOnlyJobs:
         return self._job("blackbox", workspace, *a, **kw)
 
 
+def drop_protected_copies(under: Path) -> int:
+    """V-SA-06 (NFR-PR-04): the clear copies of protected tests that a verification mounts are deleted when it ends; the tests stay
+    in the sealed protected store only. `under`: one verification's folder, or the work folder of verifications that have all ended
+    (a process that was killed left them). Returns how many folders were deleted."""
+    found = [p for d in (Path(under), *Path(under).glob("run-*")) for p in d.glob("prot-*") if p.is_dir() and not p.is_symlink()]
+    for p in found:
+        for x in (p, *p.iterdir()):
+            if not x.is_symlink():
+                x.chmod(0o700)
+        shutil.rmtree(p)
+    return len(found)
+
+
 def build_output(out: Path) -> dict[str, str]:
     """The digests of what a build wrote into its output folder (trust-zones candidate_build: "output is the build log
     and artifact digests, collected by the controller"); at most BUILD_OUTPUT_MAX entries plus a count."""
@@ -955,6 +968,17 @@ class VerifierService:
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
+        try:
+            return self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                                   verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                                   protected_handles=protected_handles, release_scope=release_scope)
+        finally:
+            drop_protected_copies(base)
+
+    def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
+                   candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
+                   test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
+                   release_scope: bool) -> VerificationRun:
         fc = freeze(repo, commit, base / "candidate")
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)

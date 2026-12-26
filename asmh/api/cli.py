@@ -101,6 +101,20 @@ def _tls(url: str) -> ssl.SSLContext | None:
     return ctx
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_a: Any, **_kw: Any) -> None:
+        return None                                  # the 3xx answer is the result: the API sends none
+
+
+def _open(req: urllib.request.Request, url: str):
+    """V-SB-04: the token goes to the server of --url only. No redirect is followed, and a plain-http address (a server on this
+    machine) is never asked through a proxy; an https address passes one only inside its own TLS connection."""
+    handlers = [_NoRedirect, urllib.request.HTTPSHandler(context=_tls(url))]
+    if not url.lower().startswith("https://"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(req, timeout=60)
+
+
 def call(url: str, token: str | None, method: str, path: str, body: Any, headers: dict[str, str]) -> tuple[int, Any]:
     h = dict(headers)
     if token:
@@ -108,7 +122,7 @@ def call(url: str, token: str | None, method: str, path: str, body: Any, headers
     data = None if method == "GET" else json.dumps(body).encode()
     req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=60, context=_tls(url)) as r:
+        with _open(req, url) as r:
             raw = r.read()
             return r.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:

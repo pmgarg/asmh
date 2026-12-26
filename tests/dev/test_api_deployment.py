@@ -3,11 +3,13 @@ the owner's file only, and the command line that talks to it."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import io
 import json
 import os
+import threading
 import time
 import urllib.error
 from types import SimpleNamespace
@@ -186,6 +188,85 @@ def test_the_provider_may_rotate_its_keys_and_an_unknown_key_id_is_no_flood():
     body[0] = {"keys": [{"kid": "b"}]}
     now[0] = 61
     assert ks.key("b") and ks.key("a") is None and len(calls) == 2
+
+
+def test_a_provider_that_is_down_is_asked_once_a_minute_and_delays_nobody_else():
+    """V-SB-05: 20 unknown key ids made 20 fetches, and a valid sign-in waited behind them."""
+    now, calls, gate, asking = [0.0], [], threading.Event(), threading.Event()
+
+    def fetch(_url):
+        calls.append(1)
+        if len(calls) == 1:
+            return json.dumps({"keys": [{"kid": "a"}]}).encode()
+        asking.set()
+        gate.wait(20)
+        raise OSError("the provider is down")
+    ks = KeySet(url="https://login.example.org/keys", monotonic=lambda: now[0], fetch=fetch)
+    assert ks.key("a")
+    now[0] = 61
+
+    def junk():
+        with contextlib.suppress(OSError):
+            ks.key("junk")
+    t = threading.Thread(target=junk)
+    t.start()
+    assert asking.wait(20)
+    assert ks.key("a") and ks.key("other junk") is None                  # answered while the provider is being asked
+    gate.set()
+    t.join()
+    assert all(ks.key(f"junk{i}") is None for i in range(20)) and len(calls) == 2
+    now[0] = 4000                                                        # the kept keys are too old: nobody is let in with them
+    with pytest.raises(OSError):
+        ks.key("a")
+    assert ks.key("a") is None and len(calls) == 3
+
+
+def test_the_principals_file_is_trusted_only_while_the_owner_alone_can_write_it(live, idp):
+    """V-SB-06: the mode was checked at the start only."""
+    p = live.dep.tmp / "principals.json"
+    os.chmod(p, 0o666)
+    assert live.ask(idp.token(), "projects", "get", live.dep.pid)[1]["status"] == 401
+    os.chmod(p, 0o600)
+    assert live.ask(idp.token(), "projects", "get", live.dep.pid)[0] == 0
+
+
+def test_a_token_of_deeply_nested_json_gets_its_401(live):
+    """V-SB-06: the request ended without an answer."""
+    deep = b64(b"[" * 6000)
+    assert live.ask(f"{deep}.{deep}.{b64(b'x')}", "projects", "get", live.dep.pid)[1]["status"] == 401
+
+
+def test_the_token_goes_to_the_named_server_only(monkeypatch):
+    """V-SB-04: a redirect and a proxy for http both got the bearer token in clear."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    class Api(Other):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/")
+            self.end_headers()
+    other, api = HTTPServer(("127.0.0.1", 0), Other), HTTPServer(("127.0.0.1", 0), Api)
+    for s in (other, api):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{other.server_address[1]}")
+    monkeypatch.setenv("no_proxy", "")
+    try:
+        assert cli.call(f"http://127.0.0.1:{api.server_address[1]}", "TOKEN", "GET", "/v1/projects", None, {})[0] == 302
+        assert seen == []
+    finally:
+        for s in (other, api):
+            s.shutdown()
+            s.server_close()
 
 
 def test_the_command_line_sends_no_token_in_clear(capsys):

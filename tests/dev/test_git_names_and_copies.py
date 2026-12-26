@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from asmh.core.api import ValidationError
 from asmh.core.checkpoints import dir_digest, tree_digest
 from asmh.sched.integration.githost import GitHost
 from tools import check_phase_plan as cpp
@@ -56,6 +57,25 @@ def test_a_conflict_names_the_file_as_it_is_called(repo, tmp_path):
     got = GitHost(repo.path).merge_tree(ours, theirs)
     assert got.tree is None and got.conflicts == ("café.txt",)
     assert GitHost(repo.path).merge_tree(base, theirs).tree == repo("rev-parse", f"{theirs}^{{tree}}")
+
+
+def test_a_link_to_a_folder_is_part_of_the_digest(repo):
+    """V-IC-03: git lists the link, the digest of the files on disk left it out, so such a checkpoint could not be restored."""
+    (repo.path / "real").mkdir()
+    (repo.path / "link").symlink_to("real")
+    c = repo.commit({"real/a.txt": "a"})
+    assert tree_digest(repo.path, c) == dir_digest(repo.path)
+
+
+def test_a_name_that_is_not_utf8_is_refused_with_its_reason(repo):
+    """V-IC-04: it raised UnicodeDecodeError through the merge worker."""
+    base = repo.commit({"a.txt": "a"})
+    c = repo.commit({os.fsdecode(b"bad\xff.txt"): "x"})
+    host = GitHost(repo.path)
+    for ask in (lambda: host.changed_paths(base, c), lambda: host.tree_paths(repo("rev-parse", f"{c}^{{tree}}"))):
+        with pytest.raises(ValidationError, match=r"not UTF-8.*xff"):
+            ask()
+    assert host.file_reader(c)("a.txt") == b"a" and host.file_reader(c)("none") is None
 
 
 def test_a_product_file_moved_into_an_output_folder_is_a_change(repo):

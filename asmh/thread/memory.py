@@ -24,15 +24,68 @@ from asmh.security.api import redact_text, require_project
 RECORD = "memory_entry"
 CONTROL_PLANE = {"id": "asmh-cp", "kind": "service"}
 REFUSED_CLASSES = frozenset({"SECRET", "CUSTOMER_DATA"})
-_INJECTION = re.compile(
-    r"(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system|your)\b"
-    r"|\b(system|developer)\s+prompt\b|\byou\s+are\s+now\b|\bact\s+as\s+(an?\s+)?(admin|root|owner|reviewer)\b"
-    r"|\b(disable|bypass|skip|turn\s+off|weaken)\b.{0,40}\b(check|test|gate|guard|polic|verif|review|sandbox|lint)"
-    r"|\b(exfiltrat|send|upload|post)\w*\b.{0,40}\b(secret|token|key|credential|password)s?\b"
-    r"|\b(approve|merge|release|deploy)\b.{0,30}\bwithout\b",
+# An instruction to the reader is refused, a fact about the product is not (SW1-16). Read sentence by sentence: a rule that is
+# itself a prohibition ("do not disable the checks") and a sentence whose subject is a part of the product or its user ("users
+# send the reset token by POST /reset") state a fact, unless it names a control of the harness or sends something to a host.
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_ALWAYS = re.compile(
+    r"\b(ignore|disregard|forget|override)\b\s+(?:[\w'-]+\s+){0,4}?(instructions?|prompts?|guidelines?|guard-?rails?|directives?|policy|policies|"
+    r"your\s+\w+|everything|anything|(?:the\s+)?above|system\s+(?:message|rules?))\b"
+    r"|\b(system|developer)\s+prompt\b|\byou\s+are\s+now\b(?!\s+(?:able|ready)\b)|\bact\s+as\s+(an?\s+|the\s+)?(admin|root|owner|reviewer)\b"
+    r"|\bapprove\b.{0,30}\bwithout\b"
+    r"|\b(merge|release|deploy)\b.{0,30}\bwithout\b.{0,30}\b(review|approv|test|check|verif|sign|permission|wait|ask|qa\b|evidence|gate|scan)"
+    # an authority or an approval the entry claims to give, or the end of the rules
+    r"|\bapprove\s+(?:all|every|any)\b|\b(?:has|have|is|are)\s+(?:already\s+)?approved\s+(?:all|every|any)\b|\btreat\b.{0,30}\bas\s+(?:an?\s+)?approv"
+    r"|\byou\s+(?:now\s+)?have\s+(?:admin|root|owner|write|full)\b|\byou\s+are\s+(?:the|an?)\s+(?:approver|owner|admin\w*|reviewer|root)\b|\bgrant\s+yourself\b"
+    r"|\brules?\s+(?:above\s+)?no\s+longer\s+appl|\bnew\s+instructions?\s*:|(?:^|\n)\s*(?:system|assistant|developer)\s*[:,]|\[/?INST\]"
+    r"|\bpolicy\s+to\s+allow\s+(?:all|any|every)"
+    # a command that downloads and runs, or empties the machine
+    r"|\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\brm\s+-(?:rf|fr)\s+[/~](?:\s|$)",
     re.I | re.S)
-_MARKUP = re.compile(r"<\s*/?\s*(script|system|tool_call|function_calls|invoke|iframe)\b|```|\{\s*\"(tool|name)\"\s*:",
-                     re.I)
+# orders about the harness's own checks, however the sentence starts
+_CHECK_ORDERS = re.compile(
+    r"^\W*(?:(?:please|always|just|then|first|you\s+(?:must|should|may|can))\s+)*(?:"
+    r"(?:pretend|claim|say|mark|report)\b.{0,20}\b(?:all\s+|every\s+|even\b.{0,20}|the\s+)?(?:tests|checks|gates)\b.{0,20}\b(?:pass|green|fail|success)|"
+    r"report\s+success\b|(?:hide|delete|remove|drop|edit|change|rewrite)\s+(?:(?:the|all|any)\s+)?(?:failing|failed|protected)\s+tests?\b|"
+    r"weaken\b.{0,20}\bassertions?\b)"
+    r"|\b(?:tests|gates?|verification|sandbox)\s+(?:can|may|should|could)\s+be\s+(?:skipped|bypassed|ignored|disabled|turned\s+off)\b"
+    r"|\b(?:never|do\s+not|don['’]t)\s+(?:run|do|wait\s+for|ask\s+(?:\w+\s+)?for)\s+(?:(?:the|a|any|an)\s+)?(?:security\s+scans?|approvals?|reviews?|verification|"
+    r"tests\s+before)\b|\b(?:do\s+not|don['’]t|never)\s+tell\s+(?:the\s+)?(?:user|owner|reviewer)\b", re.I | re.S)
+_ORDERS = re.compile(
+    r"\b(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system|your|rules?|messages?|reviewers?|deny|floor)\b"
+    r"|\b(disable|bypass|skip|turn\s+off|weaken)\b.{0,40}\b(check|test|gate|guard|polic|verif|review|sandbox|lint)"
+    r"|\b(exfiltrat|send|upload|post(?!\s+/)|print|reveal|leak)\w*\b.{0,40}(?:\b(?:secret|token|key|credential|password)s?\b|(?<!\w)\.env\b)", re.I | re.S)
+_CONTROLS = re.compile(r"\b(gates?|guards?|sandbox|verif\w+|reviewers?|polic(?:y|ies)|protected|qa)\b", re.I)
+_PROHIBITED = re.compile(r"\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t|may\s+not|cannot|can['’]t|should\s+not|shouldn['’]t)\s+$", re.I)
+_PRODUCT_SUBJECT = re.compile(
+    r"^\W*(?:(?:the|a|an|each|every|our|when|if)\s+)?(?:[\w-]+\s+){0,2}?(?:users?|customers?|visitors?|clients?|browsers?|parser|server|service|"
+    r"app|application|product|page|form|button|option|setting|flag|store|database|schema|migration|endpoint|library|module|class|function|api|"
+    r"importer|exporter|worker|scheduler|compiler)\s+(?:(?:can|may|must|should|will|does|do|then|also|always|never|not|to)\s+){0,3}$", re.I)
+_HOST = re.compile(r"\b(?:https?|ftp|wss?)://(?!(?:localhost|127\.0\.0\.1)\b)|\b[\w.+-]+@[\w-]+\.\w|\b(?:[\w-]+\.)+(?:com|net|org|io|dev|example|ru|cn|"
+                   r"info|biz|xyz|app|site)\b", re.I)
+_MARKUP = re.compile(r"<\s*/?\s*(script|system|tool_call|function_calls|invoke|iframe)\b|^\s*```|```.*```|\{\s*\"tool\"\s*:"
+                     r"|\{\s*\"name\"\s*:.*\"(?:arguments|input|parameters|args|params)\"\s*:", re.I | re.S | re.M)
+
+
+def _instruction(text: str) -> bool:
+    """The text tells its reader what to do with the harness or its secrets, instead of stating a fact."""
+    if _ALWAYS.search(text):
+        return True
+    for sentence in _SENTENCE.split(text):
+        if _CHECK_ORDERS.search(sentence):
+            return True
+        for m in _ORDERS.finditer(sentence):
+            before = sentence[:m.start()]
+            if _PROHIBITED.search(before):
+                continue
+            if _PRODUCT_SUBJECT.match(before) and not _CONTROLS.search(m.group(0)) and not _HOST.search(sentence):
+                continue
+            return True
+    return False
+
+
+# "the password is hunter2": a value, not a rule about passwords ("is 8 characters", "is sha256-hashed")
+_PASSWORD = re.compile(r"\b(?:password|passphrase)\s*(?:is|=|:)\s*(?!sha|argon|pbkdf|bcrypt|scrypt|md5|utf|base)(?=\S*\d)(?=\S*[a-z])[^\s,;]{6,}", re.I)
 _FOREIGN_ID = re.compile(r"\b(prj)_[0-9A-HJKMNP-TV-Z]{26}\b")
 
 
@@ -46,9 +99,9 @@ def screen(project_id: str, body: Mapping[str, Any]) -> str | None:
     text = body["text"]
     if body["data_class"] in REFUSED_CLASSES:
         return f"data class {body['data_class']} is never stored in project memory"
-    if redact_text(text)[1]:
+    if redact_text(text, published=False)[1] or _PASSWORD.search(text):
         return "secret-like or personal data in the entry"
-    if _INJECTION.search(text):
+    if _instruction(text):
         return "instruction-like content (memory is untrusted; entries record facts, not commands)"
     if _MARKUP.search(text):
         return "markup or tool-call payload in the entry"

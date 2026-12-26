@@ -176,7 +176,7 @@ _TREES = ("isolation", "isolation_detail", "model_provenance", "runs_unrecorded"
 _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security_approver"),
           "data_protection": ("holds", "mode"), "pre_call_checks": ("recovery", "policy", "reservation"),
           "identity": ("reservation", "project_id", "generation", "model_id"),
-          "accounting": ("ok", "provider", "synthetic", "budget_account_usd"),
+          "accounting": ("ok", "provider", "provider_runs", "synthetic", "earlier", "trial", "budget", "accepted_by_owner"),
           "acceptance": ("suite", "digest", "file_sha256", "checks", "qa", "manifest", "waiting", "verdict_packet"),
           "resumed_from": ("github_run", "ledger_run", "ended", "recovery", "charged_usd_before", "unaccounted_usd"),
           "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "model_inventory": ("in_force",)}

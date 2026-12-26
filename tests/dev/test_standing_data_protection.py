@@ -6,6 +6,8 @@ import os
 import shutil
 import sqlite3
 import time
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,34 +150,152 @@ def test_every_trial_on_a_protected_plane_runs_the_data_protection_jobs(lived_in
     assert ran["operations.backup"] == ran["operations.restore_drill"] == "RAN", ran
 
 
-@pytest.fixture
-def idle(tmp_path, lifecycle_signer):  # noqa: F811
-    """A finished trial's state directory, as the driver leaves it."""
-    dep = Deployment(tmp_path)
-    state = TR.state_dir_of(RES, dep.enc / "run-state")
+def _trial(dep, signer, *, outcome, reservation=RES, use=lambda cp, trial: None):  # noqa: F811
+    """A trial's state directory as the driver leaves it at the end of a generation with `outcome`."""
+    state = TR.state_dir_of(reservation, dep.enc / "run-state")
     with TR.lock_state(state):
-        TR.begin(state, reservation=RES, env=env(), budget_usd=2.0, process={"pid": 1})
+        TR.begin(state, reservation=reservation, env=env(), budget_usd=2.0, process={"pid": 1})
+    protected = state / TR.PROTECTED_DIR
+    protected.mkdir()
     store = SqliteStateStore(state / "trial.db")
-    cp = ControlPlane(store, DIRECTORY, Clock(), log_anchor=TR.log_anchor_of(state, RES))
-    compose(cp, dep.config, signer=lifecycle_signer, qualified=False, checkout=None, encryption_status=dep.status)
+    cp = ControlPlane(store, DIRECTORY, Clock(), log_anchor=TR.log_anchor_of(state, reservation), protected_root=protected)
+    compose(cp, dep.config, signer=signer, qualified=False, checkout=None, encryption_status=dep.status)
     cp.start()
     trial = new_id("prj")
     _project(cp, trial)
+    (protected / f"{trial}.note").write_bytes(b"a protected test store's file")
+    use(cp, trial)
     cp.anchor_due(force=True)
     store.close()
+    with TR.lock_state(state):
+        TR.finalize(state, reservation=reservation, outcome=outcome, charged_usd=0.0, project_id=trial)
     kw = dict(signer=None, owner_trust_of=owner_trust, checkout=None, encryption_status=dep.status)
     return SimpleNamespace(dep=dep, state=state, root=state.parent, trial=trial, kw=kw,
                            run=lambda **k: SM.maintain(state.parent, dep.config, **{**kw, **k}))
 
 
+@pytest.fixture
+def idle(tmp_path, lifecycle_signer):  # noqa: F811
+    return _trial(Deployment(tmp_path), lifecycle_signer, outcome="DONE")
+
+
+@pytest.fixture
+def waiting(tmp_path, lifecycle_signer):  # noqa: F811
+    return _trial(Deployment(tmp_path), lifecycle_signer, outcome="AWAITING_HUMAN")
+
+
+def _log(state):
+    with closing(SqliteStateStore(state / "trial.db")) as s:
+        return s.verify_chain().events, TR.latest_event_time(s)
+
+
+def test_a_trial_that_waits_is_copied_and_never_written_to(waiting):
+    """V-SA-02: the job's events, with today's time, moved the resumed trial's clock past its wall limit."""
+    before, name = _log(waiting.state), waiting.state.name
+    anchored = TR.log_anchor_of(waiting.state, RES).state().generation
+    assert waiting.run()[name] == {"backup": "RAN"}
+    assert waiting.run()[name] == {"backup": "nothing new since the last copy"}
+    assert _log(waiting.state) == before
+    (b,) = SM.backups(waiting.dep.config)
+    out = SM.restore(waiting.dep.config, b["backup"], waiting.dep.enc / "back")
+    assert out["events"] == before[0] and out["trees"]["protected_tests"] == 1
+    box = waiting.state / "owner-operations" / waiting.trial
+    box.mkdir(parents=True)
+    (box / "revoke.json").write_text("{}")
+    ran = waiting.run()
+    assert "revoke.json" in ran[name]["owner_operations"] and SM.problems(ran) and (box / "revoke.json").exists()
+    late = waiting.run(now=lambda: datetime.now(timezone.utc) + timedelta(days=4000))
+    assert "past their retention period" in late[name]["data_lifecycle"] and SM.problems(late) and _log(waiting.state) == before
+    assert TR.log_anchor_of(waiting.state, RES).state().generation == anchored                 # a resume compares it (CR-0070)
+
+
+def test_the_copy_of_a_waiting_trial_gives_way_to_its_next_own_backup(waiting, lifecycle_signer):  # noqa: F811
+    waiting.run()
+    (copy,) = SM.backups(waiting.dep.config)
+    with closing(SqliteStateStore(waiting.state / "trial.db")) as store:
+        cp = ControlPlane(store, DIRECTORY, Clock())
+        compose(cp, waiting.dep.config, signer=lifecycle_signer, qualified=False, checkout=None, encryption_status=waiting.dep.status)
+        own = cp.data_protection.backups.backup()                                  # by the trial's clock, days older
+        assert own["taken_at"] < copy["taken_at"]
+        assert cp.data_protection.backups.drill()["verdict"] == "PASS"
+    assert [b["backup"] for b in SM.backups(waiting.dep.config)] == [own["dir"]]
+
+
+def test_the_job_leaves_a_new_trials_key_where_its_drill_and_restore_find_it(idle, lifecycle_signer):  # noqa: F811
+    """V-SA-03: the job's custodian copy has the later time in its name and was taken before the new trial had a key."""
+    idle.run()
+    drills = []
+
+    def own_jobs(cp, trial):
+        cp.data_protection.backups.backup()
+        _note(cp, trial, "after its backup")
+        drills.append(cp.data_protection.backups.drill()["verdict"])
+        cp.data_protection.lifecycle.run()
+    new = _trial(idle.dep, lifecycle_signer, outcome="DONE", reservation="rm-2026-12-20-b", use=own_jobs)
+    assert drills == ["PASS"]
+    # the job again, when the new trial's copies are past the custodian's window by its clock: the key stays at the custodian
+    new.run(now=lambda: datetime.now(timezone.utc) + timedelta(days=30))
+    got = {b["log"] for b in SM.backups(idle.dep.config)}
+    assert len(got) == 2
+    for i, b in enumerate(SM.backups(idle.dep.config)):
+        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / f"back{i}")
+
+
+def test_a_standing_backup_holds_the_protected_tests(idle):
+    """V-SA-04; and a file keeps its time through a backup and a restore, which the retention check reads."""
+    note = idle.state / TR.PROTECTED_DIR / f"{idle.trial}.note"
+    os.utime(note, (10**9, 10**9))
+    idle.run()
+    (b,) = SM.backups(idle.dep.config)
+    SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back")
+    back = idle.dep.enc / "back" / "trees" / "protected_tests" / note.name
+    assert back.read_bytes() == note.read_bytes() and back.stat().st_mtime == 10**9
+
+
+def test_a_damaged_store_and_a_file_for_a_finished_trial_are_said_and_stop_nothing(idle):
+    """V-SA-07, V-SB-03."""
+    bad = idle.root / "aaaaaa"
+    shutil.copytree(idle.state, bad)
+    for f in bad.glob("trial.db*"):
+        f.unlink()
+    (bad / "trial.db").write_bytes(b"no database at all " * 100)
+    box = idle.state / "owner-operations" / idle.trial
+    box.mkdir(parents=True)
+    (box / "op.json").write_text("{}")
+    left = idle.state / TR.WORK_DIR / "verify" / "run-x" / "prot-h1"                        # V-SA-06: of a killed verification
+    left.mkdir(parents=True)
+    (left / "test_h1.py").write_text("SECRET TEST")
+    out = idle.run()
+    assert "refused" in out["aaaaaa"] and out[idle.state.name]["backup"] == "RAN"
+    assert "refused" in out[idle.state.name][f"owner_operations of {idle.trial}"] and not (box / "op.json").exists()
+    assert left.parent.is_dir() and not left.exists()
+
+
+def test_a_backup_keeps_the_locks_of_a_live_evidence_store(lived_in, producer):  # noqa: F811
+    """V-SA-05: a plain open and close of the live file ended SQLite's locks; the next process then removed the write-ahead log, and
+    what was committed after it was seen by nobody."""
+    import subprocess
+    import sys
+
+    from tests.dev.test_gates_composed import gate_evidence
+    w = lived_in
+    f = w.root("evidence_root") / f"{w.trial}.sqlite"
+    code = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from evidence').fetchone()[0]); c.close()"
+
+    def count():                                                                       # as another process reads it
+        return int(subprocess.run([sys.executable, "-c", code, str(f)], check=True, capture_output=True, text=True).stdout)
+    w.b.backup()
+    assert count() == 1
+    w.store.append_evidence(producer.produce(gate_evidence(w.trial, "SEC-2")))
+    assert count() == 2
+
+
 def test_an_idle_trial_gets_its_backup_drill_and_retention(idle):
-    before = TR.log_anchor_of(idle.state, RES).state().generation
     ((name, ran),) = idle.run().items()
     assert name == idle.state.name and set(ran) == set(SM.JOBS) and set(ran.values()) == {"RAN"}, ran
     assert SM.problems({name: ran}) == []
     assert idle.run()[name] == {"owner_operations": "RAN"} or idle.run()[name] == {}         # the rest is not due again
     assert len(SM.backups(idle.dep.config)) == 1
-    assert TR.log_anchor_of(idle.state, RES).state().generation == before                     # a resume compares it (CR-0070)
 
 
 def test_a_trial_that_runs_is_left_alone_and_a_store_that_does_not_verify_is_refused(idle):
@@ -242,6 +362,22 @@ def test_the_lifecycle_job_fails_while_a_store_keeps_what_is_past_its_period(liv
     assert said.startswith("FAILED: RetentionIncomplete") and "1 PROMPT_TRACE in state" in said and w.trial in said
     w.cp.clock.advance(days=365 * 10 + 5)
     assert _late(w.cp) >= {("state", "SPEC"), ("artifacts", "SPEC"), ("evidence", "EVIDENCE_AUDIT")}
+
+
+def test_an_old_run_archive_is_reported(tmp_path, lifecycle_signer):  # noqa: F811
+    """SEC-01: the archive was in the checked boundary, but a file of 2001 in it was reported by nobody."""
+    dep = Deployment(tmp_path)
+    archives = dep.enc / "archives"
+    (archives / "run-1").mkdir(parents=True)
+    (archives / "run-1" / "store.json").write_text("{}")
+    cp = dep.plane()
+    compose(cp, dep.write({**dep.doc, "archive_root": str(archives)}, "a.json"), signer=lifecycle_signer, qualified=True, checkout=None,
+            encryption_status=dep.status)
+    _project(cp, dep.ops)
+    cp.clock.at = cp.clock.at.fromtimestamp(time.time(), tz=cp.clock.at.tzinfo)
+    assert cp.overdue_records() == []
+    os.utime(archives / "run-1" / "store.json", (10 ** 9, 10 ** 9))
+    assert [(r["store"], r["project_id"], r["data_class"]) for r in cp.overdue_records()] == [("run archive", dep.ops, "TEST_DATA")]
 
 
 def test_retention_periods_come_from_the_deployment_file_and_a_hold_keeps(tmp_path, lifecycle_signer):  # noqa: F811

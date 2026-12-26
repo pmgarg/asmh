@@ -187,6 +187,13 @@ jobs:
         run: |
           bash tools/build_runner_image.sh
           bash tools/build_pi_image.sh
+      - name: Product microVM (the finished product is built, installed, started and used in it; a container is refused)
+        run: |
+          bash asmh/verify/images/product-vm/build.sh "$RUNNER_TEMP/rootfs"
+          # the images a product session of this commit may use (abi and cxx-verifier exist from phase 2 on)
+          for image in browser abi cxx-verifier; do
+            if [ -f "asmh/verify/images/$image/build.sh" ]; then bash "asmh/verify/images/$image/build.sh"; fi
+          done
       - name: Scale preflight, strict (USD 0; real Pi runtime, scripted model; any size finding stops the paid run)
         # cold review P1-7: tools/scale_preflight.py as the paid run's gate, for the dispatch's own model and this
         # generation's allowance (N2-14; --strict also refuses to run without them). Prints sizes, counts and reasons
@@ -210,6 +217,7 @@ jobs:
           RUN_TEST: ${{ inputs.test }}
         run: |
           export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
+          export ASMH_PRODUCT_VM_ROOTFS="$RUNNER_TEMP/rootfs/product-vm-rootfs.ext4"
           export ASMH_KVM_REPORT="$RUNNER_TEMP/real-model-trial.json"
           case "$RUN_TEST" in
             tests/dev/kvm_real_*.py|tests/dev/kvm_rm_*.py) ;;

@@ -1060,7 +1060,9 @@ class PolicyEngine:
         except Exception:  # noqa: BLE001 - the floor itself failed: fail closed
             return deny("fail_closed", "deny_floor_error"), "floor"
         if floor:
-            return deny("deny_floor", floor), "floor"
+            # what the reason is about (redacted, one line), so that the agent can tell which part of its call it is
+            part = " ".join(redact(getattr(floor, "matched", "")).split())[:120]
+            return deny("deny_floor", str(floor), *([f"at: {part}"] if part else [])), "floor"
         if active is None:
             return deny("fail_closed", "no_verified_bundle"), "no_bundle"
         if deadline is not None and time.perf_counter() >= deadline:

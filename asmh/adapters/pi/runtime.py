@@ -237,7 +237,7 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        self.last_model_call = {k: call.get(k) for k in ("status", "error", "stop_reason")}
+        self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason")}
         cut = call.get("stop_reason") in CUT_OFF
         if cut:                                        # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
@@ -679,8 +679,8 @@ class Runtime:
                                          "detail": "workspace is not a git repository or the commit failed"}
         else:
             status = "COMPLETED"
-        return status, failure, {"final_message": text[-20000:] or "(no output)", "usage": usage,
-                                 "changed_files": changed, "artifacts": arts, "commit": commit, "claims": claims}
+        return status, failure, {"final_message": text[-20000:] or (failure or {}).get("detail") or "(no output)",
+                                 "usage": usage, "changed_files": changed, "artifacts": arts, "commit": commit, "claims": claims}
 
     def failed_last_call(self) -> dict[str, str] | None:
         """cp21 scale preflight: Pi 0.73 exits 0 with no output when its last model call failed after a context
@@ -696,8 +696,8 @@ class Runtime:
         if cls is None and isinstance(status, int):
             cls = {413: "POLICY", 403: "POLICY", 429: "INFRASTRUCTURE"}.get(status) or (
                 "INFRASTRUCTURE" if status >= 500 else None)
-        return {"class": cls or "UNKNOWN", "detail": f"no answer: the last model call failed (status {status}, "
-                                        f"{c.get('error')})"[:2000]}
+        return {"class": cls or "UNKNOWN", "detail": (f"no answer: the last model call failed (status {status}, {c.get('error')})"
+                                                   + (f": {c['error_message']}" if c.get("error_message") else ""))[:2000]}
 
     def _submit(self, status: str, failure: Mapping[str, str] | None, body: Mapping[str, Any],
                 attempt: int) -> dict[str, Any] | None:

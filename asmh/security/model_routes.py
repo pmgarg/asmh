@@ -9,8 +9,8 @@ run with the run's data classes, taken from the task's context bundle:
   classes and whose terms satisfy the run's requirements is used; no route -> every request refused. SECRET is never
   allowed on any route. CUSTOMER_DATA reaches only a route that names it, typically the private route (NFR-PR-06).
 * **Pinned models.** A route's price table is its pinned model list; a request for any other model id is refused.
-* **Redaction.** Secret-shaped strings and e-mail addresses in text blocks are replaced before forwarding, and the
-  cost is bounded on the redacted body.
+* **Redaction.** Secret-shaped strings and personal data are replaced before forwarding, wherever a request carries
+  text; published sample values that belong to no one stay. The cost is bounded on the redacted body.
 * **Budget.** Before every call on a PAID route the gateway re-reads the ledger FILE the composition names
   (`ledger_path`, required for a paid route: the protected governance ref's copy the workflow fetched, never a file
   next to this source or in the dispatched checkout) and admits the call only under the exact reservation of the
@@ -55,18 +55,44 @@ from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_re
 from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport, reaches_provider
 from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, allowance, evaluate
+from asmh.security.telemetry import is_words
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
                 "EVIDENCE_AUDIT")
 NEVER = frozenset({"SECRET"})
-_SECRETS = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}"
-                      r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
-                      r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
+# --- what the gateway leaves in place (SEC-06). The model reads the product's own source through it, so a value that
+# belongs to nobody must arrive as written: replaced, it would make the agent's next exact edit fail or put a
+# placeholder into the product. Everything else of the shared redactor's shapes is still removed.
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-# addresses under the RFC 2606 / RFC 6761 reserved top-level names that never resolve (.invalid, .test, .localhost)
-# are no one's mailbox: the harness's own git identity (builder@asmh.invalid in every build run's pinned commit
-# command) reaches the model unchanged (cp21 scale preflight). example.com-style addresses are still redacted.
-_RESERVED_MAIL = re.compile(r"@(?:[A-Za-z0-9-]+\.)+(?:invalid|test|localhost)$", re.IGNORECASE)
+# no one's mailbox: the documentation and never-resolving names (RFC 2606, 6761, 6762), addresses a machine sends from
+# or that name a repository host's account or a key algorithm (ssh-ed25519-cert-v01@openssh.com), and a Python matrix product (`x@self.weights`)
+_NO_MAILBOX = re.compile(r"^(?:git|hg|svn|no-?reply|do-?not-?reply)@|@(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|net|org)|openssh\.com|"
+                         r"(?:[A-Za-z0-9-]+\.)(?:invalid|test|localhost|local|localdomain))$"
+                         r"|@(?:self|cls|super|torch|np|numpy)\."
+                         r"|@[\w.]+\.(?:weights?|bias|values?|matrix|array|kernel|transpose|grad)$", re.IGNORECASE)
+# card numbers the payment providers publish for tests; no account stands behind them. Not among them: 4111 1111 1111 1111,
+# which AT-NFR-PR-06 uses as a customer's card (as it does DE89 3704 ..., a +44 20 7946 number and a `.example` address)
+_TEST_CARDS = frozenset("""4242424242424242 4012888888881881 4000056655665556 4222222222222
+    5555555555554444 5105105105105100 5200828282828210 2223003122003222 2223000048400011 378282246310005
+    371449635398431 378734493671000 6011111111111117 6011000990139424 6011981111111113 3056930009020004
+    30569309025904 38520000023237 36227206271667 3566002020360505 3530111333300000 6555900000604105 6200000000000005
+    6205500000000000004 4000000000000002 4000000000000010 4000000000000028 4000000000000036 4000000000000044
+    4000000000000069 4000000000000077 4000000000000093 4000000000000101 4000000000000119 4000000000000127
+    4000000000000259 4000000000000341 4000000000001976 4000000000003055 4000000000003063 4000000000003220
+    4000000000005126 4000000000006975 4000000000009235 4000000000009979 4000000000009987 4000000000009995
+    4000002500003155 4000002760003184 4000003800000446 4000008260003178 4000008400001629 4100000000000019""".split())
+_DIGITS = re.compile(r"(?<![\w.+])\d[\d -]{11,24}\d(?![\w.])|(?<![\w.+])\d{13,19}\b")
+# telephone numbers set aside for fiction: the North American 555 numbers
+_FICTION_PHONE = re.compile(r"(?<![\w.+])(?:(?:\+1[\s.-]?)?(?:\(555\)\s?|555[\s.-])\d{3}[\s.-]?\d{4}"
+                            r"|(?:\+1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)555[\s.-]?01\d\d)(?![\w.])")
+# US social security numbers that are never issued (area 000, 666, 9xx; group 00; serial 0000) or are published samples
+_NO_SSN = re.compile(r"\b(?:(?:000|666|9\d\d)-\d{2}-\d{4}|\d{3}-00-\d{4}|\d{3}-\d{2}-0000|123-45-6789|078-05-1120|"
+                     r"219-09-9999)\b")
+_SAMPLE_IBAN = re.compile(r"\b(?:GB(?:82\s?WEST\s?1234\s?5698\s?7654\s?32|"
+                          r"29\s?NWBK\s?6016\s?1331\s?9268\s?19)|FR14\s?2004\s?1010\s?0505\s?0001\s?3M02\s?606|"
+                          r"NL91\s?ABNA\s?0417\s?1643\s?00|CH93\s?0076\s?2011\s?6238\s?5295\s?7)\b")
+_BEARER = re.compile(r"(?i:bearer)\s+([A-Za-z0-9._~+/=-]{16,})")
+_SAMPLE_KEY = re.compile(r"\bAKIA[0-9A-Z]{9}EXAMPLE\b")
 
 
 @dataclass(frozen=True)
@@ -122,37 +148,51 @@ def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRou
     raise PolicyDenied(f"no model route allows data classes {sorted(req.data_classes)} under the run's terms")
 
 
-_RESERVED_SLOT = "\ue000RESERVEDMAIL\ue001"
-# protocol fields of a Messages request that are never text to redact: block types, roles, ids, tool names, the
-# provider's thinking signature and encrypted/base64 payloads (changing them corrupts the request, not a secret)
-_STRUCTURAL = frozenset({"type", "role", "id", "tool_use_id", "name", "signature", "data", "media_type",
-                         "cache_control"})
+_NEVER_RESOLVES = re.compile(r"@(?:[A-Za-z0-9-]+\.)+(?:invalid|test|localhost)$", re.IGNORECASE)
+_SLOT = "\ue000%s\ue001"                                    # private-use characters: no redaction pattern matches them
+_KEEP: tuple[tuple[re.Pattern[str], Any], ...] = (
+    (_EMAIL, lambda m: bool(_NO_MAILBOX.search(m.group(0))) or m.string[m.end():m.end() + 1] in ("(", "[")),
+    (_BEARER, lambda m: is_words(m.group(1))),
+    (_SAMPLE_KEY, lambda m: True), (_SAMPLE_IBAN, lambda m: True), (_FICTION_PHONE, lambda m: True),
+    (_NO_SSN, lambda m: True), (_DIGITS, lambda m: re.sub(r"\D", "", m.group(0)) in _TEST_CARDS))
 
 
-def redact_text(s: str) -> tuple[str, int]:
+def redact_text(s: str, *, published: bool = True) -> tuple[str, int]:
     """cp22 Fpolicy-06: the shared telemetry redactor's patterns (secret shapes incl. github_pat_ and bearer tokens,
     secrets registered by the broker/egress proxy, e-mail, payment cards, SSN, IBAN, phone numbers), so the model
-    gateway is never narrower than telemetry. E-mail addresses under reserved never-resolving names stay (cp21)."""
+    gateway is never narrower than telemetry, but for the published values above that belong to no one. A secret
+    registered with the redactor is removed even when it looks like one of them. `published` False (project memory, which
+    holds no source text): only the names that never resolve are left (`_NEVER_RESOLVES`)."""
     from asmh.security.telemetry import DEFAULT as REDACTOR
     kept: list[str] = []
 
-    def keep(m: re.Match[str]) -> str:
-        if _RESERVED_MAIL.search(m.group(0)):
-            kept.append(m.group(0))
-            return _RESERVED_SLOT
-        return m.group(0)
-    protected = _EMAIL.sub(keep, s) if "@" in s else s
-    out, n = REDACTOR.text(protected)
-    for addr in kept:
-        out = out.replace(_RESERVED_SLOT, addr, 1)
-    return out, n
+    def slot(text: str) -> str:
+        kept.append(text)
+        # the number is spelled in private-use characters, so that it cannot join a digit run beside it
+        return _SLOT % "".join(chr(0xE010 + int(d)) for d in str(len(kept) - 1))
+    s, n = REDACTOR.registered(s)
+    if "\ue000" not in s:
+        for pattern, belongs_to_no_one in _KEEP if published else ((_EMAIL, lambda m: bool(_NEVER_RESOLVES.search(m.group(0)))),):
+            s = pattern.sub(lambda m, f=belongs_to_no_one: slot(m.group(0)) if f(m) else m.group(0), s)
+    out, k = REDACTOR.text(s)
+    for i in range(len(kept) - 1, -1, -1):
+        out = out.replace(_SLOT % "".join(chr(0xE010 + int(d)) for d in str(i)), kept[i])
+    return out, n + k
+
+
+# protocol fields of a Messages request, per kind of block, that are never text to redact (changing them corrupts the
+# request, not a secret). Only at their place in the protocol: a field of the same name inside a tool call's input, a
+# tool result or a tool's schema is ordinary data.
+_PROTOCOL = {"tool_use": ("id", "name"), "server_tool_use": ("id", "name"), "tool_result": ("tool_use_id",),
+             "thinking": ("signature",), "redacted_thinking": ("data",)}
 
 
 def redact_request(body: bytes) -> tuple[bytes, int]:
-    """Redact every text value of `system` and `messages` (text blocks, tool results, tool_use inputs at any depth,
-    thinking text; cp22 Fpolicy-06) except protocol fields (_STRUCTURAL). A thinking block whose text had to be
-    redacted no longer matches its signature: the provider refuses that request (fail closed, nothing leaks).
-    Anything unparseable is left for the gateway's own checks to refuse."""
+    """Redact every text value of `system`, `messages`, `tools`, `metadata` and `stop_sequences` (text blocks, tool
+    results, tool_use inputs at any depth with their keys, tool descriptions and schemas, thinking text; cp22
+    Fpolicy-06) except protocol fields at their protocol position (_PROTOCOL, block types and roles, binary sources).
+    A thinking block whose text had to be redacted no longer matches its signature: the provider refuses that request
+    (fail closed, nothing leaks). Anything unparseable is left for the gateway's own checks to refuse."""
     try:
         req = json.loads(body)
     except ValueError:
@@ -161,18 +201,46 @@ def redact_request(body: bytes) -> tuple[bytes, int]:
         return body, 0
     count = 0
 
-    def walk(v: Any) -> Any:
+    def data(v: Any) -> Any:
         nonlocal count
         if isinstance(v, str):
             out, k = redact_text(v)
             count += k
             return out
         if isinstance(v, list):
-            return [walk(x) for x in v]
+            return [data(x) for x in v]
         if isinstance(v, dict):
-            return {k: (x if k in _STRUCTURAL else walk(x)) for k, x in v.items()}
+            return {data(k): data(x) for k, x in v.items()}
         return v
-    for key in ("system", "messages"):
+
+    def blocks(v: Any) -> Any:
+        if isinstance(v, list):
+            return [block(x) if isinstance(x, dict) else data(x) for x in v]
+        return data(v)
+
+    def block(b: dict[str, Any]) -> dict[str, Any]:
+        kind = b.get("type")
+        fixed = ("type", "cache_control", *(_PROTOCOL.get(kind, ()) if isinstance(kind, str) else ()))
+        return {k: x if k in fixed else blocks(x) if k == "content" else source(x) if k == "source" else data(x)
+                for k, x in b.items()}
+
+    def source(v: Any) -> Any:
+        if not isinstance(v, dict):
+            return data(v)
+        binary = v.get("type") == "base64"
+        return {k: x if k in ("type", "media_type") or binary and k == "data" else
+                blocks(x) if k == "content" else data(x) for k, x in v.items()}
+
+    def tool(t: Any) -> Any:
+        return {k: x if k in ("type", "name", "cache_control") else data(x) for k, x in t.items()} \
+            if isinstance(t, dict) else data(t)
+
+    def message(m: Any) -> Any:
+        return {k: x if k == "role" else blocks(x) for k, x in m.items()} if isinstance(m, dict) else data(m)
+    for key, walk in (("system", blocks), ("messages", lambda v: [message(m) for m in v] if isinstance(v, list)
+                                           else data(v)),
+                      ("tools", lambda v: [tool(t) for t in v] if isinstance(v, list) else data(v)),
+                      ("metadata", data), ("stop_sequences", data)):
         if key in req:
             req[key] = walk(req[key])
     # re-serialised only when something was redacted; UTF-8 and compact separators, so the body is not inflated
