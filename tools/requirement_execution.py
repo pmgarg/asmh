@@ -180,10 +180,12 @@ def is_output(path: str) -> bool:
 
 
 def dirty_paths(root: Path) -> list[str]:
-    out = git(root, "status", "--porcelain", "--untracked-files=all")
-    if out is None:
+    # V-IA-04: --no-renames names a moved file at both its places (its old name is what is missing), -z gives every name unquoted
+    r = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
+                       capture_output=True)
+    if r.returncode != 0:
         return ["<not a git work tree>"]
-    return [ln[3:].split(" -> ")[-1].strip('"') for ln in out.splitlines() if ln.strip()]
+    return [os.fsdecode(x)[3:] for x in r.stdout.split(b"\0") if x]
 
 
 def provenance(root: Path = ROOT) -> dict[str, str]:
