@@ -125,8 +125,11 @@ def test_fe2e03_a_task_failed_at_the_lease_expiry_limit_is_an_infrastructure_fai
     assert dict(t.data.get("last_failure") or {}).get("source") == "lease_expiry"
     c = _conductor_of(p)
     assert c.no_progress_reason(TrialRecord(p.prj)) == "INFRASTRUCTURE_FAILURE"
-    # the escalation T10 opened is bound to the task as failed (its binding includes the recorded class): current
-    assert [x.get("kind") for x in c.pending_human()] == ["ESCALATION"]
+    # the escalation T10 opened is bound to the task as failed (its binding includes the recorded class): current. Nobody launches
+    # the other tasks of this fixture, so they reach the limit too (SW3-06)
+    asks = c.pending_human()
+    assert {x.get("kind") for x in asks} == {"ESCALATION"}
+    assert [x for x in asks if str(impl) in str(dict(p.proj("approval", x["approval"]).data))], asks
 
 
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
