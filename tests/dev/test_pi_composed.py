@@ -16,6 +16,7 @@ Only the model is scripted (tests/dev/scripted_model.py) and the probe evidence 
 conformance tests. The task ends VERIFYING with the edit made by Pi's harness tools in the task's workspace."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import time
@@ -35,7 +36,7 @@ from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, 
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import ART, Clock, _workspace, to_implementation
-from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
+from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE, out_tokens
 from tests.dev.test_runflow import AllowAll, RunPlatform
 
 PI_TOOLS = ["view", "search", "edit", "write", "shell"]
@@ -198,7 +199,10 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
     # every model call was reserved and settled on the run's budget account (A's ledger, via B's gateway)
     with p.store.read() as u:
         acc = budget_account(ReadView(u), "run", run)
-    assert acc["spent"]["tokens"] == 5 * 15 and acc["reserved"]["tokens"] == 0, acc
+    # 10 input tokens a call and what each answer said (CP33-IR07: 4 bytes a token; the propose names a real 40-digit commit)
+    commit = subprocess.run(["git", "-C", str(p.wt), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    said = [out_tokens(json.loads(json.dumps(t).replace("{{sha}}", commit))) for t in p.model.script]
+    assert acc["spent"]["tokens"] == sum(10 + n for n in said) == 144 and acc["reserved"]["tokens"] == 0, acc
     # the trajectory is the controller's record of the tool calls, and the builder run was audited
     traj = p.trajectory.events(run)
     assert [(e["kind"], e["value"][:10]) for e in traj] == [("FILE_READ", "calc.py"), ("FILE_WRITE", "calc.py"),
