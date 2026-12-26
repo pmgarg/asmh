@@ -1,0 +1,228 @@
+"""Deletion of content at the end of its retention period (NFR-PR-02, NFR-PR-03; LLD C19.4; review finding SEC-01).
+
+Every value the plane's stores hold is sealed under the key of one retention scope: a data class and either the project's state or the
+day of writing (asmh.security.project_crypto). `ContentExpiry.run()`, part of the daily `data_lifecycle` job, ends every scope whose
+period is over. For each one, and each step safe to repeat after a crash:
+
+1. a legal hold on it (the project, the class, or anything the scope holds) keeps it: the conflict is logged, nothing changes;
+2. the intent is recorded in the operations project's hash-chained log (`record:content_expiry`, PENDING), with the count and the digest of
+   the list of what the scope holds; from here on the scope is withheld;
+3. the holds are read again, under the lock a new hold is placed with, and the key is destroyed: in the KMS, its snapshots and every
+   custodian copy. The ciphertext in the backups and in the shipped log opens nowhere from then on;
+4. the content is deleted from the stores. What no store may change stays as ciphertext that nothing opens: the events (the hash
+   chain covers their sealed form), the evidence rows, the stored answers (so a request sent again is told that its answer is
+   gone, and is not performed twice) and the log lines. Ids, digests, classes and metadata stay for the audit;
+5. every copy of the key is looked for. While one is left or cannot be read, the intent stays open and the job FAILS;
+6. the lifecycle manager signs the proof of deletion, and the log records DONE with its digest.
+
+What is trusted: the log alone says that a scope expired (never the KMS file, which says so too but which whoever writes the data
+volume can change). A key that comes back with an older KMS file or custodian copy is destroyed again by the next run.
+
+What it does not reach: the state of the operations project (holds, key decisions and proofs outlive what they are about), content sealed before there were scopes (only the whole project's deletion ends it), the state of a project that is still
+in use (its period counts from the project's last event), and copies nobody told the plane of (a copy of the disk)."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any, Mapping
+
+from asmh.core.api import NotFound, canonical_json, new_id
+from asmh.security.api import RetentionIncomplete, content_items, in_use, last_events, scope_class, scope_ends
+
+RECORD = "content_expiry"
+PENDING, DONE, HELD = "PENDING", "DONE", "RETAINED_LEGAL_HOLD"
+REASON = "retention period expired"
+CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
+
+
+class ContentExpiry:
+    def __init__(self, cp: Any):
+        self.cp = cp
+
+    @property
+    def dp(self) -> Any:
+        return self.cp.data_protection
+
+    # ------------------------------------------------------------------------------------------------ the log
+    def records(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """(project, scope) -> its latest record, in log order. PolicyDenied when one is not sealed (forged)."""
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in self.cp._security_rows(RECORD, "content expiry"):
+            key = (r["subject_project"], r["scope"])
+            out.pop(key, None)
+            out[key] = r
+        return out
+
+    def pin(self) -> None:
+        """Withhold every scope the log says is deleted, or being deleted."""
+        for (project, scope), r in self.records().items():
+            if r["status"] in (PENDING, DONE):
+                self.dp.cipher.expire(project, scope)
+
+    def _record(self, project: str, scope: str, status: str, data: Mapping[str, Any]) -> str:
+        rid = new_id("art")
+        self.cp.engine.put_record(
+            RECORD, rid, {"project_id": self.dp.project, "subject_project": project, "scope": scope, "data_class_of_scope": scope_class(scope),
+                          "status": status, "reason": REASON, "at": self.cp.clock.ts(), **data},
+            project_id=self.dp.project, actor=dict(CONTROLLER), idempotency_key=rid)
+        return rid
+
+    # ------------------------------------------------------------------------------------------------ what is there
+    def stores(self) -> dict[str, Any]:
+        cp, roots = self.cp, self.dp.roots
+        return {"state": getattr(cp.store, "path", None), "evidence": roots["evidence"], "artifacts": roots["artifacts"],
+                "protected tests": cp.protected_root, "logs": roots["logs"], "run archive": roots["run archive"]}
+
+    def items(self) -> list[Any]:
+        return [x for x in content_items(self.stores(), operations_project=self.dp.project)
+                if x.store == "run archive" or self.cp._of_this_log(x.project)]
+
+    def last(self) -> dict[str, float]:
+        """When each project of this log was last in use. The operations project always is: the legal holds, the key decisions and
+        the proofs of deletion are in its state."""
+        path = getattr(self.cp.store, "path", None)
+        return {} if path is None else {**last_events(path), self.dp.project: self.cp.clock.ts()}
+
+    def scopes_of(self, project: str, item: str) -> set[str | None]:
+        """The scopes that hold what `item` names in the project: an event, a record of the state (its entity id), an evidence or
+        revocation record, an artifact's digest, a protected test. None in it: content without a scope. Empty: nothing has that name."""
+        found = {x.scope for x in self.items() if x.project == project and x.ident == item}
+        with self.cp.store.read() as u:
+            named = {e.id for e in u.events.since(0, project_id=project) if e.subject_id == item}
+        return found | {x.scope for x in self.items() if x.project == project and x.store == "state" and x.ident in named}
+
+    def held(self, project: str, scope: str | None, data_class: str) -> str | None:
+        """The legal hold that keeps a scope of the project, or None. A hold on one item keeps the whole scope it lies in, since one
+        key opens all of it; a hold on something that cannot be found any more keeps everything."""
+        for h in self.dp.store.holds(project):
+            what = h["scope"]
+            if what in ("project", f"class:{data_class}"):
+                return what
+            if what.startswith("class:"):
+                continue
+            try:
+                if self.dp.store.get(what).project_id == project:
+                    continue                                        # a record of the ProtectedStore, under its own key
+            except NotFound:
+                pass
+            where = self.scopes_of(project, what)
+            if not where or scope in where:
+                return what
+        return None
+
+    def due(self) -> list[tuple[str, str]]:
+        """(project, scope) of every scope past its period that the log does not record as deleted."""
+        done = {k for k, r in self.records().items() if r["status"] == DONE}
+        last, now = self.last(), self.cp.clock.ts()
+        gone = {r["subject_project"] for r in self.cp._key_status_records() if r["status"] in ("SHREDDED", "SHRED_PENDING")}
+        found = self.items()
+        used = in_use(found, last)
+        there = {(x.project, x.scope) for x in found if x.scope is not None}
+        there |= {(p, s) for p in last for s in self.dp.kms.scopes(p)}
+        out = []
+        for project, scope in sorted(there - done):
+            begin = scope_ends(scope, used(project, scope_class(scope), scope))
+            if project not in gone and begin is not None and begin + self.dp.store._days(project, scope_class(scope)) * 86400 <= now:
+                out.append((project, scope))
+        return out
+
+    # ------------------------------------------------------------------------------------------------ the job
+    def run(self) -> list[dict[str, Any]]:
+        """End every scope that is due and every one an earlier run did not finish. RetentionIncomplete when one could not be
+        ended, after all the others were."""
+        out: list[dict[str, Any]] = []
+        failed: list[str] = []
+        records = self.records()
+        for key, r in sorted(records.items()):
+            if r["status"] == DONE and self.dp.kms.scope_copies(*key):
+                self.dp.kms.destroy_scope(*key)                     # an older KMS file or custodian copy brought it back
+                left = self.dp.kms.scope_copies(*key)
+                if left:
+                    failed.append(f"{key[1]} of {key[0]}: its key is still in {', '.join(left)}")
+        todo = [(k, r["_id"]) for k, r in sorted(records.items()) if r["status"] == PENDING]
+        open_ = {k for k, _ in todo}
+        for (project, scope), intent in [*todo, *((k, None) for k in self.due() if k not in open_)]:
+            try:
+                out.append(self._end(project, scope, intent))
+            except Exception as e:  # noqa: BLE001 - one scope never keeps the others; the job is recorded FAILED below
+                failed.append(f"{scope} of {project}: {e}"[:300])
+        if failed:
+            raise RetentionIncomplete("content past its retention period is not deleted everywhere: " + "; ".join(failed[:10]))
+        return out
+
+    def _conflict(self, project: str, scope: str, hold: str) -> dict[str, Any]:
+        self.dp.store.log({"event": "deletion.conflict", "project_id": project, "record": f"content:{scope}", "reason": "legal hold",
+                           "hold": hold, "request": REASON})
+        return {"project": project, "scope": scope, "outcome": HELD, "hold": hold}
+
+    def _end(self, project: str, scope: str, intent: str | None) -> dict[str, Any]:
+        dp, tag = self.dp, scope_class(scope)
+        if intent is None:
+            hold = self.held(project, scope, tag)
+            if hold is not None:
+                return self._conflict(project, scope, hold)
+            what = sorted([x.store, x.ident] for x in self.items() if (x.project, x.scope) == (project, scope))
+            counts = {s: sum(1 for x in what if x[0] == s) for s in sorted({x[0] for x in what})}
+            intent = self._record(project, scope, PENDING, {
+                "records": counts, "list_digest": "sha256:" + hashlib.sha256(canonical_json(what)).hexdigest()})
+        rec = next(r for r in self.records().values() if r["_id"] == intent)
+        with dp.hold_lock:
+            hold = self.held(project, scope, tag) if dp.kms.scope_copies(project, scope) else None      # a hold came in between
+            if hold is None:
+                dp.cipher.expire(project, scope)
+                destroyed = dp.kms.destroy_scope(project, scope)
+        if hold is not None:
+            dp.kms.keep_scope(project, scope)
+            self._record(project, scope, HELD, {"intent": intent, "hold": hold})
+            dp.cipher.unexpire(project, scope)
+            return self._conflict(project, scope, hold)
+        emptied = self._delete(project, scope)
+        left = dp.kms.scope_copies(project, scope)
+        if dp.custody is not None and dp.backups is not None and not dp.custody.backups():
+            left.append("the custodian's copies (none can be found: is the custody volume open?)")
+        if left:
+            raise RetentionIncomplete(f"no proof of deletion yet: the key is in, or cannot be looked for in, {', '.join(left)}")
+        copies = {"kms": 0, "snapshots": 0, "custodian_copies_checked": 0 if dp.custody is None else len(dp.custody.backups())}
+        proof_id = "evd_" + intent.split("_", 1)[1]
+        proof = dp.store.scope_proof(proof_id, project, scope, REASON, {
+            "scope": scope, "records_by_store": dict(rec["records"]), "list_digest": rec["list_digest"], "keys_left": copies},
+            dp.lifecycle.signer)
+        done = self._record(project, scope, DONE, {
+            "intent": intent, "records": dict(rec["records"]), "list_digest": rec["list_digest"], "destroyed": destroyed,
+            "emptied": emptied, "keys_left": copies, "proof_id": proof_id,
+            "proof_envelope_sha256": hashlib.sha256(canonical_json(proof["envelope"])).hexdigest()})
+        return {"project": project, "scope": scope, "outcome": "DELETED", "proof_id": proof_id, "record": done}
+
+    def _delete(self, project: str, scope: str) -> dict[str, int]:
+        """The content of an expired scope out of the stores (module doc, step 4)."""
+        from asmh.verify.api import retire_store, store_path
+        cp, dp = self.cp, self.dp
+        with cp.store.transaction() as u:
+            out = {"projections": u.projections.empty_scope(project, scope), "effects": u.outbox.empty_scope(project, scope)}
+        root = dp.roots["artifacts"]
+        if root is not None and (Path(root) / project).is_dir():
+            out["artifacts"] = len(dp.artifact_store(project).expire(scope))
+        if cp.protected_root is not None and scope_class(scope) == "TEST_DATA":
+            cp.forget_protected_store(project)                        # nothing of it is served from memory
+            out["protected_test_stores"] = int(retire_store(store_path(cp.protected_root, project), scope))
+        return out
+
+    # ------------------------------------------------------------------------------------------------ the check
+    def problems(self) -> list[str]:
+        """What the data-protection check reports: a deletion that is not finished, a deleted key that is back, a key the KMS file
+        says was destroyed although no deletion is recorded."""
+        try:
+            records = self.records()
+        except Exception as e:  # noqa: BLE001 - a forged record: nothing is taken as deleted on its word
+            return [f"content expiry records: {e}"]
+        out = [f"project {p}: the deletion of {s} is recorded ({r['_id']}) but not finished (the data_lifecycle job finishes it)"
+               for (p, s), r in sorted(records.items()) if r["status"] == PENDING]
+        out += [f"project {p}: the key of {s}, deleted at the end of its retention period, is back in {', '.join(left)}"
+                for (p, s), r in sorted(records.items()) if r["status"] == DONE and (left := self.dp.kms.scope_copies(p, s))]
+        out += [f"KMS: the key of {s} of project {p} is destroyed in the KMS file but no deletion of it is recorded in the log: a "
+                f"forged or swapped KMS file; recover it from the custodian copy" for p, s in sorted(self.dp.kms.destroyed_scopes())
+                if (p, s) not in records and self.cp._of_this_log(p)]
+        return out
+
+
+__all__ = ["ContentExpiry", "RECORD"]

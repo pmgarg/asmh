@@ -48,6 +48,18 @@ STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 KEK_BYTES = 32                # a project key as it is; wrapped under a master key it is 8 bytes longer
 MASTER_CHECK = hashlib.sha256(b"asmh-kms-master-check-v1").digest()       # what a KMS file keeps wrapped to know its master key
 CONTENT_KEY_PREFIX = "pck:"            # cp23 B1: the KMS record of a project's content key (ProjectCipher)
+SCOPE_KEY_PREFIX = "scope:"            # SEC-01: the KMS record of the key of one scope of a project's content (`scope_record`)
+
+
+def scope_record(project: str, scope: str) -> str:
+    """The KMS record of the key of `scope` (`<data class>/<epoch>`, asmh.security.project_crypto)."""
+    if not isinstance(scope, str) or ":" in scope or scope.count("/") != 1:
+        raise ValidationError(f"not a content scope: {scope!r}")
+    return f"{SCOPE_KEY_PREFIX}{project}:{scope}"
+
+
+def _is_content_key(record: str, project: str) -> bool:
+    return record == CONTENT_KEY_PREFIX + project or record.startswith(f"{SCOPE_KEY_PREFIX}{project}:")
 
 
 class KeyUnavailable(PolicyDenied):
@@ -96,6 +108,7 @@ class Kms:
         self._master = None if master is None else bytes(master)
         self.path, self.clock, self.backup_window_s = Path(path), clock, backup_window_s
         self.custody: "KmsCustody | None" = None         # cp22d Fpolicy-05/08: the separate custodian backup target
+        self._scope_keys: dict[str, tuple[tuple, bytes, str]] = {}      # record -> (the rows it was unwrapped from, key, key id)
         new = not self.path.exists()
         if not new:
             _leave_wal(self.path)                          # a KMS file from before cp22: fold its WAL in first
@@ -242,8 +255,8 @@ class Kms:
                 continue
             self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, self._stored(bytes.fromhex(kek[0]))))
             for r, p, w in body["dek"]:
-                if p == project and r == CONTENT_KEY_PREFIX + project and not self._c.execute(
-                        "SELECT 1 FROM dek WHERE record=?", (r,)).fetchone():
+                if p == project and _is_content_key(r, project) and not self._c.execute(
+                        "SELECT 1 FROM dek WHERE record=? UNION SELECT 1 FROM dek_destroyed WHERE record=?", (r, r)).fetchone():
                     self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (r, p, bytes.fromhex(w)))
             if project in status and not self._c.execute("SELECT 1 FROM project_key WHERE project=?",
                                                          (project,)).fetchone():
@@ -273,14 +286,8 @@ class Kms:
             row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
             kid_row = self._c.execute("SELECT content_kid FROM project_key WHERE project=?", (project,)).fetchone()
             recorded = kid_row[0] if kid_row else None
-            if row is None and self.custody is not None:      # recover a lost content key from the custodian
-                for name in reversed(self.custody.backups()):
-                    got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
-                    if got:
-                        self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
-                        self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
-                        row = (project, bytes.fromhex(got[0]))
-                        break
+            if row is None:
+                row = self._recover_key(project, record)       # a lost content key is recovered from the custodian
             if row is None:
                 if not create:
                     raise KeyUnavailable(f"project {project}'s content key is missing from the KMS", status="MISSING")
@@ -305,6 +312,104 @@ class Kms:
                 raise KeyUnavailable(f"project {project}'s content key is not the one the KMS registered",
                                      status="MISSING")
             return key, kid, False
+
+    # ---- SEC-01: the keys of a project's content scopes (one per data class and period: what a retention period ends)
+    def scope_key(self, project: str, scope: str, *, create: bool) -> tuple[bytes, str]:
+        """(key, key id) of one scope of the project's content, wrapped by the project's key like its content key. A missing key
+        is looked for at the custodian. A destroyed one is never minted again (KeyUnavailable DESTROYED: whether that was a
+        recorded deletion is the caller's to know, ProjectCipher)."""
+        record = scope_record(project, scope)
+        with self._lock:
+            row = self._c.execute("SELECT s.status, k.key, d.project, d.wrapped FROM project_key s JOIN kek k ON k.project = s.project "
+                                  "JOIN dek d ON d.record=? WHERE s.project=?", (record, project)).fetchone()
+            held = self._scope_keys.get(record)
+            if row is not None and held is not None and row == held[0]:
+                return held[1], held[2]                    # unwrapped before, and neither its rows nor the status changed
+            self._scope_keys.pop(record, None)
+            kek = self._kek(project)
+            row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
+            if row is None:
+                if self._c.execute("SELECT 1 FROM dek_destroyed WHERE record=?", (record,)).fetchone():
+                    raise KeyUnavailable(f"the key of {scope} of project {project} was destroyed", status="DESTROYED")
+                row = self._recover_key(project, record)
+            if row is None:
+                if not create:
+                    raise KeyUnavailable(f"the key of {scope} of project {project} is missing from the KMS", status="MISSING")
+                self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, aes_key_wrap(kek, AESGCM.generate_key(256))))
+                row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
+            if row[0] != project:
+                raise PolicyDenied("content key belongs to another project")
+            try:
+                key = aes_key_unwrap(kek, row[1])
+            except InvalidUnwrap as e:
+                raise KeyUnavailable(f"the key of {scope} of project {project} does not unwrap with its project key",
+                                     status="MISSING") from e
+            kid = content_kid(key)
+            state = self._c.execute("SELECT s.status, k.key FROM project_key s JOIN kek k ON k.project = s.project "
+                                    "WHERE s.project=?", (project,)).fetchone()
+            if state is not None and state[0] == "ACTIVE":
+                self._scope_keys[record] = ((*state, *row), key, kid)
+            return key, kid
+
+    def _recover_key(self, project: str, record: str) -> tuple[str, bytes] | None:
+        for name in reversed(self.custody.backups()) if self.custody is not None else ():
+            got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
+            if got:
+                self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
+                self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
+                return project, bytes.fromhex(got[0])
+        return None
+
+    def scopes(self, project: str) -> set[str]:
+        """The scopes of the project's content whose key this KMS holds."""
+        with self._lock:
+            return {r.split(":", 2)[2] for r, p in self._c.execute("SELECT record, project FROM dek WHERE project=?", (project,))
+                    if r.startswith(SCOPE_KEY_PREFIX)}
+
+    def destroyed_scopes(self) -> set[tuple[str, str]]:
+        """(project, scope) of every scope key this KMS file says was destroyed."""
+        with self._lock:
+            return {(r.split(":", 2)[1], r.split(":", 2)[2]) for (r,) in self._c.execute("SELECT record FROM dek_destroyed")
+                    if r.startswith(SCOPE_KEY_PREFIX)}
+
+    def destroy_scope(self, project: str, scope: str) -> dict[str, int]:
+        """Destroy the key of one scope here, in this KMS's snapshots and in every custodian copy that opens: every copy of its
+        ciphertext, in stores and backups, is unrecoverable once `scope_copies` finds none. Safe to repeat."""
+        record = scope_record(project, scope)
+        with self._lock:
+            self._scope_keys.pop(record, None)
+            self._c.execute("INSERT OR IGNORE INTO dek_destroyed VALUES (?, ?)", (record, self.clock()))
+            n = self._c.execute("DELETE FROM dek WHERE record=?", (record,)).rowcount
+            snaps = 0
+            for rowid, snap in self._c.execute("SELECT rowid, snapshot FROM backups").fetchall():
+                entries = json.loads(snap)
+                kept = [e for e in entries if e[0] != record]
+                if len(kept) != len(entries):
+                    self._c.execute("UPDATE backups SET snapshot=? WHERE rowid=?", (json.dumps(kept).encode(), rowid))
+                    snaps += 1
+            self._scrub_journal()
+        return {"data_keys_destroyed": n, "kms_snapshots_rewritten": snaps,
+                "custody_backups_rewritten": 0 if self.custody is None else self.custody.purge_record(record)}
+
+    def keep_scope(self, project: str, scope: str) -> None:
+        """A legal hold stopped a destruction that had begun: what a custodian copy still holds may be recovered again."""
+        with self._lock:
+            self._c.execute("DELETE FROM dek_destroyed WHERE record=?", (scope_record(project, scope),))
+
+    def scope_copies(self, project: str, scope: str) -> list[str]:
+        """Where the key of a scope still is, or may be: this KMS, its snapshots, a custodian copy that holds it or does not open."""
+        record = scope_record(project, scope)
+        out = ["the KMS"] if self.has_data_key(record) else []
+        if self.backups_containing(record):
+            out.append("a snapshot of the KMS")
+        if self.custody is not None:
+            for name in self.custody.backups():
+                try:
+                    if any(r == record for r, _p, _w in self.custody._open(name)["dek"]):
+                        out.append(f"custodian copy {name}")
+                except (PolicyDenied, OSError, ValueError):
+                    out.append(f"custodian copy {name} (it does not open)")
+        return out
 
     def revoke_project(self, project: str, *, reason: str) -> None:
         """Key revocation: every read and write under the project's keys is refused until reinstated."""
@@ -331,6 +436,7 @@ class Kms:
         and every custodian backup, and the project is marked SHREDDED (a key is never minted for it again). Every
         copy of its ciphertext (stores, data backups, drills) is unrecoverable from then on."""
         with self._lock:
+            self._scope_keys = {r: v for r, v in self._scope_keys.items() if v[0][2] != project}
             n = self._c.execute("DELETE FROM dek WHERE project=?", (project,)).rowcount
             self._c.execute("DELETE FROM kek WHERE project=?", (project,))
             self._c.execute("INSERT INTO project_key VALUES (?, 'SHREDDED', ?, ?, NULL) ON CONFLICT(project) DO "
@@ -355,13 +461,13 @@ class Kms:
         return {"project": project, "data_keys_destroyed": n, "kms_snapshots_rewritten": snaps,
                 "custody_backups_rewritten": custody, "custody_unreadable": unreadable, "keys_left": left}
 
-    def has_content_key(self, project: str, kid: str) -> bool:
+    def has_content_key(self, project: str, kid: str, scope: str | None = None) -> bool:
         """Checkpoint 23 fix Fpolicy-05: whether this KMS can produce the content key `kid` of `project` (read only:
         never mints, recovers or records anything; status is not consulted)."""
         with self._lock:
             kek = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
             row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?",
-                                  (CONTENT_KEY_PREFIX + project,)).fetchone()
+                                  (CONTENT_KEY_PREFIX + project if scope is None else scope_record(project, scope),)).fetchone()
         if kek is None or row is None or row[0] != project:
             return False
         try:
@@ -438,10 +544,12 @@ class Kms:
             n += self.custody.rotate(self.backup_window_s, self)
         return n
 
-    def content_projects(self) -> set[str]:
-        """The projects whose content key this KMS holds."""
+    def content_keys(self, projects: Iterable[str] | None = None) -> set[str]:
+        """The records of the content keys (a project's own, and its scopes') this KMS holds, of `projects` or all."""
+        want = None if projects is None else set(projects)
         with self._lock:
-            return {p for r, p in self._c.execute("SELECT record, project FROM dek") if r == CONTENT_KEY_PREFIX + p}
+            return {r for r, p in self._c.execute("SELECT record, project FROM dek")
+                    if _is_content_key(r, p) and (want is None or p in want)}
 
     def export_state(self) -> dict[str, Any]:
         """Every project key, wrapped data key and project key status (for the custodian's encrypted backup only)."""
@@ -521,9 +629,9 @@ class KmsCustody:
         return [p.name for p in sorted(self.root.glob("kms-custody-*.bin"),
                                        key=lambda p: (p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.name))]
 
-    def projects(self, name: str) -> set[str]:
-        """The projects whose content key this custodian copy holds."""
-        return {p for r, p, _w in self._open(name)["dek"] if r == CONTENT_KEY_PREFIX + p}
+    def content_keys(self, name: str) -> set[str]:
+        """The records of the content keys this custodian copy holds."""
+        return {r for r, p, _w in self._open(name)["dek"] if _is_content_key(r, p)}
 
     def require_same_binding(self, kms_file: str | os.PathLike) -> None:
         """V-SB-08: once a KMS file is wrapped under a master key it stays so. The copies here, sealed under another key on another
@@ -534,17 +642,17 @@ class KmsCustody:
                                "an older or altered file (restore the KMS from the custodian's copy)")
 
     def holding(self, projects: Iterable[str]) -> str | None:
-        """The copy to open the content of `projects` with: the one that holds most of their content keys, of equals the one that
-        knows most record keys, then the newest; None when no copy opens. Never by the time in its name alone: planes with
-        different clocks (a trial's own, the standing job's) write here (V-SA-03)."""
+        """The copy to open the content of `projects` with: the one that holds keys of most of them, of equals the one that holds most
+        of their content keys, then the one that knows most record keys, then the newest; None when no copy opens. Never by the time
+        in its name alone: planes with different clocks (a trial's own, the standing job's) write here (V-SA-03)."""
         want, best = set(projects), None
         for i, name in enumerate(self.backups()):
             try:
                 body = self._open(name)
             except (PolicyDenied, OSError, ValueError):       # listed by unreadable()
                 continue
-            have = {p for r, p, _w in body["dek"] if r == CONTENT_KEY_PREFIX + p}
-            rank = (len(want & have), len(body["dek"]) + len(body.get("dek_destroyed", ())), i)
+            have = [p for r, p, _w in body["dek"] if p in want and _is_content_key(r, p)]
+            rank = (len(set(have)), len(have), len(body["dek"]) + len(body.get("dek_destroyed", ())), i)
             best = max(best or (rank, name), (rank, name))
         return None if best is None else best[1]
 
@@ -561,8 +669,8 @@ class KmsCustody:
         cutoff = self.clock() - window_s
         old = [n for n in self.backups() if self._open(n)["taken_at"] < cutoff]
         if old and kms is not None:
-            kept = set().union(*(self.projects(n) for n in self.backups() if n not in old))
-            if set().union(*(self.projects(n) for n in old)) & kms.content_projects() - kept:
+            kept = set().union(*(self.content_keys(n) for n in self.backups() if n not in old))
+            if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:
                 self.export(kms)
         for name in old:
             (self.root / name).unlink()
@@ -599,17 +707,36 @@ class KmsCustody:
                 continue
             status = [e for e in body.get("project_key", []) if e[0] != project]
             status.append([project, "SHREDDED", self.clock(), "crypto-shredded after this backup", None])
-            new = canonical_json({**body, "kek": kek, "dek": dek, "project_key": sorted(status)})
-            nonce = os.urandom(12)
-            tmp = self.root / f".{name}.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(nonce + AESGCM(self._key).encrypt(nonce, new, CUSTODY_AAD))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.root / name)
+            self._rewrite(name, {**body, "kek": kek, "dek": dek, "project_key": sorted(status)})
             n += 1
         return n
+
+    def purge_record(self, record: str) -> int:
+        """SEC-01: remove one destroyed data key from every custodian copy that opens, and note there that it was destroyed."""
+        n = 0
+        for name in self.backups():
+            try:
+                body = self._open(name)
+            except (PolicyDenied, OSError, ValueError):
+                continue                                          # reported by Kms.scope_copies and unreadable()
+            gone = [e for e in body.get("dek_destroyed", []) if e[0] != record]
+            if all(e[0] != record for e in body["dek"]) and len(gone) != len(body.get("dek_destroyed", [])):
+                continue
+            self._rewrite(name, {**body, "dek": [e for e in body["dek"] if e[0] != record],
+                                 "dek_destroyed": sorted([*gone, [record, self.clock()]])})
+            n += 1
+        return n
+
+    def _rewrite(self, name: str, body: Mapping[str, Any]) -> None:
+        """Replace a copy's content under the custodian key, atomically."""
+        nonce = os.urandom(12)
+        tmp = self.root / f".{name}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(nonce + AESGCM(self._key).encrypt(nonce, canonical_json(dict(body)), CUSTODY_AAD))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.root / name)
 
 
 @dataclass(frozen=True)
@@ -907,22 +1034,32 @@ class ProtectedStore:
         """Checkpoint 23 fix Fpolicy-02 (LLD C19.4): the signed proof of deletion of a whole project's crypto-shred
         (predicate DELETION_PREDICATE, signed as asmh-lifecycle-manager), stored with the record proofs. Idempotent per
         proof id (an interrupted shred resumes and gets exactly one proof)."""
+        return self._shred_proof(proof_id, project_id, reason, f"project:{project_id}", "PROJECT_CRYPTO_SHREDDED", outcome,
+                                 {"authorized_by": dict(authorized_by)}, signer)
+
+    def _shred_proof(self, proof_id: str, project_id: str, reason: str, name: str, said: str, outcome: Mapping[str, Any],
+                     extra: Mapping[str, Any], signer: Any) -> dict[str, Any]:
         row = self._c.execute("SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id WHERE b.id=?",
                               (proof_id,)).fetchone()
         if row is not None:
             return {"proof": json.loads(row[0]), "envelope": json.loads(row[1])}
         digest = hashlib.sha256(canonical_json(dict(outcome))).hexdigest()
         proof = {"proof_id": proof_id, "project_id": project_id, "reason": reason, "at": self.clock(),
-                 "records": [{"record": f"project:{project_id}", "digest": f"sha256:{digest}",
-                              "outcome": "PROJECT_CRYPTO_SHREDDED", **dict(outcome)}],
-                 "authorized_by": dict(authorized_by)}
+                 "records": [{"record": name, "digest": f"sha256:{digest}", "outcome": said, **dict(outcome)}], **extra}
         st = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE, "predicate": proof,
-              "subject": [{"name": f"project:{project_id}", "digest": {"sha256": digest}}]}
+              "subject": [{"name": name, "digest": {"sha256": digest}}]}
         env = signer.sign(LIFECYCLE, canonical_json(st), IN_TOTO_PAYLOAD_TYPE)
         with self._c.transaction():
             self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof_id, project_id, json.dumps(env)))
             self._c.execute("INSERT INTO proof_body VALUES (?,?)", (proof_id, json.dumps(proof)))
         return {"proof": proof, "envelope": env}
+
+    def scope_proof(self, proof_id: str, project_id: str, scope: str, reason: str, outcome: Mapping[str, Any],
+                    signer: Any) -> dict[str, Any]:
+        """SEC-01: the signed proof of deletion of one scope of the project's content (`outcome`: what it held, as counts and the
+        digest of the list, and where its key was destroyed). One proof per id, however often it is asked for."""
+        return self._shred_proof(proof_id, project_id, reason, f"content:{project_id}/{scope}", "CONTENT_CRYPTO_SHREDDED", outcome,
+                                 {}, signer)
 
     def mark_project_shredded(self, project_id: str) -> int:
         """cp23 B1: after the KMS shredded the whole project, its records' ciphertext is dropped here too (their keys
@@ -1011,14 +1148,23 @@ class LifecycleJob:
         # cp22 Fpolicy-04 (b): a proof the store kept whose plane record did not commit (the process stopped between
         # the two) is recorded now
         readable = getattr(self.engine.store, "content_readable", lambda _p: True)
+
+        def recorded_before(u: Any, proof_id: str) -> bool:
+            try:
+                return u.projections.get(f"record:{DELETION_RECORD}", proof_id.replace("evd_", "art_", 1)) is not None
+            except KeyUnavailable as e:
+                if e.key_status != "EXPIRED":
+                    raise
+                return True                                   # recorded, and past its own retention period since
         with self.engine.store.read() as u:
             # a proof of a project whose key is revoked or shredded cannot be recorded in that project any more (its
             # content key refuses every write); a project shred's own proof is recorded by the control plane in the
             # operations project (checkpoint 23 fix Fpolicy-02/04)
+            # nor in a project whose content expired: that proof is in the operations project's log too (SEC-01)
             missing = [o for o in self.store.proofs() if o["proof"]["proof_id"] not in recorded
+                       and not o["proof"]["records"][0]["record"].startswith("content:")
                        and self.store.of_this_log(o["proof"]["project_id"])
-                       and readable(o["proof"]["project_id"]) and u.projections.get(
-                           f"record:{DELETION_RECORD}", o["proof"]["proof_id"].replace("evd_", "art_", 1)) is None]
+                       and readable(o["proof"]["project_id"]) and not recorded_before(u, o["proof"]["proof_id"])]
         for out in outs + missing:
             proof = out["proof"]
             self.engine.put_record(DELETION_RECORD, proof["proof_id"].replace("evd_", "art_", 1),

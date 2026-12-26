@@ -4,8 +4,8 @@
 hash-chained event log and the protected data store, then every file of the store TREES (SEC-02: the evidence stores,
 one SQLite file per project, the artifact objects and the protected tests). The state is copied first: evidence and
 artifacts are written before the state names them, so whatever the copied state names is in the trees copied after it.
-Trees only grow, so a file that the previous backup held and this one does not is LOST: recorded with the backup, and
-the drill FAILs on it. `restore_drill` restores the latest backup
+Trees only grow, but for what was deleted at the end of its retention period, so another file that the previous backup held and
+this one does not is LOST: recorded with the backup, and the drill FAILs on it. `restore_drill` restores the latest backup
 into a CLEAN directory, then proves it usable: the event chain verifies, projections rebuilt from the restored log
 equal the restored projections, the evidence and data stores open and their row counts match the backup manifest.
 It measures RTO (wall time from start of restore to verified) and RPO, and compares both with the targets. The events
@@ -306,15 +306,18 @@ def event_ts(s: str) -> float:
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
 
 
-def _lost(before: Mapping[str, Any] | None, root: Path, manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _lost(before: Mapping[str, Any] | None, root: Path, manifest: Mapping[str, Any],
+          deleted: Callable[[str, Path], bool] = lambda _tree, _file: False) -> list[dict[str, Any]]:
     """The store files the previous backup held and this one does not, and the evidence databases that hold fewer rows
-    now: {file, rows} (rows: how many the previous backup held; None for another file)."""
+    now: {file, rows} (rows: how many the previous backup held; None for another file). `deleted(tree, the file in the previous
+    backup)`: whether its deletion is recorded (SEC-01: its retention period ended); then it is not lost."""
     if before is None:
         return []
     old = json.loads((root / before["dir"] / "manifest.json").read_text()).get("trees") or {}
     was = [{"file": f"{name}/{rel}", "rows": (m.get("counts") or {}).get("evidence")}
            for name, files in sorted(old.items()) for rel, m in sorted(files.items())]
-    return [x for x in was if not _holds(manifest, x)]
+    return [x for x in was if not _holds(manifest, x)
+            and not deleted(x["file"].split("/", 1)[0], root / before["dir"] / "trees" / x["file"])]
 
 
 def _holds(manifest: Mapping[str, Any], want: Mapping[str, Any]) -> bool:
@@ -351,11 +354,14 @@ class BackupSchedule:
                  restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
                  trees: Mapping[str, str | os.PathLike] | None = None, full_every_s: float = DAY_S,
                  keep_keys: Callable[[Any], None] | None = None,
-                 newest_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None):
+                 newest_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
+                 deleted: Callable[[str, Path], bool] = lambda _tree, _file: False):
         """The plane's event log is shipped to `backups_root` from here on (SEC-07, asmh.security.event_shipping), so
         `rpo_target_s` is about the shipping and `full_every_s` about the age of the newest full backup. `keep_keys` and
         `newest_cipher`: a new project's key goes to the custodian before its events are shipped, and the drill opens
         them with the newest custodian copy.
+
+        `deleted` (SEC-01): whether the plane's log records the deletion of a file an earlier backup held (`_lost`).
 
         `trees` (SEC-02): the store directories whose every file is backed up (evidence, artifacts, protected tests).
 
@@ -375,7 +381,7 @@ class BackupSchedule:
         self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
-        self.kms_custody = kms_custody
+        self.kms_custody, self.deleted = kms_custody, deleted
         self.trees = {k: os.fspath(v) for k, v in dict(trees or {}).items()}
         self.full_every_s, self.newest_cipher = full_every_s, newest_cipher or restored_cipher
         self.shipper = EventShipper(engine.store, backups_root, keep_keys=keep_keys)
@@ -402,7 +408,7 @@ class BackupSchedule:
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
                 "events": manifest["events"], "stores": sorted(manifest["stores"]),
                 "files": {name: len(files) for name, files in manifest["trees"].items()}}
-        lost = _lost(before, self.backups_root, manifest)
+        lost = _lost(before, self.backups_root, manifest, self.deleted)
         if lost:                                                  # never silently: the next drill FAILs on it
             data["lost"], data["lost_count"] = lost[:200], len(lost)
         if self.kms_custody is not None:

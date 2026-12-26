@@ -358,8 +358,9 @@ def _late(cp):
     return {(r["store"], r["data_class"]) for r in cp.overdue_records()}
 
 
-def test_the_lifecycle_job_fails_while_a_store_keeps_what_is_past_its_period(lived_in):  # noqa: F811
-    """400 days after the writes the job said RAN with no proof, and the run's prompt trace was still there."""
+def test_the_lifecycle_job_deletes_what_is_past_its_period_in_every_store(lived_in):  # noqa: F811
+    """400 days after the writes the job said RAN with no proof, and the run's prompt trace was still there. What the job does, and
+    what stops it: test_sec01_content_expiry.py."""
     w = lived_in
     jobs = w.cp.maintenance(w.dep.ops)
     assert jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.overdue_records() == []
@@ -368,10 +369,10 @@ def test_the_lifecycle_job_fails_while_a_store_keeps_what_is_past_its_period(liv
     now = time.time()
     w.cp.clock.at = w.cp.clock.at.fromtimestamp(now + 100 * 86400, tz=w.cp.clock.at.tzinfo)
     assert _late(w.cp) == {("state", "PROMPT_TRACE")}
-    said = jobs.run_due()["data_lifecycle"]
-    assert said.startswith("FAILED: RetentionIncomplete") and "1 PROMPT_TRACE in state" in said and w.trial in said
+    assert jobs.run_due()["data_lifecycle"] == "RAN" and _late(w.cp) == set()
     w.cp.clock.advance(days=365 * 10 + 5)
     assert _late(w.cp) >= {("state", "SPEC"), ("artifacts", "SPEC"), ("evidence", "EVIDENCE_AUDIT")}
+    assert jobs.run_due()["data_lifecycle"] == "RAN" and _late(w.cp) == set()
 
 
 def test_an_old_run_archive_is_reported(tmp_path, lifecycle_signer):  # noqa: F811

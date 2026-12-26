@@ -186,7 +186,7 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
 
     def cipher(clean: Path, _manifest: Mapping[str, Any]) -> Any:
         keys.append(str(custody.holding(logged_projects(clean / "state.db"))))
-        return ProjectCipher(custody.restore(keys[0], clean / "kms.sqlite"))
+        return ProjectCipher(custody.restore(keys[0], clean / "kms.sqlite"), trust_destroyed=True)
     shipped = shipped_path(doc["backups_root"], b / "state.db")
     out = restore_backup(b, dest, shipped=shipped if shipped is not None and shipped.is_file() else None, cipher=cipher)
     out["keys"], out["keys_unreadable"] = keys[0], bad
