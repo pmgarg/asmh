@@ -172,7 +172,8 @@ class Faulty:
 
 
 @needs_grader
-@pytest.mark.parametrize("error", [ValidationError("job input refused"), RuntimeError("the sandbox died")])
+@pytest.mark.parametrize("error", [ValidationError("job input refused"), RuntimeError("a fault nobody foresaw"),
+                                   OSError("no space left on device")])
 def test_one_merge_requests_error_does_not_take_the_turn_of_the_later_ones(tmp_path, monkeypatch, error):
     w = TIC.World(tmp_path)
     reqs = []
@@ -184,12 +185,12 @@ def test_one_merge_requests_error_does_not_take_the_turn_of_the_later_ones(tmp_p
     reqs.sort()                                                                            # the order the worker drives them in
     wk = worker(w, job_of=job)
     wk.product = Faulty(reqs[0][1], error)
-    if isinstance(error, ValidationError):
+    if not isinstance(error, OSError):
         out = wk.work(TIC.PRJ)
-        assert [a["action"] for a in out] == ["WAITING", "WAITING"] and "job input refused" in out[0]["reason"], out
+        assert [a["action"] for a in out] == ["WAITING", "WAITING"] and str(error) in out[0]["reason"], out
         assert wk._counted(out[0])                                                         # the wait bound asks the owner in the end
     else:
-        with pytest.raises(RuntimeError, match="the sandbox died"):                       # an outage stays one, after everybody's turn
+        with pytest.raises(OSError, match="no space left on device"):                       # an outage stays one, after everybody's turn
             wk.work(TIC.PRJ)
     assert wk.product.asked == [c for _mr, c in reqs]
 

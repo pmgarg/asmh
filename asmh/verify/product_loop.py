@@ -407,6 +407,16 @@ class ProductValidation:
         except Unavailable:
             return None                                # Fverify-04: unknown environment: no PV evidence is current
 
+    def product_suite_was(self, project_id: str, manifest: str) -> tuple[str, str] | None:
+        """(manifest digest, environment digest in force now) of a manifest QA registered for the project, the ACTIVE one or an earlier
+        one: what a verified baseline was validated with before the owner's change brought a new manifest."""
+        if not any(v.digest == manifest for v in self.registry(project_id).versions()):
+            return None
+        try:
+            return manifest, digest(dict(self.environment(project_id)))
+        except Unavailable:
+            return None
+
     def publish_cli_evidence(self, project_id: str, session: Session, *, candidate: str, task_id: str
                              ) -> tuple[list[str], list[str]]:
         """(evidence ids published or already held, reasons nothing was published for a criterion). See the module doc."""

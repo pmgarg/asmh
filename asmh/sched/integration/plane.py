@@ -327,7 +327,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
-                                           environment_digest_of=env_of, product_suite_of=pv.product_suite)
+                                           environment_digest_of=env_of, product_suite_of=pv.product_suite,
+                                           product_suite_was=pv.product_suite_was)
     versions = plane.versions
     phase2 = getattr(cp, "phase2", None)                  # None with phase 1: every port below is phase 1's
     graph_of = pv.prohibition_review
