@@ -423,9 +423,10 @@ class ProtectedTestStore:
                                                         if isinstance(r, Mapping)]:
             p.append(f"requirement {req['id']}@{cur_v} is not bound")
         try:
+            # exactly the digests a TEST_REVIEW of this test binds, disk expectation included: with it left out, no test
+            # with a disk expectation could ever be reviewed (cp33 rehearsal of a "no persistence" requirement)
             p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
-                                                           artifact_digests=frozenset({body} | ({launch} if launch
-                                                                                                else set()))))
+                                                           artifact_digests=frozenset(_bound_digests(e.record, e.body))))
         except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
             p.append(f"malformed binds ({type(x).__name__})")
         return p
