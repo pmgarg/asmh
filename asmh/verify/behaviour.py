@@ -12,7 +12,8 @@ What a design states, and where (test obligation contract of the design compilat
   or ``status`` (or ``*_state`` / ``*_status``) field of successful JSON answers, per thing (:func:`observed_paths`): the
   collections and ids that lead to it, its id being ``id`` or ``uuid``, or ``order_id`` below a path that names orders;
   without one, the known thing its path names, or the one resource a GET reads. One answer gives one thing one state, so a
-  transition always needs two exchanges, and the state of an object nobody can name is no observation;
+  transition always needs two exchanges, and the state of an object nobody can name is no observation. A test may look at several
+  things; the machine's other transitions (:func:`with_machine`) say which orders of states are right for them;
 * ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
   "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
   is not executable and is no expectation. All steps are about one thing: a ``{name}`` of the paths is one value, what a create
@@ -455,6 +456,11 @@ def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]
     state; a thing that was deleted ends, and the next one with its address is another. An object without an id is the thing its path
     names by an id of its own (/orders/7), or keeps one number; any other one (/orders/latest) only as long as nothing in its answers
     says that it is another one."""
+    return [run for _, run in _histories(exchanges, states)]
+
+
+def _histories(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]) -> list[tuple[tuple[str, str], list[str]]]:
+    """((the collection the thing is of, its state field), its states) of :func:`observed_paths`."""
     names = {s.upper(): s for s in states}
     runs: dict[tuple, list[str]] = {}
     known: dict[str, set[tuple[str, ...]]] = {}
@@ -498,7 +504,8 @@ def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]
             for at in {k[1] for k in runs if k[0] == test}:
                 if len(at) >= len(segments) > 1 and all(a in (s, _noun(s)) for a, s in zip(at, segments)):    # and what is below it
                     ended[(test, at)] = ended.get((test, at), 0) + 1
-    return [p for k, p in runs.items() if k[:3] not in mixed and any(s in names.values() for s in p)]
+    kind = lambda at: next((a for a in reversed(at[:-1]) if a[:1] != "?"), at[-1])                             # noqa: E731
+    return [((kind(k[1]), k[3]), p) for k, p in runs.items() if k[:3] not in mixed and any(s in names.values() for s in p)]
 
 
 def _sure(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, set[tuple[str, ...]]]:
@@ -520,22 +527,37 @@ def _subsequence(a: Sequence[str], b: Sequence[str]) -> bool:
     return all(x in it for x in a)
 
 
-def _transitions(paths: Sequence[Sequence[str]], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
-    """Every expected path must be seen consecutively in one entity's states. States seen in an order no expected path
-    allows: FAIL. States that were skipped or not reached: UNKNOWN (a polled state can be missed)."""
+def _transitions(paths: Sequence[Sequence[str]], exchanges: Sequence[Mapping[str, Any]], edges: Iterable[Sequence[str]] = ()) -> tuple[str, str]:
+    """Every expected path must be seen consecutively in one entity's states. An entity that shows the states of the paths in an order no
+    path allows is wrong (FAIL) when no entity shows the path it goes against, or when it is of the same collection as one that does and
+    the design's machine (``edges``, where the contract carries them) has no transition for one of its steps; otherwise it is another
+    thing of the test (a user that stays suspended while the first one is reactivated) and says nothing. States that were skipped or not
+    reached: UNKNOWN (a polled state can be missed)."""
     vocabulary = {s for p in paths for s in p}
-    runs = observed_paths(exchanges, vocabulary)
+    stated = ", ".join(" -> ".join(p) for p in paths)
+    allowed = {(str(a), str(b)) for a, b in edges}
+    allowed |= {x for p in paths for x in zip(p, p[1:])} if allowed else set()
+    machine = {s for e in allowed for s in e}
+    seen = _histories(exchanges, [*sorted(machine - vocabulary), *sorted(vocabulary)])
     hit: set[int] = set()
-    for run in runs:
+    subject: set[tuple[str, str]] = set()
+    other: list[tuple[tuple[str, str], list[str]]] = []
+    for kind, run in seen:
         steps = list(zip(run, run[1:]))
         mine = {n for n, p in enumerate(paths) if TB.check_transition_sequence(p, steps)["verdict"] == "PASS"}
         hit |= mine
+        subject |= {kind} if mine else set()
         ours = [s for s in run if s in vocabulary]
         if not mine and len(ours) >= 2 and not any(_subsequence(ours, p) for p in paths):
-            return "FAIL", f"observed states {run}, the design states {[' -> '.join(p) for p in paths]}"
-    missing = [" -> ".join(p) for n, p in enumerate(paths) if n not in hit]
+            other.append((kind, run))
+    missing = [p for n, p in enumerate(paths) if n not in hit]
+    for kind, run in other:
+        taken = [s for s in run if s in machine]
+        none = [f"{a} -> {b}" for a, b in zip(taken, taken[1:]) if a != b and (a, b) not in allowed] if kind in subject or not hit else []
+        if none or not hit or any(len(set(run) & set(p)) > 1 for p in missing):
+            return "FAIL", f"observed states {run}, the design states {stated}" + (f" and its machine has no {none[0]}" if none else "")
     if missing:
-        return "UNKNOWN", f"not observed: {missing}; observed {runs[:5] or 'no state'}"
+        return "UNKNOWN", f"not observed: {[' -> '.join(p) for p in missing]}; observed {[run for _, run in seen[:5]] or 'no state'}"
     return "PASS", f"observed {[' -> '.join(p) for p in paths]}"
 
 
@@ -1005,7 +1027,8 @@ def _concurrent(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]])
 def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, Any]] | None,
           wire: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any] | None:
     """{expectation: digest, observed: digest or None, checks: {kind: {verdict, why}}}; None when the contract states no
-    executable behaviour."""
+    executable behaviour. A contract :func:`with_machine` made is the same expectation: its ``transitions`` only say what else the
+    design allows."""
     want = expectations(contract)
     if not want:
         return None
@@ -1017,7 +1040,7 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
         elif steps:
             v = _wire(steps, wire, consecutive=kind == "TRANSITION_SEQUENCE")
         elif kind == "TRANSITION_SEQUENCE":
-            v = _transitions(spec["paths"], exchanges)
+            v = _transitions(spec["paths"], exchanges, (contract or {}).get("transitions") or ())
         elif kind == "MESSAGE_SEQUENCE":
             v = _messages(spec["steps"], exchanges)
         elif kind == "DATA_FLOW_ASSERTION":
@@ -1220,6 +1243,14 @@ def machine_transitions(signature: Mapping[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
+def with_machine(obligation: Mapping[str, Any], interfaces: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The obligation's contract with the ``transitions`` of the state machines among its own interfaces, for :func:`judge`."""
+    own = set(obligation.get("interfaces") or ())
+    edges = dict.fromkeys(e for i in interfaces if i.get("kind") == "STATE_MACHINE" and i.get("id") in own
+                          for e in machine_transitions(i.get("signature") or {}))
+    return {**(obligation.get("contract") or {}), **({"transitions": [list(e) for e in edges]} if edges else {})}
+
+
 def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str] | None:
     level = [[src]]
     for _ in range(len({s for e in edges for s in e})):
@@ -1233,4 +1264,4 @@ def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str
 __all__ = ["KINDS", "answers_to", "concurrent_steps", "flow_steps", "other_steps", "submitted_steps", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
            "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "read_wire", "state_path",
            "stated", "stated_on_wire", "submitted_behaviour",
-           "wire_steps"]
+           "wire_steps", "with_machine"]
