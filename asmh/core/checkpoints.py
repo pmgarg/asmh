@@ -142,7 +142,7 @@ def verified_baseline_at(engine: Any, project_id: str, commit: str | None, tree:
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
-    return _git_bytes(repo, *args, env=env, input=input).decode()
+    return _git_bytes(repo, *args, env=env, input=input).decode(errors="backslashreplace")
 
 
 def _git_bytes(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> bytes:

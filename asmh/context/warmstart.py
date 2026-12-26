@@ -161,7 +161,7 @@ def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, curren
 
 def _git(cwd: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", env=env)
     if r.returncode != 0:
         raise PreconditionFailed(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
     return r.stdout.strip()

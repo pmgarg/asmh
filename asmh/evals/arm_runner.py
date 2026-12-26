@@ -1858,7 +1858,7 @@ class GitCandidateStore:
 
         def git(*a: str) -> str:
             return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *a], cwd=str(workspace), env=env,
-                                  capture_output=True, text=True, check=True).stdout.strip()
+                                  capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", check=True).stdout.strip()
         if not (Path(workspace) / ".git").exists():
             return None
         try:

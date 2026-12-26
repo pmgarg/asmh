@@ -112,7 +112,7 @@ def snapshot(root: Path) -> dict[str, str]:
 def git(ws: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-c", "safe.directory=*", "-c", "user.name=asmh-builder",
                            "-c", "user.email=builder@asmh.invalid", "-C", str(ws), *args],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", timeout=120)
 
 
 def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str | None:

@@ -197,7 +197,7 @@ def _store(root: Path, m: Mapping) -> ProtectedTestStore:
 
 def _git(cwd: Path, *a: str) -> str:
     return subprocess.run(["git", "-c", "user.name=qualification", "-c", "user.email=q@asmh", *a], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, errors="backslashreplace").stdout.strip()
 
 
 def candidates(root: Path, m: Mapping, executor: Any, work: Path) -> list[SuiteCandidate]:
