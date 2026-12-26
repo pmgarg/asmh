@@ -75,6 +75,12 @@ def write(name, text, mode=0o644):
     os.chmod(p, mode)
 
 
+def started():
+    """The next thing that runs is the step itself: on the drive now, so that the host sees it even when it has to kill this VM."""
+    write("started", "1\n")
+    os.sync()
+
+
 def mounts(job):
     run("mount", "-t", "tmpfs", "-o", "mode=0755,size=1m", "mnt", "/mnt")
     os.makedirs("/mnt/candidate")
@@ -116,6 +122,7 @@ def timed(argv, timeout_s, drop=True, cwd="/ws", extra_env=None, caps=None):
     env = dict(ENV, **(extra_env or {}))
     pre = DROP if drop else (caps or [])
     cmd = [*pre, "timeout", "-s", "KILL", str(int(timeout_s)), *argv]
+    started()
     with open(os.path.join(OUT, "log"), "wb") as log:
         os.chmod(os.path.join(OUT, "log"), 0o644)
         r = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -242,6 +249,7 @@ def service(job):
         control.bind((socket.VMADDR_CID_ANY, DISK_CONTROL_PORT))
         control.listen(1)
     log = open(os.path.join(OUT, "log"), "wb")
+    started()
     proc = subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]],
                             cwd=WORK if d is not None else "/ws", env=env, stdout=log, stderr=subprocess.STDOUT,
                             start_new_session=True)
@@ -298,6 +306,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     os.chown(OUT, 0, 0)
     os.chmod(OUT, 0o755)
+    for name in ("exit_code", "agent_error", "started", "ready"):
+        write(name, "")                   # a candidate that uses up the drive's inodes cannot keep the agent from its answer
     os.umask(0o022)
     loopback_up()
     mounts(job)
