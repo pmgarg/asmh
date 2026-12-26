@@ -741,6 +741,10 @@ class Flow:
         both = [(a, ""), (b, "")]
         if op in (ast.Eq, ast.Is):
             out = [self._commit(both, sc)]
+            for x, y in ((a, b), (b, a)) if self.bounded else ():           # s // 100 == 4: from 400 to 499
+                if isinstance(x, ast.BinOp) and isinstance(x.op, ast.FloorDiv) and self._number(x.right, sc) == 100 and (n := self._number(y, sc)):
+                    out += [self._compare(x.left, ast.GtE, ast.Constant(100 * n), sc, deep + 1),
+                            self._compare(x.left, ast.LtE, ast.Constant(100 * n + 99), sc, deep + 1)]
             for x, y in ((a, b), (b, a)):
                 if any(ast.unparse(d) == ast.unparse(y) for d in self._stand_ins(x, sc)):
                     return NOTHING                                          # answer.get("f", 212.0) == 212.0
@@ -759,6 +763,9 @@ class Flow:
                     return NOTHING
             return together(out)
         if op is ast.In:
+            if self.bounded and isinstance(b, ast.Call) and call_name(b.func) == "range" and 0 < len(b.args) < 3:
+                lo, hi = ([None, *b.args] if len(b.args) == 1 else b.args)      # s in range(400, 500)
+                return together([self._compare(a, ast.Lt, hi, sc, deep + 1), *([] if lo is None else [self._compare(a, ast.GtE, lo, sc, deep + 1)])])
             if self._answers(b, sc):
                 return self._commit(both, sc)
             members = self._members(b, sc)
@@ -769,12 +776,21 @@ class Flow:
             return self._commit(both, sc) if self.negated else NOTHING      # "is not 212.0" does not assert 212.0
         part = a if op in (ast.LtE, ast.Lt) else b                         # {"f": 212.0}.items() <= answer.items()
         if self.bounded or isinstance(part, ast.Set) or isinstance(part, ast.Call) and call_name(part.func) in ("items", "keys", "set"):
-            return self._commit(both, sc)
+            return self._same_limit(self._commit(both, sc), a, op, b, sc) if self.bounded else self._commit(both, sc)
         for x, limit in ((a, b), (b, a)):                                   # abs(got - 212.0) < 0.01
             if isinstance(x, ast.Call) and call_name(x.func) in ("abs", "fabs") and self._tight(x.args, [limit], sc):
                 return self._commit([(x, "")], sc)
         self._commit(both, sc)                                              # an assertion, but not of a value
         return NOTHING
+
+    def _same_limit(self, got: Credit, a: ast.AST, op: type, b: ast.AST, sc: Scope) -> Credit:
+        """A bound on a whole number says the same as the bound beside it: "at most 499" is ``< 500``, "at least 400" ``> 399``."""
+        n, other = self._number(b, sc), {ast.Lt: -1, ast.GtE: -1, ast.LtE: 1, ast.Gt: 1}[op]
+        if n is None:
+            n, other = self._number(a, sc), -other
+        if got == NOTHING or not isinstance(n, int) or float(n) in self.wanted_numbers or float(n + other) not in self.wanted_numbers:
+            return got
+        return got[0] | {n + other}, got[1]
 
     def _stand_ins(self, e: ast.AST, sc: Scope) -> list[ast.AST]:
         """The literals an expression is worth when the answer does not have what is read."""

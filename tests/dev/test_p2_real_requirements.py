@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from asmh.req.api import criterion_facets
+from asmh.verify.test_analysis import analyse
 from tests.dev import test_integration_flow as F
 from tests.dev.phase2_trial import api, cli, submission
 from tests.dev.test_cp23_fix2_review import _composed
@@ -115,6 +117,26 @@ def author(p, t):
     if "0 files" in criteria(p)[c]["then"]:
         test["disk"] = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
     return [("protected_test.submit", "artifact", {"test": test}, [body])]
+
+
+@pytest.mark.parametrize("reqs, tests", [(REAL, 30), (grouped(REAL), 17)], ids=["as the model wrote them", "grouped"])
+def test_the_test_of_each_real_criterion_is_taken_by_the_rules_of_the_test_review(reqs, tests):
+    """The same bodies as below without the trial: a rule that refuses one of them stops a paid run in its design stage."""
+    seen = 0
+    for c in (dict(c, id=f"R{i}.AC{k}") for i, r in enumerate(reqs) for k, c in enumerate(r["acceptance_criteria"])):
+        op = {"IF-HEALTH": "GET /health", "IF-ADD": "GET /add"}.get(interface_of(c))
+        if op is None:
+            continue
+        seen, f = seen + 1, criterion_facets(c)
+        contract = {"trigger": {"kind": "CALL", "ref": "IF-1"}, "assertions": []}
+        rec = {"mode": "BLACK_BOX", "criterion": c["id"], "interface": "IF-1", "contract": contract}
+        if "0 files" in c["then"]:
+            rec["disk"] = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
+        a = analyse(rec, body_of(c), {"id": "TO-1", "tier": 2, "level": 2, "criteria": [c["id"]], "interfaces": ["IF-1"], "contract": contract},
+                    {"interfaces": [{"id": "IF-1", "kind": "API_OPERATION", "signature": {"operation": op}}]}, criteria_texts={c["id"]: c},
+                    values=f["then_values"], polarity=next((x for x in ("REFUSAL", "ERROR") if x in f["polarity"]), None))
+        assert {k: v["detail"] for k, v in a["checks"].items() if v["ok"] is False and k != "route"} == {}, c
+    assert seen == tests
 
 
 @pytest.mark.parametrize("reqs, tests", [(REAL, 30), (grouped(REAL), 17)], ids=["as the model wrote them", "grouped"])

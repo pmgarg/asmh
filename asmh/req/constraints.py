@@ -37,7 +37,7 @@ BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 # 404", "answers 409"), never any number of 3 digits ("the total is 450"). A refusal is a word of refusing or an error said
 # to happen; "the field error is null", "no error" and "the count of failed logins" say something else.
 _CODE = (r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
-         r"(?=\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
+         r"(?=(?<=xx)|\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
          r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
          r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
          r"rather|without|naming|saying|that|whose|which|the)\b))")
@@ -47,6 +47,11 @@ _STATUS = re.compile(r"(?:^|(?<![\w$.,-])(?:https?(?:/\d(?:\.\d)?)?|status(?:[- 
 # "the client sees 400", "gives 422": a status only where the criterion is about a request ("the sum gives 450" is a value)
 _SEEN = re.compile(r"\b(?:sees?|gives?|yields?|shows?|produces?|results? in|ends? (?:in|with))\s+(?:an?\s+|http\s+)*" + _CODE, re.IGNORECASE)
 _REQUEST = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/|\bhttp\b|(?i:\b(?:http )?requests?\b)")
+# "a status in the range 400 to 599", "status 400-499", "a status of at least 400 and below 500", "a status of 400 or higher"
+_STATUS_RANGE = re.compile(
+    r"\b(?:https?|status(?:es)?|codes?)\b[^.;]{0,40}?(?:(?<![\w.])(?P<a>[1-5]\d\d)\s*(?:to|through|and|[-–—])\s*(?P<b>[1-5]\d\d)(?![\w%]|[.,]\d)"
+    r"|(?:at least|>=|≥)\s*(?P<c>[1-5]00)(?:\s*(?:and|but|,)\s*(?:is\s+)?(?:below|under|less than|<)\s*(?P<d>[1-6]00))?(?![\w%]|[.,]\d)"
+    r"|(?<![\w.])(?P<e>[1-5]00)\s+(?:or|and)\s+(?:higher|above|more|greater|over|up)\b)", re.IGNORECASE)
 # "the status is 200, not 401 or 403" (paid run 51946599942, "no authentication"): the answer to observe is the 200, the others are
 # examples of what it is not. "not 401" alone, and "404, not 200", stay as written.
 _NOT_STATUS = re.compile(r"[,;(]?\s*(?:and\s+|but\s+)?(?:not|never)\s+(?:an?\s+)?(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d)"
@@ -77,7 +82,7 @@ def _observed(then: str) -> str:
 
 
 def named_statuses(then: Any, about: Any = "") -> list[str]:
-    """The HTTP statuses a Then names, in its order ("400", "4xx"); ``about``: the whole criterion, for a Then that says a status
+    """The HTTP statuses a Then names, in its order ("400", or "4xx" for any of a class); ``about``: the whole criterion, for a Then that says a status
     without the word."""
     from asmh.req import coverage as C
     text = " ".join(str(then or "").split())
@@ -92,6 +97,11 @@ def named_statuses(then: Any, about: Any = "") -> list[str]:
         ns = re.findall(r"\d{3}", m[0])
         if ns[0] in out:
             out += [n for n in ns if n not in out]
+    for m in _STATUS_RANGE.finditer(text):
+        a = int(m["a"] or m["c"] or m["e"])
+        b = int(m["b"]) if m["b"] else int(m["d"]) - 1 if m["d"] else 599
+        if a < b and a % 100 == 0 and b % 100 == 99:                       # whole classes: any status of them
+            out = [n for n in out if not a <= int(n.replace("xx", "00")) <= b + 1] + [f"{k}xx" for k in range(a // 100, b // 100 + 1)]
     return list(dict.fromkeys(out))
 
 
