@@ -3461,7 +3461,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None):
+          log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None,
+          before_first_call=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3501,6 +3502,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
     the verifier installs admitted closures through it (VerifierService(dependencies=ctl.install), on the microVM
     executor too) and the merge checks recheck the merge tree's admissions (dependency_check_of). Needs a policy engine.
+    `before_first_call` (independent review CP33-IR02): fn(platform) called once, after the plane's recovery (the signed log
+    anchor and its witness verified), the policy activation and every component's composition, and before any agent run is
+    launched or relaunched, so nothing can reach a model provider before it returns. What it raises ends the trial.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3584,6 +3588,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
                                      environment_digest_of=None))
         p.sysev = sysev                     # run 37: rebound with the product suite once product validation exists
+    p.policy_registry, p.before_first_call = policy_registry, before_first_call
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
@@ -3941,7 +3946,14 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         if resume:                                         # C02.7 on start of the new process
             # checkpoint 23 F-core-02: through ControlPlane.start (the signed log anchor first, once per plane),
             # never the bare RecoveryManager entry (which an anchored plane refuses)
-            p.recovery = p.cp.start(relaunch=lambda: agents[0].launch_all(p.prj))
+            # with a `before_first_call` the recovery completes first, then the hook, and only then the REQUESTED runs are
+            # launched again (CP33-IR02: relaunched inside the recovery they would reach the provider before both)
+            held = p.before_first_call is not None
+            p.recovery = p.cp.start(relaunch=None if held else lambda: agents[0].launch_all(p.prj))
+        if p.before_first_call is not None:
+            p.before_first_call(p)
+            if resume:
+                agents[0].launch_all(p.prj)
         rec = p.conductor.run()
         p.cp.anchor_due(force=True)                        # F-core-01: the orderly end's head signed (0: no anchor)
     except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop

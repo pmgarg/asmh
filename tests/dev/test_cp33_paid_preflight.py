@@ -2,6 +2,8 @@
 spending": a paid generation (tests/dev/kvm_real_model_trial.drive_trial with a provider route) composes data
 protection on its new plane and REFUSES (PolicyDenied) when it is not composed or does not hold, before any provider
 call; the generation's one tiny first call (protocol_probe, itself a paid request) comes only after that check passed.
+Independent review CP33-IR02: that first call also comes only after the plane's durable recovery against its signed anchor, the
+policy activation and the reservation check, on a first generation and on a resume; each of them refuses with zero calls.
 A driver's USD 0 pre-check (require_protected_runner) refuses before the trial opens, so it uses no reservation.
 
 USD 0: no provider, no key and no gateway. The probe is replaced by a recorder and fails on purpose once reached, so a
@@ -9,30 +11,53 @@ generation never gets further than the first call in these tests."""
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
-from asmh.core.api import PolicyDenied
+from asmh.core.api import PolicyDenied, new_id
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
+from asmh.policy.api import PolicyBundleRegistry
+from asmh.sched.composition import ControlPlane
 from tests.dev import kvm_real_model_trial as K
-from tests.dev.test_cp20_trial_identity import RES, env
+from tests.dev.test_cp20_trial_identity import RES, env, runner_key_file  # noqa: F401 (autouse: the trial key per test)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 
 FAKE_ROUTE = {"route": "no provider: never called", "ledger_run": RES}
+HOLDS = (True, [])
+
+
+def _route(tmp_path, n=0, *, usd=5.0, closed=False):
+    """A real-model composition on generation n's reservation, in a ledger the pre-call checks read; its route is never called."""
+    from asmh.security.api import RESERVATION_TRIAL
+    from tests.dev.test_cp21_cold_review_2_trial import TRIAL_P
+
+    def entry(run, reserved, spent):
+        return {"run": run, "purpose": TRIAL_P, "workstream": "A", "reserved_usd": reserved, "usd": spent}
+    entries = [entry(RES, 5.0 if n else usd, 0.0 if n or closed else None)]
+    if n:
+        entries.append(entry(f"{RES}-resume-1", usd, 0.0 if closed else None))
+    path = tmp_path / f"ledger-{n}.json"
+    path.write_text(json.dumps({"cap_usd": 100.0, "cap_decision": "test", "entries": entries}))
+    return {**FAKE_ROUTE, "ledger_run": entries[-1]["run"], "ledger_path": path, "reservation_purpose": RESERVATION_TRIAL}
 
 
 class ProbeReached(Exception):
     pass
 
 
-def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None, required=False):  # noqa: F811
+def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None, required=False, policy=None,  # noqa: F811
+           activation=None, run=RES, at_probe=None):
     """One generation; returns (what happened in order, the report, the trial record)."""
     seen: list = []
     gateways_seen: list = []
+    planes: list = []
 
     def probe(rm, calls, **kw):
         seen.append(("probe", rm is real_model, len(calls)))
+        if at_probe is not None:
+            at_probe(planes[-1])
         raise ProbeReached("the first provider call would be made here")
 
     real_compose = D.compose_data_protection
@@ -43,22 +68,65 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
             return real_compose(cp, config_path, **kw)
         return D.DataProtectionStatus(qualified=False, composed=status[0], problems=list(status[1]), config="dp.json")
 
-    monkeypatch.setattr(K, "protocol_probe", probe)
-    monkeypatch.setattr(D, "compose_data_protection", compose)
-    monkeypatch.delenv(D.DATA_PROTECTION_ENV, raising=False)
+    real_start = ControlPlane.start
+
+    def start(cp, **kw):
+        first = cp._started is None
+        out = real_start(cp, **kw)                    # raises when the store or its anchor is refused
+        if first:
+            seen.append(("recovered", kw.get("relaunch") is None))
+        return out
+
+    real_load = PolicyBundleRegistry.load
+
+    def load(reg, path):
+        out = real_load(reg, path)
+        seen.append(("policy", out.digest))
+        return out
+
+    real_checks = K.pre_call_checks
+
+    def checks(p, *a, **kw):
+        planes.append(p)
+        out = real_checks(p, *a, **kw)                # raises when one of them refuses
+        seen.append(("checks", out))
+        return out
+
+    def launch(agents, pid):
+        seen.append(("launch", pid))
+        return []
 
     def plane(allowance, trial_budget, gateways):
         gateways_seen.append(gateways)
         return {} if real_model is None else {"real_model": real_model}
     d = tmp_path / "s"
-    with pytest.raises(BaseException) as got:
-        K.drive_trial(ledger_run=RES, budget=2.0, state=d, report_path=tmp_path / "r.json", producer=producer,
-                      verifier=verifier, policy_bundle=None, monkeypatch=monkeypatch, environment=lambda v: env(),
-                      plane=plane, carry_of=lambda p, a: None, source_review=lambda report: None,
-                      requirement_review=lambda report, state: None, data_protection_required=required)
+    with monkeypatch.context() as m, pytest.raises(BaseException) as got:
+        m.setattr(K, "protocol_probe", probe)
+        m.setattr(K, "pre_call_checks", checks)
+        m.setattr(D, "compose_data_protection", compose)
+        m.setattr(ControlPlane, "start", start)
+        m.setattr(PolicyBundleRegistry, "load", load)
+        m.setattr(K.F.ScriptedAgents, "launch_all", launch)
+        m.delenv(D.DATA_PROTECTION_ENV, raising=False)
+        K.drive_trial(ledger_run=run, budget=2.0, state=d, report_path=tmp_path / "r.json", producer=producer,
+                      verifier=verifier, policy_bundle=policy, monkeypatch=m, environment=lambda v: env(), plane=plane,
+                      carry_of=lambda p, a: _carry(p), source_review=lambda report: None,
+                      requirement_review=lambda report, state: None, data_protection_required=required,
+                      policy_activation=activation)
     report = json.loads((tmp_path / "r.json").read_text())
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
     return got.value, seen, report, TR.read_record(d)
+
+
+def _carry(p):
+    """What the next process carries of a generation that stopped at its first call (the scripted double did nothing yet)."""
+    return {"project": p.prj, "clock": p.clock, "agents": {"repos": {}, "done": set(), "outputs": {}, "results": {}},
+            "protected": {}}
+
+
+@pytest.fixture
+def policy(policy_trust, signed_base):
+    return policy_trust, signed_base
 
 
 def _refused_with_no_spend(exc, seen, report, rec):
@@ -71,7 +139,7 @@ def _refused_with_no_spend(exc, seen, report, rec):
 
 def test_a_paid_generation_without_the_data_protection_file_is_refused_before_any_call(tmp_path, producer,  # noqa: F811
                                                                                          verifier, monkeypatch):  # noqa: F811
-    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=dict(FAKE_ROUTE))
+    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path))
     _refused_with_no_spend(exc, seen, report, rec)
     assert seen == [("data_protection", None)]
     assert any("OWNER" in p for p in report["data_protection"]["problems"]), report["data_protection"]
@@ -80,19 +148,112 @@ def test_a_paid_generation_without_the_data_protection_file_is_refused_before_an
 def test_a_paid_generation_whose_protection_check_fails_is_refused_before_any_call(tmp_path, producer,  # noqa: F811
                                                                                      verifier, monkeypatch):  # noqa: F811
     problem = "temporary root (/srv/asmh/data/tmp): storage encryption not verified: not a dm-crypt mount"
-    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=dict(FAKE_ROUTE),
+    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path),
                                     status=(True, [problem]))
     _refused_with_no_spend(exc, seen, report, rec)
     assert problem in str(exc) and report["data_protection"]["composed"] is True
 
 
-def test_when_protection_holds_the_probe_is_the_first_call_and_comes_after_the_check(tmp_path, producer,  # noqa: F811
-                                                                                     verifier, monkeypatch):  # noqa: F811
-    rm = dict(FAKE_ROUTE)
-    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=rm, status=(True, []))
+def _order(seen):
+    return [s[0] for s in seen]
+
+
+def test_the_probe_is_the_first_call_and_comes_after_every_check(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    rm = _route(tmp_path)
+    exc, seen, report, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=rm, status=HOLDS, policy=policy)
     assert isinstance(exc, ProbeReached), exc
-    assert [s[0] for s in seen] == ["data_protection", "probe"] and seen[1][1] is True, seen
+    assert _order(seen) == ["data_protection", "recovered", "policy", "checks", "probe"] and seen[-1][1] is True, seen
     assert report["data_protection"]["holds"] is True and report["model_calls"] == 0
+    assert report["pre_call_checks"] == {"recovery": "RECOVERED", "policy": seen[2][1], "problems": [],
+                                         "reservation": {"run": RES, "usd": 2.0, "admitted": True}}
+
+
+def _refused_before_the_probe(got, why):
+    exc, seen, report, rec = got
+    assert why in str(exc), exc
+    assert not {"probe", "launch"} & set(_order(seen)), seen
+    assert report["model_calls"] == 0 and report["charged_usd"] == 0 and report["charged_upper_usd"] == 0, report
+    assert rec["charged_usd"] == 0.0
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"policy": None}, "no signed policy bundle is active"),
+    ({"activation": {"digest": "sha256:" + "0" * 64}}, "is not the owner-signed one"),
+    ({"real_model": {"usd": 1.0}}, "the reservation does not admit this generation"),
+    ({"real_model": {"closed": True}}, "the reservation does not admit this generation")])
+def test_a_refused_policy_or_reservation_makes_no_call(over, why, tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    kw = {"policy": policy, "status": HOLDS, **over, "real_model": _route(tmp_path, **over.get("real_model", {}))}
+    got = _drive(tmp_path, producer, verifier, monkeypatch, **kw)
+    _refused_before_the_probe(got, why)
+    assert isinstance(got[0], PolicyDenied) and "no provider call was made" in str(got[0])
+
+
+def test_an_unsigned_policy_bundle_makes_no_call(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    import shutil
+    bare = tmp_path / "bare"
+    shutil.copytree(policy[1], bare)
+    shutil.rmtree(bare / "signatures")
+    got = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=(policy[0], bare))
+    _refused_before_the_probe(got, "sign")
+    assert "policy" not in _order(got[1])
+
+
+# ---------------------------------------------------------------------------------------------- a resumed paid generation
+def _first(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    """Generation 0, stopped at its first call; a copy of its store is kept, then the store and its anchor move on."""
+    old = tmp_path / "old.db"
+
+    def moves_on(p):
+        with sqlite3.connect(p.store.path) as src, sqlite3.connect(old) as dst:
+            src.backup(dst)
+        p.eng.put_record("elicitation_report", new_id("art"), {"project_id": p.prj, "report": {}}, project_id=p.prj,
+                         actor=K.F.SVC, idempotency_key="later")
+        assert p.cp.anchor_due(force=True) > 0
+    exc, *_rest, rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=policy,
+                              at_probe=moves_on)
+    assert isinstance(exc, ProbeReached) and rec["status"] == TR.STOPPED, (exc, rec)
+    return old
+
+
+def _resume(tmp_path, producer, verifier, monkeypatch, policy, **kw):  # noqa: F811
+    return _drive(tmp_path, producer, verifier, monkeypatch, status=HOLDS, policy=policy, run=f"{RES}-resume-1",
+                  **{"real_model": _route(tmp_path, 1), **kw})
+
+
+def test_a_resume_recovers_completely_before_its_first_call_and_relaunches_nothing_before(tmp_path, producer,  # noqa: F811
+                                                                                          verifier, monkeypatch, policy):  # noqa: F811
+    _first(tmp_path, producer, verifier, monkeypatch, policy)
+    exc, seen, report, rec = _resume(tmp_path, producer, verifier, monkeypatch, policy)
+    assert isinstance(exc, ProbeReached), exc
+    assert _order(seen) == ["data_protection", "policy", "recovered", "checks", "probe"], seen
+    assert ("recovered", True) in seen                      # the recovery itself was given nothing to launch
+    assert report["pre_call_checks"]["recovery"] == "RECOVERED" and report["model_calls"] == 0
+
+
+def test_a_resume_on_a_locally_consistent_older_store_makes_no_call(tmp_path, producer, verifier, monkeypatch,  # noqa: F811
+                                                                    policy):  # noqa: F811
+    """The reviewer's case: the outdated store passes every check of its own and fails only against its signed anchor."""
+    old = _first(tmp_path, producer, verifier, monkeypatch, policy)
+    db = tmp_path / "s" / "trial.db"
+    for side in ("-wal", "-shm"):
+        (db.parent / (db.name + side)).unlink(missing_ok=True)
+    old.replace(db)                                          # the older store file put in place of the current one
+    got = _resume(tmp_path, producer, verifier, monkeypatch, policy)
+    _refused_before_the_probe(got, "read-only")
+    assert "recovered" not in _order(got[1]) and "data_protection" in _order(got[1])
+
+
+def test_a_resume_without_its_anchors_witness_makes_no_call(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    _first(tmp_path, producer, verifier, monkeypatch, policy)
+    (TR.key_file().parent / TR.LOG_WITNESS_DIR / f"{RES}.json").unlink()
+    got = _resume(tmp_path, producer, verifier, monkeypatch, policy)
+    _refused_before_the_probe(got, "read-only")
+
+
+def test_a_resume_whose_policy_is_refused_makes_no_call(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    _first(tmp_path, producer, verifier, monkeypatch, policy)
+    got = _resume(tmp_path, producer, verifier, monkeypatch, policy, activation={"digest": "sha256:" + "0" * 64})
+    _refused_before_the_probe(got, "is not the owner-signed one")
 
 
 def test_the_protected_free_run_asks_for_the_same_refusal(tmp_path, producer, verifier, monkeypatch):  # noqa: F811
