@@ -759,6 +759,7 @@ class ControlPlane:
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
     call_reservation_for: Callable[[Mapping], Any] | None = None   # task -> what one model call of its run reserves
+    max_live_runs: int | None = 4                                  # agent runs of a project at one time (a sandbox each)
     # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
     brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
     system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
@@ -2911,7 +2912,8 @@ class ControlPlane:
         from) and the restore target of a held start-tree regression once the owner reopened it (tag_start; the lease
         waits for it)."""
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
-                         before_lease=self._restore_before_lease, on_leased=self._record_start_tree)
+                         before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
+                         max_live=self.max_live_runs, call_reservation=self.call_reservation_for)
 
     def _record_start_tree(self, task_id: str) -> Any:
         """The scheduler's ``on_leased`` port: C02 records the tree a build task was leased on (the CR-0026 addendum's

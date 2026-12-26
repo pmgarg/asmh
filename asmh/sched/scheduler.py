@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping
 import yaml
 
 from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
-                           TransitionEngine, refusal, thaw)
+                           ReadView, TransitionEngine, budget_account, budget_amounts, refusal, thaw)
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
 _LOG = logging.getLogger(__name__)
@@ -351,12 +351,22 @@ class Scheduler:
     CP26-05, FR-VR-09): called for a READY task right before its T03 is tried, and right after a T03 committed. The
     plane composes C02.checkpoints there: the verified restore target of a held regression (``tag_start``) and the
     tree the task was leased on (``record_start_tree``). A port's refusal never breaks the tick and leases nothing by
-    itself: what it could not record stays absent, and the readers of those records fail closed on an absence."""
+    itself: what it could not record stays absent, and the readers of those records fail closed on an absence.
+
+    Room for a run: a phase 2 design orders one test author per criterion, all READY in the same tick. Each run needs a
+    sandbox, and each of its model calls reserves its worst case on the project's budget, so more runs than the budget can
+    hold calls for were leased together, refused at their first call and suspended for an exhausted budget that was nearly
+    unspent. Beside live runs a task is leased only while fewer than ``max_live`` runs are live (None: no bound) and what the
+    project has not spent covers one call of every live run and of this one (``call_reservation(task)``: the composed
+    per-call reservation port). With no run live the task is tried as before: T03's own guards decide. Holding a task is no
+    refusal: it stays READY for a later tick."""
 
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
                  rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
-                 on_leased: Callable[[str], object] | None = None):
+                 on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         self.engine, self.project_id = engine, project_id
+        self.max_live, self.call_reservation = max_live, call_reservation
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self._rng = rng or random.SystemRandom()
         self.before_lease, self.on_leased = before_lease, on_leased
@@ -422,6 +432,8 @@ class Scheduler:
                     t = u.projections.get("task", t.entity_id)
                 if t.state != "READY":
                     continue
+            if not self._room_for(t):
+                continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
             failed = self.engine.check(lease)
             if not failed:
@@ -431,6 +443,24 @@ class Scheduler:
             else:
                 self._log_runtime_rejection(t, failed)
         return moved
+
+    def _room_for(self, t) -> bool:
+        """Whether a run of this READY task has room beside the live ones (class docstring)."""
+        with self.engine.store.read() as u:
+            live = [x for x in u.projections.list("task")
+                    if x.data.get("project_id") == self.project_id and x.state in WRITER_STATES]
+            project = u.projections.get("project", self.project_id)
+            acc = budget_account(ReadView(u), "project", self.project_id)       # None before the first reservation
+        if not live:
+            return True
+        if self.max_live is not None and len(live) >= self.max_live:
+            return False
+        budget = acc["limits"] if acc is not None else thaw(project.data.get("budget") or {})
+        if self.call_reservation is None or not budget:
+            return True
+        calls = [budget_amounts(self.call_reservation(thaw(x.data)) or {}) for x in (*live, t)]
+        spent = acc["spent"] if acc is not None else {}
+        return all(spent.get(d, 0) + sum(c.get(d, 0) for c in calls) <= limit for d, limit in budget.items())
 
     def _log_runtime_rejection(self, t, failed: list[str]) -> None:
         """FR-RT-02 (checkpoint 30, AT-FR-RT-02 "reject the runtime and log the reason"): T03's runtime_negotiable is
