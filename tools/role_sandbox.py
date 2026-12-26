@@ -593,7 +593,7 @@ def z4_roles() -> list[str]:
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
 
 
 def make_role_rootfs(trial_rootfs: Path, out: Path) -> Path:
