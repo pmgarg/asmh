@@ -22,8 +22,10 @@ The verification controller creates this job like the semantic judge; it is a VE
   not persisted, state lost on restart, observation failed, unexpected state, view mismatch). Only a confirmed hypothesis becomes a
   finding, with the evidence indices and the reproduction steps taken from the recording; the rest are kept as UNCONFIRMED and
   never become defects.
-* **Completeness**: an exhausted action budget, or a model policy that ran out of its call or cost budget before the frontier was
-  empty, makes the exploration INCOMPLETE, which the session treats as UNVERIFIABLE, never PASS.
+* **Completeness**: the budget follows the planned work (every boundary input of every surface and its follow-ups), so a correct
+  product of any normal size completes. A plan above the hard cap or the caller's budget, or a model policy that ran out of its call
+  or cost budget before the frontier was empty, makes the exploration INCOMPLETE: ``incomplete`` is then the reason, with the planned
+  and spent actions, else empty. The session treats it as UNVERIFIABLE, never PASS.
 * **Cost** (owner principles 2, 3, 7, 8, 9, 11): the model sees a bounded summary (surfaces, coverage counts, the last few
   observations), the instructions are a cacheable prefix, calls and cost are capped, every call's token usage is recorded, and two
   calls in a row without a usable action switch the job to the deterministic policy instead of retrying.
@@ -56,8 +58,10 @@ API_KEYS = frozenset({"name", "kind", "entity", "required", "http"})
 HTTP_KEYS = frozenset({"method", "path", "list_field", "id_field", "record_field"})
 CONFIRMABLE = ("CRASH", "SERVER_ERROR", "CONTROL_NO_EFFECT", "INTERFACE_MISMATCH", "NOT_PERSISTED", "STATE_LOST_ON_RESTART",
                "OBSERVATION_FAILED", "UNEXPECTED_STATE", "VIEW_MISMATCH")
-ADAPTIVE_ACTIONS_PER_SURFACE = 6       # threshold site: adaptive allowance per observed control or write operation
-ADAPTIVE_MAX_ACTIONS = 400             # hard cap of the adaptive stage
+ADAPTIVE_ACTIONS_PER_SURFACE = 24      # threshold site: allowance per observed control or operation of a policy that states no plan
+ADAPTIVE_MAX_ACTIONS = 4000            # hard cap of the adaptive stage, whatever is planned
+READ_EVERY = 4                         # accepted writes of a round between two readings of the entity's lists
+MAX_CRASHES = 3                        # crashes of one surface after which the rest of its round is dropped
 LIST_KINDS = ("list", "search")
 
 
@@ -399,61 +403,81 @@ def boundary_bodies(fields: list[str]) -> list[dict]:
 
 
 class FrontierPolicy:
-    """Deterministic observation-driven policy: follow up each acknowledged write (read every view of its entity, restart, read
-    again), then try boundary inputs on every observed control and write operation, most recently discovered first."""
+    """Deterministic observation-driven policy, one round per observed control and create operation, in the order they are discovered:
+    its boundary inputs, the lists of its entity after every ``READ_EVERY`` accepted ones, and, when it acknowledged a record, every
+    view, a restart and every view again. So the work grows with the fields of the product, and the restarts with its surfaces only.
+    ``planned`` is the most this can take for the rounds known so far; the job's budget follows it. A surface that went down
+    ``MAX_CRASHES`` times has shown its defect: the rest of its round is dropped."""
 
     def __init__(self):
-        self._queue: list[dict] = []
-        self._done: set = set()
+        self._rounds: list[list[dict]] = []
+        self._inputs: list[dict] = []                         # of the round that runs now
+        self._follow: list[dict] = []
+        self._written = 0                                     # writes the product acknowledged in this round
+        self._crashes = 0
         self._hyp: list[dict] = []
-        self._seen_controls: set = set()
-        self._seen_ops: set = set()
+        self._seen: set = set()
+        self.planned = 0
 
     def hypotheses(self) -> list[dict]:
         return list(self._hyp)
 
-    def _push(self, a: dict, front=False) -> None:
-        k = json.dumps(a, sort_keys=True, default=str)
-        if k in self._done:
-            return
-        self._done.add(k)
-        (self._queue.insert(0, a) if front else self._queue.append(a))
+    @staticmethod
+    def _lists(view: JobView, entity: str | None = None) -> list[dict]:
+        return [{"op": "api", "name": n} for n, o in sorted(view.ops.items())
+                if o.get("kind") in LIST_KINDS and entity in (None, o.get("entity"))]
+
+    def _settle(self, view: JobView) -> list[dict]:
+        reads = self._lists(view) + [{"op": "page", "page": p} for p in sorted(view.surfaces.get("page_views") or {})]
+        return [a for a in [*reads, {"op": "restart"}, *reads] if a["op"] in view.allowed]
 
     def _expand(self, view: JobView) -> None:
-        for cid in sorted(set(view.controls) - self._seen_controls):
-            self._seen_controls.add(cid)
-            c = view.controls[cid]
-            if "click" in view.allowed:
-                for b in boundary_bodies(list(c.get("fields") or [])):
-                    self._push({"op": "click", "control": cid, "body": b})
-        for name in sorted(set(view.ops) - self._seen_ops):
-            self._seen_ops.add(name)
-            o = view.ops[name]
-            if "api" in view.allowed and effect_of(o) in ("create", "upsert"):
-                for b in boundary_bodies(list(o.get("required") or [])):
-                    self._push({"op": "api", "name": name, "body": b})
+        new = [(("click", c), {"op": "click", "control": c}, list(d.get("fields") or []), d.get("op"))
+               for c, d in sorted(view.controls.items())]
+        new += [(("api", n), {"op": "api", "name": n}, list(o.get("required") or []), n)
+                for n, o in sorted(view.ops.items()) if effect_of(o) in ("create", "upsert")]
+        for key, action, fields, op in new:
+            if key in self._seen or key[0] not in view.allowed:
+                continue
+            self._seen.add(key)
+            inputs = [{**action, "body": b} for b in boundary_bodies(fields)]
+            if inputs:
+                self._rounds.append(inputs)
+                self.planned += len(inputs) + len(self._settle(view)) + \
+                    len(inputs) // READ_EVERY * len(self._lists(view, _entity(view, op)))
 
     def observe(self, view: JobView, action: Mapping, obs: Mapping) -> None:
         tgt = _target(action) or action.get("op")
         if _down(obs) or _code(obs) >= 500:
             self._hyp.append({"class": "CRASH" if _down(obs) else "SERVER_ERROR", "where": tgt, "source": "adaptive"})
-        rid = _ack_id(obs)
-        if rid is not None and action.get("op") in ("api", "click"):
-            reads = [{"op": "api", "name": n} for n, o in sorted(view.ops.items()) if o.get("kind") in LIST_KINDS]
-            reads += [{"op": "page", "page": p} for p in sorted(view.surfaces.get("page_views") or {})]
-            follow = reads + ([{"op": "restart"}] if "restart" in view.allowed else []) + reads
-            for a in reversed(follow):
-                self._queue.insert(0, a)                       # follow-ups repeat on purpose: views are re-read after the restart
+        self._crashes += _down(obs)
+        if self._crashes >= MAX_CRASHES:
+            self._inputs = []
+        if _ack_id(obs) is not None and action.get("op") in ("api", "click"):
+            self._written += 1
+            if self._written % READ_EVERY == 0 and "api" in view.allowed:
+                op = action.get("name") if action.get("op") == "api" else (view.controls.get(action.get("control")) or {}).get("op")
+                self._follow += self._lists(view, _entity(view, op))
             self._hyp.append({"class": "NOT_PERSISTED", "where": tgt, "source": "adaptive"})
             self._hyp.append({"class": "STATE_LOST_ON_RESTART", "where": tgt, "source": "adaptive"})
 
     def next_action(self, view: JobView) -> dict | None:
         self._expand(view)
-        while self._queue:
-            a = self._queue.pop(0)
-            if a.get("op") in view.allowed:
-                return a
-        return None
+        while True:
+            if self._follow:
+                return self._follow.pop(0)
+            if self._inputs:
+                return self._inputs.pop(0)
+            if self._written:
+                self._written, self._follow = 0, self._settle(view)
+            elif self._rounds:
+                self._crashes, self._inputs = 0, self._rounds.pop(0)
+            else:
+                return None
+
+
+def _entity(view: JobView, op: str | None) -> str:
+    return str((view.ops.get(op) or {}).get("entity"))
 
 
 @dataclass
@@ -545,6 +569,11 @@ class ModelPolicy:
         self._hyp: list[dict] = []
         self._empty_in_row = 0
         self._stopped = False
+
+    @property
+    def planned(self) -> int:
+        """The most actions its calls can propose, and the deterministic plan once it fell back to that."""
+        return self.max_calls * MODEL_MAX_ACTIONS_PER_CALL + self.fallback.planned
 
     def hypotheses(self) -> list[dict]:
         return self._hyp + self.fallback.hypotheses()
@@ -638,6 +667,8 @@ class ExplorationJob:
         self.surfaces = copy.deepcopy(dict(self.surfaces))
         self.recorder = Recorder(self.act)
         self.policy = self.policy if self.policy is not None else FrontierPolicy()
+        self._read, self._controls = 0, {}
+        self._ops = {o["name"]: o for o in self.surfaces.get("api") or []}
 
     def _view(self, controls, ops, coverage, acked, remaining) -> JobView:
         recent = [{"action": e["action"], "observation": e["observation"]} for e in self.recorder.entries[-MODEL_RECENT:]]
@@ -645,19 +676,29 @@ class ExplorationJob:
                        copy.deepcopy(ops), dict(coverage), copy.deepcopy(recent), copy.deepcopy(acked), remaining)
 
     def _observed(self):
-        controls, ops = {}, {o["name"]: o for o in self.surfaces.get("api") or []}
-        for e in self.recorder.entries:
+        """(controls, operations) the declared surfaces and the recording show so far."""
+        for e in self.recorder.entries[self._read:]:
             a, o = e["action"], e["observation"]
             if a.get("op") == "page":
                 for c in o.get("controls") or []:
                     if isinstance(c, Mapping) and c.get("id"):
-                        controls.setdefault(str(c["id"]), {"page": a.get("page"), "fields": list(c.get("fields") or []),
-                                                           "op": c.get("op")})
+                        self._controls.setdefault(str(c["id"]), {"page": a.get("page"), "fields": list(c.get("fields") or []),
+                                                                 "op": c.get("op")})
             if a.get("op") == "sitemap":
                 for x in o.get("api") or []:
                     if isinstance(x, Mapping) and x.get("name"):
-                        ops.setdefault(x["name"], {k: x[k] for k in API_KEYS if k in x})
-        return controls, ops
+                        self._ops.setdefault(x["name"], {k: x[k] for k in API_KEYS if k in x})
+        self._read = len(self.recorder.entries)
+        return self._controls, self._ops
+
+    def _cap(self, sweep_used: int) -> tuple[int, int]:
+        """(planned, allowed) adaptive actions: what the policy plans for the surfaces known so far, within the hard cap, the
+        exploration's own cap and a budget the caller set for the whole job."""
+        planned = getattr(self.policy, "planned", None)
+        if planned is None:
+            planned = ADAPTIVE_ACTIONS_PER_SURFACE * (len(self._controls) + len(self._ops) + 1)
+        total = EXPLORE_MAX_ACTIONS if self.budget is None else min(EXPLORE_MAX_ACTIONS, self.budget)
+        return planned, min(planned, ADAPTIVE_MAX_ACTIONS, max(total - sweep_used, 0))
 
     def run(self) -> dict:
         rec = self.recorder
@@ -668,20 +709,18 @@ class ExplorationJob:
                          {"pages": sorted(self.surfaces.get("pages") or {}), "api": api, **({"state": state} if state else {})},
                          None).run()
         hyps = [dict(f, source="sweep") for f in sweep.findings]
-        controls, ops = self._observed()
-        allowance = ADAPTIVE_ACTIONS_PER_SURFACE * (len(controls) + len(ops) + 1) * 4
-        cap = min(allowance, ADAPTIVE_MAX_ACTIONS, max(EXPLORE_MAX_ACTIONS - sweep.used, 0))
-        if self.budget is not None:
-            cap = min(cap, max(self.budget - sweep.used, 0))
         coverage: dict[str, int] = {}
         acked: dict[str, set] = {}
         ix_ops = {o["name"]: o for o in api}
         used, exhausted, refused = 0, False, 0
+        self._observed()
+        planned, cap = self._cap(sweep.used)
         while True:
             controls, ops = self._observed()
             ix_ops.update(ops)
             view = self._view(controls, ops, coverage, {k: sorted(v) for k, v in acked.items()}, cap - used)
             a = self.policy.next_action(view)
+            planned, cap = self._cap(sweep.used)
             if a is None:
                 break
             if used >= cap:
@@ -710,9 +749,14 @@ class ExplorationJob:
         hyps += self.policy.hypotheses()
         findings, unconfirmed = confirm(hyps, rec, self.surfaces)
         usage = self.policy.usage.as_record() if isinstance(getattr(self.policy, "usage", None), ModelUsage) else None
-        model_incomplete = bool(usage and usage["exhausted"] and not usage["fell_back"])
-        complete = sweep.complete and not exhausted and not model_incomplete
-        return {"profile": PROFILE, "inputs_digest": _digest(self.surfaces), "complete": complete or bool(findings),
-                "incomplete": not complete, "actions": len(rec.entries), "sweep_actions": sweep.used, "adaptive_actions": used,
-                "adaptive_budget": cap, "refused_actions": refused, "trajectory_digest": rec.head, "findings": findings,
-                "unconfirmed": unconfirmed, "model_usage": usage}
+        why = []
+        if not sweep.complete:
+            why.append(f"the systematic sweep spent its budget of {sweep.budget} actions")
+        if exhausted:
+            why.append(f"the adaptive stage spent its budget: {used} of {planned} planned actions done, {cap} allowed")
+        if usage and usage["exhausted"] and not usage["fell_back"]:
+            why.append(f"the model policy spent its call or cost budget after {usage['calls']} calls")
+        return {"profile": PROFILE, "inputs_digest": _digest(self.surfaces), "complete": not why or bool(findings),
+                "incomplete": "; ".join(why), "actions": len(rec.entries), "sweep_actions": sweep.used, "adaptive_actions": used,
+                "adaptive_budget": cap, "adaptive_planned": planned, "refused_actions": refused, "trajectory_digest": rec.head,
+                "findings": findings, "unconfirmed": unconfirmed, "model_usage": usage}

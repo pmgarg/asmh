@@ -18,7 +18,8 @@ checks, expected values and test or defect material are refused by name (:func:`
 * Recording: the trajectory stores non-finite floats and integers beyond 2**53 - 1 as tagged values (:func:`encode`), so every entry has a digest; the
   adapter still receives the real values.
 * Confirmation: each hypothesis is re-derived on the recorded, hash-chained trajectory; a finding names its evidence entries and
-  the reproduction action. An exhausted action budget makes the exploration INCOMPLETE (UNVERIFIABLE, never PASS).
+  the reproduction action. The plan is every generated action; one above the action budget makes the exploration INCOMPLETE
+  (UNVERIFIABLE, never PASS), and ``incomplete`` is then the reason with the planned and spent actions, else empty.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from asmh.verify.journeys import route_defect
 PROFILE = "product_explorer_native"
 NATIVE_KEYS = frozenset({"cli", "library", "channels"})
 CLASSES = ("CRASH", "HANG", "EXITED", "NONDETERMINISTIC")
-DEFAULT_BUDGET = 600
+DEFAULT_BUDGET = 3000               # a bound for safety (about 70 commands), not the size of the plan
 REPEATS = 2
 JCS_INT = 2 ** 53 - 1
 
@@ -218,6 +219,8 @@ class NativeExploration:
             if not classes and len({repr(_signature(o)) for o in obs}) > 1:
                 hyps.append({"class": "NONDETERMINISTIC", "at": at})
         findings, unconfirmed = confirm_native(hyps, rec)
+        planned = len(actions) * REPEATS
         return {"profile": PROFILE, "inputs_digest": _digest(self.inputs), "complete": not exhausted or bool(findings),
-                "incomplete": exhausted, "actions": len(rec.entries), "planned_actions": len(actions) * REPEATS,
+                "incomplete": f"the native exploration spent its budget: {used} of {planned} planned actions done, {self.budget} allowed"
+                if exhausted else "", "actions": len(rec.entries), "planned_actions": planned,
                 "budget": self.budget, "trajectory_digest": rec.head, "findings": findings, "unconfirmed": unconfirmed}

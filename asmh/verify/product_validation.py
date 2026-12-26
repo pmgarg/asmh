@@ -45,6 +45,9 @@ ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE
                    "COMPLETE_PRODUCT_VALIDATION", "STAKEHOLDER_ACCEPTANCE", "OPERATIONAL_VERIFICATION")
 
 
+# what journeys.derive_product_verdict says of an exploration that did not finish, without its cause
+UNFINISHED = ("exploration: MISSING", "exploration: NOT_RUN to completion (action budget exhausted)")
+
 LIVE: set[str] = set()              # the product attempts this process is running (never aborted by its own recovery)
 
 
@@ -195,8 +198,11 @@ class ProductValidationService:
             obs["phase2_refused"] = str(e)[:500]
 
     def _phase2_verdict(self, obs: Mapping, v: Mapping) -> dict:
-        """The phase 2 verdict of a session (Phase2Product.verdict). A refused job input makes it UNVERIFIABLE with that reason."""
+        """The phase 2 verdict of a session (Phase2Product.verdict), saying why an exploration did not finish (which budget, planned
+        and spent). A refused job input makes it UNVERIFIABLE with that reason."""
         v = self.phase2.verdict(obs, v)
+        if spent := ((obs.get("exploration") or {}).get("job") or {}).get("incomplete"):
+            v = {**v, "reasons": [f"exploration: NOT_RUN to completion ({spent})" if r in UNFINISHED else r for r in v["reasons"]]}
         if why := obs.get("phase2_refused"):
             v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "only_replays_missing": False,
                  "reasons": [*v["reasons"], f"phase 2 validation: NOT_RUN ({why})"]}
