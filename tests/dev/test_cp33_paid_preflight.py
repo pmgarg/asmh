@@ -49,7 +49,7 @@ class ProbeReached(Exception):
 
 
 def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None, required=False, policy=None,  # noqa: F811
-           activation=None, run=RES, at_probe=None):
+           activation=None, run=RES, at_probe=None, acceptance=None):
     """One generation; returns (what happened in order, the report, the trial record)."""
     seen: list = []
     gateways_seen: list = []
@@ -115,7 +115,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
                       verifier=verifier, policy_bundle=policy, monkeypatch=m, environment=lambda v: env(), plane=plane,
                       carry_of=lambda p, a: _carry(p), source_review=lambda report: None,
                       requirement_review=lambda report, state: None, data_protection_required=required,
-                      policy_activation=activation)
+                      policy_activation=activation, acceptance=acceptance)
     report = json.loads((tmp_path / "r.json").read_text())
     assert len(moved) == bool(report["data_protection"]["holds"])   # SEC-02: it holds, so the evidence goes to its stores
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
@@ -147,6 +147,31 @@ def test_a_paid_generation_without_the_data_protection_file_is_refused_before_an
     _refused_with_no_spend(exc, seen, report, rec)
     assert seen == [("data_protection", None)]
     assert any("OWNER" in p for p in report["data_protection"]["problems"]), report["data_protection"]
+
+
+def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualification(tmp_path, producer, verifier,  # noqa: F811
+                                                                                     monkeypatch, policy):  # noqa: F811
+    """V-IB-03: the wiring itself: without either line in the driver the parts still pass their own tests."""
+    from asmh.sched.api import OwnerOperations
+    from tests.dev import acceptance_run as AR
+    from tests.dev.test_cp33_independent_qa import write_zip
+    from asmh.evals.qa_review import load_suite
+    path = tmp_path / "suite.zip"
+    write_zip(path)
+    import hashlib
+    loaded = load_suite(path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    asked, planes = [], []
+    monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": False, "problems": ["x"]})
+    exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
+                                     policy=policy, at_probe=planes.append,
+                                     acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
+    assert isinstance(exc, ProbeReached), exc
+    assert report["verifier_qualification"] == {"in_force": False, "problems": ["x"]}          # stated before the first call
+    assert len(asked) == 1 and callable(asked[0].identity)
+    (plane,) = planes
+    ops = plane.cp.owner_operations
+    assert isinstance(ops, OwnerOperations) and ops.trust_of is K.owner_trust and ops.dir == tmp_path / "s" / "owner-operations"
+    assert "owner_operations" in plane.cp.maintenance(plane.prj).jobs
 
 
 def test_a_paid_generation_whose_protection_check_fails_is_refused_before_any_call(tmp_path, producer,  # noqa: F811
