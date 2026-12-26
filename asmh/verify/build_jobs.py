@@ -201,6 +201,39 @@ def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
     return sorted(out)
 
 
+# ISO/IEC 25010 security and its sub-characteristics (a NON_FUNCTIONAL requirement names one)
+SECURITY_CHARACTERISTICS = ("security", "confidentiality", "integrity", "non-repudiation", "accountability",
+                            "authenticity", "resistance")
+
+
+def security_relevant(view: Any, project_id: str, criteria: Any, comp: Mapping | None) -> str | None:
+    """LLD C13.4 "security-relevant change" (level 3), read from committed facts: why verifying `criteria` is one, or
+    None. It is when a criterion belongs to a requirement whose ISO/IEC 25010 characteristic is a security one, or when
+    an obligation of the approved design covers a criterion at an interface that the project's newest threat model puts
+    at a trust boundary or names in an abuse case (reviewed or not: an open model never lowers the check). VER-06:
+    nothing set the trigger before. The LLD names the trigger and not its test; this definition is proposed as a CR."""
+    from asmh.verify.threat_model import ThreatModelRegistry
+    wanted = set(criteria or ())
+    for rid in sorted({criterion_requirement(c) for c in wanted}):
+        p = view.projection("requirement", rid)
+        words = str(p.data.get("quality_characteristic") or "").lower().replace("_", "-") if p is not None else ""
+        hit = next((c for c in SECURITY_CHARACTERISTICS if c in words), None)
+        if hit:
+            return f"requirement {rid} has quality characteristic {hit}"
+    log = ThreatModelRegistry.from_view(view, project_id)._log
+    if not log or comp is None:
+        return None
+    tm = log[-1].model
+    exposed = {a["interface"] for a in tm["abuse_cases"] if a.get("interface")} | {
+        f["interface"] for f in tm["data_flows"] if f.get("interface") and f["crosses"]} | {
+        i["id"] for i in tm["interfaces"] if i["exposure"] == "EXTERNAL"}
+    for o in comp.get("test_obligations") or []:
+        hit = sorted(exposed & set(o.get("interfaces") or ())) if wanted & set(o.get("criteria") or ()) else []
+        if hit:
+            return f"obligation {o['id']} covers interface {hit[0]} of the threat model"
+    return None
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result
@@ -222,6 +255,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
+            security = security_relevant(view, d["project_id"], d.get("acceptance_criteria_refs"), comp)
             # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
             # texts P07, submit and the TEST_REVIEW analysis route with)
             if comp is not None and expected:
@@ -289,6 +323,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
+            security_relevant=security is not None,                                 # level 3 (VER-06)
             project_id=pid)                                                         # level 4 review binding
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
@@ -300,4 +335,4 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "security_relevant", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]

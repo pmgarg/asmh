@@ -209,3 +209,90 @@ def test_the_job_is_derived_from_committed_state(b):
     assert p.task_id == b.task and p.criteria == (b.crit,) and p.service_command == PRODUCT["service_command"]
     assert p.claims == ({"text": b.result["claims"][0], "criterion": b.crit},)
     assert b.jobs()({"subject": {"machine": "task", "id": new_id("tsk")}}) is None
+
+
+def _plan(b):
+    return b.jobs()({"subject": {"machine": "task", "id": b.task}, "request_id": "r"})["plan"]
+
+
+def _set(b, **changes):
+    from dataclasses import replace
+    with b.p.store.transaction() as u:
+        pr = u.projections.get("requirement", b.rid)
+        u.projections.put(replace(pr, data={**thaw(pr.data), **changes}))
+
+
+def _security_model(b, tm):
+    b.p.eng.put_record("threat_model", new_id("art"), {"id": new_id("art"), "seq": 1, "project_id": b.p.prj, "model": tm,
+                       "digest": "x", "author": "a", "reviewed_by": None}, project_id=b.p.prj,
+                       actor={"id": "c", "kind": "service"}, idempotency_key="tm")
+
+
+def test_a_security_relevant_change_selects_level_3(b):
+    """VER-06 (FR-VR-05, LLD C13.4): the trigger is computed from committed facts at every risk class; before, no plan
+    ever set it. The job of a project whose threat model names the interface the task's obligation covers."""
+    from asmh.core.api import ReadView
+    from asmh.verify.build_jobs import current_design_record, _compilation
+    from asmh.verify.service import select_levels
+    from tests.dev.test_threat_model import model
+    b.design()
+    plan = _plan(b)
+    assert not plan.security_relevant and plan.risk_class in ("LOW", "MEDIUM")
+    with b.p.store.read() as u:
+        comp, _why = _compilation(current_design_record(ReadView(u), b.p.prj))
+    iface = next(o for o in comp["test_obligations"] if o["id"] == "TO-ADD")["interfaces"][0]
+    import json
+    _security_model(b, json.loads(json.dumps(model(project_id=b.p.prj)).replace('"api"', json.dumps(iface))))
+    plan = _plan(b)
+    assert plan.security_relevant
+    assert 3 in select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=True,
+                              security_relevant=plan.security_relevant)
+
+
+def test_a_security_quality_requirement_is_security_relevant(b):
+    from asmh.core.api import ReadView
+    from asmh.verify.build_jobs import security_relevant
+    for name, want in (("Performance efficiency", False), ("Security", True), ("security/confidentiality", True),
+                       ("Non_Repudiation", True), (None, False)):
+        _set(b, quality_characteristic=name)
+        with b.p.store.read() as u:
+            assert (security_relevant(ReadView(u), b.p.prj, [b.crit], None) is not None) is want, name
+
+
+def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
+    from asmh.verify.build_jobs import security_relevant
+    from asmh.core.api import ReadView
+    from tests.dev.test_threat_model import model
+    b.design()
+    with b.p.store.read() as u:
+        view = ReadView(u)
+        comp = {"test_obligations": [{"id": "TO-ADD", "criteria": [b.crit], "interfaces": ["api"]},
+                                     {"id": "TO-X", "criteria": ["req_x.AC1"], "interfaces": ["internal"]}]}
+        assert security_relevant(view, b.p.prj, [b.crit], comp) is None               # no threat model
+    tm = model(project_id=b.p.prj)
+    _security_model(b, tm)
+    with b.p.store.read() as u:
+        view = ReadView(u)
+        assert "TO-ADD covers interface api" in security_relevant(view, b.p.prj, [b.crit], comp)
+        comp["test_obligations"][0]["interfaces"] = ["csv"]                            # inside, in no abuse case
+        assert security_relevant(view, b.p.prj, [b.crit], comp) is None
+        comp["test_obligations"][0]["interfaces"] = ["api"]
+        assert security_relevant(view, b.p.prj, ["req_x.AC1"], comp) is None           # the change is elsewhere
+        assert security_relevant(view, new_id("prj"), [b.crit], comp) is None          # another project's model
+
+
+@needs_grader
+def test_the_level_1_suite_holds_both_test_file_names(b, tmp_path):
+    """VER-08: a builder's `*_test.py` is a test file (mutation.is_test_file) and runs at level 1; `conftest.py` is not."""
+    from tests.dev.test_verify_service import GOOD
+    b.design()
+    b.repo, b.sha = TVS.make_repo(tmp_path / "r2", GOOD, {
+        "server.py": TVI.SERVER % {"probes": [], "skew": 0}, "tests/test_a.py": "def test_a():\n    assert True\n",
+        "tests/b_test.py": "def test_b():\n    assert False\n", "conftest.py": "", "test_notes.txt": "x"})
+    b.result = {"commit": b.sha, "claims": []}
+    job = b.jobs()({"subject": {"machine": "task", "id": b.task}, "request_id": "r"})
+    run = b.verifier.verify(repo=job["repo"], commit=job["candidate"], plan=job["plan"], builder=job["builder"],
+                            candidate_run=job["candidate_run"], verifying_run=job["verifying_run"])
+    level1 = {r.check: r.outcome for r in run.results if r.level == 1}
+    assert level1.get("tests/b_test.py") == "FAIL" and level1.get("tests/test_a.py") == "PASS"
+    assert not {"conftest.py", "test_notes.txt"} & set(level1) and run.outcome == "FAIL"
