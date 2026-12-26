@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -227,9 +228,9 @@ def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
     """ref -> {path: blob} for every given ref (one ls-tree per ref)."""
     out = {}
     for ref in pattern_refs:
-        r = subprocess.run(["git", "ls-tree", "-r", "--full-tree", ref], cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=ROOT, capture_output=True)
         if r.returncode == 0:
-            out[ref] = {ln.split("\t", 1)[1]: ln.split()[2] for ln in r.stdout.splitlines() if "\t" in ln}
+            out[ref] = {ln.split("\t", 1)[1]: ln.split()[2] for ln in os.fsdecode(r.stdout).split("\0") if "\t" in ln}
     return out
 
 
@@ -397,9 +398,11 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
 
 
 def changed_files(base: str, head: str) -> list[tuple[str, str]]:
-    out = subprocess.run(["git", "diff", "--name-status", "--no-renames", f"{base}...{head}"], cwd=ROOT, check=True,
-                         capture_output=True, text=True).stdout
-    return [(x.split("\t", 1)[1], x.split("\t", 1)[0]) for x in out.splitlines() if x]
+    # -z: names unquoted, whatever characters they hold (P0EV-03, SW4-06); fields alternate status, path
+    out = subprocess.run(["git", "diff", "--name-status", "--no-renames", "-z", f"{base}...{head}"], cwd=ROOT,
+                         check=True, capture_output=True).stdout
+    f = [os.fsdecode(x) for x in out.split(b"\0")[:-1]]
+    return list(zip(f[1::2], f[0::2], strict=True))
 
 
 def main(argv=None) -> int:

@@ -40,3 +40,47 @@ def test_protected_change_fails(repo, path):
 def test_source_change_passes(repo):
     (repo / "asmh/x.py").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
     assert _check(repo).returncode == 0
+
+
+@pytest.mark.parametrize("old,new", [("acceptance/t.py", "asmh/t.py"), ("evidence/e.json", "docs/e.json")])
+def test_moving_a_protected_file_out_fails(repo, old, new):
+    """P0EV-03: a move is a removal of the protected file."""
+    (repo / new).parent.mkdir(exist_ok=True)
+    _git(repo, "mv", old, new); _git(repo, "commit", "-qm", "move")
+    r = _check(repo)
+    assert r.returncode == 1 and f"PROTECTED PATH CHANGED: {old}" in r.stdout
+
+
+@pytest.mark.parametrize("name", ["acceptance/t\u00e9.py", 'acceptance/a"b.py', "acceptance/a\nb.py"])
+def test_a_protected_name_git_would_quote_fails(repo, name):
+    (repo / name).write_text("1\n"); _git(repo, "add", "-A"); _git(repo, "commit", "-qm", "add")
+    assert _check(repo).returncode == 1
+
+
+def test_the_other_readers_of_changed_files_see_moves_and_quoted_names(repo, monkeypatch):
+    sys.path.insert(0, str(SCRIPT.parent))
+    import check_phase_plan
+    import requirement_execution as RE
+    base = RE.git(repo, "rev-parse", "HEAD")
+    _git(repo, "mv", "asmh/x.py", "governance/x.py")
+    (repo / "design/baseline/caf\u00e9.md").write_text("1\n")
+    _git(repo, "add", "-A"); _git(repo, "commit", "-qm", "c")
+    head = RE.git(repo, "rev-parse", "HEAD")
+    want = {"asmh/x.py", "governance/x.py", "design/baseline/caf\u00e9.md"}
+    assert set(RE._changed_paths(repo, base, head)) == want
+    assert "design/baseline/caf\u00e9.md" in RE._git_files(repo, head)
+    monkeypatch.setattr(check_phase_plan, "ROOT", repo)
+    assert dict(check_phase_plan.changed_files("main", "HEAD")) == {
+        "asmh/x.py": "D", "governance/x.py": "A", "design/baseline/caf\u00e9.md": "A"}
+    assert "design/baseline/caf\u00e9.md" in check_phase_plan._trees(["HEAD"])["HEAD"]
+
+
+def test_a_diff_git_cannot_make_is_stale_evidence_not_an_unchanged_tree(repo, monkeypatch):
+    sys.path.insert(0, str(SCRIPT.parent))
+    import requirement_execution as RE
+    base = RE.git(repo, "rev-parse", "HEAD")
+    (repo / "asmh/x.py").write_text("2\n"); _git(repo, "commit", "-qam", "c")
+    head = RE.git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(RE, "_changed_paths", lambda *a: None)
+    assert "cannot be read" in RE.candidate_equivalent(base, head, repo)
+    assert "cannot be read" in RE.kvm_candidate_equivalent(base, head, repo, ".github/workflows/x.yml")

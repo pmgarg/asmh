@@ -447,13 +447,23 @@ def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> d
     return rec
 
 
+def _changed_paths(root: Path, commit: str, candidate: str) -> list[str] | None:
+    """Every path that differs between two commits, or None when git cannot tell (never "nothing changed"). P0EV-03: a
+    moved file counts under both names and names are read unquoted (-z)."""
+    r = subprocess.run(["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", commit, candidate],
+                       capture_output=True)
+    return None if r.returncode else [os.fsdecode(x) for x in r.stdout.split(b"\0") if x]
+
+
 def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
     """None when evidence produced at `commit` describes the candidate's code, else why not."""
     if commit == candidate:
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     other = [p for p in changed if not is_output(p)]
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} file(s) "
@@ -476,7 +486,7 @@ _KVM_MODULE = re.compile(r"(?:tests|tools)(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
 def _git_files(root: Path, rev: str) -> set[str]:
-    return set((git(root, "ls-tree", "-r", "--name-only", rev) or "").splitlines())
+    return set((git(root, "ls-tree", "-r", "-z", "--name-only", rev) or "").split("\0")) - {""}
 
 
 def _module_files(mod: str, files: set[str]) -> list[str]:
@@ -559,7 +569,9 @@ def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: 
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     if all(is_output(p) for p in changed):
         return None
     a, b = kvm_closure(root, commit, workflow), kvm_closure(root, candidate, workflow)
