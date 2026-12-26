@@ -376,12 +376,13 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
 def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]], str | None, str]:
     """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now."""
     from asmh.req import review as RV
+    from asmh.req.withdrawal import standing
     members = [(p.state, p.data) for p in view.projections("requirement")
                if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
     entries = RV.set_entries(members, spec_binding, lambda d: cited_assumptions(view, d))
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
     map_digest = thaw(m.data).get("digest") if m is not None else None
-    return entries, map_digest, RV.set_digest(entries, map_digest)
+    return entries, map_digest, RV.set_digest(entries, map_digest, standing(view, project_id, entries))
 
 
 def requirement_review_binds(view: Any, review_id: str) -> dict[str, Any] | None:

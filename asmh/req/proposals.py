@@ -10,7 +10,8 @@ project scoping) and never trust agent-supplied identifiers for what they write:
 * requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports); with
   the title of an agent-made DRAFT of the project, or its id in source_refs, it revises that DRAFT in place (rework); a
   draft the automated specification review would fail (criterion lint, vague statement, NON_FUNCTIONAL without
-  quality_characteristic and target, a conflict with the drafts already there) is refused with the findings
+  quality_characteristic and target, a conflict with the drafts already there) is refused with the findings; with
+  {source_id "withdraw", value <requirement id>} in source_refs it proposes that requirement's withdrawal to the owner
 * requirement.derive   -> child Requirement in DRAFT (SR-14; derivation_scope review ordered when within scope)
 * requirement.clarify  -> the requirement updated from an answered, unused consultation of this task
 * discovery_report.submit -> discovery report on the project + DISCOVERY approval request; brownfield is decided
@@ -38,6 +39,7 @@ from asmh.core.api import (
 )
 from asmh.req import constraints as RC
 from asmh.req import records
+from asmh.req.withdrawal import named_withdrawal
 from asmh.schemas import k5
 
 ACTOR = {"id": "asmh-requirements-service", "kind": "service"}
@@ -180,6 +182,9 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         t = _task(ctx)
         records.check_proposer("requirement.draft", t["role"], t["kind"])     # who may draft, before any review
         key, seed = _key(ctx, "requirement.draft")
+        if gone := named_withdrawal(ctx.body):         # RUN-09: a proposal to the owner, not a draft
+            svc.propose_withdrawal(t, gone, dict(thaw(ctx.body)).get("statement"), run_id=getattr(ctx.run, "run_id", None))
+            return {"entity": "requirement", "id": gone, "version": _version(svc, "requirement", gone)}
         named, body = named_draft(ctx.body)
         with svc.engine.store.read() as u:
             target = revisable_draft([p for p in u.projections.list("requirement")

@@ -1393,7 +1393,10 @@ class TaskContext:
                       "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
                       "\"SECTION\", \"value\": <the requirement's id>} to its `source_refs`; a new title without it drafts a "
                       "second requirement. Do not resubmit unchanged content: a denial of that content stands. Then "
-                      "submit a new `elicitation_report.submit`."]
+                      "submit a new `elicitation_report.submit`.",
+                      "If a requirement should not exist at all (the request does not ask for it), propose its withdrawal instead: send its "
+                      "`requirement.draft` with {\"source_id\": \"withdraw\", \"kind\": \"SECTION\", \"value\": <its id>} in `source_refs` and "
+                      "the reason as `statement`. It stays until the owner decides; a refused proposal is not made again."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
             out += words
