@@ -2,10 +2,16 @@
 domain analyzers (LLD C10.4, C10.5, C10.13 to C10.15, C10.17; FR-AC-09, FR-AC-11, FR-AC-12; S2.6.4, S2.7.1, S2.7.8).
 
 Ported from the frozen reference kernel (design/baseline/tools/asmh_ref/semantic.py SIGNATURE_KEYS to domain_verdict,
-derive_interface_reuse; kernel.py interface_change and record_compat_analysis) without behaviour change; the reference
-is the executable specification and tests/dev/test_arch_semantic.py runs both on the same inputs. Differences are of
-form only: digests use the LLD-0.2 canonical record digest, and analyzer reports are passed in explicitly instead of
-being kernel attributes.
+derive_interface_reuse; kernel.py interface_change and record_compat_analysis); the reference is the executable
+specification and tests/dev/test_arch_compiler.py runs both on the same inputs. Digests use the LLD-0.2 canonical record
+digest, and analyzer reports are passed in explicitly instead of being kernel attributes. Differences in behaviour:
+* `sr08_interface` (deviation DEV-AR-1): a required signature key is missing when it is absent or null. An empty value is an
+  answer (a command without arguments, a function without parameters, a page without events), except where it says nothing
+  (`_SAYS_NOTHING_EMPTY`, an empty string). The reference refuses every empty value, also the tolerance 0.
+* `normalise_signature` with a `kind` (deviation DEV-AR-2): the key that names the thing (`SUBJECT_KEY`) is kept, as a name:
+  two events with one payload are two events. The reference drops `name` and reads every name as a route.
+* `derive_interface_reuse` (addition): of several interfaces with an equal signature the one that also says the same is
+  reused, and the evidence names the parts that differ. The caller decides, nothing is merged silently (LLD C10.15).
 
 Every function is deterministic. Nothing here calls a model, and nothing here trusts a verdict submitted by an agent:
 compatibility is computed (FR-AC-09 "data-flow compatibility shall be computed, never declared").
@@ -88,6 +94,15 @@ SIGNATURE_KEYS: dict[str, list[str]] = {
     "NUMERIC_ROUTINE": ["inputs", "outputs", "units", "tolerance"], "CLI_COMMAND": ["command", "arguments", "exit_codes"],
     "LIBRARY_API": ["symbol", "parameters", "returns"], "HARDWARE_INTERFACE": ["bus", "registers", "timing"],
     "DATA_PIPELINE_STAGE": ["inputs", "outputs", "schedule"], "CONFIG_SCHEMA": ["schema"], "JOB": ["trigger", "operation"]}
+# keys that name the thing, and the two a thing cannot be without: a machine has states, a command ends with an exit code
+_SAYS_NOTHING_EMPTY = frozenset({"layout_ref", "event_in", "operation", "event_out", "entity", "name", "message", "encoding", "command",
+                                 "symbol", "bus", "trigger", "states", "exit_codes"})
+SUBJECT_KEY = {"LIBRARY_API": "symbol", "DATA_ENTITY": "entity", "PROTOCOL_MESSAGE": "message", "EVENT_MESSAGE": "name"}
+
+
+def _absent(sig: Mapping[str, Any], key: str) -> bool:
+    v = sig.get(key)
+    return v is None or v == "" or key in _SAYS_NOTHING_EMPTY and not v
 
 
 def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = None,
@@ -96,7 +111,7 @@ def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = N
     a VALIDATED structural implements link and CURRENT PASS evidence for every obligation."""
     E: list[str] = []
     sig = iface.get("signature") or {}
-    missing = [k for k in SIGNATURE_KEYS.get(iface["kind"], []) if not sig.get(k)]
+    missing = [k for k in SIGNATURE_KEYS.get(iface["kind"], []) if _absent(sig, k)]
     if missing:
         E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}")
     sem = iface.get("semantics") or {}
@@ -333,9 +348,16 @@ def _sig_equivalent(osig: Mapping[str, Any] | None, nsig: Mapping[str, Any] | No
 _SCOPED = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*~?[A-Za-z_]\w*)+")     # a C++ or Rust scoped name (S2.7.4)
 
 
-def normalise_signature(sig: Any) -> Any:
+def subject_name(v: Any) -> str:
+    """The name of a symbol, entity, message or event for comparison: a name, never a route (in `order:shipped` nothing is a
+    parameter). Case is folded, but not in a C++ or Rust scoped name."""
+    t = " ".join(_clean(str(v)).split())
+    return "".join(t.split()) if _SCOPED.fullmatch(t) else t.casefold()
+
+
+def normalise_signature(sig: Any, kind: str | None = None) -> Any:
     """The lossy form used ONLY by the duplicate guard: names dropped, values case-folded and sorted, routes
-    generalised. Never used for change or reuse decisions."""
+    generalised. With the interface's `kind` the key that names the thing is kept. Never used for change or reuse decisions."""
     def n(v: Any) -> Any:
         if isinstance(v, dict):
             return tuple(sorted((k, n(x)) for k, x in v.items() if k not in ("description", "title", "name")))
@@ -344,15 +366,33 @@ def normalise_signature(sig: Any) -> Any:
         if isinstance(v, str) and _SCOPED.fullmatch(v.strip()):
             return "".join(v.split())               # numlib::mean is a symbol, not a route with the parameter ":mean"
         return canon_route(v)
-    return n(sig)
+    key = SUBJECT_KEY.get(str(kind))
+    if key is None or not isinstance(sig, Mapping) or not isinstance(sig.get(key), str):
+        return n(sig)
+    return (key, subject_name(sig[key])), n({k: v for k, v in sig.items() if k != key})
+
+
+def differing_parts(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
+    """What `b` says otherwise than `a` about itself although their signatures may be equal: {part: b's value} of the name, the
+    operation and the postconditions (as a set). Spacing makes no difference."""
+    def text(v: Any) -> Any:
+        return " ".join(v.split()) if isinstance(v, str) else v
+    x, y = a.get("semantics") or {}, b.get("semantics") or {}
+    out = {k: v for k, u, v in (("name", a.get("name"), b.get("name")), ("operation", x.get("operation"), y.get("operation")))
+           if text(u) != text(v)}
+    if {text(p) for p in x.get("postconditions") or ()} != {text(p) for p in y.get("postconditions") or ()}:
+        out["postconditions"] = list(y.get("postconditions") or ())
+    return out
 
 
 def derive_interface_reuse(new: Mapping[str, Any], catalogue: Iterable[Mapping[str, Any]]) -> tuple[str, str | None, dict]:
     """C10.15 / SR-27 discover -> reuse -> adapt -> create. REUSE: same kind, same normalised signature and every
-    value equivalent; ADAPT: same kind and operation (command, event_in) with every signature key COMPATIBLE;
+    value equivalent, the one without `differing_parts` first (`differs` in the evidence: what the new one says otherwise);
+    ADAPT: same kind and operation (command, event_in) with every signature key COMPATIBLE;
     ADAPT_NEEDS_REVIEW otherwise; CREATE when nothing comparable exists."""
     catalogue = list(catalogue)
     sig = normalise_signature(new.get("signature", {}))
+    equal: list[tuple[str, dict]] = []
 
     def name(i: Mapping[str, Any]) -> Any:
         s = i.get("signature") or {}
@@ -361,7 +401,10 @@ def derive_interface_reuse(new: Mapping[str, Any], catalogue: Iterable[Mapping[s
         if old.get("kind") == new.get("kind") and normalise_signature(old.get("signature", {})) == sig \
                 and _schemas_equivalent(old.get("signature", {}), new.get("signature", {})) \
                 and _sig_equivalent(old.get("signature"), new.get("signature")):
-            return "REUSE", old["id"], {"normalised_signature": repr(sig)}
+            equal.append((old["id"], differing_parts(old, new)))
+    if equal:
+        match, differs = next((x for x in equal if not x[1]), equal[0])
+        return "REUSE", match, {"normalised_signature": repr(sig), **({"differs": differs} if differs else {})}
     for old in catalogue:
         if old.get("kind") == new.get("kind") and name(old) and canon_route(name(old)) == canon_route(name(new) or ""):
             v = signature_change_verdicts(old.get("signature"), new.get("signature"),
@@ -521,8 +564,8 @@ def compat_evidence(old: Mapping[str, Any], new: Mapping[str, Any], verdicts: Se
 
 
 __all__ = ["ANALYZER_TOOLS", "BoundaryError", "DIRECTIONAL_KINDS", "IFACE_PART_RULES", "SEMANTICS_PART_RULES",
-           "SIGNATURE_KEYS", "analyzer_required", "canon_route", "canon_version", "code_id", "compat_analysis",
+           "SIGNATURE_KEYS", "SUBJECT_KEY", "analyzer_required", "canon_route", "canon_version", "code_id", "compat_analysis",
            "compat_evidence", "contract_digest", "derive_flow_compat", "derive_implementation_state",
-           "derive_interface_reuse", "domain_verdict", "interface_change", "interface_part_verdicts",
+           "derive_interface_reuse", "differing_parts", "domain_verdict", "interface_change", "interface_part_verdicts",
            "normalise_signature", "schema_compat", "schema_compat_witness", "signature_change_verdicts",
-           "sr08_interface", "tool_covers"]
+           "sr08_interface", "subject_name", "tool_covers"]

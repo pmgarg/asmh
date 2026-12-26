@@ -1,18 +1,24 @@
 """Findings of the internal review on phase 2's repository, trace and constraint code: each defect as it was found, with the real
 fault beside it that must still be caught."""
 import json
+import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from asmh.arch.api import read_pdf
-from asmh.core.api import new_id
+from asmh.core.api import ValidationError, new_id
 from asmh.repo.api import build_index, diff_change, discover, language_symbols
 from asmh.repo.coverage import changed_since
 from asmh.req.constraint_graph import CheckEvidence, diff_evidence, run_checker
 from asmh.sched import phase2_repo
 from asmh.sched.integration.githost import TRAILER, GitHost
 from asmh.sched.integration.plane import VerificationPlane
+from asmh.sched.phase2 import Phase2
+from asmh.sched.phase2_constraints import derived, tree_texts
+from asmh.sched.phase2_trace import SYMBOLS, TraceControl
+from asmh.thread.trace_builder import python_symbols
 from asmh.verify import behaviour as B
 from asmh.verify import mutation as MU
 from asmh.verify.service import ExecResult, ExecutorUnavailable
@@ -526,3 +532,99 @@ def test_every_reader_of_a_commit_message_reads_one_that_is_no_utf_8(tmp_path):
     assert service._git(d, *log).strip() == want
     assert warmstart._git(d, *log).strip() == want
     assert workspaces._git(d, *log) == (0, want)
+
+
+# ------------------------------------------------------------------------------------------------ equal faults: the trace and the phase 2 round
+ODD_FILES = {"nul.py": "x = 1\0\n", "deep.py": "x = " + "+".join(["1"] * 60000) + "\n", "surrogate.py": "x = '\udce9'\n", "broken.py": "def (:\n"}
+
+
+def test_an_odd_python_file_has_no_symbols_and_is_named_and_the_others_are_read():
+    good, unread = {"a.py": "def f(x):\n    return x\n", "z.py": "class Z:\n    def g(self):\n        pass\n"}, {}
+    rows = python_symbols({**good, **ODD_FILES}, "", unread)
+    assert [r["id"] for r in rows] == ["a.py::f", "z.py::Z", "z.py::Z.g"] and rows == python_symbols(good, "")
+    assert set(unread) == set(ODD_FILES) and all(storable(w) and w for w in unread.values())
+    assert python_symbols({**good, **ODD_FILES}, "") == rows                       # who does not ask is not stopped either
+
+
+def test_the_symbol_record_of_a_tree_names_the_file_nobody_read(world):  # noqa: F811
+    p = world[0]
+    ctl = TraceControl(p.cp)
+    base = {"tree": "a" * 40, "commit": "b" * 40}
+    ctl._symbols(p.prj, base, {"a.py": "def f():\n    pass\n", "deep.py": ODD_FILES["deep.py"]}, {"coverage": {}, "tests": {}, "attempt": None})
+    rec = record(p, ctl)
+    assert set(rec["symbols"]) == {"a.py::f"} and set(rec["unread"]) == {"deep.py"}
+    ctl._symbols(p.prj, {**base, "tree": "c" * 40}, {"a.py": "x = 1\n"}, {"coverage": {}, "tests": {}, "attempt": None})
+    assert "unread" not in record(p, ctl)
+
+
+def test_a_file_name_that_is_no_utf_8_does_not_stop_the_trace(world, tmp_path):  # noqa: F811
+    d = tmp_path / "tree"
+    d.mkdir()
+    for name, text in ((b"caf\xe9.py", "def f():\n    pass\n"), ("na\xefve.py".encode(), "def g():\n    pass\n")):
+        with open(os.path.join(os.fsencode(d), name), "w") as f:
+            f.write(text)
+    files = tree_texts(d)
+    assert set(files) == {"caf\\xe9.py", "na\xefve.py"}                            # the name git's listing gives (git_text)
+    p = world[0]
+    ctl = TraceControl(p.cp)
+    ctl._symbols(p.prj, {"tree": "a" * 40, "commit": "b" * 40}, files, {"coverage": {}, "tests": {}, "attempt": None})
+    assert set(record(p, ctl)["symbols"]) == {"caf\\xe9.py::f", "na\xefve.py::g"}
+
+
+def record(p, ctl):
+    with p.store.read() as u:
+        return dict(u.projections.get(f"record:{SYMBOLS}", derived("art", SYMBOLS, p.prj)).data)
+
+
+class Round(Phase2):
+    """The phase 2 worker with two requests whose merge tree passed, one that did not and one that is merged. ``fails``: part -> error."""
+
+    def __init__(self, **fails):
+        def mr(i, status="AUTHORISED", outcome="PASS"):
+            return SimpleNamespace(id=i, task=f"t-{i}", status=status, requested_commit="c", integration=SimpleNamespace(
+                record={"outcome": outcome, "tree": f"tree-{i}"}))
+        self.fails, self.turns = fails, []
+        rows = [mr("mr-2"), mr("mr-1", "AWAITING_VERIFICATION"), mr("mr-3", outcome="FAIL"), mr("mr-4", "MERGED")]
+        host = SimpleNamespace(export_tree=lambda tree, to: to)
+        self._controllers = {"p": SimpleNamespace(host=host, project_requests=lambda: {m.id: m for m in rows})}
+        self.constraints = SimpleNamespace(check=lambda pid, m, *a, **k: self.turn(f"constraints:{m.id}")[0])
+        self.gates = SimpleNamespace(check=lambda pid, m, *a: self.turn(f"gates:{m.id}"))
+        self.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=lambda pid: self.turn("trace")))
+        self.package = SimpleNamespace(step=lambda pid: self.turn("package"))
+
+    def files(self, host, tree):
+        return {}
+
+    def turn(self, name):
+        self.turns.append(name)
+        if name in self.fails:
+            raise self.fails[name]
+        return [{"action": name}]
+
+
+ALL = ["constraints:mr-1", "gates:mr-1", "constraints:mr-2", "gates:mr-2", "trace", "package"]
+
+
+def test_a_round_checks_every_request_then_the_trace_and_the_package():
+    r = Round()
+    assert [a["action"] for a in r.work("p")] == r.turns == ALL
+
+
+@pytest.mark.parametrize("error, action", [(RecursionError("caf\udce9"), "ERROR"), (KeyError("x"), "ERROR"), (ValidationError("no such design"), "WAITING")])
+@pytest.mark.parametrize("part, of", [("constraints:mr-1", {"merge_request": "mr-1", "task": "t-mr-1"}), ("gates:mr-1", {"merge_request": "mr-1", "task": "t-mr-1"}),
+                                      ("trace", {"step": "trace"}), ("package", {"step": "package"})])
+def test_what_one_request_or_step_raises_takes_no_others_turn(part, of, error, action):
+    r = Round(**{part: error})
+    out = r.work("p")
+    (mine,) = [a for a in out if "reason" in a]
+    assert mine == {**of, "action": action, "reason": mine["reason"]} and type(error).__name__ in mine["reason"] and storable(mine)
+    others = [x for x in ALL if x != part and not (part.endswith("mr-1") and x.endswith("mr-1"))]
+    assert [a["action"] for a in out if a is not mine and a["action"] in others] == others
+
+
+@pytest.mark.parametrize("outage", [ExecutorUnavailable("no engine"), OSError("disk full"), subprocess.TimeoutExpired("git", 1)])
+def test_an_outage_is_the_rounds_error_after_the_others_had_their_turn(outage):
+    r = Round(**{"gates:mr-1": outage})
+    with pytest.raises(type(outage)):
+        r.work("p")
+    assert r.turns == ALL

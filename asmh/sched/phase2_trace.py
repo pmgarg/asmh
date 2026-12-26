@@ -107,7 +107,7 @@ class TraceControl:
     def __init__(self, cp: Any):
         self.cp = cp
         self.hosts: dict[str, Any] = {}
-        self._rows: tuple[str, list[dict]] | None = None         # the symbols of the tree last read (immutable by its id)
+        self._rows: tuple[str, list[dict], dict[str, str]] | None = None         # the symbols of the tree last read (immutable by its id)
         self._runs: dict[tuple, dict] = {}                       # (project, tree, merge request) -> the merge-tree attempt that verified it
 
     def maintainer(self, design_of: Any) -> Phase2TraceMaintainer:
@@ -172,7 +172,8 @@ class TraceControl:
 
     def _symbols(self, pid: str, base: Mapping[str, Any], files: Mapping[str, str], run: Mapping[str, Any]) -> list[dict]:
         if self._rows is None or self._rows[0] != base["tree"]:
-            self._rows = (base["tree"], trace_builder.python_symbols(files, "") + language_symbols(files))
+            unread: dict[str, str] = {}
+            self._rows = (base["tree"], trace_builder.python_symbols(files, "", unread) + language_symbols(files), unread)
         rows = self._rows[1]
         version = {r["id"]: r["version"] for r in rows}
         tests = {t: version[t] for t in run["coverage"] if t in version}
@@ -184,7 +185,7 @@ class TraceControl:
             v = prior.version if prior else 0
             self.cp.engine.put_record(SYMBOLS, rid, {
                 "project_id": pid, "tree": base["tree"], "commit": base["commit"], "symbols": version, "tests": tests,
-                "attempt": run["attempt"]}, project_id=pid, actor=VERIFIER,
+                "attempt": run["attempt"], **({"unread": self._rows[2]} if self._rows[2] else {})}, project_id=pid, actor=VERIFIER,
                 idempotency_key=f"symbols:{v + 1}:{base['tree']}", expected_version=v)
         return rows
 

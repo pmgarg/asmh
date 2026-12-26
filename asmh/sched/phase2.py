@@ -12,11 +12,13 @@ trajectory reviews, trace construction and validation, architecture / quality ga
 """
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
+from subprocess import SubprocessError
 from typing import Any, Mapping
 
 from asmh.core.api import workdirs
-from asmh.core.api import ReadView, ValidationError
+from asmh.core.api import AsmhError, ReadView, ValidationError
 from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import MERGE_REQUEST, GateControl
@@ -24,6 +26,7 @@ from asmh.sched.phase2_package import PackageControl
 from asmh.sched.phase2_statements import SUBJECT as STATEMENT_SUBJECT, Statements
 from asmh.sched.phase2_trace import MAPPING_SUBJECT, TraceControl
 from asmh.sched.phase2_trajectory import SUBJECT as TRAJECTORY_SUBJECT, TrajectoryControl
+from asmh.verify.api import ExecutorUnavailable
 
 OPEN = ("AWAITING_VERIFICATION", "AUTHORISED")
 PROTECTED_PATHS = ("tests/protected/*", ".github/*")
@@ -75,22 +78,37 @@ class Phase2:
         return self._tree[2]
 
     def work(self, project_id: str) -> list[dict]:
+        """One turn: every request whose merge tree passed, then the trace and the package. What one of them raises is its own action
+        with the reason and never takes the others' turn; an outage of the machine is raised at the end of the turn."""
         ctl = self._controllers.get(project_id)
         if ctl is None:
             raise ValidationError(f"no integration plane of project {project_id} is attached")
         out: list[dict] = []
-        for mr in sorted(ctl.project_requests().values(), key=lambda m: m.id):
-            if mr.status not in OPEN or mr.integration is None or mr.integration.record.get("outcome") != "PASS":
-                continue
-            tree = mr.integration.record["tree"]
-            files = self.files(ctl.host, tree)
-            if (r := self.constraints.check(project_id, mr, ctl.host, files, publish=self._constraints_evidence)) \
-                    and not r.get("unchanged"):
-                out.append(r)
-            with workdirs.held("p2") as d:         # rule commands never see a used tree
-                out += self.gates.check(project_id, mr, files, ctl.host.export_tree(tree, Path(d) / "tree"))
-        out += self.cp.trace_maintainer().step(project_id)
-        return out + self.package.step(project_id)
+        outage: Exception | None = None
+        ready = [mr for mr in sorted(ctl.project_requests().values(), key=lambda m: m.id)
+                 if mr.status in OPEN and mr.integration is not None and mr.integration.record.get("outcome") == "PASS"]
+        for of, step in [*(({"merge_request": mr.id, "task": mr.task}, partial(self._checked, project_id, ctl.host, mr)) for mr in ready),
+                         ({"step": "trace"}, lambda: self.cp.trace_maintainer().step(project_id)),
+                         ({"step": "package"}, lambda: self.package.step(project_id))]:
+            try:
+                out += step()
+            except (ExecutorUnavailable, OSError, SubprocessError) as e:         # the machine or this one's files: the others show which
+                outage = outage or e
+            except Exception as e:                 # its own: a request without its evidence waits, and the integration worker counts that
+                out.append({**of, "action": "WAITING" if isinstance(e, AsmhError) else "ERROR",
+                            "reason": f"{type(e).__name__}: {e}"[:1000].encode("utf-8", "backslashreplace").decode()})
+        if outage is not None:                     # an infrastructure error of the round (asmh.evals.conductor)
+            raise outage
+        return out
+
+    def _checked(self, project_id: str, host: Any, mr: Any) -> list[dict]:
+        """The constraint checks and gate evidence of one request's tested tree."""
+        tree = mr.integration.record["tree"]
+        files = self.files(host, tree)
+        r = self.constraints.check(project_id, mr, host, files, publish=self._constraints_evidence)
+        with workdirs.held("p2") as d:             # rule commands never see a used tree
+            return ([r] if r and not r.get("unchanged") else []) + \
+                self.gates.check(project_id, mr, files, host.export_tree(tree, Path(d) / "tree"))
 
     def _constraints_evidence(self, *, scope: str, mr: Any, outcome: str, suite: Mapping[str, str], details: str) -> None:
         with self.cp.store.read() as u:
