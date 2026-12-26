@@ -44,7 +44,7 @@ import pickle
 import signal
 import threading
 
-from asmh.core.api import SqliteStateStore, thaw
+from asmh.core.api import SqliteStateStore, new_id, thaw
 from asmh.evals import trial_resume as TR
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -889,6 +889,12 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     owner_trust, owner_bundle, activation = owner_signed_policy()
     require_protected_runner()
     require_product_vm(artefacts, rootfs)
+    prechecks = None
+    if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
+        from asmh.verify.api import verification_executor
+        from tests.dev import protected_composition as PC
+        PC.require_qualified_verifier(verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=True))
+        prechecks = {"security_boundaries": PC.demonstrate_boundaries()}
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
@@ -900,7 +906,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                          environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image, acceptance),
                          plane=plane, carry_of=_pi_carry,
                          process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
-                         anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance)
+                         anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance, prechecks=prechecks)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -991,7 +997,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
                 requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
-                data_protection_required: bool = False, acceptance: dict | None = None) -> dict:
+                data_protection_required: bool = False, acceptance: dict | None = None, prechecks: dict | None = None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -1006,7 +1012,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     (`protocol_probe`) comes only after that check, the plane's durable recovery against its signed anchor, the policy activation
     and the reservation check passed (`pre_call_checks`, independent review CP33-IR02).
     `acceptance` (tests/dev/acceptance_run.acceptance_for, independent review CP33-IR04): the independent reviewer's task and checks
-    instead of the driver's own request, and the QA person's signed manifest instead of the development stand-in.
+    instead of the driver's own request, and the QA person's signed manifest instead of the development stand-in. Such a trial is a
+    PROTECTED one: its evidence is signed by the deployed signer zone (tests/dev/protected_composition.SignerZone), never by the
+    fixture keys behind `producer` and `verifier`, and a paid one needs a verifier qualification in force. `prechecks`: what the
+    driver showed before the trial opened, for the report.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -1025,6 +1034,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
     if acceptance is not None:
         report["qa_manifest"] = "signed by the QA person for this project's requirements and design, over an independent suite"
+    report.update(prechecks or {})
     if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
         report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
@@ -1088,7 +1098,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     resume = res is not None
     gateways: list = []
     composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
-    evidence = port = p = op = agents = channel = qa = admission = None
+    evidence = port = p = op = agents = channel = qa = admission = zone = project = None
     kept_carry_of = carry_of
 
     def carry_of(plane, agents):
@@ -1125,6 +1135,14 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         (state / "evidence").mkdir(mode=0o700, exist_ok=True)
         if store is None:
             store = SqliteStateStore(state / "trial.db")
+        from tests.dev import protected_composition as PC
+        if acceptance is not None:
+            project = meta["project_id"] or new_id("prj")
+            custody, operations = PC.zone_state(state.name)
+            zone = PC.SignerZone(custody, project=project, operations=operations)
+            producer, verifier, report["evidence_signing"] = zone.producer, zone.verifier, zone.report()
+        else:
+            report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)
         channel = requirement_review(report, state)
@@ -1174,6 +1192,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 report["verifier_qualification"] = verifier_qualification(
                     new_plane.cp.verification_executor(**(agent_side.get("microvm") or {})))
                 print(f"VERIFIER QUALIFICATION: {report['verifier_qualification']}", flush=True)
+                if paid(agent_side):
+                    PC.require_qualified_verifier(None, report["verifier_qualification"])
             if paid(agent_side):
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
@@ -1183,6 +1203,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      resume=carry, conductor_opts=dict(conductor_opts),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
+                                     project_id=project,
                                      project_owners=sorted(channel.principals) if admission is not None else None,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
@@ -1231,7 +1252,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                state)
                 except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
                     report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-            for closing in (evidence, store):
+            for closing in (evidence, store, zone):
                 if closing is not None:
                     try:
                         closing.close()

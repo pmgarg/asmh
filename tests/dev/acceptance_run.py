@@ -179,7 +179,8 @@ _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security
           "accounting": ("ok", "provider", "provider_runs", "synthetic", "earlier", "trial", "budget", "accepted_by_owner"),
           "acceptance": ("suite", "digest", "file_sha256", "checks", "qa", "manifest", "waiting", "verdict_packet"),
           "resumed_from": ("github_run", "ledger_run", "ended", "recovery", "charged_usd_before", "unaccounted_usd"),
-          "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "model_inventory": ("in_force",)}
+          "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "evidence_signing": ("mode", "keys", "project_id"),
+          "security_boundaries": ("verdict", "tests", "exit"), "model_inventory": ("in_force",)}
 
 
 def _hidden_ids(report: Mapping) -> re.Pattern | None:

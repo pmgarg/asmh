@@ -117,7 +117,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
                       requirement_review=lambda report, state: None, data_protection_required=required,
                       policy_activation=activation, acceptance=acceptance)
     report = json.loads((tmp_path / "r.json").read_text())
-    assert len(moved) == bool(report["data_protection"]["holds"])   # SEC-02: it holds, so the evidence goes to its stores
+    assert len(moved) == bool((report.get("data_protection") or {}).get("holds"))   # SEC-02: it holds, so the evidence goes to its stores
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
     return got.value, seen, report, TR.read_record(d)
 
@@ -161,12 +161,16 @@ def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualific
     import hashlib
     loaded = load_suite(path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     asked, planes = [], []
-    monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": False, "problems": ["x"]})
+    monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": True, "problems": []})
+    from tests.dev import protected_composition as PC       # the deployed signer has its own tests (test_ir_protected_composition)
+    monkeypatch.setattr(PC, "zone_state", lambda name: (tmp_path, "ops"))
+    monkeypatch.setattr(PC, "SignerZone", lambda state, **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
+                                                                             close=lambda: None))
     exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
                                      policy=policy, at_probe=planes.append,
                                      acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
     assert isinstance(exc, ProbeReached), exc
-    assert report["verifier_qualification"] == {"in_force": False, "problems": ["x"]}          # stated before the first call
+    assert report["verifier_qualification"] == {"in_force": True, "problems": []}          # stated before the first call
     assert len(asked) == 1 and callable(asked[0].identity)
     (plane,) = planes
     ops = plane.cp.owner_operations
