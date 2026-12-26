@@ -49,15 +49,17 @@ def test_the_owners_signed_admission_file_is_what_admits_the_data(tmp_path, iden
         doc["body"].update(change)
         return json.dumps(doc)
     rita = owner_key("rita")[1]
-    arrivals = [lambda: put("{"), lambda: put("[]"), lambda: put(signed(rita)), lambda: put(signed(cred, provenance="PUBLIC")),
+    bad = ["{", "[]", "[" * 100_000, "{}", '{"body": 5, "signature": 5}', '{"body": {"attested_by": 7}, "signature": "x"}',
+           json.dumps({"body": {"attested_by": {"identity": "olivia"}}, "signature": "\ud800"})]
+    arrivals = [*(lambda b=b: put(b) for b in bad), lambda: put(signed(rita)), lambda: put(signed(cred, provenance="PUBLIC")),
                 lambda: put(signed(cred))]
     with pytest.raises(Unavailable, match="no valid signed data admission"):           # ABSENT: nothing is admitted
         channel(tmp_path, []).admit(q.cp, q.prj)
     assert q.cp.data_admission_problems(q.prj)
-    got = channel(tmp_path, arrivals).admit(q.cp, q.prj)
+    got = channel(tmp_path, arrivals, wait_s=600).admit(q.cp, q.prj)
     assert got["provenance"] == "SYNTHETIC_FIXTURE" and q.cp.data_admission_problems(q.prj) == []
     names = sorted(f.name.split("-")[0] for f in d.iterdir() if not f.name.endswith("reason.txt"))
-    assert names.count("admission.json.refused") == 4 and names.count("admission.json.applied") == 1, names
+    assert names.count("admission.json.refused") == len(bad) + 2 and names.count("admission.json.applied") == 1, names
     # a later generation takes the committed admission and asks nobody; a key that no longer counts is never replaced by a file
     channel(tmp_path, []).admit(q.cp, q.prj)
     q.cp.reviewer_trust = ReviewerTrust(ReviewerRegister([{**entry, "status": "REVOKED"}]))

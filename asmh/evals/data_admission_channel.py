@@ -64,7 +64,7 @@ class DataAdmissionChannel:
             if not isinstance(signed, dict):
                 raise ValueError("not a signed statement")
             cp.admit_project_data(project_id, signed)
-        except (ValueError, PolicyDenied, ValidationError) as e:
+        except (ValueError, RecursionError, PolicyDenied, ValidationError) as e:
             refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
             self.log(f"DATA ADMISSION REFUSED: {str(e)[:500]}")
             return False
