@@ -320,7 +320,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         from asmh.security.api import candidate_outside_code
         from asmh.sched.phase2_constraints import merge_port
         graph_of = merge_port(phase2.constraints, pv.prohibition_review)
-        merge_ports = {"quality_targets_of": phase2.gates.unmet, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
+        merge_ports = {"quality_targets_of": phase2.gates.refusals, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
                                 policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
