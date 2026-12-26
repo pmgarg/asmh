@@ -150,10 +150,35 @@ def _relay(listener: socket.socket, connect: Callable[[], socket.socket], stop: 
             threading.Thread(target=_pipe, args=(x, y, f), daemon=True).start()
 
 
+INCOMPLETE_ANSWER = "incomplete_answer"
+
+
+def _is_object(raw: str) -> bool:
+    """A tool call's streamed input is whole: one JSON object without a key held twice (nothing streamed: no arguments)."""
+    def unique(pairs: list) -> dict:
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError("a key twice")
+        return dict(pairs)
+    try:
+        return raw == "" or isinstance(json.loads(raw, object_pairs_hook=unique), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
+def _error_type(text: str) -> str | None:
+    try:
+        kind = json.loads(text)["error"]["type"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return kind[:80] if isinstance(kind, str) else None
+
+
 class ModelTap:
     """Observes one model connection (HTTP/1.1, Anthropic Messages streaming) without changing a byte, and reports
-    one model call per response: start (first request byte), end (response complete), model and the usage split
-    from the `message_start` and `message_delta` events. Handles Content-Length and chunked bodies and keep-alive.
+    one model call per response: start (first request byte), end (response complete), model, the usage split
+    from the `message_start` and `message_delta` events, the stop reason, the error type of a refused call, and per tool call
+    id whether its input arrived whole (`tools`: Pi repairs a broken input and would run the call; review finding
+    RUN-02). Handles Content-Length and chunked bodies and keep-alive.
     Telemetry only: the gateway books the authoritative usage record."""
 
     def __init__(self, on_call: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.time) -> None:
@@ -239,8 +264,10 @@ class ModelTap:
         start = self._starts.pop(0) if self._starts else self.clock()
         call: dict[str, Any] = {"start": start, "end": self.clock(), "status": self._status, "model": None,
                                 "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
-                                "cache_write_tokens": None, "error": None, "stop_reason": None}
-        for line in self._body.decode("utf-8", errors="replace").splitlines():
+                                "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}}
+        text = self._body.decode("utf-8", errors="replace")
+        opened: dict[Any, tuple[str, list[str]]] = {}        # content block index -> (tool call id, its input's fragments)
+        for line in text.splitlines():
             if not line.startswith("data:"):
                 continue
             try:
@@ -260,10 +287,17 @@ class ModelTap:
                     call["output_tokens"] = u["output_tokens"]
                 if (ev.get("delta") or {}).get("stop_reason"):      # run 20: max_tokens truncation made visible
                     call["stop_reason"] = ev["delta"]["stop_reason"]
+            elif ev.get("type") == "content_block_start" and (ev.get("content_block") or {}).get("type") == "tool_use":
+                opened[ev.get("index")] = (str(ev["content_block"].get("id")), [])
+            elif ev.get("type") == "content_block_delta" and ev.get("index") in opened:
+                opened[ev["index"]][1].append(str((ev.get("delta") or {}).get("partial_json") or ""))
             elif ev.get("type") == "error":
                 call["error"] = (ev.get("error") or {}).get("type", "error")
+        call["tools"] = {tid: _is_object("".join(parts)) for tid, parts in opened.values()}
         if self._status >= 400 and not call["error"]:
-            call["error"] = f"http_{self._status}"
+            call["error"] = _error_type(text) or f"http_{self._status}"
+        elif call["model"] is not None and not call["error"] and not call["stop_reason"]:
+            call["error"] = INCOMPLETE_ANSWER             # the stream ended before the answer did
         self._state, self._body, self._req_open = "head", b"", False
         self.on_call(call)
 

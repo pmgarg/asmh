@@ -1393,8 +1393,8 @@ class ModelGateway:
                                   uncertain_usd=charged, basis=basis, usage_protocol=PROTOCOL.version,
                                   settlement_problem=problem, price_table_digest=price_table_digest(model, price)),
                       sink)
-            return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
-                                                                  "message": type(e).__name__}}).encode()
+            return 502, "application/json", json.dumps({"error": {
+                "type": "gateway_unreachable" if unsent else "gateway_upstream_error", "message": type(e).__name__}}).encode()
         # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage (RUN-01: zero for a refused request); otherwise the maximum (or the valid
         # partial figures when they already show more: an overrun, recorded and closing the account), never less
         # CP24-02: the answer must name the priced model; cold review 26: its TTL split only tiers the request asked
