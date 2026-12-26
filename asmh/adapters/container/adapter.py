@@ -176,7 +176,7 @@ class ContainerAdapter(AdapterBase):
         def git(*a: str) -> subprocess.CompletedProcess:
             return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
                                    "-c", "core.untrackedCache=false", "-C", str(ws), *a],
-                                  capture_output=True, text=True, env=env, timeout=120)
+                                  capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", env=env, timeout=120)
         if not (ws / ".git").exists():
             raise LaunchRefused(f"RESTART: the work tree {ws.name} is no Git work tree: checkpoint not restored")
         if not isinstance(commit, str) or not commit:

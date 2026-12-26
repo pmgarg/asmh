@@ -115,6 +115,7 @@ from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadV
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS
+from asmh.verify.api import bounded
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,
@@ -531,15 +532,15 @@ class NamespaceSandbox:
         # process it left behind (no background process outlives the call to race the file tools); --kill-child:
         # the same when the runner kills unshare on a timeout
         try:
-            r = subprocess.run([self.iso.unshare, *self.iso.UNSHARE_FLAGS, "--", "sh", "-c", script, "sh", *argv],
-                               capture_output=True, text=True, timeout=timeout, env=env, cwd=str(self.workspace))
+            r = bounded.run([self.iso.unshare, *self.iso.UNSHARE_FLAGS, "--", "sh", "-c", script, "sh", *argv],
+                            timeout=timeout, env=env, cwd=str(self.workspace))
         except subprocess.TimeoutExpired:
             return 124, "timeout"
         if not ready.exists():
             raise IsolationUnavailable(f"the namespace sandbox could not be set up (exit {r.returncode}): the "
                                        f"command never ran")
         ready.unlink(missing_ok=True)
-        return r.returncode, (r.stdout + r.stderr)
+        return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
 
 
 # ------------------------------------------------------------------------------------------------ shared controls
@@ -1857,7 +1858,7 @@ class GitCandidateStore:
 
         def git(*a: str) -> str:
             return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *a], cwd=str(workspace), env=env,
-                                  capture_output=True, text=True, check=True).stdout.strip()
+                                  capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", check=True).stdout.strip()
         if not (Path(workspace) / ".git").exists():
             return None
         try:

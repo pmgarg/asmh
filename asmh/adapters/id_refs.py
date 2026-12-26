@@ -53,13 +53,15 @@ def _claims(view: Any, task: Mapping[str, Any], run_id: str) -> dict[str, str]:
 
 
 def _criteria(view: Any, task: Mapping[str, Any], run_id: str) -> dict[str, str]:
-    """Acceptance-criterion ids of the project's requirements (`<requirement id>.AC<n>`), with the requirement state."""
+    """Acceptance-criterion ids of the project's requirements (`<requirement id>.AC<n>`), with the requirement state. A
+    test-authoring job tests the criteria it was ordered for: only those (one job per criterion; each used to read them all)."""
     out: dict[str, str] = {}
+    ordered = {str(c) for c in (task.get("test_order") or {}).get("criteria") or ()}
     for r in _project_records(view, "requirement", str(task.get("project_id"))):
         for n, c in enumerate(r.data.get("criteria") or (), 1):
             cid = c.get("id") if isinstance(c, Mapping) else (c if isinstance(c, str) else None)
             out[str(cid or f"{r.entity_id}.AC{n}")] = f"{r.state} {str(r.data.get('title') or '')[:60]}"
-    return out
+    return {c: said for c, said in out.items() if not ordered or c in ordered}
 
 
 def _requirements(view: Any, task: Mapping[str, Any], run_id: str) -> dict[str, str]:

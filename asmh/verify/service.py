@@ -46,6 +46,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest, shown_path, tree_archive
 from asmh.schemas import k5
+from asmh.verify import bounded as BOUNDED
 from asmh.verify import disk as DISK
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
@@ -111,7 +112,7 @@ def _git(repo: Path, *args: str, binary: bool = False):
                        env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
     if r.returncode != 0:
         raise ValidationError(f"git {args[0]} failed: {r.stderr.decode(errors='replace')[:300]}")
-    return r.stdout if binary else r.stdout.decode().strip()
+    return r.stdout if binary else r.stdout.decode(errors="backslashreplace").strip()
 
 
 def _hash_tree(root: Path) -> dict[str, str]:
@@ -122,11 +123,10 @@ def _hash_tree(root: Path) -> dict[str, str]:
         for n in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
             p = Path(dirpath) / n
             rel = p.relative_to(root).as_posix()
-            data = os.fsencode(os.readlink(p)) if p.is_symlink() else p.read_bytes()
             rel = shown_path(rel)
             if rel in out:
                 raise ValidationError(f"two files of the tree are both named {rel}")
-            out[rel] = "sha256:" + hashlib.sha256(data).hexdigest()
+            out[rel] = "sha256:" + (hashlib.sha256(os.fsencode(os.readlink(p))) if p.is_symlink() else BOUNDED.sha256(p)).hexdigest()
     return dict(sorted(out.items()))
 
 
@@ -323,7 +323,7 @@ def _trusted_report(out: Path) -> str | None:
             return None
         if res.lstat().st_uid != 0 or f.lstat().st_uid != 0 or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
             return None
-        return f.read_text(errors="replace")
+        return BOUNDED.read_text(f)
     except OSError:
         return None
 
@@ -343,22 +343,47 @@ class DockerExecutor:
     def _run(self, mounts: list[str], argv: list[str], timeout_s: int, out: Path | None, profile: str,
              flags: tuple[str, ...] = ISOLATION_FLAGS) -> ExecResult:
         self.identity()
-        cmd = ["docker", "run", "--stop-timeout", "1", *flags, *mounts, "-w", "/ws",
+        env, name = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}, f"asmh-vj-{os.urandom(6).hex()}"
+        cmd = ["docker", "run", "--name", name, "--stop-timeout", "1", *flags, *mounts, "-w", "/ws",
                "-e", "PYTHONHASHSEED=0", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
                "-e", "TZ=UTC", "-e", "HOME=/tmp", self.image, "timeout", "-s", "KILL", str(timeout_s), *argv]
         ISO.enforce(cmd, profile)                     # runtime CHK-12: refuse rather than run a drifted container
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 60,
-                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+            r = BOUNDED.run(cmd, timeout=timeout_s + 60, env=env)
         except subprocess.TimeoutExpired:
+            self._remove(name, env)
+            self._engine_answers(env)
             return ExecResult(None, True, None, "host timeout")
+        if isinstance(r, BOUNDED.Flooded):               # its own fault, as a time or memory limit is (VM-04)
+            self._remove(name, env)
+            return ExecResult(None, True, None, BOUNDED.FLOODED + "\n" + r.stdout[-1500:].decode(errors="replace"))
+        if r.returncode != 0:
+            self._engine_answers(env)
         junit = None
         if out is not None and flags is IN_PROCESS_FLAGS:
             junit = _trusted_report(out)
-        elif out is not None and (out / "junit.xml").exists():
-            junit = (out / "junit.xml").read_text(errors="replace")
+        elif out is not None:
+            junit = BOUNDED.read_text(out / "junit.xml")          # candidate code wrote it: no link is followed
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+
+    @staticmethod
+    def _remove(name: str, env: Mapping[str, str]) -> None:
+        """The client of this container was ended, the container was not."""
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60)
+        except subprocess.TimeoutExpired:
+            pass                                          # the engine is asked next
+
+    @staticmethod
+    def _engine_answers(env: Mapping[str, str]) -> None:
+        """VM-03: what a command says after its engine died is no observation of the candidate."""
+        try:
+            ok = subprocess.run(["docker", "version", "-f", "{{.Server.Version}}"], capture_output=True, env=dict(env), timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:
+            raise ExecutorUnavailable("the Docker engine does not answer")
 
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
         """candidate_build (owner decision 8): the candidate read-only at /ws, the build's own output folder at /out
@@ -479,7 +504,7 @@ class DockerExecutor:
                                                   + r.stderr.decode(errors="replace")[-300:])
                 listing = {"source": "docker_maintenance_container", "start": self._disk_list(vol, env)}
             subprocess.run(cand_cmd, check=True, capture_output=True, env=env, timeout=60)
-            cmd = ["docker", "run", "--rm", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
+            cmd = ["docker", "run", "--rm", "--name", f"{cand}-driver", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
                    "-v", f"{protected}:/protected:ro", "-v", f"{out}:/out", "-w", "/tmp",
                    "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
                    "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
@@ -489,9 +514,16 @@ class DockerExecutor:
                    "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
             ISO.enforce(cmd, "blackbox_driver", internal_networks=nets)
             try:
-                r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 90, env=env)
+                r = BOUNDED.run(cmd, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
+                self._remove(f"{cand}-driver", env)
+                self._engine_answers(env)
                 return ExecResult(None, True, None, "host timeout")
+            if isinstance(r, BOUNDED.Flooded):
+                self._remove(f"{cand}-driver", env)
+                return ExecResult(None, True, None, BOUNDED.FLOODED)
+            if r.returncode != 0:
+                self._engine_answers(env)
             if vol:
                 # CR-0022: stop the candidate (SIGTERM through timeout(1), 5 s grace), then list what it left behind
                 subprocess.run(["docker", "stop", "-t", "5", cand], capture_output=True, env=env, timeout=60)
@@ -499,8 +531,12 @@ class DockerExecutor:
                     listing["end"] = self._disk_list(vol, env)
                 except (ExecutorUnavailable, ValueError, subprocess.TimeoutExpired) as e:
                     listing = {"error": f"the controller could not list the working directory: {e}"[:300]}
-            logs = subprocess.run(["docker", "logs", "--tail", "50", cand], capture_output=True, env=env, timeout=60)
-            junit = (out / "junit.xml").read_text(errors="replace") if (out / "junit.xml").is_file() else None
+            try:
+                logs = BOUNDED.run(["docker", "logs", "--tail", "50", cand], env=env, timeout=60)        # a line has no length limit
+            except subprocess.TimeoutExpired:                 # its log is no part of the verdict
+                self._engine_answers(env)
+                logs = subprocess.CompletedProcess([], 0, b"", b"the candidate's log could not be read within 60 s")
+            junit = BOUNDED.read_text(out / "junit.xml")
             tail = (r.stdout + r.stderr + logs.stdout + logs.stderr).decode(errors="replace")[-2000:]
             not_ready = r.returncode == 3 and junit is None
             if not_ready:
@@ -655,11 +691,16 @@ def canary_source(nonce: str) -> bytes:
             f"def test_canary_fail_{nonce}():\n    assert sum([1, 1]) == 3\n").encode()
 
 
+def _limit(res: ExecResult) -> str:
+    """Which limit ended a run: told to the builder."""
+    return BOUNDED.FLOODED if res.log_tail.startswith(BOUNDED.FLOODED) else "time limit reached"
+
+
 def _canary_outcome(res: ExecResult, declared: int, nonce: str,
                     expected: frozenset[tuple[str, str]] | None = None) -> tuple[str, str | None, str]:
     """``expected``: the protected file's exact test ids; the canaries' ids are added here."""
     if res.timed_out:
-        return "FAIL", "TIMEOUT", "time limit reached"
+        return "FAIL", "TIMEOUT", _limit(res)
     cases = parse_junit(res.junit)
     if cases is None:
         return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
@@ -686,7 +727,7 @@ def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None,
     """``expected`` (protected runs): bind the report to the exact protected test ids (``result_problems``). A reported
     failure is FAIL whatever else is wrong with the report; a report that does not bind is UNVERIFIABLE, never PASS."""
     if res.timed_out:
-        return "FAIL", "TIMEOUT", "time limit reached"
+        return "FAIL", "TIMEOUT", _limit(res)
     if res.service_not_ready and res.junit is None:
         # the candidate's service never accepted a connection on its declared test interface: the product does not
         # serve what it must (no test ran, nothing was sent to it)

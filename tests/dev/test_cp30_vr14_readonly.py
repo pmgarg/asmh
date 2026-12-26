@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
+from asmh.verify import bounded as BOUNDED
 from asmh.verify import isolation as ISO
 from asmh.verify import service as SV
 from asmh.verify.service import DockerExecutor, VerifierService, freeze, snapshot_problems
@@ -92,15 +93,17 @@ class Launches:
     def __init__(self, monkeypatch, files: dict[str, str] | None = None):
         self.runs: list[dict] = []
         self.files = dict(files or {})
-        real = subprocess.run
+        for module in (subprocess, BOUNDED):            # the second runs what candidate code writes the output of
+            monkeypatch.setattr(module, "run", self._recorder(module.run))
 
+    def _recorder(self, real):
         def rec(cmd, *a, **kw):
             argv = [str(x) for x in cmd] if isinstance(cmd, (list, tuple)) else None
             if argv and argv[:2] == ["docker", "run"]:
                 self.runs.append({"argv": argv, "sites": self._sites(),
                                   "mounts": [(s, d, m, holds_candidate(s, self.files)) for s, d, m in mounts_of(argv)]})
             return real(cmd, *a, **kw)
-        monkeypatch.setattr(subprocess, "run", rec)
+        return rec
 
     @staticmethod
     def _sites() -> set[str]:

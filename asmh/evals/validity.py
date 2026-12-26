@@ -32,14 +32,14 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
-from asmh.core.api import workdirs
+from asmh.verify.api import bounded
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
@@ -132,7 +132,9 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
                "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
     word = secrets.token_hex(16)
     try:
-        r = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, timeout=task.run["timeout_s"] + 60, input=f"{word}\n".encode())
+        r = bounded.run(cmd, cwd=ws, env=env, timeout=task.run["timeout_s"] + 60, stdin=f"{word}\n".encode())
+        if isinstance(r, bounded.Flooded):
+            return False
         # 125 to 127: the container did not start, which is no fault of the candidate
         if cmd[0] == "docker" and r.returncode not in (125, 126, 127, 137) and (
                 r.returncode == TAMPERED_EXIT or r.stdout.split()[-1:] != [word.encode()]):
@@ -297,8 +299,8 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
                "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
                "sys.exit(0 if ok else 1)"]
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=task.run["timeout_s"] + 60,
-                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+            r = bounded.run(cmd, timeout=task.run["timeout_s"] + 60,
+                            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
             return r.returncode == 0
         except subprocess.TimeoutExpired:
             return False

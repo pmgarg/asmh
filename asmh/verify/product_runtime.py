@@ -28,8 +28,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import json
-import os
 import shutil
 import subprocess
 import time
@@ -42,9 +42,11 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
+from asmh.verify import bounded
 from asmh.verify import product_deps as PD
+from asmh.verify.jcs_values import readable
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
-from asmh.verify.product_vm import HostEngine, ran_on
+from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
 
@@ -53,6 +55,7 @@ PRODUCT_USER = "10001:10001"
 INSTALL_ROOT = "/tmp/product"
 LOG_FILE = "/tmp/product.log"
 PID_FILE = "/tmp/product.pid"
+INSTALL_TIMEOUT_S = 600
 HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m",
              "--user", PRODUCT_USER)
 BROWSER_IMAGE = "asmh-browser-adapter:dev"   # asmh/verify/images/browser (pinned Playwright + Chromium); build.sh builds it
@@ -85,8 +88,7 @@ print(json.dumps(out))
 """
 
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
-_HTTP = r"""
-import json, sys, time, urllib.request, urllib.error
+_HTTP = "import json, sys, time, urllib.request, urllib.error\n" + inspect.getsource(readable) + r"""
 r = json.loads(sys.argv[1]); t0 = time.monotonic()
 data = None if r.get("body") is None else json.dumps(r["body"]).encode()
 req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"), headers={"Content-Type": "application/json"})
@@ -101,7 +103,7 @@ except Exception as e:
 out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
 if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
 text = raw.decode("utf-8", "replace")
-try: out["body"] = json.loads(text)
+try: out["body"] = readable(json.loads(text))
 except Exception: out["text"] = text
 print(json.dumps(out))
 """
@@ -115,13 +117,7 @@ def _stored(o: dict) -> dict:
 
 
 def file_digest(p: Path) -> str:
-    h = hashlib.sha256()
-    if p.is_dir():
-        for f in sorted(x for x in p.rglob("*") if x.is_file()):
-            h.update(os.fsencode(f.relative_to(p).as_posix()) + b"\0" + hashlib.sha256(f.read_bytes()).digest())
-    else:
-        h.update(p.read_bytes())
-    return "sha256:" + h.hexdigest()
+    return "sha256:" + bounded.sha256(p).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -153,13 +149,33 @@ try:
         out["dom"] = pg.eval_on_selector_all("form", "fs => fs.map(f => ({id: f.id || null, action: f.getAttribute('action'), "
                                              "fields: Array.from(f.elements).filter(e => e.name && !['submit','button'].includes(e.type)).map(e => e.name)}))")
         out["rows"] = pg.eval_on_selector_all("[data-record-id]", "es => es.map(e => e.getAttribute('data-record-id'))")
-        png = pg.screenshot(full_page=True, type="png")
+        for n in range(3):
+            # On a busy host the browser itself can refuse one capture ("Unable to capture screenshot"). That says nothing about the
+            # page, so the same loaded page is captured again, twice at most, and the number is kept. Any other error stands at once.
+            try:
+                png = pg.screenshot(full_page=True, type="png")
+                break
+            except Exception as e:
+                if n == 2 or "Unable to capture screenshot" not in str(e):
+                    raise
+                out["capture_retries"] = n + 1
+                pg.wait_for_timeout(500)
         out["png"] = base64.b64encode(png).decode(); out["digest"] = "sha256:" + hashlib.sha256(png).hexdigest()
         b.close()
 except Exception as e:
     out["error"] = type(e).__name__ + ": " + str(e)[:300]
 print(json.dumps(out))
 """
+
+
+def require_running(on, container: str) -> None:
+    """The controller's own container still runs a command: without it, silence says nothing about the product."""
+    try:
+        r = on.docker("exec", container, "true", timeout=60)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        raise ExecutorUnavailable(f"the controller's own container {container} does not run commands any more")
 
 
 @dataclass
@@ -215,7 +231,16 @@ class ProductSandbox:
         self.close()
 
     def _docker(self, *args: str, timeout: int = 120, check: bool = False) -> subprocess.CompletedProcess:
-        r = self._run_on.docker(*args, timeout=timeout)
+        """``check``: the controller's own work, whose failure is never the candidate's. Everything else runs in or on the candidate's
+        containers: a command that does not end, while the engine runs the controller's containers, is the candidate's fault and
+        comes back as the failure it is (VM-01), so that the builder is told."""
+        try:
+            r = self._run_on.docker(*args, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if check:
+                raise ExecutorUnavailable(f"docker {args[0]} did not end within {timeout} s") from None
+            require_running(self._run_on, self._adapter)
+            r = subprocess.CompletedProcess(args, bounded.TIMED_OUT, b"", f"did not end within {timeout} s".encode())
         if check and r.returncode != 0:
             raise ExecutorUnavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-500:]}")
         return r
@@ -271,11 +296,12 @@ class ProductSandbox:
 
     def _shoot(self, route: str) -> dict:
         """Load ``route`` in the browser adapter: screenshot (PNG, base64, sha256 digest), requests, console errors, live DOM."""
-        r = self._docker("exec", self._browser, "python3", "-I", "-c", _SHOT, json.dumps({"url": self._url(route), "timeout_ms": 10000}),
-                    timeout=60)
+        r = self._docker("exec", self._browser, "python3", "-I", "-c", _SHOT, json.dumps({"url": self._url(route), "timeout_ms": 30000}),
+                    timeout=90)                                # a busy host is no missing page
         try:
             seen = json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
+            require_running(self._run_on, self._browser)
             return {"route": route, "error": "browser adapter produced no observation"}
         png = seen.get("png")
         if png:
@@ -297,6 +323,7 @@ class ProductSandbox:
         try:
             o = json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
+            require_running(self._run_on, self._adapter)
             o = {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
         self._took = {k: o[k] for k in ("latency_ms", "cost_ms") if k in o}
         return o
@@ -316,20 +343,25 @@ class ProductSandbox:
         bout = self._work / "build-out"
         bout.mkdir()
         bout.chmod(0o777)
+        limit, t0 = int(b.get("timeout_s", 300)), time.monotonic()
         r = self._docker("run", "--rm", "--network", "none", *HARDENING, *self._run_on.mount(src, "/ws", ro=True),
                     *self._run_on.mount(bout, "/out", ro=False), "-w", "/ws", "-e", "HOME=/tmp", "-e", "ASMH_BUILD_OUT=/out",
                     "-e", "PYTHONPYCACHEPREFIX=/out/pycache",
-                    self.image, "timeout", "-s", "KILL", str(int(b.get("timeout_s", 300))), *cmd, timeout=int(b.get("timeout_s", 300)) + 60)
+                    self.image, "timeout", "-s", "KILL", str(limit), *cmd, timeout=limit + 60)
+        late = _late(t0, limit, "the build command must end by itself")
         why = self._run_on.view_problems(src) + tree_view_problems(src, want) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
-        self._run_on.collect(bout)
+        try:
+            self._run_on.collect(bout)
+        except CandidateOutputTooLarge as e:
+            return {"status": "FAIL", "exit": r.returncode, "error": f"the build output cannot be kept: {e}"}
         art = bout / out
         # the artifact is a regular file INSIDE the output folder (a build-made symlink is never followed out of it)
-        inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout) and p != bout)
+        inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout))
         if r.returncode != 0 or not inside or not art.is_file():
             return {"status": "FAIL", "exit": r.returncode, "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]
-                    + ("" if inside else "\nthe artifact path leaves the build output folder through a symlink")}
+                    + late + ("" if inside else "\nthe artifact path leaves the build output folder through a symlink")}
         dist = self._work / "artifact"
         dist.mkdir()
         self.artifact_path = dist / art.name
@@ -365,12 +397,15 @@ class ProductSandbox:
                 m = mount(spec.files, "/svc", ro=True) if spec.files else []
                 self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=self._run_on.image(spec.image), command=spec.command)
         self._product = self._run_idle("product", mounts, alias="product")
-        r = self._docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
+        t0 = time.monotonic()
+        r = self._docker("exec", self._product, "timeout", "-s", "KILL", str(INSTALL_TIMEOUT_S), "sh", f"/src/{script}", arg, INSTALL_ROOT,
+                         timeout=INSTALL_TIMEOUT_S + 60)
         why = self._run_on.view_problems(src) + tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
-                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]
+                + ("" if r.returncode == 0 else _late(t0, INSTALL_TIMEOUT_S, "the install script must end; startup.command starts the product"))}
 
     def _cli(self, a) -> dict:
         """CR-0017 part 1: run a CLI command DECLARED in the manifest (interfaces.cli, by name; never argv from the step)
@@ -713,6 +748,11 @@ try:
 except Exception as e:
     print(json.dumps({"error": type(e).__name__}))
 """
+
+
+def _late(t0: float, limit: float, rule: str) -> str:
+    """What to add to the output of a command that ran since ``t0`` and reached its time limit ("": it did not)."""
+    return f"\nended after {int(limit)} s: {rule}" if time.monotonic() - t0 >= limit else ""
 
 
 def _dig(obj, path):
