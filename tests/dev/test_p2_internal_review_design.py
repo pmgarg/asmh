@@ -92,7 +92,7 @@ def test_p2a_01_a_criterion_only_stored_data_realises_is_told_in_the_run_when_th
 
 
 def test_p2a_01_a_criterion_only_such_a_kind_realises_stays_the_owners_question():
-    """CR-0081: once back to the author, then the owner's; the approved criterion stays as it is."""
+    """CR-0090: once back to the author, then the owner's; the approved criterion stays as it is."""
     p, c = designing(NOTE)
     blind = submission(p, [iface("IF-X", *VIEW, [c])])
     with pytest.raises(ValidationError, match=rf"{c}: no verifier route can observe it: .*Try once to show the SAME criterion.*the owner is then asked"):

@@ -201,7 +201,7 @@ def test_gateway_injects_credential_and_strips_client_headers():
     ("/v1/messages", req(max_tokens=10**6), "max_tokens"),
     ("/v1/messages", req(max_tokens=True), "max_tokens"),
     ("/v1/messages", req(tools=[{"type": "web_search_20250305", "name": "web_search"}]), "server-side"),
-    ("/v1/messages", req(mcp_servers=[{"url": "https://x"}]), "MCP"),
+    ("/v1/messages", req(mcp_servers=[{"url": "https://x"}]), "'mcp_servers' cannot be cost-bounded"),
     ("/v1/messages", json.dumps({"model": "m-small", "max_tokens": 5, "messages": [{"role": "user", "content": [
         {"type": "image", "source": {"type": "url", "url": "http://169.254.169.254/"}}]}]}).encode(), "image"),
     ("/v1/messages", b"not json", "JSON"),

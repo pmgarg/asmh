@@ -36,6 +36,36 @@ def failing(b, tmp_path):
     b.result = {"commit": b.sha, "claims": [f"{b.crit}: a manager can approve a pending expense"]}
 
 
+def _odd_tree(b, tmp_path, kind):
+    import os
+    failing(b, tmp_path)
+    if kind == "link":
+        (b.repo / "data").symlink_to("/etc/passwd")
+    else:
+        (b.repo / os.fsdecode(b"caf\xe9.txt")).write_text("a")
+        (b.repo / "caf\\xe9.txt").write_text("b")
+    TVS.git(b.repo, "add", "-A")
+    TVS.git(b.repo, "commit", "-qm", "odd")
+    b.sha = TVS.git(b.repo, "rev-parse", "HEAD")
+    b.result = dict(b.result, commit=b.sha)
+
+
+@needs_grader
+@pytest.mark.parametrize("kind,says", [("link", "keep every link inside the repository"), ("names", "are both named")])
+def test_v_rd_04_a_candidate_whose_tree_is_refused_is_repaired_and_its_builder_is_told_why(b, tmp_path, kind, says):
+    """Before: a ValidationError of the verifier, so the task waited for good and nobody told the builder."""
+    b.design()
+    _odd_tree(b, tmp_path, kind)
+    (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
+    assert (act["action"], act["run_outcome"], act["route"]["action"]) == ("T12_REFUSED", "FAIL", "T13"), act
+    d = thaw(b.p.proj("task", b.task).data)
+    assert b.p.state("task", b.task) == "FAILED_RETRYABLE" and d["last_failure_class"] == "LOCAL_DEFECT"
+    assert d["last_failure"]["observed"] == ["CANDIDATE_TREE"]
+    (rep,) = records(b, REPORT_RECORD)
+    assert says in str(rep) and "def test" not in str(rep), rep
+    assert b.vc.work(b.p.prj, build_job=b.jobs()) == []
+
+
 def records(b, rtype):
     with b.p.eng.store.read() as u:
         return [thaw(r.data) for r in u.projections.list(f"record:{rtype}")]

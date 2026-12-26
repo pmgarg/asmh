@@ -48,8 +48,8 @@ class Asked:
     def records(self):
         return thaw(self.p.proj("task", self.task).data)["consultations"]
 
-    def answer(self, projects=None, key=KEY, **over):
-        (q,) = self.p.req.open_questions(self.p.prj)
+    def answer(self, projects=None, key=KEY, question=None, **over):
+        (q,) = [question] if question else self.p.req.open_questions(self.p.prj)
         target = {"consultation": q["consultation"], "digest": q["digest"], "choice": "USD", **over}
         now = self.p.cp.clock.dt()
         (self.dir / f"{new_id('evt')}.json").write_text(json.dumps(signed_operation({
@@ -127,8 +127,10 @@ def test_a_signer_who_may_not_decide_records_no_answer(asked):
 
 def test_a_denied_question_stays_denied(asked):
     ((_, rec),) = asked.records().items()
+    (q,) = asked.p.req.open_questions(asked.p.prj)
     asked.p.cp.approvals.deny(rec["approval"], OWNER)
-    assert "is DENIED" in asked.answer()
+    assert "is DENIED" in asked.answer(question=q)
+    assert asked.p.req.open_questions(asked.p.prj) == []                                  # V-SEE-03: not offered again
     assert asked.p.req.ensure_consultation_asks(asked.p.prj) == []
     assert asked.p.state("task", asked.task) == "SUSPENDED"
 
@@ -149,7 +151,7 @@ def test_a_question_that_blocks_nothing_is_asked_on_an_approval_of_its_own(p, tm
     a.ask("q2", blocking=False, question="Light or dark?", options=["light", "dark"])
     recs = a.records()
     assert len({r["approval"] for r in recs.values()}) == 2 and p.state("task", a.task) == "RUNNING"
-    assert p.req.open_questions(p.prj) == []                                              # nobody has to act on it
+    assert [q["blocking"] for q in p.req.open_questions(p.prj)] == [False, False]         # V-SEE-03: put with their options too
 
 
 def test_the_conductor_names_the_question_a_person_has_to_answer(asked):

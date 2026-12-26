@@ -48,7 +48,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
-from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (ACCOUNTING_HOLD, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
@@ -101,6 +101,7 @@ from asmh.sched.replanner import TASK_LIVE, Replanner, latest_announced, stable_
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds, verification_closed
 from asmh.sched.budget import BudgetControl
+from asmh.sched.budget_raise import BudgetRaise
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.owner_channel import owner_channel_problems
@@ -819,6 +820,7 @@ class ControlPlane:
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
     call_reservation_for: Callable[[Mapping], Any] | None = None   # task -> what one model call of its run reserves
+    _paid_models = False                                           # a paid model route was composed (model_gateway_for)
     max_live_runs: int | None = 4                                  # agent runs of one kind in a project at one time (a sandbox each)
     # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
     brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
@@ -1157,6 +1159,7 @@ class ControlPlane:
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
             baseline=lambda pid: latest_verified_baseline(self.engine, pid),
             resolutions=lambda pid: set(self.requirements.proposed_resolutions(pid)))
+        self.budget_raises = BudgetRaise(self.engine, self.approvals, self.directory, clock=self.clock.iso)    # SW3-12, CR-0082
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
@@ -2776,6 +2779,7 @@ class ControlPlane:
         paid_route = any(transport_paid(transports.get(r.name)) for r in routes)
         if paid_route:
             require_paid_composition(ledger_run, "the control plane's paid model gateway builder (model_gateway_for)")
+            self._paid_models = True
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
                 raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")
@@ -2816,12 +2820,17 @@ class ControlPlane:
             bound = self._bind_run_admission(start_request.get("run_id"), req)
             gate = self.model_inventory(self._run_project(start_request.get("run_id"))) if plane_inventory \
                 else inventory
+            admitted = self._run_admission_port(start_request["run_id"], req, risk_class, declared, bound)
+
+            def admission() -> None:
+                admitted()
+                if paid_route:                       # decision 15: not one more paid call beside a charge nobody can prove
+                    self.require_no_uncertain_charge()
             g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
                               inventory=gate, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose,
-                              admission=self._run_admission_port(start_request["run_id"], req, risk_class, declared,
-                                                                 bound))
+                              admission=admission)
             cap = process_budget
             if cap is None and g.paid():
                 with shared_lock:
@@ -2847,6 +2856,30 @@ class ControlPlane:
             raise PolicyDenied(f"[ACCOUNTING] no paid run is authorized (run {run_id!r}): the plane's model spend does "
                                f"not reconcile exactly with its K5 usage records (CR-0028) ({len(problems)} problem(s)): "
                                + "; ".join(problems[:5])[:2000])
+
+    def uncertain_charges(self) -> list[dict]:
+        """The plane's charges at their maximum that wait for the owner (CR-0074; asmh.api.usage.uncertain_charges); [] on a
+        plane without a paid model route, where nothing is charged."""
+        if not self._paid_models:
+            return []
+        from asmh.api.api import uncertain_charges
+        with self.store.read() as u:
+            return uncertain_charges(ReadView(u))
+
+    def require_no_uncertain_charge(self) -> None:
+        """Before every paid call of every live run (owner decision 15, CR-0074 clause 3): PolicyDenied while a charge of the plane is not
+        proven and not resolved. The runs end as an outage, no task is leased (scheduler), and the owner is asked."""
+        if held := self.uncertain_charges():
+            raise PolicyDenied(f"[ACCOUNTING] no further paid call: {len(held)} model charge(s) of this plane are booked at their maximum "
+                               f"without proof ({', '.join(str(h['usage_record']) for h in held[:3])}) until the owner resolves them "
+                               "(USAGE_RESOLUTION)", gateway_error=ACCOUNTING_HOLD)
+
+    def charge_needs(self, project_id: str) -> list[dict]:
+        """The conductor's human dependency: each charge of the project that only the owner can resolve."""
+        return [{"kind": "UNCERTAIN_CHARGE", **{k: v for k, v in c.items() if k != "project"},
+                 "action": "the owner signs an owner operation USAGE_RESOLUTION / accept naming the usage record, its digest and a reason "
+                           "(tools/reviewer_cli.py owner-operation); the charge stays booked at its maximum"}
+                for c in self.uncertain_charges() if c["project"] == project_id]
 
     def model_inventory(self, project_id: str) -> Any:
         """S1.17.3 (FR-POL-12) + S1.17.5 (FR-POL-13): B's ModelInventory over this plane's engine under the plane's AI
@@ -3170,7 +3203,8 @@ class ControlPlane:
         waits for it)."""
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
-                         max_live=self.max_live_runs, call_reservation=self.call_reservation_for)
+                         max_live=self.max_live_runs, call_reservation=self.call_reservation_for,
+                         hold=self.uncertain_charges)
 
     def _record_start_tree(self, task_id: str) -> Any:
         """The scheduler's ``on_leased`` port: C02 records the tree a build task was leased on (the CR-0026 addendum's

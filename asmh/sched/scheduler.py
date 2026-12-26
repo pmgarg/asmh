@@ -362,15 +362,17 @@ class Scheduler:
     unspent. Beside live runs a task is leased only while fewer than ``max_live`` runs of its kind are live (None: no bound;
     the stages of a project order one another, so what comes in numbers is always of one kind) and what the project has not
     spent covers one call of every live run and of this one (``call_reservation(task)``: the composed per-call reservation
-    port). With no run live the task is tried as before: T03's own guards decide. Holding a task is no
+    port). With no run live the task is tried as before: T03's own guards decide. While ``hold()`` names something (the
+    plane's model charges that wait for the owner, CR-0074) no task is leased at all. Holding a task is no
     refusal: it stays READY for a later tick."""
 
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
                  rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
                  on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
-                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 hold: Callable[[], Any] | None = None):
         self.engine, self.project_id = engine, project_id
-        self.max_live, self.call_reservation = max_live, call_reservation
+        self.max_live, self.call_reservation, self.hold = max_live, call_reservation, hold
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self._rng = rng or random.SystemRandom()
         self.before_lease, self.on_leased = before_lease, on_leased
@@ -453,7 +455,9 @@ class Scheduler:
         return moved
 
     def _room_for(self, t) -> bool:
-        """Whether a run of this leasable task has room beside the live ones (class docstring)."""
+        """Whether a run of this leasable task has room beside the live ones, and nothing holds every run back (class docstring)."""
+        if self.hold is not None and self.hold():
+            return False
         with self.engine.store.read() as u:
             live = [x for x in u.projections.list("task")
                     if x.data.get("project_id") == self.project_id and x.state in WRITER_STATES]

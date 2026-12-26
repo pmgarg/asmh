@@ -59,7 +59,7 @@ DESIGN = "design_compilation"
 COVERAGE = "design_coverage_report"
 CATALOGUE = "design_catalogue"
 EXTRACTION = DS.SOURCE_EXTRACTION
-GAP_ATTEMPT = "verifier_gap_attempt"       # CR-0081: a criterion no route observes, given back to its author once
+GAP_ATTEMPT = "verifier_gap_attempt"       # CR-0090: a criterion no route observes, given back to its author once
 CONFIRMATION = "source_extraction_confirmation"
 IMPLEMENTATION = "design_implementation_state"
 BASIS = "architecture_basis"
@@ -706,7 +706,7 @@ class DesignCompiler:
                                       **({"then": then} if settled else {}))
 
     def _first_gap(self, pid: str, blind: Mapping[str, Sequence[str]], versions: Mapping[str, int], submission_digest: str) -> list[str]:
-        """CR-0081: a criterion no verifier route can observe goes back to the author once per version of its requirement, recorded before
+        """CR-0090: a criterion no verifier route can observe goes back to the author once per version of its requirement, recorded before
         the author is told; the next design that still has it is taken and the owner is asked (CR-0022 condition 12). The criterion itself
         is approved text: no design can change it or leave it out (P07's coverage)."""
         out = []

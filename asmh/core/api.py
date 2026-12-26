@@ -9,7 +9,7 @@ from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
 from asmh.core import bounded, patterns, workdirs  # noqa: F401
 from asmh.core.http_body import body_length  # noqa: F401
-from asmh.core.provider_refusals import cost_nothing, provider_refusal  # noqa: F401
+from asmh.core.provider_refusals import ACCOUNTING_HOLD, cost_nothing, provider_refusal  # noqa: F401
 from asmh.core.shared_db import SharedConnection  # noqa: F401
 from asmh.core.config import (ConfigModel, ConfigSnapshot, KeySpec, apply_overrides, config_model,  # noqa: F401
                               loosening, snapshot, validate_config, validate_partial)
@@ -65,8 +65,8 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
 from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402
                                  k5_record as entity_k5_record, problems as entity_problems)
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
-from asmh.core.gittree import GITLINK_PAX, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
-__all__ += ["GITLINK_PAX", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
+from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
+__all__ += ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
 # checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement
 from asmh.core.data_admission import (ADMISSION_RECORD, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
                                       SYNTHETIC_FIXTURE, DataProfile, class_refusal, data_profile,

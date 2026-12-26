@@ -7,19 +7,23 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import sign_data_statement
+from asmh.core.api import sign_data_statement, thaw
+from asmh.evals import approval_review as AR
 from asmh.evals.api import DataAdmissionChannel
+from asmh.evals.conductor import Conductor, completion_facts
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.sched.api import OwnerOperations
 from tests.dev.k5_fixtures import typed_phrase
 from tests.dev.owner_signing import owner_key, owner_register
 from tests.dev.test_cp27_phase1_data_admission import _world
+from tests.dev.test_cp33_h2_budget_raise import World
 from tests.dev.test_ir2_run05_owner_answers import KEY, Asked
 from tests.dev.test_p2_real_trial_people import ROOT
-from tests.dev.test_req_proposals import p, store  # noqa: F401 (fixtures)
+from tests.dev.test_req_proposals import OWNER, p, store  # noqa: F401 (fixtures)
 
 sys.path.insert(0, str(ROOT / "tools"))
 import owner_round as O  # noqa: E402
@@ -27,7 +31,11 @@ import owner_round as O  # noqa: E402
 
 @pytest.fixture
 def waiting(p, tmp_path):  # noqa: F811
-    asked = Asked(p, tmp_path)
+    return _asked(p, tmp_path)
+
+
+def _asked(p, tmp_path, **over):  # noqa: F811
+    asked = Asked(p, tmp_path, **over)
     asked.ops = OwnerOperations(p.cp, tmp_path / "state/owner-operations", trust_of=lambda: owner_register(KEY[0], owner_key()[0]),
                                 clock=lambda: datetime.now(timezone.utc))
     assert asked.ops.step(p.prj) == []
@@ -72,6 +80,81 @@ def test_a_refused_answer_is_asked_again_with_the_reason(waiting, tmp_path, monk
     got = O.collect(tmp_path / "state", tmp_path / "reviews", "r", tmp_path / "again.json", settle_s=0)
     (item,) = json.loads((tmp_path / "again.json").read_text())["items"]
     assert len(got["items"]) == 1 and "refused" in item["refused_before"]
+
+
+class _Port:
+    """The attended run's human port beside the owner operations, one turn at a time as the conductor gives it."""
+
+    def __init__(self, waiting, tmp_path):
+        self.p = waiting.p
+        self.port = AR.RunnerApprovalReviewer(self.p, SimpleNamespace(decide=lambda a: None), tmp_path / "reviews/approvals",
+                                              owner_register(KEY[0], owner_key()[0]), log=lambda s: None)
+
+    def turn(self):
+        self.port.settle(self.p.prj)
+        for a in self.p.listing("approval"):
+            if a.state == "REQUESTED":
+                self.port.decide({**thaw(a.data), "id": a.entity_id, "state": a.state})
+
+
+def _offered(tmp_path):
+    return sorted(v["kind"] for v in O.pending(tmp_path / "state", tmp_path / "reviews").values())
+
+
+def test_one_question_is_one_item_of_the_round(waiting, tmp_path, monkeypatch):
+    """V-SEE-03: its ASK and the escalation of its suspended task were offered too: a no to the first ended the question for good, a yes
+    to the second resumed nothing."""
+    p, port = waiting.p, _Port(waiting, tmp_path)  # noqa: F811
+    port.turn()
+    assert {(a.data["kind"], a.state) for a in p.listing("approval")} >= {("ASK", "REQUESTED"), ("ESCALATION", "REQUESTED")}
+    assert _offered(tmp_path) == ["owner-question"]
+    c = Conductor.__new__(Conductor)
+    c.cp, c.project_id, c.human_dependencies = p.cp, p.prj, {}
+    assert [n["kind"] for n in c.pending_human()] == ["OWNER_QUESTION"]
+    _round(tmp_path, monkeypatch, "2")
+    waiting.ops.step(p.prj)
+    p.cp.triggers.advance(p.prj)
+    port.turn()
+    assert p.state("task", waiting.task) != "SUSPENDED" and _offered(tmp_path) == []
+    assert c.pending_human() == []
+    (left,) = [a for a in p.listing("approval") if a.state == "REQUESTED"]          # K2 has no transition that ends it
+    assert left.data["kind"] == "ESCALATION" and left.entity_id not in completion_facts(p.cp, p.prj)["no_open_approvals"]
+
+
+def test_a_question_that_holds_nothing_up_is_answered_with_one_of_its_options_too(p, tmp_path, monkeypatch):  # noqa: F811
+    a = _asked(p, tmp_path, blocking=False)
+    port = _Port(a, tmp_path)
+    port.turn()
+    (item,) = O.pending(tmp_path / "state", tmp_path / "reviews").values()
+    assert (item["kind"], item["question"]["blocking"]) == ("owner-question", False)
+    _round(tmp_path, monkeypatch, "1")
+    assert ": applied (" in a.ops.step(p.prj)[0]
+    port.turn()
+    ((_, rec),) = a.records().items()
+    assert _offered(tmp_path) == [] and rec["answer"] == "EUR" and p.state("task", a.task) == "RUNNING"
+
+
+def test_a_question_the_owner_denied_is_not_offered_again_and_says_what_is_left(waiting, tmp_path):
+    p, port = waiting.p, _Port(waiting, tmp_path)  # noqa: F811
+    ((_, rec),) = waiting.records().items()
+    p.cp.approvals.deny(rec["approval"], OWNER)
+    waiting.ops.step(p.prj)
+    port.turn()
+    assert _offered(tmp_path) == [] and p.state("task", waiting.task) == "SUSPENDED"
+    (row,) = p.req.denied_questions(p.prj)
+    assert row["kind"] in AR.SCOPE_CHANGES and "cancel the task" in port.port.unanswerable(row)
+
+
+def test_a_packet_whose_approval_was_decided_elsewhere_is_not_offered_any_more(waiting, tmp_path):
+    p, port = waiting.p, _Port(waiting, tmp_path)  # noqa: F811
+    aid = p.cp.approvals.request(
+        project_id=p.prj, kind="ASK", scope={"action": "approve.ASK", "target": f"project/{p.prj}"}, binds={"artifact_digests": ["sha256:" + "a" * 64]},
+        subject=("project", p.prj), requested_by={"id": "asmh-test", "kind": "service"})
+    port.turn()
+    assert _offered(tmp_path) == ["approval-review", "owner-question"]
+    p.cp.approvals.deny(aid, OWNER)
+    port.turn()
+    assert _offered(tmp_path) == ["owner-question"]
 
 
 # ------------------------------------------------------------------------------------------- the data admission (owner decision 21)
@@ -119,3 +202,39 @@ def test_the_owner_accepts_an_unclear_charge_and_its_amount_stays(tmp_path, monk
     assert (body["capability"], body["operation"], body["projects"]) == ("USAGE_RESOLUTION", "accept", ["prj_1"]), body
     assert body["target"] == {"usage_record": "usg_1", "digest": CHARGE["digest"], "reason": "the invoice shows no second call"}, body
     assert O.pending(tmp_path / "state", tmp_path / "reviews") == {}
+
+
+# ------------------------------------------------------------------------------------- a task its own budget stopped (CR-0082)
+def test_a_budget_stop_is_one_item_and_its_new_amount_lets_the_task_go_on(tmp_path, monkeypatch):
+    (tmp_path / "w").mkdir()
+    w = World(tmp_path / "w")
+    w.cp.owner_operations = OwnerOperations(w.cp, tmp_path / "state/owner-operations", trust_of=lambda: owner_register(KEY[0], owner_key()[0]),
+                                            clock=lambda: datetime.now(timezone.utc))
+    w.stop()
+    port = _Port(SimpleNamespace(p=w.p), tmp_path)
+    w.cp.owner_operations.step(w.p.prj)
+    port.turn()
+    assert _offered(tmp_path) == ["task-budget"]                     # not the escalation too: approving that resumes nothing
+    (need,) = w.cp.budget_raises.needs(w.p.prj)
+    new = int(need["at_least"]["tokens"]) + 1000
+    _, said, signed, out = _round(tmp_path, monkeypatch, "5", "many", str(new), "", "one more try")
+    assert out["delivered"] == signed["signed"] and "Not taken: type a number from" in "\n".join(said), (signed, out)
+    (line,) = w.cp.owner_operations.step(w.p.prj)
+    assert ": applied (" in line, line
+    assert w.data()["budget"]["tokens"] == new and w.data()["budget_raises"][0]["reason"] == "one more try"
+    w.cp.triggers.advance(w.p.prj)
+    port.turn()
+    assert w.p.state("task", w.task) != "SUSPENDED" and _offered(tmp_path) == []
+
+
+@pytest.mark.parametrize("original, says", [("FAIL", "IT STILL FAILS on the new build"), ("PASS", "passes on the new build too"),
+                                            ("NOT_RUN", "nothing shows that the defect is gone")])
+def test_a_ticket_of_a_replaced_check_says_how_the_replaced_check_does_now(tmp_path, monkeypatch, original, says):
+    d = tmp_path / "state/owner-operations/prj_1"
+    d.mkdir(parents=True)
+    ticket = {"ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1",
+              "replacement": {"by": ["C1b"], "reason": "the check asked for a wrong total", "replacement": "PASS", "original": original}}
+    (d / "questions.json").write_text(json.dumps({"project": "prj_1", "questions": [], "tickets": [ticket]}))
+    _, said, signed, out = _round(tmp_path, monkeypatch, "CLOSE the total was wrong")
+    shown = "\n".join(said)
+    assert out["delivered"] == signed["signed"] and says in shown and "the check asked for a wrong total" in shown and "C1b" in shown

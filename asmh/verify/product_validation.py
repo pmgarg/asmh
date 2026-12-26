@@ -21,6 +21,7 @@ reported separately.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
@@ -71,6 +72,14 @@ class Ticket:
     order: int = 0
     rid: str | None = None            # persisted record id (record:defect_ticket) and its version
     version: int = 0
+
+
+def _recurrence(r: Mapping) -> str:
+    """The regression state of a replaced obligation's ticket: only the replaced obligation itself, passing on this build beside its
+    replacement, shows that the defect did not recur."""
+    if "FAIL" in (r["replacement"], r["original"]):
+        return "RECURRED"
+    return "NOT_RECURRED" if r["replacement"] == r["original"] == "PASS" else "NOT_CHECKED"
 
 
 @dataclass
@@ -177,10 +186,10 @@ class ProductValidationService:
         return callable(live) and bool(set(s.judged_pending) - set(live(self.project_id)))
 
     # ------------------------------------------------------------------ one sandboxed run
-    def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
-        extend = None if self.phase2 is None else self._extend
+    def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool = False):
+        extend = None if self.phase2 is None or replay else self._extend
         runner, kw = self.runner, {} if extend is None else {"extend": extend}
-        if runner is None and extend is not None:
+        if runner is None and self.phase2 is not None:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             runner, kw = self.phase2.runner_for(manifest, judge=judge, extend=extend, engine=self.runs_on), {}
         if runner is not None:
@@ -192,6 +201,11 @@ class ProductValidationService:
         if self.runs_on is not None:
             kw["engine"] = self.runs_on
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
+            if replay:
+                obs, sep = J.replay(manifest, sb.act), sb.separation()
+                if sandbox_isolated(sep, sb.session):
+                    obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
+                return obs, {}, sep, sb.artifact, list(sb.log)
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)
             if extend is not None:
@@ -295,19 +309,25 @@ class ProductValidationService:
             defects += compare_sessions(bv, v, "INTEGRATION")
             comps.add("integration")
         verdict = v["verdict"] if v["verdict"] != "PASS" or not any(d.get("mandatory", True) for d in defects) else "FAIL"
-        earlier = [dict(t.record, id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
+        earlier = [dict(copy.deepcopy(t.record), id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
         regs = J.regressions(obs, earlier, comps)
         if self.phase2 is not None:
             regs = self.phase2.regressions(regs, obs)
         replaced = self._replaced_obligations(obs, earlier, ma)
-        regs.update({rt: state for rt, (state, _why) in replaced.items()})
+        if verdict == "PASS":
+            log = log + self._replay_originals(snapshot, m, stage, [replaced[t["regression_test"]] for t in earlier if t["regression_test"] in replaced
+                                                                    and self.tickets[t["id"]].status == "OPEN"])
+            if replaced:
+                extra["replaced_obligations"] = {rt: {k: v for k, v in r.items() if k != "old"} for rt, r in replaced.items()}
+        regs.update({rt: _recurrence(r) for rt, r in replaced.items()})
         # CR-0068: a test a person withdrew is asked of no build any more; nor one of a rule the design does not state
         gone = self._withdrawn() | self._void(m)
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
             (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
         not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)
                               and t["regression_test"] not in gone and subject not in t.get("affected", [t["subject"]]) and replayable(t.get("class"))
-                              and regs.get(t["regression_test"]) == "NOT_CHECKED")
+                              and regs.get(t["regression_test"]) == "NOT_CHECKED"
+                              and (replaced.get(t["regression_test"]) or {}).get("replacement") != "PASS")
         reasons = list(v["reasons"])
         rest = verdict == "PASS" or (v.get("only_replays_missing") is True and not any(d.get("mandatory", True) for d in defects))
         if verdict == "PASS" and not_replayed and obs["phases"].get("START") == "PASS":
@@ -328,12 +348,18 @@ class ProductValidationService:
                     fx = tk.record.setdefault("verified_fixed_in", [])
                     if subject not in fx:
                         fx.append(subject)
-                if tk.status == "OPEN" and regs.get(t["regression_test"]) == "NOT_RECURRED" and stage == tk.record["stage"] \
-                        and t["regression_test"] in replaced:
-                    why = replaced[t["regression_test"]][1]
+                rep = replaced.get(t["regression_test"])
+                if rep is None or tk.status != "OPEN":
+                    continue
+                if rep["original"] != "PASS":
+                    # the replacement passes and the replaced obligation does not: whether that is a wrong obligation or the defect is
+                    # still there is a person's decision (closable_tickets), and until then the ticket is about this build too
+                    if subject not in tk.record["affected"]:
+                        tk.record["affected"].append(subject)
+                elif stage == tk.record["stage"] and subject in tk.record.get("verified_fixed_in", []):
                     tk.status = "CLOSED"
-                    tk.record.update(closed_by=sid, closed_by_human=dict(why["by"]),
-                                     close_reason=f"OBLIGATION_REPLACED: {why['reason']}")
+                    tk.record.update(closed_by=sid, closed_by_human=dict(rep["decided_by"]),
+                                     close_reason=f"OBLIGATION_REPLACED by {', '.join(rep['by'])}: {rep['reason']}")
         ex = obs.get("exploration") or {}
         evidence = encode({"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
                     "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
@@ -363,8 +389,7 @@ class ProductValidationService:
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
         s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending(), attempt_id)
-        changed = {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", [])
-                               or self.tickets[t["id"]].record.get("closed_by") == sid)}
+        changed = {*tickets, *(t["id"] for t in earlier if self.tickets[t["id"]].record != {k: v for k, v in t.items() if k != "id"})}
         self._save_session(s, [self.tickets[tid] for tid in sorted(changed)])
         self.sessions.append(s)
         if self.phase2 is not None:          # FR-VR-38: each defect has its executable scenario from the session that found it
@@ -374,15 +399,16 @@ class ProductValidationService:
     def _withdrawn(self) -> frozenset[str]:
         return frozenset() if self.phase2 is None else frozenset(self.phase2.withdrawn(self.project_id))
 
-    def _replaced_obligations(self, obs: Mapping, earlier: Iterable[Mapping], ma: Any) -> dict[str, tuple[str, dict]]:
-        """VER-04 (FR-VR-36, K08, K09): {regression test: (replay state, the decision)} of each ticket whose journey or check
-        QA replaced since the ticket last occurred (the ACTIVE manifest lists the replacement with its human QA or owner
-        decision and reason, and no longer has that definition). No manifest runs the replaced obligation any more, so its
-        listed replacements replay the defect: RECURRED when one FAILs, NOT_RECURRED when every one ran and PASSED, else
-        NOT_CHECKED. A PASS session of the ticket's stage in which they PASSED then closes it by that decision."""
-        obligations = lambda m: {o.get("id"): o for k in ("journeys", "checks") for o in m.get(k) or []}  # noqa: E731
+    def _replaced_obligations(self, obs: Mapping, earlier: Iterable[Mapping], ma: Any) -> dict[str, dict]:
+        """VER-04 (FR-VR-36, K08, K09; owner decision 13): {regression test: what is known} of each ticket whose journey or check
+        QA replaced since the ticket last occurred (the ACTIVE manifest lists the replacement with its human QA or owner decision and
+        reason, covers every criterion the old one showed, and no longer has that definition). `replacement`: how the listed
+        replacements did in this session; `original`: how the replaced obligation itself does on this build (:meth:`_replay_originals`).
+        The ticket closes by the replacement decision only where both PASS on a build the defect was not seen on, in a session of the
+        ticket's stage: a passing replacement alone does not show that the defect is gone."""
+        obligations = lambda m: {o.get("id"): (k, o) for k in ("journeys", "checks") for o in m.get(k) or []}  # noqa: E731
         decision = ma.manifest.get("replacement_decision") or {}
-        by = {r.get("obligation"): list(r.get("by") or ()) for r in ma.manifest.get("replacements") or [] if isinstance(r, Mapping)}
+        listed = {r.get("obligation"): r for r in ma.manifest.get("replacements") or [] if isinstance(r, Mapping)}
         now, versions = obligations(ma.manifest), {v.version: v for v in self.registry.versions()}
         ran = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
         bound = {s.id: s.record["binding"]["manifest"]["version"] for s in self.sessions}
@@ -392,13 +418,40 @@ class ProductValidationService:
             if t.get("class") not in ("JOURNEY_FAILED", "CHECK_FAILED") or where not in (decision.get("replaced") or ()):
                 continue
             seen = versions.get(max((bound.get(o.get("session"), 0) for o in t.get("occurrences") or ()), default=0))
-            old = obligations(seen.manifest).get(where) if seen is not None else None
-            if old is None or seen.version >= ma.version or digest(old) == digest(now.get(where)):
+            kind, old = (obligations(seen.manifest).get(where) if seen is not None else None) or (None, None)
+            if old is None or seen.version >= ma.version or digest(old) == digest(now.get(where, (None, None))[1]):
                 continue
-            got = [ran.get(b) for b in by.get(where) or [None]]
-            out[t["regression_test"]] = ("RECURRED" if "FAIL" in got else "NOT_RECURRED" if set(got) == {"PASS"}
-                                         else "NOT_CHECKED", decision)
+            by = list((listed.get(where) or {}).get("by") or ())
+            got = {ran.get(b) for b in by} or {None}
+            out[t["regression_test"]] = {
+                "obligation": where, "of_manifest": seen.version, "by": by, "manifest": ma.version, "decided_by": dict(decision["by"]),
+                "reason": str((listed.get(where) or {}).get("reason") or decision["reason"]), "old": (kind, old),
+                "replacement": "FAIL" if "FAIL" in got else "PASS" if got == {"PASS"} else "NOT_RUN", "original": "NOT_RUN"}
         return out
+
+    def _replay_originals(self, snapshot: FrozenCandidate, m: Mapping, stage: str, replaced: Iterable[dict]) -> list:
+        """Run each replaced obligation of an OPEN ticket as it was, on this session's build in a sandbox of its own, and note how it did (`original`).
+        Returns the log of what ran, for the session's evidence. Equal definitions of several tickets run once."""
+        due: dict[str, tuple[str, Mapping, list[dict]]] = {}
+        for r in replaced:
+            if r["replacement"] == "PASS":
+                kind, old = r["old"]
+                due.setdefault(digest(old), (kind, old, []))[2].append(r)
+        log: list = []
+        while due:
+            now = {}                                     # one run holds an obligation id once; another version of it takes the next run
+            for d, (kind, old, rows) in list(due.items()):
+                if old["id"] not in now:
+                    now[old["id"]] = (kind, old, rows)
+                    del due[d]
+            manifest = {**m, **{k: [dict(old) for kind, old, _ in now.values() if kind == k] for k in ("journeys", "checks")}}
+            obs, _, _, _, ran = self._run(snapshot, manifest, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"), replay=True)
+            log += ran
+            did = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
+            for oid, (_, _, rows) in now.items():
+                for r in rows:
+                    r["original"] = did[oid] if did.get(oid) in ("PASS", "FAIL") else "NOT_RUN"
+        return log
 
     def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:
         out, gone = [], self._withdrawn()
@@ -452,15 +505,19 @@ class ProductValidationService:
                 and t.record.get("class") in ("JOURNEY_FAILED", "CHECK_FAILED") and isinstance(t.record.get("where"), str)}
 
     def _not_recurred(self, t: Ticket) -> list[Session]:
-        """The later PASS sessions of the ticket's stage and subject in which the defect did not recur."""
+        """The later PASS sessions of the ticket's stage that a person can close it on: of its subject, where the defect did not recur;
+        of any build, where QA's replacement of the obligation passed (whatever the replaced one did there is in the session's record)."""
         r = t.record
         born = max(s.order for s in self.sessions if s.id in {r["session"], *(o.get("session") for o in r.get("occurrences") or ())})
-        return [s for s in self.sessions if s.record["stage"] == r["stage"] and s.record["binding"]["artifact"] == r["subject"]
-                and s.verdict == "PASS" and s.order > born and (s.record.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"]
+        later = [s for s in self.sessions if s.record["stage"] == r["stage"] and s.verdict == "PASS" and s.order > born]
+        rt = r["regression_test"]
+        return [s for s in later if replacement_of(s, rt).get("replacement") == "PASS" or s.record["binding"]["artifact"] == r["subject"]
+                and (s.record.get("regressions") or {}).get(rt) == "NOT_RECURRED"]
 
     def closable_tickets(self) -> list[tuple[Ticket, Session]]:
         """The OPEN mandatory tickets only a person's decision still keeps open, each with the PASS session that decision is about
-        (FR-VR-38: the same artifact passed after its manifest was corrected; nothing else ever closes such a ticket)."""
+        (FR-VR-38: the same artifact passed after its manifest was corrected, or a build passed QA's replacement of the obligation and
+        not the replaced one; nothing else ever closes such a ticket)."""
         return [(t, later[-1]) for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
                 for later in [self._not_recurred(t)] if later]
 
@@ -471,8 +528,8 @@ class ProductValidationService:
         r = t.record
         later = self._not_recurred(t)
         if not later:
-            raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage and subject in which "
-                                  "the defect did not recur")
+            raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage in which the defect did not "
+                                  "recur on the same subject or QA's replacement of its obligation passed")
         roles = set(self.human_roles(str(principal.get("id")))) if isinstance(principal, Mapping) and principal.get("kind") == "human" else set()
         if not CLOSE_ROLES & roles or not str(reason or "").strip():
             raise PolicyDenied("FR-VR-38: closing a defect ticket on the same artifact needs a QA, reviewer or owner decision with a "
@@ -533,6 +590,11 @@ class ProductValidationService:
                                      f"{self.open_mandatory_defects(tree)}"), None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
+
+
+def replacement_of(s: Session, regression_test: str) -> Mapping:
+    """What the session recorded about the replaced obligation of this ticket ({}: nothing)."""
+    return ((s.record.get("comparisons") or {}).get("replaced_obligations") or {}).get(regression_test) or {}
 
 
 def screenshot_problems(log: Iterable[Mapping], *, browser: bool) -> list[str]:

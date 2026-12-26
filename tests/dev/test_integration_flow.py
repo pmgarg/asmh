@@ -347,7 +347,7 @@ def project_request(project_id):
     rid = new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
     return rid, {"artifact_type": "PROJECT_REQUEST", "project_id": project_id, "status": "ACCEPTED",
                  "text": REQUEST_TEXT.get(project_id,
-                                          "An expense-approval HTTP API: submit, manager approve, audit log, CSV export."),
+                                          "An expense-approval HTTP API: submit, manager approve, audit log, file export."),
                  "submitted_by": {"id": "olivia", "kind": "human"}, "accepted_by": {"id": "olivia", "kind": "human"}}
 
 
@@ -1049,9 +1049,10 @@ def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path, barri
     assert exc.value.extensions["suspended"] is False                                # but the call stays refused
     assert sorted({f.split(":")[0].split("(")[0] for f in exc.value.extensions["suspension_failed"]}) == [
         "checkpoint_current"] and p.state("task", impl) == "RUNNING"
-    told_of = lambda: [w.data["status"] for w in p.listing("record:persistent_wait") if f"budget-suspension:{impl}" in str(w.data)]     # noqa: E731
-    waits = told_of()                                                       # the owner is told of the refused suspension (FV7)
-    assert waits == ["ESCALATED"], [dict(w.data) for w in p.listing("record:persistent_wait")]
+
+    def told_of():
+        return [w.data["status"] for w in p.listing("record:persistent_wait") if f"budget-suspension:{impl}" in str(w.data)]
+    assert told_of() == ["ESCALATED"]                                        # the owner is told of the refused suspension
     p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64)
     with pytest.raises(BudgetExhausted) as exc:
         p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-3")
@@ -3802,6 +3803,8 @@ def dev_qa_register(pv, pid) -> list[str]:
     from asmh.verify.api import cli_only_criteria
     from asmh.verify.manifest import cli_observations
     cli = set(cli_only_criteria(list(req.approved_interfaces)))
+    if not cli <= set(req.known_criteria):
+        return []           # a requirement changed and the new design is still to come: the one in force names the superseded criteria
     ready = pv.manifest_ready(pid)[0]
     m = pv.registry(pid).active(req.digest).manifest if ready else {}
     if ready and all(c in _cli_journey_criteria(m) or any(cli_observations(m, c, checks=req.cli_checks, interfaces=req.approved_interfaces)) for c in cli):

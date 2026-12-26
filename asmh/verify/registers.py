@@ -129,6 +129,7 @@ COMPARATORS = {
     "verify.product_runtime:sandbox_isolated": "no problems",
     "verify.product_validation:ProductValidationService.validation_ok": True,
     "verify.product_validation:ProductValidationService.apv_items": "PASS items",
+    "verify.product_validation:_recurrence": "NOT_RECURRED",
     "verify.manifest:runtime_manifest_current": True,
     "verify.judges:derive_calibration": "CALIBRATED",
     "verify.judges:JudgeRegistry.qualification": True,

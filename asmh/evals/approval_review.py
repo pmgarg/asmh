@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
+from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
@@ -57,7 +58,8 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
                            "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP", "OWNER_DENIED_QUESTION",      # the last two: the owner's no was the answer
                            "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
-STATED_BY_API = frozenset({"INTENT_MISMATCH"})                  # SW3-11: the owner states it through K4 or the CLI, in their own session
+# no item of the signing round: the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083)
+STATED_BY_API = frozenset({"INTENT_MISMATCH", "OWNER_CHANGE_REFUSED"})
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
@@ -69,7 +71,18 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
            "start. Leave it unsigned to keep it held"}
+BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
 BOUND = ("project_id", "approval_id", "binds_digest")
+
+
+def _effect(approval: Mapping[str, Any], content: Mapping[str, Any]) -> str:
+    """What APPROVE and DENY of this approval do, said for the case at hand."""
+    kind, stype = approval.get("kind"), (approval.get("subject") or {}).get("type")
+    task = content.get(f"task/{(approval.get('subject') or {}).get('id')}") or {}
+    if (kind, stype) == ("ESCALATION", "task") and task.get("suspension_reason") in BUDGET_STOPS:
+        return ("this task stopped because its budget is spent. APPROVE alone does not let it go on: its budget has to be raised first "
+                "(an owner operation); DENY leaves it stopped")
+    return EFFECTS.get((kind, stype), "")
 
 
 def _now() -> str:
@@ -278,7 +291,7 @@ class RunnerApprovalReviewer:
         if item.get("kind") in SCOPE_CHANGES:
             return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
         if item.get("kind") in STATED_BY_API:
-            return f"{item['kind']}: {item.get('action')}. No signed file answers this; the run is resumed after it"
+            return f"{item['kind']}: {item.get('action')}. The signing round has no item for this; the run is resumed after it"
         return next((w["sign"] for w in self.waiting() if w["approval"] == item.get("approval") and not w["signer_roles"]), "")
 
     @staticmethod
@@ -295,11 +308,32 @@ class RunnerApprovalReviewer:
                 return d
         if (a.get("kind"), (a.get("subject") or {}).get("type")) in ELSEWHERE:
             return None
+        if self._not_a_packet(a):
+            return None
         st = self._statements()
         if st is not None and st.answers(a):
             return None                                         # its answer is a statement: `settle` puts the question
         self._take(a, self._packet(a), self._apply)
         return None                                             # applied there, with the signed item, not by the conductor
+
+    def _not_a_packet(self, a: Mapping[str, Any]) -> bool:
+        pid = str(a.get("project_id"))
+        return put_otherwise(self.p.cp, pid, a) or a["id"] in needless(self.p.cp, pid)
+
+    def _withdraw_packets(self, project_id: str) -> None:
+        """V-SEE-03: a packet nobody has answered, whose approval or question is not open any more (decided elsewhere, run out, the
+        subject changed) or is put as a question now, is taken away: the owner's round offers every packet it finds."""
+        with self.p.store.read() as u:
+            live = {a.entity_id: {**thaw(a.data), "id": a.entity_id} for a in u.projections.list("approval") if a.state == "REQUESTED"}
+        live = {i for i, a in live.items() if not self._not_a_packet(a)}
+        st = self._statements()
+        live |= {q["id"] for q in (st.questions(project_id) if st is not None else ())}
+        for f in sorted(self.dir.glob(f"*/{PACKET_FILE}")) if self.dir.is_dir() else ():
+            if f.parent.name in live or (f.parent / DECISION_FILE).exists() or any(f.parent.glob(f"{DECISION_FILE}.applied-*")):
+                continue
+            if json.loads(f.read_text(encoding="utf-8")).get("project_id") == project_id:
+                f.unlink()
+                self._packets.pop(f.parent.name, None)
 
     def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
@@ -374,6 +408,7 @@ class RunnerApprovalReviewer:
             asks = [a for a in u.projections.list("approval") if a.state == "GRANTED" and a.data.get("kind") == "ESCALATION"
                     and (a.data.get("decision_binding") or {}).get("format") == DECISION_FORMAT]
         out = self._questions(project_id)
+        self._withdraw_packets(project_id)
         out += self._lift_hold(project_id, {a.entity_id: str((a.data.get("approver") or {}).get("id")) for a in asks})
         for a in asks:
             subj, who = thaw(a.data.get("subject") or {}), thaw(a.data["approver"])
@@ -415,7 +450,7 @@ class RunnerApprovalReviewer:
         content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a) if content is None else (dict(content), {})
         more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
         content.update(json.loads(json.dumps(more, default=str)))
-        packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
+        packet = {"format": PACKET_FORMAT, "effect": effect or _effect(a, content),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related,

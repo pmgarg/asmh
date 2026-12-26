@@ -5,9 +5,10 @@ Ported from the frozen reference kernel (design/baseline/tools/asmh_ref/semantic
 derive_interface_reuse; kernel.py interface_change and record_compat_analysis); the reference is the executable
 specification and tests/dev/test_arch_compiler.py runs both on the same inputs. Digests use the LLD-0.2 canonical record
 digest, and analyzer reports are passed in explicitly instead of being kernel attributes. Differences in behaviour:
-* `sr08_interface` (deviation DEV-AR-1): a required signature key is missing when it is absent or null. An empty value is an
-  answer (a command without arguments, a function without parameters, a page without events), except where it says nothing
-  (`_SAYS_NOTHING_EMPTY`, an empty string). The reference refuses every empty value, also the tolerance 0.
+* `sr08_interface` (deviation DEV-AR-1, CR-0076): an empty list or object says "none" only for the keys of `MAY_BE_NONE` (a command
+  without arguments, a function without parameters, a page without events), where the rest of the signature does not say
+  otherwise, and the tolerance may be 0. A key that is absent, null or empty anywhere else is missing. The reference refuses
+  every empty value.
 * `normalise_signature` with a `kind` (deviation DEV-AR-2): the key that names the thing (`SUBJECT_KEY`) is kept, as a name:
   two events with one payload are two events. The reference drops `name` and reads every name as a route.
 * `derive_interface_reuse` (addition): of several interfaces with an equal signature the one that also says the same is
@@ -94,15 +95,28 @@ SIGNATURE_KEYS: dict[str, list[str]] = {
     "NUMERIC_ROUTINE": ["inputs", "outputs", "units", "tolerance"], "CLI_COMMAND": ["command", "arguments", "exit_codes"],
     "LIBRARY_API": ["symbol", "parameters", "returns"], "HARDWARE_INTERFACE": ["bus", "registers", "timing"],
     "DATA_PIPELINE_STAGE": ["inputs", "outputs", "schedule"], "CONFIG_SCHEMA": ["schema"], "JOB": ["trigger", "operation"]}
-# keys that name the thing, and the two a thing cannot be without: a machine has states, a command ends with an exit code
-_SAYS_NOTHING_EMPTY = frozenset({"layout_ref", "event_in", "operation", "event_out", "entity", "name", "message", "encoding", "command",
-                                 "symbol", "bus", "trigger", "states", "exit_codes"})
+# CR-0076: the keys of a kind that may be declared to be none, with an empty list or object. Not here is what the thing cannot be without
+# (its name, a machine's states and transitions, an entity's attributes, a routine's results) and a schema: `{}` allows any value.
+MAY_BE_NONE: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
+    "UI_VIEW": ("events_out", "events_in"), "PROTOCOL_MESSAGE": ("fields",), "NUMERIC_ROUTINE": ("inputs", "units"),
+    "CLI_COMMAND": ("arguments",), "LIBRARY_API": ("parameters", "returns"), "HARDWARE_INTERFACE": ("registers",),
+    "DATA_PIPELINE_STAGE": ("inputs", "outputs")}.items()}
+_TAKES = re.compile(r"<[^<>]+>|\{[^{}]+\}|\[[^\[\]]+\]|\((?!\s*(?:void\s*)?\))[^()]*\)")      # "wc <file>", "mean(values)": it takes something
 SUBJECT_KEY = {"LIBRARY_API": "symbol", "DATA_ENTITY": "entity", "PROTOCOL_MESSAGE": "message", "EVENT_MESSAGE": "name"}
 
 
-def _absent(sig: Mapping[str, Any], key: str) -> bool:
+def _absent(kind: str, sig: Mapping[str, Any], key: str) -> bool:
     v = sig.get(key)
-    return v is None or v == "" or key in _SAYS_NOTHING_EMPTY and not v
+    if key == "tolerance" and type(v) in (int, float):
+        return False                                            # 0 is a tolerance
+    if v:
+        return False
+    if not isinstance(v, (list, tuple, Mapping)) or key not in MAY_BE_NONE.get(kind, ()):
+        return True
+    if kind == "DATA_PIPELINE_STAGE":
+        return not (sig.get("inputs") or sig.get("outputs"))    # a stage reads or writes something
+    named = sig.get({"arguments": "command", "parameters": "symbol"}.get(key, ""))
+    return isinstance(named, str) and bool(_TAKES.search(named))
 
 
 def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = None,
@@ -111,9 +125,11 @@ def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = N
     a VALIDATED structural implements link and CURRENT PASS evidence for every obligation."""
     E: list[str] = []
     sig = iface.get("signature") or {}
-    missing = [k for k in SIGNATURE_KEYS.get(iface["kind"], []) if _absent(sig, k)]
+    missing = [k for k in SIGNATURE_KEYS.get(iface["kind"], []) if _absent(iface["kind"], sig, k)]
     if missing:
-        E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}")
+        none = [k for k in missing if k in MAY_BE_NONE.get(iface["kind"], ()) and sig.get(k) in (None, "")]
+        E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}"
+                 + (f" (if there are none, say so with an empty list: {none})" if none else ""))
     sem = iface.get("semantics") or {}
     if not sem.get("postconditions"):
         E.append(f"SR-08: {iface['id']} has no postconditions")
@@ -563,7 +579,7 @@ def compat_evidence(old: Mapping[str, Any], new: Mapping[str, Any], verdicts: Se
             "witnesses": wit}
 
 
-__all__ = ["ANALYZER_TOOLS", "BoundaryError", "DIRECTIONAL_KINDS", "IFACE_PART_RULES", "SEMANTICS_PART_RULES",
+__all__ = ["ANALYZER_TOOLS", "BoundaryError", "DIRECTIONAL_KINDS", "IFACE_PART_RULES", "MAY_BE_NONE", "SEMANTICS_PART_RULES",
            "SIGNATURE_KEYS", "SUBJECT_KEY", "analyzer_required", "canon_route", "canon_version", "code_id", "compat_analysis",
            "compat_evidence", "contract_digest", "derive_flow_compat", "derive_implementation_state",
            "derive_interface_reuse", "differing_parts", "domain_verdict", "interface_change", "interface_part_verdicts",
