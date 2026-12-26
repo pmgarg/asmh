@@ -188,9 +188,9 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
                        "tools": [{"name": "answer", "description": "Give the answer.", "input_schema": {
                            "type": "object", "properties": {"sum": {"type": "integer"}}, "required": ["sum"]}}],
                        "messages": [{"role": "user", "content": "What is 2 + 2? Give the answer with the answer tool."}]}).encode()
-    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most; each is booked
+    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most
         status, _ctype, _body = g.handle("/v1/messages", {"content-type": "application/json"}, body)
-        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status != "ERROR":
+        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status not in ("ERROR", "COMPLETE"):
             break
         time.sleep(wait_s)
     last = g.records[-1]
@@ -198,8 +198,8 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
            "usd": round(sum(r.charged_usd for r in g.records), 6), "protocol": last.usage_protocol}
     if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
         out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
-    if last.usage_status != "COMPLETE":
-        raise RuntimeError(f"PROTOCOL PROBE: the provider's answer does not settle measured, no agent run is started: {out}")
+    if status != 200 or last.usage_status != "COMPLETE":
+        raise RuntimeError(f"PROTOCOL PROBE: the provider gave no answer that settles measured, no agent run is started: {out}")
     return out
 
 

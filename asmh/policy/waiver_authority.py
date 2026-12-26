@@ -292,10 +292,11 @@ def project_key_authorizer(trust: Any, *, clock: Callable[[], datetime] | None =
 EVIDENCE_REVOCATION = "EVIDENCE_REVOCATION"
 # the single operations an owner authorizes one by one through the owner's file channel (asmh.sched.owner_operations)
 LEGAL_HOLD = "LEGAL_HOLD"
+USAGE_RESOLUTION = "USAGE_RESOLUTION"        # CR-0074: a model call booked at its maximum, accepted at that amount
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
-OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), **PLANE_OPERATIONS}
+OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), USAGE_RESOLUTION: ("accept",), **PLANE_OPERATIONS}
 
 
 def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
