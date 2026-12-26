@@ -743,6 +743,7 @@ class Conductor:
         req = getattr(self.cp, "requirements", None)
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
+            out["refused constraint"] = req.constraint_needs                # SW3-05
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change

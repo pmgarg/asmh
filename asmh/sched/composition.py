@@ -3502,6 +3502,8 @@ class ControlPlane:
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        jobs.register("escalated_constraints", HEARTBEAT,                                            # SW3-05
+                      lambda: self.requirements.settle_escalated_constraints(project_id))
         # owner decision 7 (FR-VR-21): a requirement misunderstanding is consulted on before T16 replans it
         jobs.register("recovery_consultation", HEARTBEAT, lambda: len(self.consult_before_replan(project_id)))
         # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between

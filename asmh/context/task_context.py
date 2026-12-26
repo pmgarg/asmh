@@ -1096,7 +1096,7 @@ class TaskContext:
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
             return (self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
-                    + self._capability_gap_rework(u, pid, task))
+                    + self._constraint_rework(u, pid, task) + self._capability_gap_rework(u, pid, task))
         if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
             return self._test_review_rework(u, pid, task)
         if kind in DEFECT_REPORT_KINDS:
@@ -1309,6 +1309,28 @@ class TaskContext:
                       "submit a new `elicitation_report.submit`."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _constraint_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """SW3-05: an ELICITATION rework task opened because the owner kept a refused constraint whose rewrite changed its
+        meaning. The reason {type CONSTRAINT_SENT_BACK, record <project>, digest} is shown only while the committed
+        constraint records say so (same digest)."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import constraints_sent_back, refused_constraint_findings
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "CONSTRAINT_SENT_BACK" or r.get("record") != pid:
+                continue
+            now = constraints_sent_back(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            text = "\n".join([
+                "The owner keeps these constraints of the request. An earlier rewrite changed their meaning (what it changed "
+                "is below), so each gets one more rewrite. Keep every value, unit, condition and polarity:",
+                _json(now[1]), *(f"- {f}" for f in refused_constraint_findings(ReadView(u), pid)),
+                "Then submit a new `elicitation_report.submit`."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/constraint/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:

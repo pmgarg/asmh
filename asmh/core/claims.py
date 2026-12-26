@@ -280,6 +280,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
         "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
         "approval_current)"),
+    "asmh/req/service.py::settle_escalated_constraints": (
+        "AUTHORITY", "SW3-05: the owner's decision of an escalated constraint's own wait, read through "
+        "WaitBounds.owner_decision (an ESCALATION whose subject is the wait record and whose binds hold its digest); the "
+        "wait key holds the digest of the constraint record as it was asked about"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),

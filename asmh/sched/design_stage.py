@@ -1028,12 +1028,16 @@ class DesignStageController:
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
                 cands.append(("DISCOVERY", project_id, ddig, pj.version, apr, {}, "REVIEW_DENIED"))
+            from asmh.req.api import constraints_sent_back
             spec = spec_review_failure(view, project_id) if pstate == "REQUIREMENTS" else None
             if spec is not None:
                 cands.append(("ELICITATION", project_id, spec[0], pj.version, None, spec[1], "SPEC_REVIEW_FAILED"))
             elif pstate == "REQUIREMENTS" and (den := spec_denial(view, project_id)) is not None:
                 # the SPEC approval of an unrevised DRAFT was DENIED (Q03): the elicitation agent revises it
                 cands.append(("ELICITATION", project_id, den[0], pj.version, None, den[1], "SPEC_DENIED"))
+            elif pstate == "REQUIREMENTS" and (back := constraints_sent_back(view, project_id)) is not None:
+                # SW3-05: the owner's DENY keeps a refused constraint: one more rewrite by the elicitation agent
+                cands.append(("ELICITATION", project_id, back[0], pj.version, None, back[1], "CONSTRAINT_SENT_BACK"))
             rework, unrevised = [], []
             for kind, rid, dig, ver, apr, findings, cause in cands:
                 if self._live_task(view, project_id, kind):
@@ -1223,6 +1227,7 @@ class DesignStageController:
                                 f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
+               "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",
                "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
                 else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
