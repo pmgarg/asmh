@@ -41,9 +41,10 @@ from pathlib import Path
 from typing import Mapping
 
 from asmh.core.api import workdirs
+from asmh.verify import bounded
 from asmh.verify import journeys as J
 from asmh.verify.native_explorer import encode
-from asmh.verify.product_vm import HostEngine, ran_on
+from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.core.api import ValidationError
 from asmh.verify.service import (ExecutorUnavailable, FrozenCandidate, candidate_view, snapshot_problems,
                                  tree_view_problems)
@@ -110,11 +111,25 @@ int main(int argc, char **argv) {
 
 
 def _digest_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return "sha256:" + h.hexdigest()
+    return "sha256:" + bounded.sha256(p).hexdigest()
+
+
+def _written(p: Path) -> tuple[bytes, bool]:
+    """What the product wrote into ``p``: (at most ``bounded.MAX_OUTPUT`` bytes, whether there is more). It could put anything there: a
+    link, a pipe or a folder in its place is never followed or read and counts as nothing written."""
+    f = bounded.open_file(p)
+    if f is None:
+        return b"", False
+    with f:
+        got = f.read(bounded.MAX_OUTPUT + 1)
+    return got[:bounded.MAX_OUTPUT], len(got) > bounded.MAX_OUTPUT
+
+
+def _drop(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        p.unlink(missing_ok=True)
 
 
 def _rel(p) -> bool:
@@ -224,7 +239,9 @@ class CliSandbox:
 
     def _run(self, cmd: list[str], mounts: list[tuple[str, str, bool]], timeout: int = 120, env: Mapping | None = None,
              workdir: str | None = None, trees: Mapping[str, Path] | None = None) -> subprocess.CompletedProcess:
-        """``mounts``: (folder of the session, path in the container, read-only). ``trees``: other frozen trees, by their place, read-only."""
+        """``mounts``: (folder of the session, path in the container, read-only). ``trees``: other frozen trees, by their place, read-only.
+        A command that reached ``timeout`` (exit code 124), wrote too much or left too much is a failed command, with the reason in ``stderr``;
+        a machine that runs no container any more is ExecutorUnavailable, whatever the command did."""
         name, on, writable = f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", self._run_on, []
         args = ["run", "--rm", "--name", name, *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
 
@@ -251,11 +268,24 @@ class CliSandbox:
         try:
             r = on.docker(*args, self._image, *cmd, timeout=timeout)
         except subprocess.TimeoutExpired:
-            on.docker("rm", "-f", name, timeout=60)               # the client ended, the container did not
-            r = subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+            self._require_running()
+            r = subprocess.CompletedProcess(cmd, bounded.TIMED_OUT, b"", f"timed out: it did not end within {timeout} s".encode())
         for path in writable:
-            on.collect(path)
+            try:
+                on.collect(path)
+            except CandidateOutputTooLarge as e:
+                return subprocess.CompletedProcess(cmd, r.returncode or bounded.OUTPUT_LIMIT, r.stdout,
+                                                   r.stderr + f"\nwhat it left behind cannot be kept: {e}".encode())
         return r
+
+    def _require_running(self) -> None:
+        """The machine still runs a container of this image: else a time limit says nothing about the candidate."""
+        try:
+            ok = self._run_on.docker("run", "--rm", *HARDENING, *LIMITS, self._image, "true", timeout=120).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:
+            raise ExecutorUnavailable("CLI product sandbox: the machine runs no container any more")
 
     # ------------------------------------------------------------------ act
     def act(self, action: Mapping) -> dict:
@@ -303,7 +333,7 @@ class CliSandbox:
             bout = self._work / "out"
             p = bout / art if _rel(art) else None
             # a regular file inside the output folder: a link the build made is never followed out of it
-            if p is None or any(q.is_symlink() for q in [p, *p.parents] if q.is_relative_to(bout) and q != bout) \
+            if p is None or any(q.is_symlink() for q in [p, *p.parents] if q.is_relative_to(bout)) \
                     or not p.is_file():
                 return dict(out, status="FAIL", error=f"build produced no artifact {art!r} in its output folder "
                                                       "($ASMH_BUILD_OUT; the source tree is read-only)")
@@ -375,20 +405,27 @@ class CliSandbox:
         r = self._run(["/tool/runner", str(tmo), f"/io/in-{tag}", f"/io/out-{tag}", f"/io/err-{tag}", path, *args],
                       [("prefix", "/opt/product", True), ("tool", "/tool", True), ("io", "/io", False)],
                       timeout=tmo // 1000 + 60)
+        names = [io / f"{f}-{tag}" for f in ("in", "out", "err")]
+        if r.returncode in (bounded.TIMED_OUT, bounded.OUTPUT_LIMIT):    # not the runner's own codes: the command outlived it, or left too much
+            for p in names:
+                _drop(p)
+            return {"status": "DOWN", "exit_code": None, "signal": 0, "timed_out": r.returncode == bounded.TIMED_OUT, "crash": False,
+                    "error": r.stderr.decode(errors="replace")[-500:]}
         try:
             meta = json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
             return {"status": "UNKNOWN", "error": "measuring runner produced no observation",
                     "tail": r.stderr.decode(errors="replace")[-500:]}
-        raw_out = (io / f"out-{tag}").read_bytes() if (io / f"out-{tag}").exists() else b""
-        raw_err = (io / f"err-{tag}").read_bytes() if (io / f"err-{tag}").exists() else b""
-        for f in ("in", "out", "err"):
-            (io / f"{f}-{tag}").unlink(missing_ok=True)
+        (raw_out, more), (raw_err, more_err) = _written(names[1]), _written(names[2])
+        for p in names:
+            _drop(p)
         crash = bool(meta["signal"]) and not meta["timed_out"]
         o = {"exit_code": meta["exit_code"], "signal": meta["signal"], "timed_out": bool(meta["timed_out"]), "crash": crash,
              "latency_ms": meta["wall_ms"], "cost_ms": meta["wall_ms"], "mem_mb": round(meta["peak_kb"] / 1024, 3) if meta["peak_kb"] > 0 else None,
              "stdout_digest": "sha256:" + hashlib.sha256(raw_out).hexdigest(), "stderr": raw_err.decode(errors="replace")[-EXCERPT:]}
         o["status"] = "DOWN" if crash or o["timed_out"] else ("PASS" if meta["exit_code"] == 0 else "FAIL")
+        if more or more_err:                       # never a PASS; the digest is that of the part that was read
+            o.update(status="FAIL" if o["status"] == "PASS" else o["status"], error=bounded.FLOODED.removeprefix("ended: "))
         if len(raw_out) > MAX_OUTPUT:
             o["truncated"] = True
         else:

@@ -98,7 +98,7 @@ class _Con:
 
 
 def test_the_candidate_vm_gets_the_validated_settings_and_the_driver_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "")
+    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "1\n" if path.endswith("/started") else "")
     ex = _Recorder(tmp_path)
     res = ex.blackbox(tmp_path, ["python", "server.py"], 8081, tmp_path, ["/protected/test_x.py"], 60,
                       launch_env={"PORT": "8081"})

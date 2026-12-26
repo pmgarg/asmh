@@ -10,6 +10,7 @@ The functions that list, compare, send and receive a tree are used by the host t
 path is checked and no link is followed. Standard library only."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -24,8 +25,9 @@ import time
 DOCKER_PORT, FILE_PORT = 2375, 2376
 HOST_CID = 2
 MAX_LINE = 256 << 20                 # one JSON line (the list of a large tree)
-MAX_ENTRIES, MAX_BYTES = 1_000_000, 16 << 30
+MAX_ENTRIES, MAX_BYTES, MAX_PATH = 1_000_000, 16 << 30, 3000
 CHUNK = 1 << 20
+HELD_S = 300                         # the host connects within product_vm.READY_S
 BASE, SCRATCH, SOCK = "/asmh/base", "/asmh/scratch", "/run/docker.sock"
 
 
@@ -62,6 +64,20 @@ def scan(root: str) -> dict:
 def changes(old: dict, new: dict) -> tuple[list, list]:
     """(paths to send, paths that are gone), parents before what is in them."""
     return sorted(p for p, e in new.items() if old.get(p) != e), sorted(set(old) - set(new))
+
+
+def too_large(tree: dict, paths: list, gone: list) -> str:
+    """Why what a container wrote cannot be carried ("": it can). The other side refuses the same, but as a guest that lies."""
+    size = sum(tree[p][2] for p in paths)
+    if len(paths) > MAX_ENTRIES or len(gone) > MAX_ENTRIES:
+        return f"more than {MAX_ENTRIES} files and folders changed"
+    if size > MAX_BYTES:
+        return f"its files hold {size >> 20} MB, more than {MAX_BYTES >> 20}"
+    if any(len(os.fsencode(p)) > MAX_PATH for p in paths):
+        return f"a path below it is longer than {MAX_PATH} bytes"
+    if sum(6 * len(p) + 6 * len(tree[p][4]) + 100 for p in paths) + sum(6 * len(p) + 4 for p in gone) > MAX_LINE // 2:
+        return "the names of its files are too long together"
+    return ""
 
 
 def write_line(f, obj) -> None:
@@ -110,6 +126,15 @@ def _safe(rel, *, root_ok: bool) -> bool:
     return isinstance(rel, str) and "\0" not in rel and all(x not in ("", ".", "..") for x in rel.split("/"))
 
 
+def _kind(path: str) -> str | None:
+    """d, f, l, "" (anything else) or None (nothing is there)."""
+    try:
+        m = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    return "l" if stat.S_ISLNK(m) else "d" if stat.S_ISDIR(m) else "f" if stat.S_ISREG(m) else ""
+
+
 def _remove(path: str) -> None:
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
@@ -119,7 +144,8 @@ def _remove(path: str) -> None:
 
 def receive_tree(f, root: str, head: dict) -> None:
     """Apply what :func:`send_tree` sent to ``root``. Every path stays below ``root`` and every parent is a real folder there, so a
-    link that came before is never followed; anything else is a ValueError."""
+    link that came before is never followed; ``root`` itself stays the folder (or the file) it is here and is never a link. Anything else
+    is a ValueError."""
     entries, gone = head.get("entries"), head.get("gone")
     if not isinstance(entries, list) or not isinstance(gone, list) or len(entries) > MAX_ENTRIES:
         raise ValueError("bad tree")
@@ -131,6 +157,9 @@ def receive_tree(f, root: str, head: dict) -> None:
         total += e[3]
     if total > MAX_BYTES or not all(_safe(p, root_ok=False) for p in gone):
         raise ValueError("bad tree")
+    here = _kind(root)
+    if any(e[0] == "" and (e[1] == "l" or here not in (None, e[1])) for e in entries):
+        raise ValueError("the root of a tree does not change what it is")
 
     def real_parent(rel: str) -> None:
         at = root
@@ -231,7 +260,7 @@ class Agent:
         self.mode, self.engine, self.error = mode, None, None
         self.trees: dict[str, dict] = {}
         self.lock = threading.Lock()
-        self.up = threading.Event()
+        self.up, self.held = threading.Event(), threading.Event()
 
     def start(self) -> None:
         try:
@@ -268,6 +297,7 @@ class Agent:
 
     # -------------------------------------------------------------- the file port
     def serve_files(self, s: socket.socket) -> None:
+        self.held.set()
         f = s.makefile("rwb")
         try:
             while True:
@@ -292,7 +322,8 @@ class Agent:
                 write_line(f, {"error": self.error})
             else:
                 r = self._docker("image", "ls", "--no-trunc", "--quiet")
-                write_line(f, {"ok": True, "images": sorted(set(r.stdout.decode().split()))})
+                write_line(f, {"ok": True, "images": sorted(set(r.stdout.decode().split()))} if r.returncode == 0 else {
+                    "error": "the engine does not answer: " + r.stderr.decode(errors="replace")[-300:] + _tail("/tmp/dockerd.log")})
         elif op == "seal":
             self.engine.terminate()
             self.engine.wait(120)
@@ -312,13 +343,27 @@ class Agent:
             self.trees[q["tree"]] = scan(root)
             write_line(f, {"ok": True})
             return
-        now = scan(root)
+        try:
+            now = scan(root)
+        except OSError as e:
+            if e.errno != errno.ENAMETOOLONG:
+                raise
+            write_line(f, {"too_large": "a path below it is longer than the system can name"})
+            return
         new, gone = changes(seen, now)
+        if q["op"] == "get" and (why := too_large(now, new, gone)):
+            write_line(f, {"too_large": why})          # the containers' doing: said before anything is sent, so the VM stays usable
+            return
         if q["op"] == "check":
             write_line(f, {"changed": (new + gone)[:20]})
             return
         send_tree(f, root, now, new, gone, {"ok": True})
         self.trees[q["tree"]] = now
+
+    def end_unheld(self) -> None:
+        """A host that died before it took its connection left this VM to nobody."""
+        if not self.held.wait(HELD_S):
+            os._exit(0)
 
     def serve_docker(self, s: socket.socket) -> None:
         u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -377,7 +422,9 @@ def main() -> None:
     agent = Agent(sys.argv[1])
     os.umask(0o022)
     ports = [listener(DOCKER_PORT), listener(FILE_PORT)]
+    print(f"asmh: the {agent.mode} agent listens", flush=True)          # the console says how far a VM came that the host cannot reach
     threading.Thread(target=agent.start, daemon=True).start()
+    threading.Thread(target=agent.end_unheld, daemon=True).start()
     threading.Thread(target=accept_loop, args=(ports[0], agent.serve_docker), daemon=True).start()
     accept_loop(ports[1], agent.serve_files)
 

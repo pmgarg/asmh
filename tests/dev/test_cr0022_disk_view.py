@@ -454,7 +454,7 @@ class _Con:
 
 
 def test_the_candidate_vm_job_carries_the_disk_request_and_the_resolved_command(tmp_path, monkeypatch):
-    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "")
+    monkeypatch.setattr(MV, "debugfs_cat", lambda image, path: "1\n" if path.endswith("/started") else "")
     (tmp_path / "server.py").write_text("")
     ex = _Recorder(tmp_path)
     ex.blackbox(tmp_path, ["python", "-I", "server.py"], 8080, tmp_path, [], 60, disk=NONE_NEW)

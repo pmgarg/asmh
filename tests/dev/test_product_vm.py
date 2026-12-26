@@ -78,6 +78,7 @@ F = ["f", 0o644, 1, 0, ""]
     ([["in", "l", 0o777, 0, 0, "OUT"], ["in/out", *F]], []),                      # through a link it sent itself
     ([["was/out", *F]], []),                                                      # through a link that was there before
     ([["x", "p", 0o644, 0, 0, ""]], []), ([["x", "f", 0o644, -1, 0, ""]], []), ([["x", "f", 0o644, 1 << 60, 0, ""]], []),
+    ([["", "l", 0o777, 0, 0, "OUT"]], []), ([["", *F]], []), ([["", "l", 0o777, 0, 0, "OUT"], ["keep", *F]], []),       # VM-05: the root itself
     ([["x", "f", 0o644, True, 0, ""]], []), ([["x"]], []), ("x", []), ([], ["../keep"]), ([], ["was/keep"]), ([], [""])])
 def test_what_the_guest_sends_never_leaves_the_folder(tmp_path, entries, gone):
     out, root = tmp_path / "outside", tmp_path / "root"
@@ -92,6 +93,7 @@ def test_what_the_guest_sends_never_leaves_the_folder(tmp_path, entries, gone):
     except ValueError:
         pass
     assert sorted(p.name for p in out.iterdir()) == ["keep"] and sorted(p.name for p in tmp_path.iterdir()) == ["outside", "root"]
+    assert root.is_dir() and not root.is_symlink()
 
 
 def test_a_file_that_ends_early_is_an_error(tmp_path):
@@ -216,7 +218,7 @@ def test_no_kvm_is_unavailable(engine, monkeypatch):
         engine.identity()
 
 
-@pytest.mark.parametrize("what", ["kernel", "firecracker", "rootfs", "image", "store"])
+@pytest.mark.parametrize("what", ["kernel", "firecracker", "rootfs", "store"])
 def test_a_changed_artefact_is_never_booted(engine, tmp_path, monkeypatch, what):
     store = tmp_path / "store.ext4"
     store.write_text("store")
@@ -227,17 +229,43 @@ def test_a_changed_artefact_is_never_booted(engine, tmp_path, monkeypatch, what)
         engine.open()                                                             # the store is made; this guest says nothing
     booted = []
     monkeypatch.setattr(engine, "_boot", lambda *a: booted.append(a))
-    if what == "image":
-        engine.host_images["runner:dev"] = "sha256:" + "2" * 64
-    else:
-        p = {"kernel": engine.artefacts / "vmlinux", "firecracker": engine.artefacts / "firecracker", "rootfs": engine._own_rootfs,
-             "store": store}[what]
-        os.chmod(p, 0o600)
-        with open(p, "ab") as f:
-            f.write(b"x")
+    p = {"kernel": engine.artefacts / "vmlinux", "firecracker": engine.artefacts / "firecracker", "rootfs": engine._own_rootfs,
+         "store": store}[what]
+    os.chmod(p, 0o600)
+    with open(p, "ab") as f:
+        f.write(b"x")
     with pytest.raises(ExecutorUnavailable, match="not the (pinned|recorded)"):
         engine.open()
     assert booted == []
+
+
+def test_a_name_that_moves_to_another_image_changes_nothing(engine, tmp_path, monkeypatch):
+    """VM-02: another job of the machine builds an image under the same name while the plane runs. The names are read once; every session
+    has the recorded image, from the finished store or, before there is one, by its id."""
+    recorded, asked, booted = dict(engine.host_images), [], []
+    before = engine.identity()
+    engine.host_images["runner:dev"] = "sha256:" + "2" * 64
+    engine.host_images[recorded["runner:dev"]] = recorded["runner:dev"]                       # the machine still has it, without its name
+    monkeypatch.setattr(PV, "_host_docker", lambda *a, **k: asked.append(a) or subprocess.CompletedProcess(a, 1, b"", b"stop here"))
+    with pytest.raises(ExecutorUnavailable, match="could not be saved"):
+        engine.open()
+    assert asked[0][0] == "save" and asked[0][3:] == (recorded["runner:dev"],) and engine.identity() == before
+    del engine.host_images[recorded["runner:dev"]]
+    engine.host_images[recorded["runner:dev"]] = "sha256:" + "3" * 64
+    with pytest.raises(ExecutorUnavailable, match="not the recorded one"):                    # gone before its store was made
+        engine.open()
+    store = tmp_path / "store.ext4"
+    store.write_text("store")
+    inside = {recorded["runner:dev"]: "sha256:" + "a" * 64}
+    monkeypatch.setattr(engine, "_make_store", lambda ids: (store, MV.sha256_file(store), inside))
+    monkeypatch.setattr(engine, "_start", lambda mode, drives, d, limit: booted.append(d) or (PV._Vm(d, subprocess.Popen(["true"])), [*inside.values()]))
+    for _ in range(2):
+        on = engine.open(["runner:dev"])
+        assert on.image("runner:dev") == inside[recorded["runner:dev"]] and on.facts()["images"] == recorded
+        with pytest.raises(ExecutorUnavailable, match="not one this product session was opened with"):
+            on.image("sha256:" + "2" * 64)
+        on.close()
+    assert len(booted) == 2
 
 
 def test_a_guest_that_never_answers_or_ends_is_unavailable_and_leaves_nothing(engine, tmp_path, monkeypatch):
