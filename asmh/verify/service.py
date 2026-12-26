@@ -46,6 +46,7 @@ from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, 
 from asmh.schemas import k5
 from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
+from asmh.verify.redaction_marks import require_no_mark_for_a_value
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
@@ -1029,6 +1030,7 @@ class VerifierService:
         refused = None
         try:
             fc = freeze(repo, commit, base / "candidate")
+            require_no_mark_for_a_value(repo, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
