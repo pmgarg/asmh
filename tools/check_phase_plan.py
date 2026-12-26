@@ -30,7 +30,14 @@ Fails (exit 1) when:
     test never stands for a criterion that depends on a persisted transition, authenticated evidence, a real external
     effect or a protected runtime. CANDIDATE_READY stories without a scope are counted (reported, not yet failing).
 
-Usage: check_phase_plan.py [--plan governance/plans/phase1-workstreams.json] [--branch NAME --changed BASE HEAD]
+ 9. (internal review P0EV-08) with --every-phase: a phase the owner authorised has no plan, so nothing of rules 1 to 8 is
+    checked for it; or a story is NOT_STARTED in the ledger although code under asmh/ names it. Without --every-phase
+    both are printed (NOT CHECKED, LEDGER BEHIND) and do not fail: the plan and the ledger are the owner's to merge.
+
+Every governance/plans/phase<N>-workstreams.json is checked; --plan checks that one alone. In PR mode the plan of the
+branch's own phase (phase<N>/...) gives the lanes, else the first one.
+
+Usage: check_phase_plan.py [--every-phase] [--plan FILE] [--branch NAME --changed BASE HEAD]
 Standard library only; run with python3 -I.
 """
 from __future__ import annotations
@@ -45,6 +52,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BACKLOG = ROOT / "design/baseline/06-backlog.md"
 LEDGER = ROOT / "governance/implementation-ledger.json"
+PLANS = ROOT / "governance/plans"
 DONE = ("CANDIDATE_READY", "ACCEPTED")
 SCOPES = ("COMPONENT", "INTEGRATED")
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED", "BLOCKED", "DEFERRED")
@@ -168,6 +176,9 @@ def check_plan(plan: dict, ledger: dict) -> list[str]:
             errors.append(f"{s}: {e['status']} without an existing handoff file")
         w = stories.get(s, {}).get("ws", "?")
         branch = (e.get("candidate") or {}).get("branch", "")
+        own = plan.get("branch_patterns", {}).get("candidate")          # a phase built on another branch than workstream lanes
+        if own and re.match(own, branch):
+            continue
         if not branch.startswith(f"phase{phase}/ws-{w.lower()}-"):
             errors.append(f"{s}: candidate branch {branch!r} is not a workstream {w} branch (phase{phase}/ws-{w.lower()}-*)")
 
@@ -179,6 +190,36 @@ def check_plan(plan: dict, ledger: dict) -> list[str]:
     if r31.get("status") != "OPEN" and not (r31.get("treatment_evidence") and r31.get("owner_decision")):
         errors.append("R31 left OPEN without treatment evidence and an owner decision")
     return errors
+
+
+def named_in_code(phase: int, root: Path | None = None) -> dict[str, str]:
+    """{story: the first file under asmh/ that names it} for the stories of a phase."""
+    out: dict[str, str] = {}
+    for f in sorted(((root or ROOT) / "asmh").rglob("*.py")):
+        for s in re.findall(rf"\bS{phase}\.\d+\.\d+\b", f.read_text(encoding="utf-8")):
+            out.setdefault(s, str(f.relative_to(root or ROOT)))
+    return out
+
+
+def started_errors(phase: int, ledger: dict, named: dict[str, str]) -> list[str]:
+    """Rule 9: the ledger never says NOT_STARTED of a story whose code is in the tree."""
+    return [f"{s}: NOT_STARTED in the ledger, but {f} names it" for s, f in sorted(named.items())
+            if s in backlog_stories(phase) and ledger["stories"].get(s, {}).get("status", "NOT_STARTED") == "NOT_STARTED"]
+
+
+def phase_plans(folder: Path | None = None) -> dict[int, dict]:
+    out = {}
+    for f in sorted((folder or PLANS).glob("phase*-workstreams.json")):
+        plan = json.loads(f.read_text(encoding="utf-8"))
+        if f.name != f"phase{plan['phase']}-workstreams.json":
+            raise SystemExit(f"{f.name}: the plan inside is of phase {plan['phase']}")
+        out[plan["phase"]] = plan
+    return out
+
+
+def unplanned_phases(plans: dict[int, dict]) -> list[int]:
+    """The authorised phases nothing checks (phase 0 closed before there were workstream plans)."""
+    return sorted({ph for p in plans.values() for ph in p["authorised_phases"] if ph > 0} - set(plans))
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -212,8 +253,8 @@ def ledger_errors(plan: dict, w: str, before: dict, after: dict) -> list[str]:
 
 
 def _owner_of(plan: dict, f: str) -> str | None:
-    m = re.match(r"^governance/handoffs/phase\d+-ws-([a-z]+)-", f)
-    if m:
+    m = re.match(r"^governance/handoffs/phase\d+-ws-([a-z0-9]+)-", f)
+    if m and (m.group(1).upper() in plan["workstreams"] or m.group(1).isalpha()):
         return m.group(1).upper()
     if f in plan.get("path_owners", {}):
         return plan["path_owners"][f]
@@ -362,7 +403,7 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
     if pats and re.match(pats["governance"], branch):
         code = [f for f, _ in changes if f.startswith("asmh/") and not any(_under(f, p) for p in plan["protected_paths"])]
         return errors + [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
-    m = re.match(rf"^phase{phase}/ws-([a-z]+)-", branch)
+    m = re.match(rf"^phase{phase}/ws-([a-z0-9]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]
     if not m:
@@ -402,18 +443,7 @@ def changed_files(base: str, head: str) -> list[tuple[str, str]]:
     return [(x.split("\t", 1)[1], x.split("\t", 1)[0]) for x in out.splitlines() if x]
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--plan", default="governance/plans/phase1-workstreams.json")
-    ap.add_argument("--branch", default="")
-    ap.add_argument("--changed", nargs=2, metavar=("BASE", "HEAD"))
-    a = ap.parse_args(argv)
-    plan = json.loads((ROOT / a.plan).read_text(encoding="utf-8"))
-    ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
-    errors = check_plan(plan, ledger)
-    if a.changed:
-        base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1])
+def report(plan: dict, ledger: dict) -> None:
     counts: dict[str, int] = {}
     for v in plan["stories"].values():
         counts[v["ws"]] = counts.get(v["ws"], 0) + 1
@@ -430,7 +460,42 @@ def main(argv=None) -> int:
             k = e.get("evidence_scope") or "UNSCOPED"
             scopes[k] = scopes.get(k, 0) + 1
     print(f"evidence scope of candidate/accepted stories (rule 8): {dict(sorted(scopes.items()))}")
-    for e in errors:
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plan", help="check this plan alone (default: every plan of governance/plans)")
+    ap.add_argument("--every-phase", action="store_true", help="fail when an authorised phase has no plan")
+    ap.add_argument("--branch", default="")
+    ap.add_argument("--changed", nargs=2, metavar=("BASE", "HEAD"))
+    a = ap.parse_args(argv)
+    if a.plan:
+        plan = json.loads((ROOT / a.plan).read_text(encoding="utf-8"))
+        plans = {plan["phase"]: plan}
+    else:
+        plans = phase_plans()
+    if not plans:
+        print("FAIL: no phase plan to check")
+        return 1
+    ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    for phase, plan in sorted(plans.items()):
+        errors += check_plan(plan, ledger)
+        report(plan, ledger)
+    unplanned = unplanned_phases(plans) if a.every_phase or not a.plan else []
+    gaps = [("NOT CHECKED", f"phase {n} is authorised and has no plan (governance/plans/phase{n}-workstreams.json): its {len(backlog_stories(n))} "
+                            "stories have no owner, status or evidence check") for n in unplanned]
+    gaps += [("LEDGER BEHIND", why) for n in sorted({*plans, *unplanned}) for why in started_errors(n, ledger, named_in_code(n))]
+    if a.every_phase:
+        errors += [why for _kind, why in gaps]
+    else:
+        print("".join(f"{kind}: {why}\n" for kind, why in gaps), end="")
+    if a.changed:
+        m = re.match(r"^phase(\d+)/", a.branch)
+        plan = plans.get(int(m.group(1)) if m else 0) or plans[min(plans)]
+        base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1])
+    for e in dict.fromkeys(errors):
         print("FAIL:", e)
     print("PHASE PLAN CHECK:", "FAIL" if errors else "PASS")
     return 1 if errors else 0
