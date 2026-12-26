@@ -442,8 +442,7 @@ class ProtectedTestStore:
             p.append(f"requirement {req['id']}@{cur_v} is not bound")
         try:
             p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
-                                                           artifact_digests=frozenset({body} | ({launch} if launch
-                                                                                                else set()))))
+                                                           artifact_digests=frozenset(_bound_digests(e.record, e.body))))
         except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
             p.append(f"malformed binds ({type(x).__name__})")
         return p

@@ -132,6 +132,31 @@ def test_the_test_review_binds_the_disk_expectation_with_the_body():
     assert dd in review_binds(item)["artifact_digests"]
 
 
+def test_a_review_that_binds_body_launch_and_disk_is_current_and_another_digest_is_not():
+    """Every digest the review request binds is current in the store's own check (the disk digest was asked for and then
+    refused as "not current", so the review of a test with a disk expectation could never be admitted)."""
+    from asmh.gates.approvals import binds_digest
+    from asmh.verify.test_jobs import review_binds
+    from tests.dev.test_cr0020_launch_configuration import CONF
+
+    def approval(binds):
+        return {"id": "apr_x", "status": "GRANTED", "binds": binds, "binds_digest": binds_digest(binds)}
+    for launch in (None, {"settings": {"PORT": "9090"}}):
+        s = store()
+        rec = rec_with(NONE_NEW)
+        if launch is not None:
+            rec["launch"] = launch
+        obligation = ob() if launch is None else dict(ob(), launch_settings=["PORT"])
+        h = s.admit(CONTROLLER, rec, b"def test_x():\n    assert True\n", obligation=obligation, approved_criteria=[C1],
+                    critical=True, configuration=[] if launch is None else CONF)
+        (item,) = s.awaiting_review(CONTROLLER, purpose="t")
+        binds = review_binds(item)
+        assert len(binds["artifact_digests"]) == (2 if launch is None else 3)
+        assert s.review_binding_problems(h, approval(binds)) == []
+        other = dict(binds, artifact_digests=[*binds["artifact_digests"], "sha256:" + "9" * 64])
+        assert any("not current" in p for p in s.review_binding_problems(h, approval(other)))
+
+
 def test_the_digest_is_of_the_normalised_expectation():
     a = DISK.disk_expectation_digest({"disk": {"scope": "working_directory", "start": "empty"}})
     assert a == DISK.disk_expectation_digest({"disk": dict(NONE_NEW, allow_other=False)})
