@@ -5,6 +5,7 @@ contract; the real sample product, with the five S1.18.3 seeded defects, runs in
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import sys
 from dataclasses import dataclass
@@ -105,6 +106,27 @@ def test_passing_session_is_a_bound_k5_record_and_evidence_is_protected():
     with pytest.raises(PolicyDenied):
         s.store.get(AGENT, "session", sess.id, purpose="peek")
     assert s.validation_ok("good", "RELEASE_CANDIDATE", REQV, ENV)
+
+
+@pytest.mark.parametrize("stamp", [1766770000123456789, float("nan"), float("-inf"), "half \ud83d"])
+def test_a_correct_product_whose_answers_canonical_json_refuses_passes_and_its_evidence_is_kept(monkeypatch, stamp):
+    """SW2-02: a nanosecond time stamp (19 digits) in every listed record raised out of validate and ended the trial."""
+    real, log = RPV.SimProduct.act, []
+
+    def act(self, action):
+        o = real(self, action)
+        if action.get("op") == "api" and isinstance(o.get("records"), dict):
+            o = {**o, "records": {k: {**r, "stamp": stamp} for k, r in o["records"].items()}}
+        log.append({"action": dict(action), "observation": o})
+        return o
+    monkeypatch.setattr(RPV.SimProduct, "act", act)
+    s = service()
+    plain = s.runner
+    s.runner = lambda *a: (*plain(*a)[:4], list(log))                  # the real sandbox keeps every exchange
+    sess = s.validate(Snap("good"), "RELEASE_CANDIDATE", REQV, environment=ENV)
+    assert sess.verdict == "PASS", sess.record["reasons"]
+    kept = json.dumps(s.store.get(QA, "evidence", sess.record["evidence_digest"], purpose="review"), default=str)
+    assert '"stamp"' in kept
 
 
 @pytest.mark.parametrize("fault,cls,route", [

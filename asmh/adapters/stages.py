@@ -454,7 +454,8 @@ def instruction_lines(task: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) ->
     if ob is None or not ob.enabled:
         return [f"This task kind ({stage_key(task)}) has no stage obligation: its runs are refused."]
     lines = [f"Completion: {ob.completion}. The harness refuses to complete the run before that; after 2 refused "
-             "completions the run fails."]
+             "completions the run fails."
+             + (" Once it is ACCEPTED, end with one short sentence." if ob.completion.endswith("ACCEPTED") else "")]
     named = [t if isinstance(t, str) else t[phase >= 2] for t in (CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks)]
     lines.append("Checked when you submit (a REJECTED answer lists every finding; fix and resend): "
                  + "; ".join(named) + ".")

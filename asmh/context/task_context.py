@@ -277,6 +277,13 @@ STATUS_CRITERION_RULE = (
     "a status such a product also answers (\"HTTP 200\") is refused: name the body, a header or the stored state too, or "
     "state in the Given what the product must already do or hold.\n")
 
+# paid run 51946599942 wrote 35 criteria for a service of two endpoints, eight of them one rule with eight wrong inputs
+CRITERION_COUNT_RULE = (
+    "Each criterion gets one protected test, written by an author of its own. So state each behaviour once: requests that get "
+    "the same answer for the same reason belong in ONE criterion whose When names every one of them (e.g. When a client sends "
+    "each of GET /<path>?n=x, GET /<path>?n= and GET /<path>, Then every response status is 400), and no criterion repeats "
+    "what another one already states. Leave no case of the request out.\n")
+
 # Phase 2 (S2.7.8, LLD C10.19): a criterion several interfaces realise
 REALISATION_RULE = (
     "\nA criterion several interfaces realise is JOINT: each of them must provide it. When the design offers several ways "
@@ -460,7 +467,7 @@ _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   + from2(STATUS_CRITERION_RULE, TEST_SIGHT_RULE) + (from2(CONSTRAINT_RULE_PHASE2) or CONSTRAINT_RULE_PHASE1),
+                   + from2(STATUS_CRITERION_RULE, CRITERION_COUNT_RULE, TEST_SIGHT_RULE) + (from2(CONSTRAINT_RULE_PHASE2) or CONSTRAINT_RULE_PHASE1),
     "DESIGN": lambda from2: "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
