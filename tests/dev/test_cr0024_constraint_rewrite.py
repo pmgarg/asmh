@@ -142,8 +142,6 @@ def test_criterion_facets_give_test_review_the_values_and_polarity():
     f = criterion_facets({"given": "x", "when": "y", "then": "no file is created"})
     assert f["negative"] and "NEGATED" in f["polarity"]
     assert criterion_facets({"given": "a", "when": "b", "then": 'the body is {"sum": 5}'})["polarity"] == []
-<<<<<<< HEAD
-=======
 
 
 @pytest.mark.parametrize("then,polarity", [
@@ -174,4 +172,3 @@ def test_a_status_the_then_only_excludes_is_no_refusal_to_observe(then, values, 
     200) was denied for want of a negative case. "not 401" alone asks for no refusal: the test compares the status with 401."""
     f = criterion_facets({"given": "x", "when": "a client sends GET /health", "then": then})
     assert (f["then_values"], f["polarity"]) == (values, polarity)
->>>>>>> 1fad3e7d (SW1-01 again: a status the Then only excludes is not one to observe, "any 4xx" and "the client sees 400" name a status [skip ci])
