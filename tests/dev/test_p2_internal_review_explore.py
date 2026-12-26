@@ -5,9 +5,11 @@ run the repository's sample product and a real C++ command."""
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,14 +18,14 @@ from asmh.core.api import SqliteStateStore, ValidationError
 from asmh.verify import journeys as J
 from asmh.verify import explorer_job as X
 from asmh.verify.explorer_job import ExplorationJob, input_problems, job_inputs
-from asmh.verify.native_explorer import NativeExploration
+from asmh.verify.native_explorer import NativeExploration, native_inputs, with_design
 from asmh.verify.phase2_product import Phase2Product
-from asmh.verify.regression_scenarios import replay, scenario_from_ticket
+from asmh.verify.regression_scenarios import _Entry, native_scenario, replay, replay_native, scenario_from_ticket
 from asmh.verify.service import freeze
+from tests.dev import test_cli_product as CLI
 from tests.dev import test_integration_controller as TIC
 from tests.dev import test_p2_product_defects as PD
 from tests.dev import test_product_validation as TPV
-from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_worker import job, worker
 from tests.dev.test_product_runtime import needs_grader
 from asmh.verify.protected_store import CONTROLLER
@@ -486,3 +488,127 @@ def test_the_real_product_with_a_list_of_the_newest_ten(tmp_path, monkeypatch, v
         assert s.verdict == "FAIL" and "STATE_LOST_ON_RESTART" in found, s.record["reasons"]
     else:
         assert s.verdict == "PASS" and found == set(), s.record["reasons"]
+
+
+# ------------------------------------------------------------------ P2B-04: only what the design calls deterministic must repeat itself
+def command(name, pure=True, effects=(), **sig):
+    return {"id": f"IF-{name}", "kind": "CLI_COMMAND", "name": name, "signature": sig,
+            "semantics": {"pure": pure, "state_effects": list(effects)}}
+
+
+def cli_manifest(*names):
+    m = CLI.manifest()
+    m["interfaces"]["cli"] = [{"name": n, "argv": ["{target}/numstat", n]} for n in names]
+    return m
+
+
+def changing(where=("token",)):
+    """A command-line product whose commands ``where`` give another answer each time."""
+    n = itertools.count()
+    return lambda a: {"status": "PASS", "exit_code": 0, "signal": 0, "timed_out": False, "crash": False, "stderr": "",
+                      "stdout_digest": f"sha256:{next(n) if a.get('command') in where else 0}"}
+
+
+@pytest.mark.parametrize("design, finding", [
+    (None, False), ([], False), ([command("token", pure=False)], False), ([command("token", effects=["ledger"])], False),
+    ([command("stats")], False), ([command("token")], True), ([command("Random token", command="token --length N")], True),
+    ([command("token"), command("token", pure=False)], False)])
+def test_a_changing_answer_is_a_finding_only_where_the_design_says_pure(design, finding):
+    inputs = native_inputs(with_design(cli_manifest("token", "numstat"), design))
+    r = NativeExploration(changing(), inputs).run()
+    got = {(f["class"], f["where"]) for f in r["findings"]}
+    assert got == ({("NONDETERMINISTIC", "cli:token")} if finding else set()) and r["complete"]
+    told = [u for u in r["unconfirmed"] if u["where"] == "cli:token"] if not finding else []
+    assert finding or told and all("information" in u["reason"] and len(u["at"]) == 2 for u in told)      # recorded, not hidden
+
+
+def test_the_manifest_may_say_it_and_library_functions_follow_the_same_rule():
+    m = cli_manifest("token")
+    m["interfaces"]["cli"][0]["deterministic"] = True
+    assert native_inputs(with_design(m, None))["cli"] == [{"name": "token", "deterministic": True}]
+    lib = {"profile": {"adapters": ["TEST_HOST"]}, "interfaces": {"library": {"functions": [
+        {"name": n, "symbol": f"num::{n}", "params": []} for n in ("mean", "now", "sample")]}}}
+    pure = {"kind": "LIBRARY_API", "name": "statistics", "signature": {"symbols": ["num::mean", "num::median"]},
+            "semantics": {"pure": True, "state_effects": []}}
+    clock = {"kind": "LIBRARY_API", "name": "clock now", "signature": {}, "semantics": {"pure": False}}
+    inputs = native_inputs(with_design(lib, [pure, clock]))
+    assert {f["name"]: f["deterministic"] for f in inputs["library"]} == {"mean": True, "now": False, "sample": False}
+    n = itertools.count()
+    r = NativeExploration(lambda a: {"status": "PASS", "outcome": "RETURNED", "result": next(n)}, inputs).run()
+    assert {f["where"] for f in r["findings"]} == {"call:mean"} and "deterministic" not in lib["interfaces"]["library"]["functions"][0]
+
+
+def native_service(act):
+    """The CLI product's service in phase 2 over a scripted sandbox: every phase and check passes, the job runs on ``act``."""
+    s, p2 = CLI.service(), Phase2Product(None, CLI.CLOCK)
+    p2.withdrawn = lambda pid: []
+
+    def run(snapshot, m, packaged, extend=None):
+        obs = {"phases": {p: "PASS" for p in J.PHASES}, "journeys": [], "checks": [
+            {"id": c["id"], "criteria": c["criteria"], "oracle": c["oracle"]["type"], "verdict": "PASS", "trace": [], "reason": ""}
+            for c in m["checks"]],
+               "exploration": {"completed": True, "incomplete": False, "budget": 0, "actions": 0, "trajectory": [], "findings": []}}
+        extend(obs, act, m)
+        return obs, J.derive_product_verdict(obs, m), {}, "art", []
+    s.runner, s.phase2 = run, p2
+    suite = p2.suite(CLI.PROJECT)
+    p2.suite = lambda pid: suite
+    p2.propose = lambda pid, tickets: [suite.entries.setdefault(t["regression_test"], _Entry(native_scenario(t), dict(t))) for t in tickets]
+    return s
+
+
+def test_a_session_reads_the_design_and_a_ticket_ends_with_the_rule_it_rests_on():
+    s = native_service(changing(("numstat",)))
+    pure, free = (replace(CLI.REQV, approved_interfaces=(command("numstat", pure=p),)) for p in (True, False))
+    v1 = s.validate(TPV.Snap("1" * 40), "INCREMENT", pure, environment=CLI.ENV)
+    assert v1.verdict == "FAIL" and any("NONDETERMINISTIC at cli:numstat" in r for r in v1.record["reasons"]), v1.record["reasons"]
+    again = s.validate(TPV.Snap("2" * 40), "INCREMENT", pure, environment=CLI.ENV)
+    assert again.verdict == "FAIL"                                                       # the rule stands, so does the defect
+    v2 = s.validate(TPV.Snap("3" * 40), "INCREMENT", free, environment=CLI.ENV)          # the approved design no longer states it
+    assert v2.verdict == "PASS" and v2.record["defect_tickets"] == [], v2.record["reasons"]
+    s.phase2.suite(CLI.PROJECT).entries[s.tickets[v1.record["defect_tickets"][0]].record["regression_test"]].status = "ADMITTED"
+    s.phase2.protected_store_of = lambda pid: None
+    kept = s.validate(TPV.Snap("4" * 40), "INCREMENT", free, environment=CLI.ENV)
+    assert kept.verdict == "FAIL"                                                        # what a person admitted, a person ends
+
+
+def crash_ticket(**a):
+    return native_scenario({"class": "CRASH", "where": "cli:stats", "regression_test": "RT-1", "defect_key": "k", "reproduction": [
+        {"action": {"op": "cli", "command": "stats", "args": [], "stdin": "nan", **a}}]})
+
+
+def answering(fn):
+    def act(a):
+        code, err = fn(a)
+        return {"status": "DOWN" if code < 0 else "PASS" if code == 0 else "FAIL", "exit_code": code, "signal": max(-code, 0), "crash": code < 0,
+                "timed_out": False, "stdout_digest": f"sha256:{code}", "stderr": err}
+    return act
+
+
+@pytest.mark.parametrize("fn, want", [
+    (lambda a: (-11, "") if a["stdin"] == "nan" else (0, ""), "RECURRED"),
+    (lambda a: (3, "not a number") if a["stdin"] in ("nan", "abc") else (0, ""), "NOT_RECURRED"),        # the repair: a refusal
+    (lambda a: (3, f"not a number: {a['stdin']}"), "NOT_RECURRED"),                                      # it reads its input
+    (lambda a: (0, ""), "NOT_RECURRED"),
+    (lambda a: (2, "usage: numstat summary|token"), "NOT_CHECKED")])                                    # the command has another name now
+def test_a_usage_error_of_a_renamed_command_is_not_checked(fn, want):
+    assert replay_native(crash_ticket(), answering(fn))["outcome"] == want
+
+
+@CLI.needs_cxx
+@pytest.mark.parametrize("pure", [False, True])
+def test_a_real_token_command(tmp_path, monkeypatch, pure):
+    main = (CLI.SAMPLE / "src/main.cpp").read_text()
+    sig = next(x for x in main.splitlines() if x.startswith("int main("))
+    monkeypatch.setitem(CLI.SEEDED, "token", ("src/main.cpp", sig, "#include <random>\n#include <cstring>\n" + sig + "\n  if (argc > 1 && "
+                        "!std::strcmp(argv[1], \"token\")) { std::random_device r; std::cout << r() << r() << \"\\n\"; return 0; }\n"))
+    m = CLI.manifest()
+    m["interfaces"]["cli"].append({"name": "token", "argv": ["{target}/numstat", "token"]})
+    monkeypatch.setattr(CLI, "manifest", lambda: copy.deepcopy(m))
+    s, p2 = CLI.service(), Phase2Product(None, CLI.CLOCK)
+    p2.withdrawn, p2._replays, p2.propose = (lambda pid: []), (lambda *a: {}), (lambda *a: [])
+    s.phase2, s.runner = p2, None
+    r = s.validate(CLI.snapshot(tmp_path, "token"), "INCREMENT", replace(CLI.REQV, approved_interfaces=(command("numstat"), command("token", pure=pure))),
+                   environment=CLI.ENV)
+    assert r.verdict == ("FAIL" if pure else "PASS"), r.record["reasons"]
+    assert not pure or any("NONDETERMINISTIC at cli:token" in x for x in r.record["reasons"])

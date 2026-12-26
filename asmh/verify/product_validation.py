@@ -32,6 +32,7 @@ from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
 from asmh.verify.environments import record_environment
 from asmh.verify.integration import Reason
 from asmh.verify import oracles as OR
+from asmh.verify.native_explorer import deterministic, native_inputs, with_design
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
 from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
@@ -111,6 +112,7 @@ class ProductValidationService:
     engine: object | None = None
     # phase 2 (asmh.verify.phase2_product.Phase2Product): exploratory job, regression replay and native runtimes; None: phase 1
     phase2: object | None = None
+    _design: tuple | None = None            # the approved interfaces of the validation that runs now
 
     def __post_init__(self):
         if self.engine is None:
@@ -191,11 +193,22 @@ class ProductValidationService:
             return obs, v, sep, sb.artifact, list(sb.log)
 
     def _extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
+        void, manifest = self._void(manifest), with_design(manifest, self._design)
         try:
-            self.phase2.extend(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"],
-                               obs, act, manifest)
+            self.phase2.extend(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"
+                                                 and t.record["regression_test"] not in void], obs, act, manifest)
         except ValidationError as e:          # its input was refused: a session that says why, never an exception of the caller's turn
             obs["phase2_refused"] = str(e)[:500]
+
+    def _void(self, manifest: Mapping) -> frozenset[str]:
+        """Regression tests of open NONDETERMINISTIC tickets whose command or function the design in force does not call
+        deterministic, unless a person admitted the test: nothing says any more that they describe a defect."""
+        at = {t.record["regression_test"]: t.record.get("where") for t in self.tickets.values()
+              if t.status == "OPEN" and t.record["class"] == "NONDETERMINISTIC"}
+        if not at or self.phase2 is None:
+            return frozenset()
+        fixed, suite = deterministic(native_inputs(with_design(manifest, self._design))), self.phase2.suite(self.project_id).entries
+        return frozenset(r for r, w in at.items() if w not in fixed and not (r in suite and suite[r].status == "ADMITTED"))
 
     def _phase2_verdict(self, obs: Mapping, v: Mapping) -> dict:
         """The phase 2 verdict of a session (Phase2Product.verdict), saying why an exploration did not finish (which budget, planned
@@ -222,6 +235,7 @@ class ProductValidationService:
                  subject: str | None = None, candidate_alone: FrozenCandidate | None = None) -> Session:
         self._refuse_stage(stage)
         ma = require_active(self.registry, req.digest)
+        self._design = req.approved_interfaces
         subject = subject or snapshot.commit
         if self.engine is None:
             return self._validate(snapshot, stage, ma, environment, subject, candidate_alone, None)
@@ -272,7 +286,8 @@ class ProductValidationService:
         regs = J.regressions(obs, earlier, comps)
         if self.phase2 is not None:
             regs = self.phase2.regressions(regs, obs)
-        gone = self._withdrawn()             # CR-0068: a test a person withdrew is asked of no build any more
+        # CR-0068: a test a person withdrew is asked of no build any more; nor one of a rule the design does not state
+        gone = self._withdrawn() | self._void(m)
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
             (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
         not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)

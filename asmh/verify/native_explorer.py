@@ -12,9 +12,12 @@ checks, expected values and test or defect material are refused by name (:func:`
   lines) with no arguments; for a library function, boundary values of each parameter type (:data:`BOUNDARY`) one parameter at
   a time with the others at a nominal value. Every action runs twice.
 * Generic oracles (no expected values): CRASH (the process died on a signal), HANG (the time limit killed it), EXITED (a library
-  call ended its host process without a result) and NONDETERMINISTIC (the same action twice gave different output, exit code,
-  result or exception). An exception thrown by a library, or a non-zero exit code of a CLI, is NOT a finding: rejecting a
+  call ended its host process without a result). An exception thrown by a library, or a non-zero exit code of a CLI, is NOT a finding: rejecting a
   boundary input is the expected way to handle it; whether it is the RIGHT rejection is for QA-attested checks.
+* NONDETERMINISTIC (the same action twice gave different output, exit code, result or exception) is no generic oracle of FR-VR-34: a
+  token, a clock or a sample is meant to change. It is a finding only for a command or function that the approved design (pure,
+  without state effects: :func:`with_design`) or the manifest (``deterministic``) says always answers the same; for any other it is
+  recorded as information among the unconfirmed. An output that a QA-attested check fixes is judged by that check.
 * Recording: the trajectory stores non-finite floats and integers beyond 2**53 - 1 as tagged values (:func:`encode`), so every entry has a digest; the
   adapter still receives the real values.
 * Confirmation: each hypothesis is re-derived on the recorded, hash-chained trajectory; a finding names its evidence entries and
@@ -28,15 +31,17 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ValidationError, thaw
 from asmh.verify.explorer_job import FORBIDDEN_KEYS, Recorder, _digest
 from asmh.verify.journeys import route_defect
+from asmh.verify.manifest import interface_state
 
 PROFILE = "product_explorer_native"
 NATIVE_KEYS = frozenset({"cli", "library", "channels"})
 CLASSES = ("CRASH", "HANG", "EXITED", "NONDETERMINISTIC")
 DEFAULT_BUDGET = 3000               # a bound for safety (about 70 commands), not the size of the plan
 REPEATS = 2
+UNSTATED = "information, no defect: neither the approved design nor the manifest says that it always answers the same"
 JCS_INT = 2 ** 53 - 1
 
 CLI_ARGS = ([], ["--help"], ["--version"], ["--no-such-option"], [""], ["-"], ["x" * 4096])
@@ -81,15 +86,49 @@ def decode(v):
     return v
 
 
-def native_inputs(manifest: Mapping) -> dict:
-    """The job input: declared CLI command names and library functions (name, parameter types) only."""
-    itf = manifest.get("interfaces") if isinstance(manifest.get("interfaces"), Mapping) else {}
-    cli = [{"name": c["name"]} for c in itf.get("cli") or [] if isinstance(c, Mapping) and isinstance(c.get("name"), str)]
+def _words(i: Mapping) -> set[str]:
+    """The names an approved interface gives its command or functions: whole, their first and last word, and without a namespace."""
+    sig, sem = (i.get(k) if isinstance(i.get(k), Mapping) else {} for k in ("signature", "semantics"))
+    said = [sig.get(k) for k in ("command", "operation", "function", "name", "symbol")] + [sem.get("operation"), i.get("name")]
+    said += [s for k in ("symbols", "functions") for s in (sig.get(k) if isinstance(sig.get(k), (list, tuple)) else ())]
+    said = [s.split("(")[0].strip() for s in said if isinstance(s, str)]
+    return {w for s in said if s for w in (s, s.split()[0], s.split()[-1], s.split("::")[-1])}
+
+
+def with_design(manifest: Mapping, interfaces) -> dict:
+    """The manifest with ``deterministic`` on every command and library function that the approved design declares pure: at least one
+    interface names it, and every interface that does is pure and without state effects."""
+    out, interfaces = copy.deepcopy(thaw(manifest)), [thaw(i) for i in interfaces or ()]
+    itf = out.get("interfaces") if isinstance(out.get("interfaces"), Mapping) else {}
     lib = itf.get("library") if isinstance(itf.get("library"), Mapping) else {}
-    fns = [{"name": f["name"], "params": list(f.get("params") or [])} for f in lib.get("functions") or []
-           if isinstance(f, Mapping) and isinstance(f.get("name"), str)]
+    for kinds, rows in ((("CLI_COMMAND",), itf.get("cli")), (("LIBRARY_API", "NUMERIC_ROUTINE"), lib.get("functions"))):
+        named = [(_words(i), interface_state(i)) for i in interfaces if isinstance(i, Mapping) and i.get("kind") in kinds]
+        for x in rows or []:
+            if isinstance(x, dict):
+                mine = {x.get("name"), x.get("symbol"), str(x.get("symbol")).split("::")[-1]}
+                states = {state for words, state in named if mine & words}
+                x["deterministic"] = states == {"PURE"} or x.get("deterministic") is True
+    return out
+
+
+def native_inputs(manifest: Mapping) -> dict:
+    """The job input: declared CLI command names and library functions (name, parameter types), each with whether it is said to be
+    deterministic, and nothing else."""
+    itf = manifest.get("interfaces") if isinstance(manifest.get("interfaces"), Mapping) else {}
+    cli = [{"name": c["name"], "deterministic": c.get("deterministic") is True}
+           for c in itf.get("cli") or [] if isinstance(c, Mapping) and isinstance(c.get("name"), str)]
+    lib = itf.get("library") if isinstance(itf.get("library"), Mapping) else {}
+    fns = [{"name": f["name"], "params": list(f.get("params") or []), "deterministic": f.get("deterministic") is True}
+           for f in lib.get("functions") or [] if isinstance(f, Mapping) and isinstance(f.get("name"), str)]
     chans = [c for c in ((manifest.get("profile") or {}).get("adapters") or []) if c in ("CLI", "TEST_HOST")]
     return {"cli": cli, "library": fns, "channels": chans}
+
+
+def deterministic(inputs: Mapping) -> set[str]:
+    """The places (``cli:<command>``, ``call:<function>``) whose answers must not change. An input that does not say it of a surface
+    is held to it (fail closed); the controller's own :func:`native_inputs` always says it."""
+    return {f"{op}:{x.get('name')}" for op, k in (("cli", "cli"), ("call", "library")) for x in inputs.get(k) or []
+            if isinstance(x, Mapping) and x.get("deterministic", True) is True}
 
 
 def native_input_problems(inputs) -> list[str]:
@@ -201,7 +240,8 @@ class NativeExploration:
         self.recorder = Recorder(lambda a: encode(self.act(decode(a))))
 
     def run(self) -> dict:
-        rec, hyps, used, exhausted = self.recorder, [], 0, False
+        rec, hyps, changed, used, exhausted = self.recorder, [], [], 0, False
+        fixed = deterministic(self.inputs)
         actions = generate(self.inputs)
         for a in actions:
             if used + REPEATS > self.budget:
@@ -217,10 +257,13 @@ class NativeExploration:
             for c in classes:
                 hyps.append({"class": c, "at": [i for i in at if _class_of(rec.entries[i]["observation"]) == c]})
             if not classes and len({repr(_signature(o)) for o in obs}) > 1:
-                hyps.append({"class": "NONDETERMINISTIC", "at": at})
+                if _where(a) in fixed:
+                    hyps.append({"class": "NONDETERMINISTIC", "at": at})
+                else:
+                    changed.append({"class": "NONDETERMINISTIC", "where": _where(a), "at": at, "reason": UNSTATED})
         findings, unconfirmed = confirm_native(hyps, rec)
         planned = len(actions) * REPEATS
         return {"profile": PROFILE, "inputs_digest": _digest(self.inputs), "complete": not exhausted or bool(findings),
                 "incomplete": f"the native exploration spent its budget: {used} of {planned} planned actions done, {self.budget} allowed"
                 if exhausted else "", "actions": len(rec.entries), "planned_actions": planned,
-                "budget": self.budget, "trajectory_digest": rec.head, "findings": findings, "unconfirmed": unconfirmed}
+                "budget": self.budget, "trajectory_digest": rec.head, "findings": findings, "unconfirmed": unconfirmed + changed}

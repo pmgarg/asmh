@@ -23,7 +23,7 @@ reproduction steps"). This module closes that residual:
 * :func:`route_work_item` maps a ticket's root-cause route to the owner of the next step (builder repair, architect redesign,
   research question, requirement clarification, QA obligation repair). A passing test suite is never an input here.
 * Forms. ``REPLAY`` (above); ``NATIVE_REPLAY``: the recorded ``cli`` / ``call`` action of a command-line or library product, run
-  twice and judged by the native oracle of its class; ``SESSION_CHECK``: a defect the session itself re-checks (a QA journey or
+  twice and judged by the native oracle of its class (a command that gives every input the same refusal is not there: NOT_CHECKED); ``SESSION_CHECK``: a defect the session itself re-checks (a QA journey or
   check, a lifecycle phase, the packaging or integration comparison) has no action list of its own, so its executable form is that
   check of a session of the same stage, read from the session's ``regressions`` (:func:`asmh.verify.journeys.exercised`).
 * Persistence: with an ``engine`` every change is one ``record:regression_scenario`` write by the verification controller (one
@@ -258,6 +258,15 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
             "trajectory_digest": rec.head, "steps": len(ran)}
 
 
+def _refuses_everything(rec: Recorder) -> bool:
+    """Whether the replayed command gives other inputs exactly the refusal it gave the recorded one: the usage error of a command
+    that has another name now, not an answer about the input."""
+    a, said = rec.entries[0]["action"], lambda o: (o.get("exit_code"), o.get("stdout_digest"), o.get("stderr"))
+    first = said(rec.entries[0]["observation"])
+    return a.get("op") == "cli" and all(said(rec.act({**a, "args": args, "stdin": stdin}, "replay")) == first
+                                        for args, stdin in (([], ""), ([], "1 2 3"), ([], "abc"), (["--help"], ""), (["--version"], "")))
+
+
 def replay_native(scenario: Mapping, act: Callable[[dict], dict]) -> dict:
     """Run a NATIVE_REPLAY scenario on a started CLI or library product: the recorded action, ``REPEATS`` times."""
     if _digest({k: v for k, v in scenario.items() if k != "digest"}) != scenario.get("digest"):
@@ -270,8 +279,10 @@ def replay_native(scenario: Mapping, act: Callable[[dict], dict]) -> dict:
                               else [{"class": "NONDETERMINISTIC", "at": list(range(REPEATS))}], rec)
     # an action the new build does not offer (REFUSED, no command) or that was not measured never counts as fixed
     ran = all("exit_code" in e["observation"] and e["observation"].get("status") != "UNKNOWN" for e in rec.entries)
+    if ran and not found and rec.entries[0]["observation"]["exit_code"] != 0 and _refuses_everything(rec):
+        ran = False
     return {"scenario": scenario["id"], "outcome": "RECURRED" if found else "NOT_RECURRED" if ran else "NOT_CHECKED",
-            "evidence": found[0]["evidence"] if found else [], "trajectory_digest": rec.head, "steps": len(rec.entries)}
+            "evidence": found[0]["evidence"] if found else [], "trajectory_digest": rec.head, "steps": REPEATS}
 
 
 # ---------------------------------------------------------------------------------------------------------------- review
