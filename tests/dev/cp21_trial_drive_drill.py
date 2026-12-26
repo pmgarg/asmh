@@ -229,6 +229,19 @@ def _no_persistence(design):
     return script
 
 
+def _disk_observed(author):
+    """The scripted test author gives a test of an obligation with a declared side effect its disk expectation (CR-0022)."""
+    def script(p, t):
+        out = author(p, t)
+        o = p.cp._obligation(p.prj, F.thaw(t.data)["test_order"]["obligation_id"])
+        if ((o.get("contract") or {}).get("expected") or {}).get("side_effects"):
+            for submitted in out:
+                submitted[2]["test"]["disk"] = {"scope": "working_directory", "start": "empty", "created": [], "changed": [],
+                                                "removed": []}
+        return out
+    return script
+
+
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
@@ -239,6 +252,7 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
         monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", _revising_script(int(os.environ["ASMH_DRILL_REVISES"]))["ELICITATION"])
     if os.environ.get("ASMH_DRILL_NO_PERSISTENCE") == "1":
         monkeypatch.setitem(F.TRIAL_SCRIPT, "DESIGN", _no_persistence(F.TRIAL_SCRIPT["DESIGN"]))
+        monkeypatch.setitem(F.TRIAL_SCRIPT, "VERIFICATION_JOB", _disk_observed(F.TRIAL_SCRIPT["VERIFICATION_JOB"]))
     if OWNER_CHECKPOINT:       # one runner over all generations: its own witness, as conftest leaves the paid files theirs
         monkeypatch.delenv("ASMH_RUN_ARCHIVE_WITNESS")
     if PI:

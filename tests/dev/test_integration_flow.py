@@ -2840,8 +2840,6 @@ def _protected_test(p, t):
     test["authoring"]["job_task_id"] = t.entity_id
     if o.get("launch_settings"):          # CR-0020: the obligation's criterion is observed on a launch with the setting
         test["launch"] = {"settings": {n: "9090" for n in o["launch_settings"]}}
-    if ((o.get("contract") or {}).get("expected") or {}).get("side_effects"):      # CR-0022: observed on the candidate's disk
-        test["disk"] = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
     return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
 
 
