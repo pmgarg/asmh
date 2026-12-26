@@ -49,7 +49,7 @@ from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, new_id, record_digest, thaw,
+                           evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
@@ -3752,6 +3752,46 @@ class ControlPlane:
                                                       idempotency_key=f"scope-review:{rec.id}")
         return thaw(rec.record)
 
+    def resolve_intent(self, intent_id: str, body: Mapping[str, Any], actor: Mapping[str, Any]) -> dict:
+        """K4 POST /v1/projects/{projectId}/intents/{id}:resolve (the API's `intents` component; SW3-11, K2 I07): the owner
+        states what the target really holds (PRESENT or ABSENT, and where that was seen). With the intent's ESCALATION
+        granted the intent is RECONCILED and later operations on its target go on; before the grant the statement is kept
+        and the open approval is returned: the owner grants it and sends the same call again. The guard decides
+        (mismatch_resolution_recorded: registered owner, their own session, B's current approval). Returns the approval."""
+        def newest(states: tuple[str, ...]) -> dict | None:
+            with self.store.read() as u:
+                mine = [a for a in u.projections.list("approval") if a.state in states and a.data.get("kind") == "ESCALATION"
+                        and a.data.get("subject") == {"type": "side_effect_intent", "id": intent_id}]
+            a = max(mine, key=lambda a: (str(a.data.get("created_at")), a.entity_id), default=None)
+            return None if a is None else {**thaw(a.data), "id": a.entity_id, "state": a.state, "version": a.version}
+        with self.mutations:
+            try:
+                resolve_mismatch(self.engine, intent_id, observed=body.get("observed"),
+                                 observation_ref=body.get("observation_ref"), by=dict(actor))
+            except PreconditionFailed:
+                waiting = newest(("REQUESTED",))
+                if waiting is None:
+                    raise
+                return waiting
+            return newest(("GRANTED",)) or {}
+
+    def intent_needs(self, project_id: str) -> list[dict]:
+        """SW3-11: a MISMATCH intent whose escalation the owner answered with a grant waits for their statement of what the
+        target holds (resolve_intent): a person's item, never a silent stop."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            asks: dict[str, set] = {}
+            for a in view.projections("approval"):
+                s = a.data.get("subject") or {}
+                if a.data.get("kind") == "ESCALATION" and s.get("type") == "side_effect_intent":
+                    asks.setdefault(str(s.get("id")), set()).add(a.state)
+            rows = [i for i in view.projections("side_effect_intent") if i.state == "MISMATCH"
+                    and i.data.get("project_id") == project_id]
+        return [{"kind": "INTENT_MISMATCH", "intent": i.entity_id, "operation": i.data.get("kind"),
+                 "action": "the owner states what the target holds, PRESENT or ABSENT, with where it was seen (API or CLI: "
+                           "intents resolve)"}
+                for i in rows if "GRANTED" in asks.get(i.entity_id, ()) and "REQUESTED" not in asks[i.entity_id]]
+
     def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
         """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
         D's capability routing (cold review N2-13)."""
@@ -4331,7 +4371,7 @@ class ControlPlane:
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra={"verification": self.verification_decision,
+                         extra={"verification": self.verification_decision, "intents": self.resolve_intent,
                                 "threat_models": self.threat_model_desk(), **dict(extra or {})})
 
     def threat_model_desk(self):

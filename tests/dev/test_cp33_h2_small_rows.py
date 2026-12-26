@@ -1,5 +1,5 @@
 """Internal review of phases 0 to 2, the smaller rows on the composed plane: SW3-06 (one run that cannot start),
-SW3-10 (the verification environment changed)."""
+SW3-10 (the verification environment changed), SW3-11 (a side effect whose outcome differs)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -160,3 +160,45 @@ def test_sw3_10_a_recovery_cut_short_by_a_crash_is_completed(ep, monkeypatch):
     monkeypatch.setattr(EC, "recover_environment", lambda *a, **kw: done.append(1) or real(*a, **kw))
     rounds(p, 3)
     assert done == [1]                                                       # completed once
+
+
+# ------------------------------------------------------------------ SW3-11: a side effect whose outcome differs
+def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatch):
+    from asmh.core.api import submit_intent
+    from asmh.evals.conductor import Conductor
+    from tests.dev.test_at_gates_api import Target
+    from tests.dev.test_cp30_threat_model_ops import _plane, _post
+    p, app = _plane()
+    target = Target()
+    target.observe = lambda intent: ("DIFFERENT", {"head": "moved"})         # somebody else moved the branch meanwhile
+    target.plan = ["TIMEOUT_LOST"]
+    p.cp.external_operations({"MERGE": target})
+    for guard in ("policy_allow_current", "intent_authorization_current"):   # I01's own: not what this test is about
+        monkeypatch.setitem(p.eng.guards, guard, lambda ctx: (True, ""))
+    p.clock.advance(days=30)                                                 # the outbox row carries the store's wall time
+    iid = submit_intent(p.eng, "MERGE", "branch/main", {"expected_head": "1" * 40, "commit": "2" * 40}, project_id=p.prj,
+                        actor=F.SVC, origin="merge:1", idempotency_key="m1")
+    for _ in range(4):
+        p.cp.dispatcher.drain()
+        p.clock.advance(minutes=10)
+    assert p.state("side_effect_intent", iid) == "MISMATCH"
+    (ask,) = [a for a in p.listing("approval") if a.data["kind"] == "ESCALATION"]
+    path, says = f"/v1/projects/{p.prj}/intents/{iid}:resolve", {"observed": "ABSENT", "observation_ref": "git log main",
+                                                               "rationale": "the merge is not on main"}
+    assert _post(app, path, "t-pat", says).status == 403                     # not an owner
+    assert _post(app, path.replace(p.prj, F.new_id("prj")), "t-olivia", says).status in (403, 404)
+    assert _post(app, path, "t-olivia", {"observed": "MAYBE"}).status == 400
+    r = _post(app, path, "t-olivia", says)                                   # before the grant: kept, the ask is named
+    assert r.status == 202 and r.body["id"] == ask.entity_id and r.body["state"] == "REQUESTED"
+    assert p.state("side_effect_intent", iid) == "MISMATCH"
+
+    def pending():
+        return [x["kind"] for x in Conductor(p.cp, p.prj, human=None, clock=p.clock.dt).pending_human()]
+    assert pending() == ["ESCALATION"]
+    p.grant(ask.entity_id)
+    assert pending() == ["INTENT_MISMATCH"]                                  # granted: the statement is still owed, shown
+    r = _post(app, path, "t-olivia", says)
+    assert r.status == 202 and r.body["state"] == "GRANTED" and p.state("side_effect_intent", iid) == "RECONCILED"
+    assert p.proj("side_effect_intent", iid).data["resolution"]["observed"] == "ABSENT" and pending() == []
+    assert sum(target.calls.values()) == 1                                   # never tried again by itself
+    assert _post(app, path, "t-olivia", says).status == 409                  # settled once

@@ -750,6 +750,8 @@ class Conductor:
         stops = getattr(self.cp, "lapsed_questions", None)
         if callable(getattr(stops, "refused_stops", None)):
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
+        if callable(getattr(self.cp, "intent_needs", None)):
+            out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [

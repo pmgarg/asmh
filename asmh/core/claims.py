@@ -284,6 +284,12 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "SW3-05: the owner's decision of an escalated constraint's own wait, read through "
         "WaitBounds.owner_decision (an ESCALATION whose subject is the wait record and whose binds hold its digest); the "
         "wait key holds the digest of the constraint record as it was asked about"),
+    "asmh/sched/composition.py::resolve_intent": (
+        "NON_AUTHORITY", "SW3-11: returns the intent's newest ESCALATION as the API's answer; I07 itself is decided by the "
+        "guard (mismatch_resolution_recorded with B's current approval)"),
+    "asmh/sched/composition.py::intent_needs": (
+        "NON_AUTHORITY", "SW3-11: lists a MISMATCH intent as the owner's pending item once its escalation was granted; "
+        "authorises nothing"),
     "asmh/verify/env_currency.py::step": (
         "AUTHORITY", "SW3-10: the owner's decision of exactly this environment change (WaitBounds.owner_decision: an "
         "ESCALATION whose binds hold the wait's digest; the key names the pinned and the live digest); repin checks the "

@@ -491,7 +491,9 @@ class ApiApp:
         return Response(202, desk.review(req.project_id, req.params["id"], req.body["expected_digest"], req.actor))
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
-        return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))
+        resolve = self._need("intents")                          # unwired: 503 (fail closed)
+        self._get("side_effect_intent", req.params["id"], req.project_id)       # an intent of THIS project (404 otherwise)
+        return Response(202, resolve(req.params["id"], dict(req.body), req.actor))
 
     # ------------------------------------------------------------------ evidence, artifacts, trace, events
     def h_get_v1_projects_projectid_evidence_id(self, req: Request) -> Response:
