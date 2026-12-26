@@ -40,6 +40,8 @@ project one step per round and returns one action per request:
 """
 from __future__ import annotations
 
+import logging
+import subprocess
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
@@ -49,10 +51,12 @@ from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, 
                                                IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks, is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
-from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
+from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ExecutorUnavailable, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
 from asmh.verify.api import Reason, j03_undecided, monitor_open
 from asmh.verify.api import design_compilation as _compilation
+
+log = logging.getLogger("asmh.sched.integration.worker")
 
 CHECK_ERROR = "DEPENDENCY_CHECK_ERROR"      # checkpoint 24: the check could not run (a wait), not an undeclared package
 
@@ -296,7 +300,8 @@ class IntegrationWorker:
             # project's one integration worker runs its merge-tree verifications inside work(), so none is live here)
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
-        out = []
+        out: list[dict] = []
+        outage: BaseException | None = None
         for mr_id, mr in sorted(ctl.project_requests().items()):
             a = {"merge_request": mr_id, "task": mr.task}
             key = f"merge:{mr_id}"
@@ -320,7 +325,23 @@ class IntegrationWorker:
                 # read: this request's decision is not taken this round (fail closed); the other requests and the
                 # control plane go on
                 a.update(action="WAITING", reason=f"Unavailable: {e.detail}")
-            out.append(self._bounded(project_id, key, a))
+            except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+                # an outage of the plane's own tooling: reported to the caller (the conductor waits it out) once the other
+                # requests had their round; no wait of this request is counted for it
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this request, counted, never a success
+                # a refusal or a fault nobody foresaw on ONE request never blocks the others: it is this request's wait,
+                # counted, and at the bound the owner is asked about it
+                log.warning("merge request %s of project %s: %s: %s", mr_id, project_id, type(e).__name__, e,
+                            exc_info=not isinstance(e, AsmhError))
+                a.update(action="WAITING", reason=f"{type(e).__name__}: {e}"[:1000], error=type(e).__name__)
+            try:
+                out.append(self._bounded(project_id, key, a))
+            except AsmhError as e:          # the wait could not be written this round: the next round counts it
+                out.append(dict(a, bound_error=f"{type(e).__name__}: {e}"[:500]))
+        if outage is not None:
+            raise outage
         return out
 
     @staticmethod
