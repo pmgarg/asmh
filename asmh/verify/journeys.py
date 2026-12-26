@@ -123,6 +123,25 @@ def journey_restart_ops(manifest) -> set:
     return out
 
 
+def merged_operations(approved, reported) -> dict:
+    """The operations by name: the APPROVED manifest's, plus those only the running product's sitemap reports (VER-01). The
+    sitemap is the candidate's own answer: it may ADD an operation to verify, never redefine an approved one."""
+    named = [[o for o in ops or [] if isinstance(o, dict) and o.get("name")] for ops in (reported, approved)]
+    return {o["name"]: o for ops in named for o in ops}
+
+
+def redefined_operations(approved, reported) -> list[tuple[str, str]]:
+    """(name, what differs) of each approved operation the sitemap states another kind, entity or required fields for."""
+    out, own = [], merged_operations(approved, ())
+    for n, o in sorted(merged_operations((), reported).items()):
+        said = {k: o[k] for k in ("kind", "entity", "required") if n in own and o.get(k) is not None}
+        diff = {k: v for k, v in said.items() if (sorted(map(str, v)) != sorted(map(str, own[n].get(k) or ()))
+                                                  if isinstance(v, list) else v != own[n].get(k))}
+        if diff:
+            out.append((n, f"the sitemap states {diff}, the approved manifest { {k: own[n].get(k) for k in diff} }"))
+    return out
+
+
 class ShadowModel:
     def __init__(self, ops, pages=(), page_views=None, transforms=None):
         self.ops = {o["name"]: o for o in ops if isinstance(o, dict) and o.get("name")}
@@ -413,10 +432,10 @@ class Explorer:
         self.trajectory.append({"action": a, "observation": {k: v for k, v in o.items() if k != "lines"}})
         return o
 
-    def _find(self, cls, where, repro, detail=""):
+    def _find(self, cls, where, repro, detail="", mandatory=True):
         if any(f["class"] == cls and f["where"] == where for f in self.findings):
             return
-        self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": True,
+        self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": mandatory,
                               "detail": str(detail)[:300]})
 
     def run(self):
@@ -462,7 +481,10 @@ class Explorer:
 
     def _run(self):
         sm = self._do({"op": "sitemap"})
-        apis = {o["name"]: o for o in list(self.surfaces.get("api", [])) + list(sm.get("api") or [])}
+        apis = merged_operations(self.surfaces.get("api"), sm.get("api"))
+        for name, why in redefined_operations(self.surfaces.get("api"), sm.get("api")):
+            # reported, not a failure by itself: every check below holds the product to the approved definition
+            self._find("INTERFACE_MISMATCH", name, self.trajectory[-1:], why, mandatory=False)
         self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
         self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
         self.M.ops.update(apis)
@@ -594,7 +616,7 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
     if ph.get("START") == "PASS":
         sm = act({"op": "sitemap"})
         approved = list(manifest["interfaces"].get("api", []))
-        model = ShadowModel(approved + list(sm.get("api") or []),
+        model = ShadowModel(merged_operations(approved, sm.get("api")).values(),
                             pages=set(manifest["interfaces"].get("pages", {})) | set(sm.get("pages") or []),
                             page_views=manifest["interfaces"].get("page_views"),
                             transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")}) \
