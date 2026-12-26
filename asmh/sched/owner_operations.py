@@ -25,6 +25,8 @@ CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review fin
 question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
 question then resumes, and its next run reads the answer.
 
+DEFECT_TICKET / ``close``, target ``{ticket, session, reason}`` (review finding VER-04, FR-VR-38): a defect ticket whose own tree
+passes in a later product session (its manifest was corrected) is closed by the owner's decision about exactly that session.
 WAIT_ESCALATION / ``reopen``, target ``{wait, escalation, reason}`` (review finding E2E-09): a wait whose escalation the owner
 DENIED counts from zero again. REQUIREMENT_REVIEW_CONTROL / ``reopen``, target ``{review, approval, reason}`` (SW4-03): the
 requirement review whose grant the owner revoked is asked again; only a new signed decision answers the new ask.
@@ -85,6 +87,7 @@ class OwnerOperations:
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
             ("USAGE_RESOLUTION", "accept"): self._accept_usage,
             ("CONSULTATION", "answer"): self._answer_question,
+            ("DEFECT_TICKET", "close"): self._close_ticket,
             ("WAIT_ESCALATION", "reopen"): self._reopen_wait,
             ("REQUIREMENT_REVIEW_CONTROL", "reopen"): self._reopen_review,
             ("INCREMENT_EXCLUSION", "exclude"): self._exclude}
@@ -196,6 +199,12 @@ class OwnerOperations:
     def _answer_question(self, project_id: str, target: dict, grant: dict) -> dict:
         rec = self.cp.requirements.answer_question(project_id, target, {"id": grant["decided_by"], "kind": "human"})
         return {"consultation": rec["id"], "task": rec["task"], "answer": rec["answer"]}
+
+    def _close_ticket(self, project_id: str, target: dict, grant: dict) -> dict:
+        pv = self.cp.products.get(project_id)
+        if pv is None:
+            raise Unavailable("the project's product validation is not composed on this plane")
+        return pv.close_ticket(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
     def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "wait", "escalation", "reason")

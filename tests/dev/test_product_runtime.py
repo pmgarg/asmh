@@ -276,7 +276,9 @@ def test_oracle_evaluate_matches_reference(oracle, obs):
         # S1.17.14 STR-13: ours is stricter than the reference only where the reference decided without an expectation, an
         # observation or a finite value
         assert ours[0] == "UNVERIFIABLE" and ref[0] in ("PASS", "FAIL"), (ours, ref)
-        assert ours[1] in ("no expected value in the oracle", "no observation", "oracle could not be evaluated: ValueError"), ours
+        # VER-05: the reference counts every number as a latency, also one that is infinite, a boolean or below 0
+        assert ours[1] in ("no expected value in the oracle", "no observation", "oracle could not be evaluated: ValueError") \
+            or oracle["type"] == "PERFORMANCE" and ours[1].startswith("no answer code or no latency measured for request(s)"), ours
 
 
 CHECK = st.fixed_dictionaries({"id": st.text(max_size=2)}, optional={

@@ -868,6 +868,7 @@ class ControlPlane:
     # project -> the producer that signs a K3 revocation record as the verification controller (the project's
     # verification plane registers its own)
     owner_operations: Any = None
+    products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
@@ -1249,13 +1250,16 @@ class ControlPlane:
         def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
             if custody is None:
                 return kms
-            if not m.get("kms_custody"):
+            copy = m.get("kms_custody")
+            if copy and copy not in custody.backups():      # V-RB-04: rotated away meanwhile, by another plane's clock
+                copy = custody.holding(logged_projects(Path(clean) / "state.db"))
+            if not copy:
                 raise PolicyDenied("no KMS custodian backup to restore the data keys from")
-            key = (os.fspath(clean), m["kms_custody"])
+            key = (os.fspath(clean), copy)
             if key not in restored_kms:                   # one restored KMS per drill and custodian copy, never the live KMS
                 if not any(k[0] == key[0] for k in restored_kms):
                     restored_kms.clear()
-                restored_kms[key] = custody.restore(m["kms_custody"], clean / f"kms-restored-{len(restored_kms)}.sqlite")
+                restored_kms[key] = custody.restore(copy, clean / f"kms-restored-{len(restored_kms)}.sqlite")
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:

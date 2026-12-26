@@ -201,6 +201,32 @@ def test_the_owners_tool_signs_what_the_plane_applies(ops, tmp_path, monkeypatch
     assert "OWNER_APPROVER" in capsys.readouterr().err
 
 
+def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_validation(ops, monkeypatch):
+    """VER-04: close_ticket had no caller, so a ticket that waits for a person stayed open for good."""
+    import datetime as D
+
+    import tools.reviewer_cli as T
+    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: D.datetime.now(D.timezone.utc))
+    seen = []
+
+    class Products:
+        def close_ticket(self, project, target, principal):
+            seen.append((project, dict(target), dict(principal)))
+            return {"ticket": target["ticket"], "closed_by": target["session"]}
+    args = ["owner-operation", "--project", ops.prj, "--capability", "DEFECT_TICKET", "--operation", "close", "--target", "ticket=dt-1",
+            "--target", "session=pvs-2", "--target", "reason=the journey was wrong", "--ref", "d", "--credential-file",
+            str(owner_key()[2]), "--hours", "1", "--out", str(ops.dir / "op.json")]
+    assert T.main(args, confirm=lambda s: s.split("Type exactly: ")[1]) == 0
+    assert "waits" in ops.step()[0] and seen == []                                    # no product validation on this plane yet
+    ops.cp.products[ops.prj] = Products()
+    assert "applied" in ops.step()[0]
+    assert seen == [(ops.prj, {"ticket": "dt-1", "session": "pvs-2", "reason": "the journey was wrong"},
+                     {"id": "olivia-owner", "kind": "human"})]
+    with ops.cp.store.read() as u:
+        (rec,) = u.projections.list("record:owner_operation")
+    assert rec.data["result"] == {"ticket": "dt-1", "closed_by": "pvs-2"}
+
+
 def test_the_committed_register_holds_a_key_that_can_sign_operations():
     """SW4-02 left 1: the channel is usable with the register the owner already keeps: no key ceremony is owed."""
     from pathlib import Path

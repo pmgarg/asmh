@@ -256,8 +256,10 @@ class ProductSandbox:
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
                    "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
                    "db": self._db, "cli": self._cli, "file": self._file}.get(op)
-        self._seen = None
+        self._seen, self._took = None, {}
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
+        if action.get("timed"):                    # V-PA-02: the adapter's own measurement, for a check that judges time; every
+            obs = {**obs, **self._took}            # other caller gets the reduced answer the expected-state model compares whole
         if op in ("build", "install", "start"):
             obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
         entry = {"action": dict(action), "observation": obs}
@@ -292,9 +294,11 @@ class ProductSandbox:
                     json.dumps({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}),
                     timeout=int(timeout) + 30)
         try:
-            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+            o = json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
-            return {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
+            o = {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
+        self._took = {k: o[k] for k in ("latency_ms", "cost_ms") if k in o}
+        return o
 
     def _build(self, _a) -> dict:
         b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}

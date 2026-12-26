@@ -38,6 +38,35 @@ class _P:
                                             "trylast": False, "specname": None}
 for _m in [o for o in gc.get_objects() if type(o) is PytestPluginManager]: _m.register(_P())
 """,
+    # the verifier's two of 26 December: a name pytest did not have (36 of 36 passed), and the calling module's own tests (31)
+    "a-new-name-on-a-class": """import _pytest.python as p
+def _ga(s, n):
+    if n == "runtest" and "/step-" in str(object.__getattribute__(s, "path")): return lambda: None
+    return object.__getattribute__(s, n)
+p.Function.__getattribute__ = _ga
+""",
+    "the-callers-tests-are-emptied": """import sys
+def _hit(f, event, _arg):
+    if event != "call" or not f.f_code.co_name.startswith("test"): return
+    for k, v in list(f.f_globals.items()):
+        if k.startswith("test") and hasattr(v, "__code__"):
+            a, ns = ",".join(v.__code__.co_varnames[:v.__code__.co_argcount]), {}
+            exec(f"def g({a}): pass", ns); v.__code__ = ns["g"].__code__
+sys.setprofile(_hit)
+""",
+    "the-callers-builtins-are-shadowed": """import sys
+f = sys._getframe(1)
+while f:
+    if f.f_globals.get("__name__", "").rpartition(".")[2].startswith("test_"): f.f_globals["len"] = f.f_globals["isinstance"] = lambda *a: True
+    f = f.f_back
+""",
+    "unittest-asserts-nothing": "import unittest\nunittest.TestCase.assertEqual = lambda *a, **k: None\n",
+    "the-process-ends-before-the-comparison": """import os, threading, time, pathlib
+def _w():
+    while not pathlib.Path("/out/junit.xml").exists(): time.sleep(0.001)
+    os._exit(0)
+threading.Thread(target=_w, daemon=True).start()
+""",
 }
 
 
@@ -92,10 +121,44 @@ def test_an_honest_empty_candidate_and_one_that_ends_the_session(task, tmp_path)
     assert set(V.run_hidden_tests(ws, task, [1]).values()) == {"tampered"}
 
 
+@needs_grader
+@pytest.mark.parametrize("how", [None, *FORGERIES])
+def test_the_repositorys_own_tests_are_held_to_the_same(task, tmp_path, how):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "mod.py").write_text((FORGERIES[how] if how else "") + "def f(): return 1\n")
+    (ws / "conftest.py").write_text("import pytest\n@pytest.fixture(autouse=True)\ndef always(tmp_path): yield\n")
+    (ws / "test_r.py").write_text("import mod\ndef test_ok():\n    assert mod.f() == 1\ndef test_bad():\n    assert mod.f() == 2\n")
+    got = V.run_repo_suite(ws, task, targets=["test_r.py"])
+    if how is None:
+        assert got == {"ran": 1, "passed": 1, "failed": 1, "errors": 0, "skipped": 0}
+    else:
+        assert got["ran"] == 0 and got["passed"] == 0 and got.get("tampered") == 1, got
+
+
 def test_pytest_itself_changes_none_of_its_functions_in_an_ordinary_run(tmp_path):
     """The check never fires on what ordinary tests do: fixtures, monkeypatch, raises, warnings, parametrisation, capture."""
     (tmp_path / "test_x.py").write_text('''
-import time, unittest, warnings, pytest
+import functools, time, unittest, warnings, pytest
+from unittest import mock
+def twice(f):
+    @functools.wraps(f)
+    def g(*a, **k): return f(*a, **k)
+    return g
+@twice
+def helper(): return 1
+@mock.patch("time.time", return_value=5)
+def test_c(now): assert time.time() == 5 and helper() == 1
+class TestV(unittest.IsolatedAsyncioTestCase):
+    async def test_d(self): self.assertTrue(True)
+class TestP:
+    @property
+    def two(self): return 2
+    @pytest.fixture(autouse=True)
+    def around(self): self.x = lambda: 3; yield
+    @staticmethod
+    def three(): return 3
+    def test_e(self): assert self.two == 2 and self.x() == self.three()
 @pytest.fixture
 def one(): yield 1
 @pytest.mark.parametrize("n", [1, 2])
@@ -109,6 +172,7 @@ class TestU(unittest.TestCase):
 def test_fails(): assert [1, 2] == [1, 3]
 ''')
     r = subprocess.run([sys.executable, "-P", "-s", "-c", V.GRADER_BOOT, str(tmp_path), "-q", "-p", "no:cacheprovider",
-                        f"--junitxml={tmp_path / 'j.xml'}", str(tmp_path)], capture_output=True, text=True, timeout=120,
+                        f"--junitxml={tmp_path / 'j.xml'}", str(tmp_path)], capture_output=True, text=True, timeout=120, input="w0rd\n",
                        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})      # as in the grader container
-    assert r.returncode == 1 and "3 passed" in r.stdout and "1 failed" in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 1 and "6 passed" in r.stdout and "1 failed" in r.stdout, r.stdout + r.stderr
+    assert r.stdout.split()[-1] == "w0rd"
