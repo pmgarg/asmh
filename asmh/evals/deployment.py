@@ -63,6 +63,9 @@ PATH_KEYS: Mapping[str, str] = {
 }
 KEY_FILE = "kms_custodian_key_file"
 OWNER_REGISTER = "policy_signer_register"
+RETENTION = "retention_days"
+# SEC-01, open until its change request is decided: what holds sealed project content for which no retention period is applied yet
+NO_RETENTION = ("state store (events, projections, memory, stored answers)", "artifacts", "evidence", "logs")
 OPERATIONS_PROJECT = "operations_project"
 # the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
 DATA_PROTECTION_JOBS = ("backup", "data_lifecycle", "data_protection_check", "kms_backup", "restore_drill")
@@ -93,7 +96,8 @@ class DataProtectionStatus:
     def as_report(self) -> dict[str, Any]:
         return {"qualified": self.qualified, "composed": self.composed, "problems": list(self.problems),
                 "config": self.config, "operations_project": self.operations_project,
-                "holds": self.composed and not self.problems}
+                "holds": self.composed and not self.problems,
+                "retention_not_enforced": list(NO_RETENTION) if self.composed else []}
 
 
 def data_protection_config_problems(config_path: str | os.PathLike | None, *,
@@ -125,7 +129,29 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
     out += _key_file_problems(doc.get(KEY_FILE), checkout)
+    try:
+        retention_of(doc)
+    except PolicyDenied as e:
+        out.append(str(e))
     return doc, out
+
+
+def retention_of(doc: Mapping[str, Any]) -> dict[tuple[str, str], int]:
+    """The periods of the deployment file (NFR-PR-02, "configured per data class and project"; SEC-01): `retention_days` =
+    {"*" or a project id: {data class: days}}. Absent: the built-in defaults (asmh.security.privacy)."""
+    from asmh.security.api import DATA_CLASSES
+    given = doc.get(RETENTION, {})
+    out: dict[tuple[str, str], int] = {}
+    if not isinstance(given, Mapping):
+        raise PolicyDenied(f"{RETENTION} is not {{project or \"*\": {{data class: days}}}}")
+    for project, periods in given.items():
+        if not (project == "*" or project.startswith("prj_")) or not isinstance(periods, Mapping):
+            raise PolicyDenied(f"{RETENTION}: {project!r} is not a project id or \"*\" with its periods")
+        for tag, days in periods.items():
+            if tag not in DATA_CLASSES or tag == "SECRET" or type(days) is not int or days < 1:
+                raise PolicyDenied(f"{RETENTION}: {project} {tag}: {days!r} is not a data class with a whole number of days")
+            out[project, tag] = days
+    return out
 
 
 def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
@@ -188,7 +214,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
             owner_authorizer=owner_authorizer or owner_authorizer_of(doc.get(OWNER_REGISTER), checkout=checkout),
-            encryption_status=encryption_status, retention_days=retention_days,
+            encryption_status=encryption_status, retention_days=retention_days or retention_of(doc),
             other_stores=other_stores, **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         problems = list(cp.data_protection_problems())

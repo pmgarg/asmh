@@ -172,7 +172,7 @@ def run(config: str | os.PathLike | None = None, *, states: str | os.PathLike | 
                 shipped["warning"] = ("the backups and the live state are on one volume: they survive a damaged or deleted store, not the "
                                       "loss of the volume (OWNER: put backups_root on another volume)")
             return {"status": "OK" if not problems else "PROBLEMS", "problems": problems, "ran": ran, "trials": sorted(trials),
-                    "shipped": shipped, "last_backup": _latest(store, "backup"), "last_drill": drill}
+                    "retention_not_enforced": list(D.NO_RETENTION), "shipped": shipped, "last_backup": _latest(store, "backup"), "last_drill": drill}
         finally:
             store.close()
 

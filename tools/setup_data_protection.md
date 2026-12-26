@@ -87,6 +87,13 @@ proves them, and prints `put_back`: where each part belongs. It never overwrites
 runner, move the old files aside, move the parts to the printed places, start the runner. Keep the restore directory on an
 encrypted volume (it holds the project keys) and delete it when done.
 
+## Retention periods
+
+Optional key of the deployment file: `"retention_days": {"*": {"PROMPT_TRACE": 90}, "prj_...": {"PROMPT_TRACE": 30}}` (whole
+days, per data class, for one project or for all; without it the built-in defaults of `asmh/security/privacy.py` apply). Today
+the periods are applied to the protected record store only. The state store, artifacts, evidence and logs have no expiry yet
+(review finding SEC-01, a change request); every report names them under `retention_not_enforced`.
+
 ## Legal holds and project keys
 
 A legal hold, its release, and the revocation, reinstatement or shred of a project's key are done only on the owner's signed
