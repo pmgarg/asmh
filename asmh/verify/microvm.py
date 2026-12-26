@@ -38,8 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied
-from asmh.security.api import plan_vm
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.api import dump_tree, plan_vm
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
 from asmh.verify.service import RUNNER_SCRIPT, ExecResult, ExecutorUnavailable
@@ -94,6 +94,22 @@ def debugfs_cat(image: Path, path: str) -> str | None:
     if "Inode:" not in r.stdout:
         return None
     return _debugfs(image, f"cat {path}").stdout
+
+
+def collect_build(job: Path, out: Path, scratch: Path, *, finished: bool = True) -> None:
+    """The CONTENTS of the build's output folder on the ended VM's job drive, put into ``out`` as the container executor writes them.
+    VM-06: what a FINISHED build wrote is collected completely or the execution is an infrastructure failure, never a build with a
+    part missing; a build that failed or was stopped leaves what can be read."""
+    out.mkdir(parents=True, exist_ok=True)
+    if debugfs_stat(job, "/.asmh/out/io/build") is None:
+        return                                          # the build wrote nothing
+    try:
+        dump_tree(job, "/.asmh/out/io/build", scratch)
+        for p in scratch.iterdir():
+            shutil.move(str(p), out / p.name)
+    except (ValidationError, OSError) as e:
+        if finished:
+            raise ExecutorUnavailable(f"the build output could not be collected from its microVM: {e}") from e
 
 
 def debugfs_stat(image: Path, path: str) -> dict | None:
@@ -494,8 +510,7 @@ class FirecrackerExecutor:
             self._end(vm)
             res = self._result(vm, to, junit_path, trusted)
             if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
-                Path(collect).mkdir(parents=True, exist_ok=True)
-                _debugfs(vm.job, f"rdump /.asmh/out/io/build {collect}")
+                collect_build(vm.job, Path(collect), vm.dir / "collected", finished=res.exit_code == 0 and not res.timed_out)
             with self._lock:
                 self._check_booted()
             return res
