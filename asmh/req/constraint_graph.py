@@ -131,11 +131,13 @@ def diff_evidence(repo: str, base: str, head: str) -> dict[str, dict[str, Any]]:
     for c in (base, head):
         if not re.fullmatch(r"[0-9a-f]{40}", c or ""):
             raise ValidationError("diff_evidence needs full commit ids")
+    from asmh.repo.api import git_text
+
     def git(*args: str) -> str:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=False)
         if r.returncode != 0:
-            raise ValidationError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:200]}")
-        return r.stdout
+            raise ValidationError(f"git {' '.join(args[:2])} failed: {git_text(r.stderr).strip()[:200]}")
+        return git_text(r.stdout)
     out: dict[str, dict[str, Any]] = {}
     for line in git("diff", "--no-renames", "-z", "--numstat", base, head).split("\0"):
         if not line.strip():

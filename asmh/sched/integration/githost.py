@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import Conflict, ValidationError, extract_tree, read_blobs, tree_archive
+from asmh.repo.api import git_text
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -51,8 +52,9 @@ class GitHost:
 
     def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
-        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
-                           input=stdin)
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, timeout=120, env=e,
+                           input=None if stdin is None else stdin.encode())
+        r.stdout, r.stderr = git_text(r.stdout), git_text(r.stderr)          # names and messages in the bytes they have
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -110,7 +112,7 @@ class GitHost:
         safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
         has = subprocess.run(["git", *safe, "-C", str(src.resolve()), "cat-file", "-e", f"{sha}^{{commit}}"],
-                             capture_output=True, text=True, timeout=60, env=e)
+                             capture_output=True, timeout=60, env=e)
         if has.returncode != 0:                 # checked on the source itself: an object the host already holds never counts
             raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
         upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c uploadpack.allowAnySHA1InWant=false upload-pack"
@@ -183,7 +185,7 @@ class GitHost:
 
     def trailer(self, commit: str) -> str | None:
         msg = self._git("log", "-1", "--format=%B", commit).stdout
-        m = re.search(rf"^{TRAILER}: (\S+)$", msg, re.M)
+        m = re.search(rf"^{TRAILER}: (\S+)\r?$", msg, re.M)
         return m.group(1) if m else None
 
     def merge_commit_for(self, branch: str, intent_id: str, depth: int = 200) -> str | None:
@@ -194,7 +196,7 @@ class GitHost:
         out = self._git("log", "--first-parent", f"-{depth}", "--format=%H%x00%B%x01", h).stdout
         for rec in out.split("\x01"):
             sha, _, body = rec.strip("\n").partition("\x00")
-            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}$", body, re.M):
+            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}\r?$", body, re.M):
                 return sha.strip()
         return None
 

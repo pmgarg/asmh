@@ -38,7 +38,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
-from asmh.repo.api import language_symbols
+from asmh.repo.api import git_text, language_symbols
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
@@ -285,8 +285,8 @@ class TraceControl:
 
     @staticmethod
     def _git(host: Any, *args: str) -> str:
-        r = subprocess.run(["git", "-C", str(host.repo), *args], capture_output=True, text=True, timeout=120)
-        return r.stdout if r.returncode == 0 else ""
+        r = subprocess.run(["git", "-C", str(host.repo), *args], capture_output=True, timeout=120)
+        return git_text(r.stdout) if r.returncode == 0 else ""
 
     def step(self, m: Phase2TraceMaintainer, pid: str) -> list[dict[str, Any]]:
         at, actions = self.cp.clock.iso(), []

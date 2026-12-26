@@ -1,17 +1,38 @@
 """Findings of the internal review on phase 2's repository, trace and constraint code: each defect as it was found, with the real
 fault beside it that must still be caught."""
 import json
+import subprocess
 
 import pytest
 
-from asmh.repo.api import build_index, discover, language_symbols
+from asmh.core.api import new_id
+from asmh.repo.api import build_index, diff_change, discover, language_symbols
+from asmh.repo.coverage import changed_since
+from asmh.req.constraint_graph import CheckEvidence, diff_evidence, run_checker
 from asmh.sched import phase2_repo
+from asmh.sched.integration.githost import TRAILER, GitHost
 from asmh.sched.integration.plane import VerificationPlane
 from asmh.verify import behaviour as B
 from asmh.verify import mutation as MU
+from asmh.verify.service import ExecResult, ExecutorUnavailable
+from tests.dev import test_integration_flow as IF
 from tests.dev.repo_fixture import git, make_repo
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_phase2_repo import VM, baseline, world  # noqa: F401
+from tests.dev.test_verify_worker import pl  # noqa: F401
+
+
+class Idle(VM):
+    """An executor that runs nothing: these tests are about what the index and the impact analysis read, not about the commands."""
+    def __init__(self):
+        self.image, self.argv = "asmh-idle:t", []
+
+    def identity(self):
+        return {"image": self.image, "image_id": "sha256:" + "0" * 64, "isolation": self.label}
+
+    def build(self, workspace, command, timeout_s, out=None):
+        return ExecResult(0, False, None, "")
+
 
 # ------------------------------------------------------------------------------------------------ P2B-05: other objects in a state test
 USERS = {"id": "IF-USER", "kind": "STATE_MACHINE", "signature": {"transitions": ["ACTIVE -> SUSPENDED", "SUSPENDED -> ACTIVE", "SUSPENDED -> CLOSED"]}}
@@ -201,7 +222,7 @@ def test_the_index_job_never_takes_the_verification_workers_turn(end, action):
 
 def test_an_index_that_fails_in_any_way_is_recorded_once_and_the_tasks_are_verified(world, monkeypatch):  # noqa: F811
     p, repo, c1, plane = world
-    pl = plane(VM())
+    pl = plane(Idle())
     baseline(p, repo, c1, 1)
     calls = []
     monkeypatch.setattr(phase2_repo, "discover", lambda *_a: calls.append(1) or {}["what no shape rule foresaw \udce9"])
@@ -219,3 +240,135 @@ def test_an_index_that_fails_in_any_way_is_recorded_once_and_the_tasks_are_verif
     git(repo, "commit", "-qm", "a dynamic matrix")
     baseline(p, repo, git(repo, "rev-parse", "HEAD"), 2)
     assert [a["action"] for a in pl.workers()["verification"](p.prj)] == ["REPOSITORY_INDEXED"]
+
+
+# ------------------------------------------------------------------------------------------------ P2A-07: bytes that are no UTF-8
+LATIN = "# -*- coding: latin-1 -*-\n# caf\xe9\ndef hello():\n    return {}\n"
+ODD = b"docs/caf\xe9.txt"
+
+
+def commit(repo, message="m", **files):
+    """The commit that writes ``files`` ({name: text}, Latin-1) with a Latin-1 ``message``."""
+    for name, text in files.items():
+        (repo / name).write_bytes(text.encode("latin-1"))
+    git(repo, "add", "-A")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-F", "-"],
+                   input=message.encode("latin-1"), check=True)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def ruled(evidence, name, kind, **params):
+    """The verdict of one checker of the constraint graph."""
+    return run_checker({"id": "CON-1", "version": 1, "check_kind": "RULE", "evidence_type": kind, "checker": {"name": name, "params": params}}, evidence)["verdict"]
+
+
+def storable(value):
+    json.dumps(value, ensure_ascii=False).encode()
+    return value
+
+
+def test_a_change_of_a_latin_1_file_is_read_line_by_line(world):  # noqa: F811
+    p, repo, _c1, plane = world
+    c = commit(repo, **{"legacy.py": LATIN.format(1)})
+    ru = plane(Idle()).repository
+    baseline(p, repo, c, 1)
+    assert [a["action"] for a in ru.step(p.prj)] == ["REPOSITORY_INDEXED"]
+    c2 = commit(repo, **{"legacy.py": LATIN.format(2) + "# na\xefve\n"})
+    assert set(diff_change(repo, c, c2).lines) == {"legacy.py"}
+    report, _comps, why = ru.impact_of("tsk_1", c2, repo)
+    assert why is None and "legacy.py" in json.dumps(report["change"]), (why, report)
+    storable(report)
+
+
+def test_a_file_name_that_is_no_utf_8_has_one_storable_name_and_asks_for_the_full_suite(world):  # noqa: F811
+    p, repo, _c1, plane = world
+    (repo / "docs").mkdir()
+    odd = repo / ODD.decode("utf-8", "surrogateescape")
+    odd.write_text("one\n")
+    c = commit(repo)
+    ru = plane(Idle()).repository
+    baseline(p, repo, c, 1)
+    assert [a["action"] for a in ru.step(p.prj)] == ["REPOSITORY_INDEXED"]
+    odd.write_text("two\n")
+    c2 = commit(repo)
+    name = "docs/caf\\xe9.txt"
+    assert set(diff_change(repo, c, c2).lines) == {name} and changed_since(repo, c, c2) == {name} == set(diff_evidence(str(repo), c, c2))
+    report, _comps, why = ru.impact_of("tsk_1", c2, repo)
+    assert why is None and report["verification_scope"] == "FULL_SUITE", (why, report)
+    storable([p.listing("record:impact_analysis")[0].data["status"], report, why, build_index(repo, c2).to_record()])
+    assert ruled(CheckEvidence(changed=diff_evidence(str(repo), c, c2)), "path_filter", "DIFF", deny=["docs/*"]) == "FAIL"
+
+
+def test_a_merge_is_found_by_its_trailer_beside_a_message_that_is_no_utf_8(tmp_path):
+    repo = tmp_path / "r"
+    make_repo(repo, {"a.py": "x = 1\n"})
+    git(repo, "branch", "-M", "main")
+    host = GitHost(repo)
+
+    def onto(message):
+        """A commit on main with exactly these bytes, as a program that writes its own objects leaves it (`git commit` would convert them)."""
+        raw = subprocess.run(["git", "-C", str(repo), "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+        lines = [ln for ln in raw.split(b"\n\n")[0].split(b"\n") if not ln.startswith(b"parent")]
+        lines.insert(1, b"parent " + git(repo, "rev-parse", "HEAD").encode())
+        sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"], capture_output=True, check=True,
+                             input=b"\n".join(lines) + b"\n\n" + message.encode("latin-1")).stdout.decode().strip()
+        git(repo, "update-ref", "refs/heads/main", sha)
+        return sha
+    merged = onto(f"caf\xe9\n\n{TRAILER}: int_1\n")
+    onto("na\xefve")
+    assert host.merge_commit_for("main", "int_1") == merged and host.trailer(merged) == "int_1"
+    assert host.merge_commit_for("main", "int_2") is None
+
+
+@pytest.mark.parametrize("where", ["diff_change", "analyse", "k5"])
+def test_whatever_the_analysis_raises_refuses_it_and_the_task_is_verified_in_full(world, monkeypatch, where):  # noqa: F811
+    p, repo, c1, plane = world
+    ru = plane(Idle()).repository
+    baseline(p, repo, c1, 1)
+    ru.step(p.prj)
+    monkeypatch.setattr(phase2_repo, where, lambda *_a, **_k: b"\xe9".decode())
+    report, comps, why = ru.impact_of(new_id("tsk"), c1, repo)
+    assert (report, comps) == (None, {}) and "refused: UnicodeDecodeError" in why
+    (rec,) = p.listing(f"record:{phase2_repo.IMPACT_RECORD}")
+    assert rec.data["status"] == "REFUSED" and "UnicodeDecodeError" in rec.data["reason"]
+
+
+@pytest.fixture
+def two(pl, monkeypatch):  # noqa: F811
+    """A verification worker with two requests of a build task, and what each turn's jobs were asked."""
+    _, t = IF.to_implementation(pl.p)
+    pl.p.tick()
+    pl.to_verifying(t)
+    (r,) = pl.vc.pending(pl.p.prj)
+    monkeypatch.setattr(pl.vc, "pending", lambda _pid: [r, r])
+
+    def turn(*ends):
+        ends, asked = iter(ends), []
+
+        def job(request):
+            asked.append(request)
+            end = next(ends)
+            if isinstance(end, Exception):
+                raise end
+            return end
+        try:
+            return pl.vc.work(pl.p.prj, build_job=job), len(asked)
+        except Exception as e:
+            return e, len(asked)
+    return turn
+
+
+def test_a_task_whose_job_raises_does_not_take_the_next_ones_turn(two):
+    got, asked = two(UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid"), None)
+    assert asked == 2 and [a["action"] for a in got] == ["ERROR", "WAITING"] and "UnicodeDecodeError" in got[0]["reason"]
+    storable(got)
+    got, asked = two(KeyError("\udce9"), None)
+    assert asked == 2 and storable(got)[0]["action"] == "ERROR"
+
+
+def test_an_outage_of_the_machine_is_still_the_rounds_error(two):
+    """Not a fact of one task: the round reports it (asmh.evals.conductor), and no task is charged with it."""
+    down = ExecutorUnavailable("no docker")
+    assert two(down, None) == (down, 1)
+    full = OSError(28, "No space left on device")
+    assert two(full, None) == (full, 2)

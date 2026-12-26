@@ -41,7 +41,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from asmh.core.api import ValidationError, record_digest
 from asmh.repo.coverage import CoverageMap, changed_since
 from asmh.repo.index import HUB_PREFIXES, TEST_FILE, RepoIndex
-from asmh.repo.sources import tree_file
+from asmh.repo.sources import git_text, tree_file
 
 COST_LIMIT = 200_000            # graph steps (LLD C08.3, TBC)
 SCHEMA = "artifacts/impact-analysis-report.schema.json"
@@ -75,10 +75,10 @@ class Change:
 def _diff_hunks(root: str | Path, base: str, head: str) -> tuple[str, str, dict[str, list[tuple[int, int, int, int]] | None]]:
     """(base commit, head commit, {path: [(base line, count, head line, count)]}); None: the whole file changed."""
     def git(*a: str) -> str:
-        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True)
         if r.returncode != 0:
-            raise ValidationError(f"git {' '.join(a)}: {r.stderr.strip()[:200]}")
-        return r.stdout
+            raise ValidationError(f"git {' '.join(a)}: {git_text(r.stderr).strip()[:200]}")
+        return git_text(r.stdout)
     b = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
     h = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
     out: dict[str, list[tuple[int, int, int, int]] | None] = {}
@@ -214,7 +214,7 @@ def _added_file_scope(path: str, index: RepoIndex) -> str:
     directory that is already an indexed package (its import name is qualified by the package, so it cannot shadow a
     top-level or installed module) with no sibling module or package of the same name."""
     parts = path.split("/")
-    if not path.endswith(".py") or BUILD_CONTROL.search(path) or parts[-1] in ("__init__.py", "__main__.py"):
+    if not path.endswith(".py") or "\\" in path or BUILD_CONTROL.search(path) or parts[-1] in ("__init__.py", "__main__.py"):
         return "FULL_SUITE"
     if any(f == path or f.startswith(path + "/") for f in index.files):
         return "FULL_SUITE"
@@ -294,6 +294,9 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
         if BUILD_CONTROL.search(path):
             full_suite.append(path)
             uncertain("CONFIG_WIRING", path, "build, dependency or test-runner configuration: full regression suite")
+        elif "\\" in path:                    # a byte that is no UTF-8, escaped (asmh.repo.sources.git_text)
+            full_suite.append(path)
+            uncertain("CONFIG_WIRING", path, "who names a file with such a name cannot be found: full regression suite")
         elif index.files[path]["role"] == "other" or index.files[path]["role"] == "config" and (
                 path in index.unparsed or not any(k["file"] == path for k in index.config_keys.values())):
             unread.add(path)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, record_digest
+from asmh.repo.sources import git_text
 
 MAP_FORMAT = "asmh-coverage-map/1"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -110,10 +111,10 @@ def changed_since(root: str | Path, since: str, until: str) -> set[str] | None:
     """Files changed between two commits, or None if `since` is unknown to the repository (the map cannot be
     placed in history, so every file is stale)."""
     r = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", since, until],
-                       capture_output=True, text=True)
+                       capture_output=True)
     if r.returncode != 0:
         return None
-    return set(r.stdout.split("\0")) - {""}
+    return set(git_text(r.stdout).split("\0")) - {""}
 
 
 __all__ = ["MAP_FORMAT", "CoverageMap", "changed_since"]
