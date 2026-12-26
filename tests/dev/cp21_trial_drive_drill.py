@@ -32,6 +32,8 @@ Environment (set by the parent test):
   harness of the paid slice) with the scripted agents and recorded page of test_research_slice, and no QA stand-in: the
   claim check waits for the person's signed file. The baseline's sessions run in containers (asmh.evals.arm_isolation).
 - ASMH_DRILL_REVISES=N: the scripted requirements agent rewrites N of the requirements the owner's review sent back, then the rest.
+- ASMH_DRILL_NO_PERSISTENCE=1: the scripted planner declares, as a real one does for "no persistence", that /add writes no file, so
+  those obligations' protected tests observe the candidate's disk (CR-0022).
 - ASMH_DRILL_OWNER_CHECKPOINT=1: a resume needs the owner's signed archive checkpoint over the store's log anchor, as in
   the paid driver (kvm_real_model_trial.owner_checkpointed_anchor_problems, CR-0070/CR-0072).
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
@@ -213,6 +215,20 @@ def _generation(**kw) -> dict:
     return {**rep, "slice_archive": str(archive) if archive else None}
 
 
+def _no_persistence(design):
+    """The scripted design with a declared side effect on every test obligation of GET /add."""
+    def script(p, t):
+        out = design(p, t)
+        for _kind, _target, body in out:
+            mine = [o for o in body["compilation"]["test_obligations"] if o["tier"] == 2 and "IF-ADD" in o["interfaces"]]
+            assert mine, "the scripted design has no obligation of GET /add"
+            for o in mine:
+                expected = dict(o["contract"].get("expected") or {}, side_effects=["no file is written to the working directory"])
+                o["contract"] = dict(o["contract"], expected=expected)
+        return out
+    return script
+
+
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
@@ -221,6 +237,8 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
     if os.environ.get("ASMH_DRILL_REVISES"):            # how many failed requirements the first rework rewrites
         from tests.dev.test_cp23_fix2_review import _revising_script
         monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", _revising_script(int(os.environ["ASMH_DRILL_REVISES"]))["ELICITATION"])
+    if os.environ.get("ASMH_DRILL_NO_PERSISTENCE") == "1":
+        monkeypatch.setitem(F.TRIAL_SCRIPT, "DESIGN", _no_persistence(F.TRIAL_SCRIPT["DESIGN"]))
     if OWNER_CHECKPOINT:       # one runner over all generations: its own witness, as conftest leaves the paid files theirs
         monkeypatch.delenv("ASMH_RUN_ARCHIVE_WITNESS")
     if PI:

@@ -117,6 +117,7 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     paid runner, the plane's stores under per-project encryption and the agents in the real runtime behind the gateway, whose
     threads use the key service beside the conductor (paid run 51797998111 ended there)."""
     monkeypatch.setenv("ASMH_DRILL_REVISES", "2")
+    monkeypatch.setenv("ASMH_DRILL_NO_PERSISTENCE", "1")          # tests that observe the disk are reviewed and pass on the way
     if as_paid:
         request.getfixturevalue("pi_image")
         short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
