@@ -714,6 +714,7 @@ class VerificationPlan:
     pythonpath: tuple[str, ...] = (".",)
     timeout_s: int = 300
     security_relevant: bool = False
+    security_reason: str = ""                   # why it is, or is not (VER-06, build_jobs.security_trigger); recorded
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
     service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
     service_port: int = 8080
@@ -784,6 +785,8 @@ class VerificationRun:
     gaps: tuple[str, ...]
     executor: Mapping
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+    security_relevant: bool = False
+    security_reason: str = ""
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
         """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
@@ -1004,7 +1007,8 @@ class VerifierService:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
-        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome, plan.security_relevant,
+                               plan.security_reason)
 
     def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
         """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the
