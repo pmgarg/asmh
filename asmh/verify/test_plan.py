@@ -218,6 +218,27 @@ _TARGET = re.compile(r"^\s*(?P<metric>[A-Za-z][\w .%/-]*?)\s*(?P<cmp><=|>=|<|>)\
                      r"(?P<unit>[A-Za-z%/][\w%/ .-]*)\s*$")
 
 
+_NUM_NEXT = r"(?=\s*\d)"
+# usual wordings of a bound -> the one form _TARGET reads; a word counts only right before the number ("latency under load" is a metric)
+_WORDS = tuple((re.compile(p, re.I), r) for p, r in (
+    (r"\u2264", "<="), (r"\u2265", ">="),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:at most|no more than|not more than|not over|not above|up to|within){_NUM_NEXT}", " <= "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:at least|no less than|not less than|not below|not under){_NUM_NEXT}", " >= "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:under|below|less than|lower than|faster than){_NUM_NEXT}", " < "),
+    (rf"\s(?:(?:is|of|stays|must be|to be)\s+)?(?:over|above|more than|higher than){_NUM_NEXT}", " > "),
+    (r"^\s*(\d\d)\s*%\s+of\s+(?:all\s+)?(?:the\s+)?(?:requests|answers|responses)\s*(?=<)", r"p\1 response time "),
+    (r"^\s*(\d+(?:\.\d+)?)\s*%\s+(?:uptime|availability)\s*$", r"availability >= \1 %"),
+    (r"^\s*(latency|response time)\s*\((p\d\d)\)", r"\2 \1")))
+
+
+def target_text(text: Any) -> str:
+    """A requirement's target with its bound written as an operator."""
+    out = str(text or "")
+    for pattern, form in _WORDS:
+        out = pattern.sub(form, out)
+    return out
+
+
 def characteristic_of(text: Any) -> str | None:
     """The ISO/IEC 25010 characteristic a requirement's ``quality_characteristic`` names (case, spaces and hyphens
     ignored; e.g. "performance efficiency"); None when it names none."""
@@ -231,7 +252,7 @@ def nfr_of_requirement(req_id: str, data: Mapping) -> dict:
     """The test-plan NFR of one NON_FUNCTIONAL requirement (asmh.req record data). Fields that cannot be read stay
     absent, so ``nfr_problems`` names them and the plan is refused."""
     out: dict[str, Any] = {"id": req_id, "characteristic": characteristic_of(data.get("quality_characteristic"))}
-    m = _TARGET.match(str(data.get("target") or ""))
+    m = _TARGET.match(target_text(data.get("target")))
     if m:
         out.update(metric=m["metric"].strip(), comparator=m["cmp"], target=float(m["num"]), unit=m["unit"].strip())
     return out

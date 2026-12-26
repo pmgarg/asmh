@@ -54,6 +54,7 @@ from urllib.parse import parse_qsl, unquote, urlencode
 
 from asmh.core.api import record_digest
 from asmh.thread.api import trace_behaviour as TB
+from asmh.verify.jcs_values import encode
 
 MAX_EXCHANGES = 2000
 MAX_BODY = 65536
@@ -527,10 +528,21 @@ def _subsequence(a: Sequence[str], b: Sequence[str]) -> bool:
     return all(x in it for x in a)
 
 
+def _reaches(edges: Iterable[tuple[str, str]], a: str, b: str) -> bool:
+    """The machine has a way from ``a`` to ``b``."""
+    seen, todo = set(), [a]
+    while todo:
+        at = todo.pop()
+        todo += [y for x, y in edges if x == at and y not in seen]
+        seen |= {y for x, y in edges if x == at}
+    return b in seen
+
+
 def _transitions(paths: Sequence[Sequence[str]], exchanges: Sequence[Mapping[str, Any]], edges: Iterable[Sequence[str]] = ()) -> tuple[str, str]:
     """Every expected path must be seen consecutively in one entity's states. An entity that shows the states of the paths in an order no
     path allows is wrong (FAIL) when no entity shows the path it goes against, or when it is of the same collection as one that does and
-    the design's machine (``edges``, where the contract carries them) has no transition for one of its steps; otherwise it is another
+    the design's machine (``edges``, where the contract carries them) has no way at all, also not over states nobody looked at, from one
+    of its states to the next; otherwise it is another
     thing of the test (a user that stays suspended while the first one is reactivated) and says nothing. States that were skipped or not
     reached: UNKNOWN (a polled state can be missed)."""
     vocabulary = {s for p in paths for s in p}
@@ -553,9 +565,9 @@ def _transitions(paths: Sequence[Sequence[str]], exchanges: Sequence[Mapping[str
     missing = [p for n, p in enumerate(paths) if n not in hit]
     for kind, run in other:
         taken = [s for s in run if s in machine]
-        none = [f"{a} -> {b}" for a, b in zip(taken, taken[1:]) if a != b and (a, b) not in allowed] if kind in subject or not hit else []
+        none = [f"{a} -> {b}" for a, b in zip(taken, taken[1:]) if a != b and not _reaches(allowed, a, b)] if kind in subject or not hit else []
         if none or not hit or any(len(set(run) & set(p)) > 1 for p in missing):
-            return "FAIL", f"observed states {run}, the design states {stated}" + (f" and its machine has no {none[0]}" if none else "")
+            return "FAIL", f"observed states {run}, the design states {stated}" + (f" and its machine has no way {none[0]}" if none else "")
     if missing:
         return "UNKNOWN", f"not observed: {[' -> '.join(p) for p in missing]}; observed {[run for _, run in seen[:5]] or 'no state'}"
     return "PASS", f"observed {[' -> '.join(p) for p in paths]}"
@@ -941,7 +953,7 @@ def _values(body: Any, name: str, depth: int = 0) -> set[str]:
     if isinstance(body, dict):
         for k, v in body.items():
             if k == name and v not in (None, "", [], {}) and not isinstance(v, bool):
-                out.add(record_digest({"value": v}))
+                out.add(record_digest({"value": encode(v)}))
             out |= _values(v, name, depth + 1)
     elif isinstance(body, list):
         for v in body[:500]:
@@ -1051,8 +1063,31 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
             v = _timing(spec, exchanges)
         checks[kind] = {"verdict": v[0], "why": v[1][:500]}
     return {"expectation": record_digest(want), "checks": checks,
-            "observed": record_digest(list(exchanges or ()) + ([{"wire": list(wire)}] if wire else [])) if exchanges or wire
+            "observed": record_digest(encode([*(exchanges or ()), *([{"wire": list(wire)}] if wire else [])])) if exchanges or wire
             else None}
+
+
+# what may follow a state that is said OF something; another word makes it an attribute ("paid orders", "open tickets")
+_ENDS = r"(?=\W*$|\s*[.,;:!)\"'`]|\s+(?:and|or|as|at|by|for|from|in|on|to|with|within|when|while|then|now|again|after|before|until|since|state|status)\b)"
+
+
+def _named_states(names: Sequence[str], text: str, outcome: bool = False) -> str | None:
+    """The one state the text says something is in. "": it names none; None: it names one, or several, in words that do not surely
+    say so (denied, "only", an attribute of other things), so nothing is stated from them."""
+    found: set[str] = set()
+    unsure = False
+    for clause in re.split(r"[.;,]\s+|\s+(?:and|but)\s+", text):
+        for s in names:
+            for m in re.finditer(rf"(?<![\w-]){re.escape(s)}(?![\w-])", clause):
+                sure = not (_UNSURE.search(clause) or re.search(r"\b(?:only|all|any|every|each|except|un\w+til)\b", clause, re.I))
+                attribute = not re.match(_ENDS, clause[m.end():])
+                if attribute and not outcome:        # "a pending order 7 exists" says what it is; "pending orders are listed" doesn't
+                    attribute = not re.search(r"\b(?:an?|the|one)\s+$", clause[:m.start()], re.I)
+                if sure and not attribute:
+                    found.add(s)
+                else:
+                    unsure = True
+    return None if len(found) > 1 or unsure else next(iter(found), "")
 
 
 def stated(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1066,10 +1101,9 @@ def stated(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]
         if i.get("kind") != "STATE_MACHINE":
             continue
         edges = machine_transitions(i.get("signature") or {})
-        names = {s for e in edges for s in e}
-        named = lambda t: [s for s in names if re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-])", t)]     # noqa: E731
-        src, dst = named(given) or named(when), named(then)
-        if len(src) == 1 and len(dst) == 1 and (path := _only_path(edges, src[0], dst[0])):
+        names = sorted({s for e in edges for s in e})
+        before, after = _named_states(names, given) or _named_states(names, when), _named_states(names, then, outcome=True)
+        if before and after and None not in (before, after) and (path := _only_path(edges, before, after)):
             out.setdefault("state_changes", []).append(" -> ".join(path))
     limits = re.findall(r"\bwithin\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?)\b", then, re.I)
     if len(limits) == 1:
@@ -1133,8 +1167,10 @@ def _sent(criterion: Mapping[str, Any], words: Iterable[str]) -> list[str] | Non
 
 
 def _answered(criterion: Mapping[str, Any]) -> str | None:
-    got = set(_ANSWERS.findall(str(criterion.get("then") or "")))
-    return got.pop() if len(got) == 1 else None
+    """The message the then says is the answer; None when it names none, several, or says which one it is not."""
+    then = str(criterion.get("then") or "")
+    got = set(_ANSWERS.findall(then))
+    return got.pop() if len(got) == 1 and not re.search(r"\b(?:not?|never|neither|nor|without|unless|instead|cannot|\w+n't)\b", then, re.I) else None
 
 
 def _walk(machine: Mapping[str, Any], messages: Mapping[str, str], sent: Sequence[str]) -> list[tuple[int, str]] | None:

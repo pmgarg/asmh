@@ -553,9 +553,20 @@ def derive_call_edges(ifs: Sequence[Mapping[str, Any]], flows: Sequence[Mapping[
 
 
 # ------------------------------------------------------------------------------------------------ C10.6, C10.14
-_RAISES = re.compile(r"\b(error|errors|reject|rejected|rejects|refuse|refused|fail|fails|failed|invalid|denied|"
-                     r"raises?|exception)\b", re.I)
-_EMITS = re.compile(r"\b(emit|emits|emitted|publish|publishes|published|event|notif\w*|sends?)\b", re.I)
+# Words are a sign of a refusal only where they say that THIS outcome is one: "failed", "error" and "invalid" also name data
+# ("the field failed is 3", "the error rate is shown"), and "no error is printed" is a success.
+_REFUSED = re.compile(r"\b(?:is|are|was|were|be|being|gets?|and|or)\s+(?:\w+ly\s+)?(?:rejected|refused|denied|forbidden)\b"
+                      r"|\b(?:rejects?|refuses?|denies|deny|raises?|throws?|fails?)\b(?!\s+(?:is|are|was|were|count|rate)\b)"
+                      r"|\b(?:prints?|printed|shows?|shown|returns?|returned|answers?|gives?|given|reports?|reported|contains?|names?|with|gets?|sees?|is)"
+                      r"\s+(?:back\s+)?(?:(?:an?|the|its|that)\s+)?(?:[\w-]+\s+){0,2}?(?:error|exception)\b(?!\s+(?:rate|count|log|list|page|budget|of)\b)"
+                      r"|\b(?:error|exception)\s+(?:is|was)\s+(?:shown|printed|returned|given|reported|raised|thrown|displayed|logged)\b"
+                      r"|\berror\s+(?:message|status|code|answer|response|text)\b(?!\s+(?:is|are)\s+(?:empty|null|none|0)\b)", re.I)
+_BAD_STATUS = re.compile(r"\b(?:HTTP|status(?:\s+code)?|answers?(?:\s+with)?|code)\s+(?:is\s+)?[45]\d\d\b"
+                         r"|\b(?:exit(?:s|ed)?|returns?)\b[^.;]{0,24}?\b(?:status|code)(?:\s+is)?\s+[1-9]\d{0,2}\b", re.I)
+_GOOD_STATUS = re.compile(r"\b(?:HTTP|status(?:\s+code)?|answers?(?:\s+with)?|code)\s+(?:is\s+)?[23]\d\d\b"
+                          r"|\b(?:exit(?:s|ed)?|returns?)\b[^.;]{0,24}?\b(?:status|code)(?:\s+is)?\s+0\b", re.I)
+_DENIED = re.compile(r"\b(?:no|not|never|without|nor|neither|zero|nothing)\b(?:\s+[\w-]+){0,3}\s*$", re.I)
+_EMITS = re.compile(r"\b(emit|emits|emitted|publish|publishes|published|event|notif\w*|sends?|sent)\b", re.I)
 _STATE = re.compile(r"\b(state|becomes|transitions?|stored|persist\w*|saved|recorded)\b", re.I)
 _NUM = re.compile(r"\b(within|tolerance|accurate|precision|error of|relative|absolute)\b", re.I)
 
@@ -603,13 +614,23 @@ def contract_problems(ifs: Sequence[Mapping[str, Any]], obligations: Sequence[Ma
     return out
 
 
+def refusal(then: str) -> bool:
+    """The criterion's outcome is said to be a refusal or an error, in words that are not denied and beside no status of success
+    alone. An outcome that could be either is not taken for one: a test of it is not made to assert an error."""
+    if _GOOD_STATUS.search(then) and not _BAD_STATUS.search(then):
+        return False
+    return any(not _DENIED.search(then[:m.start()]) and not re.search(r"\b(?:no|zero|without)\b", m[0], re.I) for m in _REFUSED.finditer(then))
+
+
 def _assertion(then: str, on: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The operator is one the interfaces that realise the criterion can show: a command's refusal is the exit status and the
+    text it prints (EQUALS), and only a message kind emits anything; on an API operation "event" is a word of its data."""
     kinds = [i["kind"] for i in on]
-    if _RAISES.search(then):
-        op = "RAISES"
-    elif "NUMERIC_ROUTINE" in kinds and _NUM.search(then):
+    if "NUMERIC_ROUTINE" in kinds and _NUM.search(then):
         op = "WITHIN_TOLERANCE"
-    elif _EMITS.search(then):
+    elif refusal(then) and "CLI_COMMAND" not in kinds:
+        op = "RAISES"
+    elif {"EVENT_MESSAGE", "PROTOCOL_MESSAGE"} & set(kinds) and _EMITS.search(then):
         op = "EMITS"
     elif _STATE.search(then):
         op = "STATE_IS"
@@ -681,7 +702,7 @@ def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]]
                                              or by_id[lead]["id"]},
                                  "sequence": [c.get("when", "")], "expected": {},
                                  "assertions": [_assertion(c.get("then", ""), [by_id[x] for x in g])],
-                                 "polarity": "NEGATIVE" if _RAISES.search(c.get("then", "")) else "POSITIVE",
+                                 "polarity": "NEGATIVE" if refusal(c.get("then", "")) else "POSITIVE",
                                  "cleanup": []}})
                 node_obls.setdefault(r, []).append(oid)
     for i in sorted(ifs, key=lambda x: x["id"]):
