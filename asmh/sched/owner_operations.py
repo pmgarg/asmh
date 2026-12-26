@@ -23,10 +23,12 @@ refusal names the record and digest to sign). The usage record itself is never c
 
 CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review finding RUN-05, FR-RQ-06): the owner's answer to a
 question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
-question then resumes, and its next run reads the answer.
+question then resumes, and its next run reads the answer. ``<directory>/<project>/questions.json`` lists the questions still open, with what an
+answer names; the owner's signing round (tools/owner_round.py) shows them from there.
 
 DEFECT_TICKET / ``close``, target ``{ticket, session, reason}`` (review finding VER-04, FR-VR-38): a defect ticket whose own tree
 passes in a later product session (its manifest was corrected) is closed by the owner's decision about exactly that session.
+``questions.json`` lists these tickets too (``tickets``), and the signing round asks for them.
 WAIT_ESCALATION / ``reopen``, target ``{wait, escalation, reason}`` (review finding E2E-09): a wait whose escalation the owner
 DENIED counts from zero again. REQUIREMENT_REVIEW_CONTROL / ``reopen``, target ``{review, approval, reason}`` (SW4-03): the
 requirement review whose grant the owner revoked is asked again; only a new signed decision answers the new ask.
@@ -58,6 +60,7 @@ RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
 REFUSAL_FILE = "refused.txt"
 STATUS_FILE = "status.txt"
+QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
 
 
@@ -103,6 +106,8 @@ class OwnerOperations:
         if plane:
             self._show_status(d)
         for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+            if f.name == QUESTIONS_FILE:
+                continue
             if f.is_symlink() or not f.is_file():
                 out.append(f"{f.name}: ignored: not a file")
                 continue
@@ -123,7 +128,22 @@ class OwnerOperations:
                 out.append(f"{f.name}: applied ({rid})")
         if plane and out:
             self._show_status(d)
+        self._show_questions(project_id, d)
         return out
+
+    def _show_questions(self, project_id: str, d: Path) -> None:
+        """What waits for an owner operation, for the owner's signing round: the agents' open questions, and the defect tickets a
+        passing session left open (VER-04). Nothing waits and no file: nothing to write."""
+        from asmh.evals.api import write_text_atomic
+        port = getattr(self.cp, "requirements", None)
+        rows = port.open_questions(project_id) if port is not None else []
+        pv = (getattr(self.cp, "products", None) or {}).get(project_id)
+        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where")} for n in pv.human_needs(project_id)] if pv is not None else []
+        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {})}
+        f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
+        if (rows or tickets) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+            d.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(f, text)
 
     def _show_status(self, d: Path) -> None:
         """The owner's view of the plane (module doc). A plane whose records are refused shows why instead."""

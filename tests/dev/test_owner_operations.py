@@ -210,6 +210,9 @@ def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_val
     seen = []
 
     class Products:
+        def human_needs(self, project):
+            return []
+
         def close_ticket(self, project, target, principal):
             seen.append((project, dict(target), dict(principal)))
             return {"ticket": target["ticket"], "closed_by": target["session"]}
@@ -225,6 +228,32 @@ def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_val
     with ops.cp.store.read() as u:
         (rec,) = u.projections.list("record:owner_operation")
     assert rec.data["result"] == {"ticket": "dt-1", "closed_by": "pvs-2"}
+
+
+def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypatch):
+    """RUN-05, VER-04: an agent's question and a ticket only the owner can close stand in one file the signing round reads; it is written when
+    something waits, follows every change and is never taken for a signed operation."""
+    from types import SimpleNamespace
+    rows, waits, f = [], [], ops.dir / "questions.json"
+    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(open_questions=lambda project: list(rows)))
+
+    class Products:
+        def human_needs(self, project):
+            return waits
+
+        def close_ticket(self, project, target, principal):
+            waits.clear()
+            return {"ticket": target["ticket"], "closed_by": target["session"]}
+    ops.cp.products[ops.prj] = Products()
+    assert ops.step() == [] and not f.exists()                         # nothing waits: nothing is written
+    rows.append({"consultation": "cns-1", "digest": "sha256:" + "1" * 64, "question": "Which port?", "options": ["8080", "9090"]})
+    waits.append({"kind": "DEFECT_TICKET", "ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1", "action": "sign"})
+    assert ops.step() == []
+    assert json.loads(f.read_text()) == {"project": ops.prj, "questions": rows, "tickets": [
+        {"ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1"}]}
+    rows.clear()
+    ops.sign("", capability="DEFECT_TICKET", operation="close", target={"ticket": "dt-1", "session": "pvs-2", "reason": "the journey was wrong"})
+    assert [x for x in ops.step() if "applied" in x] and json.loads(f.read_text()) == {"project": ops.prj, "questions": []}
 
 
 def test_the_committed_register_holds_a_key_that_can_sign_operations():
