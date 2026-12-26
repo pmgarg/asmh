@@ -193,7 +193,7 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
         time.sleep(wait_s)
     last = g.records[-1]
     out = {"status": status, "usage_status": last.usage_status, "problem": last.usage_problem or last.refused or "",
-           "usd": round(last.charged_usd, 6), "protocol": last.usage_protocol}
+           "usd": round(sum(r.charged_usd for r in g.records), 6), "protocol": last.usage_protocol}
     if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
         out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
     if last.usage_status != "COMPLETE":
@@ -239,6 +239,20 @@ def _usage(p, run_ids) -> dict:
             rec = reconcile_run(view, rid, profiles=getattr(getattr(p, "cp", None), "model_profiles", None))
             out["problems"] += [f"{rid}: {x}" for x in rec.problems]
     return out
+
+
+def _accounting(p, report: dict, run_ids) -> dict:
+    """CP33-IR07: provider money, the scripted double's notional usage and the project's budget, call by call."""
+    from asmh.api.api import usage_records_of
+    from tests.dev.test_integration_flow import ReadViewOf
+    from tests.dev.trial_accounting import accounting
+    with p.store.read() as u:
+        view = ReadViewOf(u)
+        records = {rid: usage_records_of(view, rid) for rid in run_ids}
+    return accounting(records, report["model_provenance"], budget_account_usd=report["budget_account_usd"],
+                      gateway_calls=report.get("calls") or (), usage_problems=report["usage"]["problems"],
+                      probe_usd=None if is_resume(str(report.get("ledger_run"))) else
+                      float((report.get("protocol_probe") or {}).get("usd") or 0.0))
 
 
 def _settle_isolation(p, timeout_s: float = 120.0) -> None:
@@ -1133,6 +1147,7 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
                   budget_account_usd=st["model_usd"])
     report.update(_evidence_classes(p, report))
     report["usage"] = _usage(p, [r.entity_id for r in runs])
+    report["accounting"] = _accounting(p, report, [r.entity_id for r in runs])
     report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
                                  if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
     # owner 2026-12-17 07:31 UTC: keep what the real agents produced, privately on the runner, so every check
