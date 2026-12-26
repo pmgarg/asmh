@@ -50,6 +50,12 @@ def currency_problem(cp, plane):
 __all__ += ["currency_problem"]
 
 
+def latest_verified_baseline(engine, project_id):
+    """The project's most recent verified merged increment (asmh.sched.integration.controller), or None."""
+    from asmh.sched.integration.controller import latest_verified_baseline as _latest
+    return _latest(engine, project_id)
+
+
 def verification_plane(cp, project_id, **ports):
     """CP19-07: the production composition of the verification and integration plane of one project
     (asmh.sched.integration.plane.verification_plane; the deployment root composes it, asmh.evals.deployment)."""
@@ -70,7 +76,7 @@ def wall_clock():
     return Clock(lambda: datetime.now(timezone.utc))
 
 
-__all__ += ["verification_plane", "control_plane", "wall_clock"]
+__all__ += ["latest_verified_baseline", "verification_plane", "control_plane", "wall_clock"]
 
 
 from asmh.sched.owner_channel import only_written_by, owner_channel, owner_channel_problems  # noqa: E402

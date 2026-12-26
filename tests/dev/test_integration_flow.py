@@ -3462,7 +3462,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None,
-          before_first_call=None):
+          before_first_call=None, qa_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3505,6 +3505,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `before_first_call` (independent review CP33-IR02): fn(platform) called once, after the plane's recovery (the signed log
     anchor and its witness verified), the policy activation and every component's composition, and before any agent run is
     launched or relaunched, so nothing can reach a model provider before it returns. What it raises ends the trial.
+    `qa_review` (independent review CP33-IR04; asmh.evals.qa_review.QaManifestChannel): the person's QA channel instead of the
+    `dev_qa` stand-in: the project waits (a declared human dependency) until the runtime manifest a QA key of the channel's
+    register signed is registered; no stand-in writes, attests or registers one.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3605,7 +3608,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review,
-                       conductor_opts=conductor_opts, test_review=test_review, dependencies=dependencies)
+                       conductor_opts=conductor_opts, test_review=test_review, dependencies=dependencies, qa_review=qa_review)
 
 
 @pytest.fixture
@@ -3794,7 +3797,7 @@ def _new_trial_project(p, proto, runtime):
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
                 merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None,
-                test_review=None, dependencies=None):
+                test_review=None, dependencies=None, qa_review=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3857,7 +3860,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             system_repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
             merges=bool(merges), host=(p.host_factory or GitHost)(p.product_repo) if merges else None,
             repo_name="asmh-product", protected_branches=("main",), policy_allows=MergePolicy(),
-            human_roles=OPERATOR_DIRECTORY.human_roles, qa_signers=qa_register,
+            human_roles=OPERATOR_DIRECTORY.human_roles,
+            qa_signers=qa_review.signers if qa_review is not None else qa_register,
             candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports,
             **({"dependencies": install} if install is not None else {}))
         vc, build_job = plane.controller, plane.build_job
@@ -3891,7 +3895,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
-            if dev_qa:
+            if qa_review is not None:                  # CP33-IR04: a person's signed manifest, or the project waits
+                workers["qa manifest (signed by the QA person)"] = lambda pid: qa_review.step(pv, pid)
+                p.qa_review = qa_review
+            elif dev_qa:
                 workers["qa manifest (DEVELOPMENT QA stand-in)"] = lambda pid: dev_qa_register(pv, pid)
             else:
                 workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
@@ -3925,6 +3932,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             p.test_reviewer.bind_product_qualification(p.prj, plane.product_qualification)
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
+    if qa_review is not None and merges:       # CP33-IR04: the missing signed manifest is a person's open work, never a stall
+        qualification["human_dependencies"] = {"qa manifest": lambda pid: qa_review.needs(p.pv, pid)}
     # conductor_opts override the defaults below (e.g. a scripted trial whose plane clock moves while it waits)
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
                             max_rounds=rounds, **{**(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,

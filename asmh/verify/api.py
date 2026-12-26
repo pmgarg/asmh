@@ -137,11 +137,12 @@ from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E4
 
 __all__ += ["MONITOR_AUDIT", "design_compilation", "monitor_open"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
-from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register_entry,  # noqa: E402
-                                    sign_attestation, template_digests, verify_attestation)
+from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegister, attestation_body,  # noqa: E402
+                                    parse_public_key, project_attestation_body, register_entry, sign_attestation, template_digests,
+                                    verdict_body, verify_attestation)
 
-__all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
-            "verify_attestation"]
+__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key",
+            "project_attestation_body", "register_entry", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
 from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
 __all__ += ["manifest_attestation"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)

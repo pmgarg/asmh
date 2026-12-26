@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evaluation_of, thaw
 from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, start_attempt
-from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations
+from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations, design_state
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_persist import product_evidence_stores
 from asmh.verify.capabilities import native_library
@@ -62,6 +62,9 @@ from asmh.core.api import workdirs
 # interface kinds a running product exposes (what product validation exercises; the journey act steps ui/api/cli/device)
 RUNTIME_INTERFACE_KINDS = ("UI_VIEW", "API_OPERATION", "CLI_COMMAND", "JOB", "EVENT_MESSAGE", "PROTOCOL_MESSAGE",
                            "HARDWARE_INTERFACE", "DATA_PIPELINE_STAGE")
+
+
+QA_PACKET_FORMAT = "asmh-qa-packet/1"
 
 
 def requirements_view(view: Any, project_id: str) -> RequirementsView:
@@ -262,6 +265,41 @@ class ProductValidation:
                                                               operator_allowed=operator_allowed, criteria_texts=texts,
                                                               require_use="QUALIFIED" if ev.get("registration")
                                                               else None)
+
+    def qa_packet(self, project_id: str) -> dict | None:
+        """CP33-IR04: what a human QA needs to write this project's runtime manifest, from committed state: the criteria
+        every obligation may name with their exact approved texts, the prohibitions a source review must judge, and the
+        approved design's interfaces, with what the design makes mandatory (CLI-only criteria, durable state). None until
+        the requirements are approved and a design is current (K04, CR-0018: before a design nobody can write it)."""
+        req = self.requirements(project_id)
+        if not req.mandatory_criteria or req.approved_interfaces is None:
+            return None
+
+        def read(v):
+            rules = {x["id"]: str(x.get("rule") or "") for p in v.projections("requirement")
+                     if p.data.get("project_id") == project_id and p.state == "APPROVED"
+                     for x in p.data.get("prohibitions") or [] if isinstance(x, Mapping) and x.get("id")}
+            return criteria_texts(v, project_id), rules
+        texts, rules = self._view(read)
+        interfaces = [thaw(i) for i in req.approved_interfaces]
+        cli = set(cli_only_criteria(interfaces, phase=self.engine.deployed_phase))
+        return thaw({"format": QA_PACKET_FORMAT, "project_id": project_id, "requirements_digest": req.digest,
+                     "criteria": {c: texts[c] for c in sorted(set(req.mandatory_criteria) | cli) if c in texts},
+                     "mandatory_criteria": sorted(req.mandatory_criteria), "cli_only_criteria": sorted(cli),
+                     "prohibitions": {p: rules.get(p, "") for p in sorted(req.mandatory_prohibitions)},
+                     "design_state": design_state(interfaces), "interfaces": interfaces})
+
+    def register_signed(self, project_id: str, manifest: Mapping, signed: Mapping, *, registrar: Mapping,
+                        require_use: str | None = None):
+        """CP33-IR04: register the runtime manifest a human QA signed for this project (RuntimeManifestRegistry
+        .register_signed): the packet it must answer and the requirements are recomputed here from committed state, and the
+        key is checked against the protected QA signer register."""
+        packet = self.qa_packet(project_id)
+        if packet is None:
+            raise PolicyDenied("signed QA manifest refused: no approved requirements with a current design")
+        return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
+                                                         registrar=registrar, signers=self.qa_signers(),
+                                                         require_use=require_use)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
         """An ACTIVE manifest bound to the current requirements that still meets every registration rule over the
