@@ -20,20 +20,24 @@ import pytest
 
 from asmh.evals import run_archive as RA
 from asmh.evals import trial_resume as TR
+from tests.dev.test_cp23_archive_roots import owner  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "rm-drill-stop"
 
 
-def drill(state: Path, run: str, fault: str) -> dict:
+def drill(state: Path, run: str, fault: str, *, owner_witness: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("ASMH_LEDGER_RUN", "ASMH_DEV_KEY_ROOT")}
     env.update(ASMH_DRILL_STATE=str(state), ASMH_DEV_KEY_ROOT=str(state / "keys"), PYTHONPATH=str(ROOT),
-               ASMH_DRILL_LEDGER_RUN=run, ASMH_DRILL_BUDGET_USD="5.0", ASMH_DRILL_FAULT=fault, GITHUB_RUN_ID=run)
+               ASMH_DRILL_LEDGER_RUN=run, ASMH_DRILL_BUDGET_USD="5.0", ASMH_DRILL_FAULT="none" if fault == "kill-early" else fault,
+               ASMH_DRILL_KILL_AFTER_COMMITS="3" if fault == "kill-early" else "", GITHUB_RUN_ID=run,
+               ASMH_DRILL_ARCHIVE_WITNESS=os.environ["ASMH_RUN_ARCHIVE_WITNESS"],
+               ASMH_DRILL_OWNER_WITNESS="1" if owner_witness else "")
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                         "tests/dev/cp21_trial_drive_drill.py::test_generation"], cwd=ROOT, env=env, capture_output=True,
                        text=True, timeout=900)
-    if fault == "kill":
+    if fault.startswith("kill"):
         assert r.returncode == 86, r.stdout[-3000:] + r.stderr[-1000:]
         return {}
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-1000:]
@@ -47,6 +51,7 @@ def runner(tmp_path, monkeypatch):
     root = tmp_path / "runner"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("ASMH_RUN_ARCHIVE", str(root / "archive"))
+    monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS", str(root / "archive-witness.json"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(root / "config"))
     monkeypatch.setenv("HOME", str(root / "home"))
     (root / "home").mkdir(mode=0o700)
@@ -110,6 +115,47 @@ def test_a_killed_first_generation_leaves_an_attributable_trial(runner):
     assert rec["status"] == TR.RUNNING and rec["project_id"] and rec["carry"]["project_id"] == rec["project_id"], rec
     assert rec["process"]["allowance_usd"] == 5.0 and rec["charged_usd"] == 0.0        # a resume charges the loss in full
     assert entry_problems(runner / "st")[0].startswith("NO_CHECKPOINTED_ANCHOR")       # clause 4 unchanged
+
+
+@needs_grader
+def test_a_killed_generation_stays_charged_and_only_an_owner_checkpointed_one_continues(runner, owner):  # noqa: F811
+    """Owner decision 20 of 2026-12-27: recovery of a killed, unarchived generation stays off until phase 2; its expenditure is not
+    erased and nothing continues it. The normal protected recovery, from a generation the owner checkpointed, works (CR-0070)."""
+    st, archive = runner / "st", runner / "archive"
+
+    def refused(run: str, why: str) -> None:
+        before = (st / "trial.db").read_bytes(), TR.read_record(st)
+        g = drill(st, run, "none", owner_witness=True)
+        assert why in (g["error"] or ""), g
+        assert not (runner / f"plane-composed-{run}").exists(), "no plane, so no model route, was composed"
+        assert ((st / "trial.db").read_bytes(), TR.read_record(st)) == before, "a refusal changes neither the store nor the charge"
+
+    assert drill(st, BASE, "none")["error"] is None
+    refused(f"{BASE}-resume-1", "CHECKPOINT")                          # an orderly end is not enough: the owner has signed nothing
+    owner.adopt(archive)
+    owner.checkpoint(archive)
+    drill(st, f"{BASE}-resume-1", "kill-early", owner_witness=True)    # the protected recovery starts, and is killed
+    rec = TR.read_record(st)
+    assert rec["status"] == TR.RUNNING and rec["process"]["generation"] == 1, rec
+    held = rec["process"]["allowance_usd"]
+    assert held == 5.0 - rec["charged_usd"]                            # nobody knows its spend: all of it counts as spent
+    refused(f"{BASE}-resume-2", "ANCHOR_UNARCHIVED")
+    owner.checkpoint(archive)                                          # the owner's next checkpoint cannot vouch for what no archive holds
+    refused(f"{BASE}-resume-2", "ANCHOR_UNARCHIVED")
+    g = drill(st, f"{BASE}-resume-2", "none")                          # even past the witness, no allowance is left to spend
+    assert "budget" in (g["error"] or "") and not (runner / f"plane-composed-{BASE}-resume-2").exists(), g
+
+
+@needs_grader
+def test_an_owner_checkpointed_generation_is_recovered_and_ends_in_order(runner, owner):  # noqa: F811
+    st, archive = runner / "st", runner / "archive"
+    g0 = drill(st, BASE, "sigterm")                                    # a cancelled job, not a killed one
+    assert g0["record"]["status"] == TR.STOPPED
+    owner.adopt(archive)
+    owner.checkpoint(archive)
+    g1 = drill(st, f"{BASE}-resume-1", "none", owner_witness=True)
+    assert g1["error"] is None and g1["record"]["project_id"] == g0["record"]["project_id"], g1
+    assert g1["report"]["charged_usd_cumulative"] >= (g0["report"]["charged_usd"] or 0)
 
 
 def test_the_first_carry_is_kept_once_and_only_for_the_running_trial(tmp_path, monkeypatch):
