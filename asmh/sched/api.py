@@ -12,6 +12,7 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems,
                                   kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
+from asmh.sched.owner_operations import OwnerOperations
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds

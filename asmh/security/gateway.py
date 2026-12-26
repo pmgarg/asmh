@@ -42,8 +42,8 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.egress import EgressPolicy
+from asmh.core.api import PolicyDenied, ValidationError, body_length
+from asmh.security.egress import EgressPolicy, connect_any
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
 CACHE_WRITE_FACTOR = 1.25        # 5-minute cache write (the default TTL), times the input rate, on every model
@@ -1253,7 +1253,7 @@ class PinnedHTTPS:
             raise PolicyDenied("[AUTHORITY] the provider transport connects only for a call that holds a ticket of a "
                                "reservation's aggregate account (B's paid route); this call holds none")
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
-        raw = socket.create_connection((addrs[0], self.port), timeout=self.timeout)
+        raw = connect_any(addrs, self.port, lambda a, p: socket.create_connection((a, p), timeout=self.timeout))[1]
         conn.sock = self.context.wrap_socket(raw, server_hostname=self.host)
         try:
             conn.request("POST", path, body=body, headers=headers)
@@ -1392,7 +1392,11 @@ class ModelGateway:
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
-                n = int(self.headers.get("content-length") or 0)
+                try:
+                    n = body_length(self.headers)
+                except ValueError as e:
+                    self.send_error(400, str(e))
+                    return
                 if n > gw.cfg.max_request_bytes:
                     self.send_error(413)
                     return

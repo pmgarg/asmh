@@ -2,6 +2,7 @@
 """S0.5.1 (FR-AD-04), S0.5.4 (FR-AD-06): derive standards control records from the frozen baseline document 16
 (matrices A and B) into asmh/gates/contracts/standards-controls.json. The baseline is the single source; --check
 fails if the stored file differs. No clause numbers: the licensed normative texts were not read (risk R08)."""
+import argparse
 import hashlib
 import json
 import re
@@ -54,8 +55,11 @@ def build():
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description='Write (or --check) the standards control records')
+    ap.add_argument("--check", action="store_true", help="change nothing; fail if the stored output differs")
+    check = ap.parse_args().check                          # P0EV-10: an unknown argument is refused, never a rewrite
     text = json.dumps(build(), indent=1, ensure_ascii=False) + "\n"
-    if "--check" in sys.argv:
+    if check:
         if not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
             sys.exit("standards-controls.json is out of date: run tools/gen_standards_controls.py")
         print("standards controls in sync")

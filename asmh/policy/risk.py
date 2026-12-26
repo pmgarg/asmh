@@ -3,9 +3,12 @@
 
 * `RiskRegister`: one versioned record per risk through the core TransitionEngine (`put_record("risk", ...)`): source,
   named human owner, likelihood and impact, treatment, linked controls and evidence, residual risk and review date.
-  Residual-risk acceptance (RISK_ACCEPTANCE) is given by the risk's human owner and binds the digest of the assessed
-  content: any later change to the treatment, controls or residual level, or the review date passing, makes the
-  acceptance not current. `gate_item` FAILS while any HIGH residual risk has no current acceptance.
+  Residual-risk acceptance is a GRANTED RISK_ACCEPTANCE approval of the core approval service, decided by the risk's
+  human owner and bound to the digest of the assessed content: any later change to the treatment, controls or residual
+  level, the review date passing, or the approval no longer being GRANTED, makes the acceptance not current.
+  `gate_item` FAILS while any HIGH residual risk has no current acceptance. Anyone authenticated may register a risk or
+  raise it; only a registered human who owns the risk or may decide a RISK_ACCEPTANCE lowers its likelihood, impact or
+  residual level or names another owner (EV2-04).
 * `SupplierRegister`: qualification records for models, tools, packages and infrastructure (identity, licence,
   security posture, SLA, data terms, conformance results), qualified and revoked by a human only. `require` refuses
   an unqualified supplier; dependency admission (`OrgContext.suppliers`) and the AI model inventory
@@ -25,7 +28,8 @@ import math
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.policy.approvals import APPROVER_ROLES, ApprovalService, Directory, binds_digest
 
 LEVELS = ("LOW", "MEDIUM", "HIGH")
 SOURCES = ("REQUIREMENT", "THREAT_MODEL", "RESEARCH", "OPERATIONS")
@@ -88,12 +92,51 @@ def _assessed(entry: Mapping[str, Any]) -> str:
     return record_digest({k: v for k, v in entry.items() if k != "acceptance"})
 
 
+ACCEPTANCE_KIND = "RISK_ACCEPTANCE"
+RISK_SUBJECT = "risk"
+RATED = ("likelihood", "impact", "residual")
+
+
+def risk_binds(view: Any, rid: str) -> dict[str, Any] | None:
+    """Binds provider of the approval subject ("risk", record id): the digest of the assessed content. None when there
+    is no such record or it cannot be read, so an approval of it is refused or goes STALE."""
+    p = view.projection("record:risk", rid)
+    data = None if p is None else thaw(p.data)
+    return {"artifact_digests": [_assessed(data)]} if isinstance(data, Mapping) and data else None
+
+
+def acceptance_grant_problem(view: Any, entry: Mapping[str, Any], approval_ref: Any, now: str | datetime) -> str:
+    """Why `approval_ref` is not a GRANTED, unexpired RISK_ACCEPTANCE of exactly this assessed risk by its owner; ""
+    when it is. Trusts only the committed approval record, which K2's guarded A01 transition moved to GRANTED."""
+    p = view.projection("approval", approval_ref) if isinstance(approval_ref, str) and approval_ref else None
+    if p is None:
+        return f"approval {approval_ref!r} does not exist"
+    d = thaw(p.data)
+    rid = _key_id(str(entry.get("project_id")), "risk", str(entry.get("risk_key")))
+    want = {"artifact_digests": [_assessed(entry)]}
+    if p.state != "GRANTED":
+        return f"approval {approval_ref} is {p.state}, not GRANTED"
+    if d.get("kind") != ACCEPTANCE_KIND or d.get("project_id") != entry.get("project_id") \
+            or d.get("subject") != {"type": RISK_SUBJECT, "id": rid}:
+        return f"approval {approval_ref} is not a {ACCEPTANCE_KIND} of this risk"
+    if d.get("binds_digest") != binds_digest(want) or binds_digest(d.get("binds") or {}) != d.get("binds_digest"):
+        return f"approval {approval_ref} binds another assessment of this risk"
+    if (d.get("approver") or {}).get("id") != (entry.get("owner") or {}).get("id"):
+        return f"approval {approval_ref} was not decided by the risk's owner"
+    if _ts(d.get("expires_at")) <= (now if isinstance(now, datetime) else _ts(now)):
+        return f"approval {approval_ref} has expired"
+    return ""
+
+
 class RiskRegister(_Records):
+    """`directory`: the plane's owner-maintained principals. Without one nobody can be recognised as a registered
+    human, so a risk cannot be lowered or given another owner (fail closed)."""
     record_type = "risk"
 
-    def __init__(self, engine: Any, *, project_id: str, now: Callable[[], str]):
+    def __init__(self, engine: Any, *, project_id: str, now: Callable[[], str], directory: Directory | None = None):
         super().__init__(engine, project_id=project_id)
         self.now = now
+        self.directory = directory if directory is not None else Directory()
 
     def get(self, risk_key: str) -> dict[str, Any]:
         p = self._get(_key_id(self.project_id, "risk", risk_key))
@@ -141,15 +184,44 @@ class RiskRegister(_Records):
                    "review_date"}
         if set(changes) - allowed or not changes:
             raise ValidationError(f"a risk update changes only {sorted(allowed)}")
+        rid = _key_id(self.project_id, "risk", risk_key)
         e = self.get(risk_key)
+        before = dict(e)
         for k, v in changes.items():
             e[k] = sorted(set(v)) if k in ("controls", "evidence") else (dict(v) if k == "owner" else v)
         self._check(e)
-        return self._put(_key_id(self.project_id, "risk", risk_key), e, actor,
-                         f"risk:{risk_key}:update:{record_digest({k: e[k] for k in allowed})}")
+        lowered = [k for k in RATED if LEVELS.index(e[k]) < LEVELS.index(before[k])]
+        new_owner = e["owner"]["id"] != before["owner"]["id"]
+        if lowered or new_owner:
+            what = " and ".join([*([f"lowering {', '.join(lowered)}"] if lowered else []),
+                                 *(["naming another owner"] if new_owner else [])])
+            who = actor.get("id")
+            if actor.get("kind") != "human" or not self.directory.is_human(who) or not (
+                    who == before["owner"]["id"] or self.directory.human_roles(who) & APPROVER_ROLES[ACCEPTANCE_KIND]):
+                raise PolicyDenied(f"{what} of risk {risk_key} is a decision of its registered human owner or of a "
+                                   f"human who may decide a {ACCEPTANCE_KIND}, not of {who}")
+        if new_owner and not self.directory.is_human(e["owner"]["id"]):
+            raise PolicyDenied(f"the new owner {e['owner']['id']} of risk {risk_key} is not a registered human")
+        # the version belongs to the key: a change back to an earlier content is a new change, not a replay of the first
+        return self._put(rid, e, actor, f"risk:{risk_key}:update:{self._get(rid).version}:"
+                                        f"{record_digest({k: e[k] for k in allowed})}")
+
+    def request_acceptance(self, approvals: ApprovalService, risk_key: str, *,
+                           requested_by: Mapping[str, str]) -> str:
+        """Asks the risk's owner to accept its residual risk: a RISK_ACCEPTANCE approval request bound to the content
+        assessed now and open until the review date. Returns its id, which `accept` takes once it is GRANTED."""
+        e = self.get(risk_key)
+        left = int((_ts(e["review_date"]) - _ts(self.now())).total_seconds())
+        if left <= 0:
+            raise PolicyDenied(f"risk {risk_key} is past its review date: review it before accepting")
+        return approvals.request(project_id=self.project_id, kind=ACCEPTANCE_KIND, scope={"action": "risk.accept", "target": risk_key},
+                                 binds={"artifact_digests": [_assessed(e)]},
+                                 subject=(RISK_SUBJECT, _key_id(self.project_id, "risk", risk_key)),
+                                 requested_by=requested_by, expires_in_s=left)
 
     def accept(self, risk_key: str, *, actor: Mapping[str, Any], approval_ref: str, rationale: str) -> dict[str, Any]:
-        """RISK_ACCEPTANCE by the risk's human owner, bound to the assessed content and valid to the review date."""
+        """Records the owner's acceptance: `approval_ref` is his GRANTED RISK_ACCEPTANCE of the content assessed now
+        (`request_acceptance`). Valid to the review date."""
         _human(actor, "residual-risk acceptance")
         e = self.get(risk_key)
         if actor["id"] != e["owner"]["id"]:
@@ -159,26 +231,33 @@ class RiskRegister(_Records):
         at = self.now()
         if _ts(e["review_date"]) <= _ts(at):
             raise PolicyDenied(f"risk {risk_key} is past its review date: review it before accepting")
+        with self.engine.store.read() as u:
+            why = acceptance_grant_problem(ReadView(u), e, approval_ref, at)
+        if why:
+            raise PolicyDenied(f"risk {risk_key} is not accepted: {why}")
         e["acceptance"] = {"by": dict(actor), "approval_ref": approval_ref, "rationale": rationale, "at": at,
                            "assessed_digest": _assessed(e), "residual": e["residual"]}
         return self._put(_key_id(self.project_id, "risk", risk_key), e, actor,
-                         f"risk:{risk_key}:accept:{e['acceptance']['assessed_digest']}")
+                         f"risk:{risk_key}:accept:{approval_ref}:{e['acceptance']['assessed_digest']}")
 
     def acceptance_current(self, entry: Mapping[str, Any]) -> bool:
-        return acceptance_current(entry, self.now())
+        with self.engine.store.read() as u:
+            return acceptance_current(ReadView(u), entry, self.now())
 
     def entries(self) -> list[dict[str, Any]]:
         return sorted(self._all(), key=lambda e: e["risk_key"])
 
     def gate_item(self) -> dict[str, Any]:
         """Release gate item: FAIL while a HIGH residual risk has no current acceptance."""
-        return high_residual_gate_item(self.entries(), self.now())
+        with self.engine.store.read() as u:
+            return high_residual_gate_item(ReadView(u), self.project_id, self.now())
 
 
-def acceptance_current(entry: Mapping[str, Any], now: str | datetime) -> bool:
-    """The entry's acceptance is current: given by the risk's CURRENT human owner, bound to exactly the assessed content
-    (any change to treatment, controls, residual, owner or review date makes the digest differ) and before the review
-    date. Anything malformed (EMPTY acceptance, missing fields) is not current (fail closed)."""
+def acceptance_current(view: Any, entry: Mapping[str, Any], now: str | datetime) -> bool:
+    """The entry's acceptance is current: given by the risk's CURRENT human owner in a RISK_ACCEPTANCE approval that is
+    still GRANTED (CR-0041 item 2), bound to exactly the assessed content (any change to treatment, controls, residual,
+    owner or review date makes the digest differ) and before the review date. Anything malformed (EMPTY acceptance,
+    missing fields) is not current (fail closed)."""
     try:
         a = entry.get("acceptance")
         if not isinstance(a, Mapping) or not a:
@@ -187,29 +266,33 @@ def acceptance_current(entry: Mapping[str, Any], now: str | datetime) -> bool:
         at = now if isinstance(now, datetime) else _ts(now)
         return (isinstance(by, Mapping) and isinstance(owner, Mapping) and by.get("kind") == "human"
                 and owner.get("kind") == "human" and bool(owner.get("id")) and by.get("id") == owner["id"]
-                and a.get("assessed_digest") == _assessed(entry) and at < _ts(entry["review_date"]))
-    except (KeyError, TypeError, ValidationError):
+                and a.get("assessed_digest") == _assessed(entry) and at < _ts(entry["review_date"])
+                and not acceptance_grant_problem(view, entry, a.get("approval_ref"), at))
+    except (AttributeError, KeyError, TypeError, ValidationError):
         return False
 
 
 HIGH_RESIDUAL_CHECK = "risk_register.high_residual_accepted"
 
 
-def high_residual_gate_item(entries: Iterable[Mapping[str, Any]], now: str | datetime) -> dict[str, Any]:
-    """FAIL while any HIGH residual risk of the entries has no current acceptance by its owner (FR-POL-13). An entry
-    whose residual is unreadable counts as HIGH (fail closed)."""
+def high_residual_gate_item(view: Any, project_id: str, now: str | datetime) -> dict[str, Any]:
+    """FAIL while any HIGH residual risk of the project has no current acceptance by its owner (FR-POL-13). An entry
+    whose residual is unreadable counts as HIGH (fail closed). `registered` is the number of risks in the register: 0
+    means that nobody recorded a risk, which CR-0041 item 2 lets pass and the gate's detail says in words."""
+    entries = [e for e in (thaw(p.data) for p in view.projections("record:risk")) if e.get("project_id") == project_id]
     unaccepted = sorted(str(e.get("risk_key")) for e in entries
-                        if e.get("residual") not in ("LOW", "MEDIUM") and not acceptance_current(e, now))
-    return {"item": HIGH_RESIDUAL_CHECK, "status": "FAIL" if unaccepted else "PASS", "unaccepted": unaccepted}
+                        if e.get("residual") not in ("LOW", "MEDIUM") and not acceptance_current(view, e, now))
+    return {"item": HIGH_RESIDUAL_CHECK, "status": "FAIL" if unaccepted else "PASS", "unaccepted": unaccepted,
+            "registered": len(entries)}
 
 
 def high_residual_check(view: Any, project_id: str, now: str | datetime) -> tuple[str, str]:
     """The gate check `risk_register.high_residual_accepted` (owner decision 6, 2026-12-23; gate item SEC-RSK-1 of the
     CR-0041 gate-item overlay) over the committed risk records of the project in one ReadView: (PASS|FAIL, detail).
-    Trusts only `record:risk` projections of this project (written through the transition engine)."""
-    rows = [thaw(p.data) for p in view.projections("record:risk")]
-    g = high_residual_gate_item([r for r in rows if r.get("project_id") == project_id], now)
-    detail = ("no HIGH residual risk without a current acceptance by its owner" if g["status"] == "PASS"
+    Trusts only `record:risk` and `approval` projections (written through the transition engine)."""
+    g = high_residual_gate_item(view, project_id, now)
+    detail = ("the risk register is empty: no risk of this project was assessed" if not g["registered"]
+              else "no HIGH residual risk without a current acceptance by its owner" if g["status"] == "PASS"
               else f"HIGH residual risks without a current acceptance by their owner: {g['unaccepted']}")
     return g["status"], detail
 

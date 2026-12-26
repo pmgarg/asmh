@@ -20,7 +20,7 @@ from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalG
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
                                    escalation_in_transaction, k5_view, make_effects, non_waivable,
                                    operator_overlay as approval_operator_overlay)
-from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
+from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation, known_roles,  # noqa: F401
                                K4_OVERLAYS, RunToken, api_request_schema_files, enforced_openapi, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
                                   load_matrix)
@@ -36,13 +36,13 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
            "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
-           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
+           "Forbidden", "HumanToken", "Operation", "known_roles", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
            "enforced_openapi", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
-from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
-                              SupplierRegister, high_residual_check, select_architecture)
+from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
+                              SupplierRegister, high_residual_check, risk_binds, select_architecture)
 
-__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RiskRegister", "SupplierRegister", "high_residual_check",
+__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
@@ -68,11 +68,13 @@ __all__ += ["OWNER_RESOLUTION_KIND", "OWNER_RESOLUTION_ROLE", "OWNER_RESOLUTION_
 from asmh.policy.approvals import (TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,  # noqa: F401,E402
                                    TEST_REVIEW_QUALIFICATION_SUBJECT, TEST_REVIEW_SUBJECT)
 __all__ += ["TEST_REVIEW_AUTOMATED", "TEST_REVIEW_HUMAN", "TEST_REVIEW_QUALIFICATION_SUBJECT", "TEST_REVIEW_SUBJECT"]
-from asmh.policy.waiver_authority import (LOG_ANCHOR_RECOVERY, PROJECT_KEY_CONTROL,  # noqa: F401,E402
+from asmh.policy.waiver_authority import (EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVERY, OWNER_OPERATIONS,  # noqa: F401,E402
+                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+                                         data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
-                                         verify_owner_authorization)
-__all__ += ["LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
-            "verify_owner_authorization"]
+                                         verify_owner_authorization, operation_claims, sign_owner_operation)
+__all__ += ["LEGAL_HOLD", "PLANE_OPERATIONS", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
+            "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402
 from asmh.policy.settled import authority_refusal as settled_authority_refusal  # noqa: F401,E402

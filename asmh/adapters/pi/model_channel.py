@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from asmh.adapters.pi.channel import _UnixConn, _UnixHTTPServer
+from asmh.core.api import body_length
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
 MAX_BODY = 8_000_000
@@ -29,6 +30,8 @@ def _read_chunked(rfile) -> bytes:
     out = bytearray()
     while True:
         size = int(rfile.readline().split(b";")[0].strip() or b"0", 16)
+        if not 0 <= size <= MAX_BODY:            # -1 would read until the client closes (SEC-12)
+            raise ValueError("request body too large" if size > 0 else "a negative chunk size")
         if size == 0:
             while rfile.readline() not in (b"\r\n", b"\n", b""):
                 pass
@@ -97,7 +100,7 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                     body = _read_chunked(self.rfile)
                 else:
-                    n = int(self.headers.get("Content-Length") or 0)
+                    n = body_length(self.headers)
                     if n > MAX_BODY:
                         raise ValueError("request body too large")
                     body = self.rfile.read(n) if n else b""

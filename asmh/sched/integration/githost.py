@@ -70,11 +70,11 @@ class GitHost:
 
     def merge_tree(self, target_revision: str, candidate: str) -> MergeTree:
         """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
-        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",      # -z: names unquoted
                       _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
-        lines = r.stdout.splitlines()
+        lines = r.stdout.split("\0")
         if r.returncode == 1:
-            return MergeTree(None, tuple(sorted(set(lines[1:]))) or ("unknown",))
+            return MergeTree(None, tuple(sorted({x for x in lines[1:] if x})) or ("unknown",))
         return MergeTree(lines[0].strip(), ())
 
     def commit_tree(self, tree: str, parents: list[str], message: str) -> str:

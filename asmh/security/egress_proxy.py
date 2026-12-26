@@ -35,9 +35,9 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied
+from asmh.core.api import AsmhError, PolicyDenied, body_length
 from asmh.security.broker import SecretBroker
-from asmh.security.egress import EgressPolicy, canonical_host
+from asmh.security.egress import EgressPolicy, canonical_host, connect_any
 from asmh.security.roles import role_matrix
 from asmh.security.telemetry import DEFAULT as REDACTOR, RedactingSink
 
@@ -69,7 +69,7 @@ class Route:
     role: str
     host: str
     port: int
-    address: str
+    addresses: tuple[str, ...]                 # every resolved address, each checked (decide_resolved)
 
 
 class EgressProxy:
@@ -111,7 +111,7 @@ class EgressProxy:
         d = policy.decide_resolved(d.host, port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"{host}:{port}: {d.reason}")
-        return Route(run_id, project_id, role, d.host, int(port), addrs[0])
+        return Route(run_id, project_id, role, d.host, int(port), tuple(addrs))
 
     def _log(self, entry: dict[str, Any]) -> None:
         self.log({"event": "egress.request", **entry})
@@ -161,7 +161,7 @@ class EgressProxy:
                     r = proxy.route(claims, host.strip("[]"), int(port))
                 except AsmhError as e:
                     return self._refuse(403, str(e), entry)
-                entry.update(role=r.role, host=r.host, port=r.port, address=r.address)
+                entry.update(role=r.role, host=r.host, port=r.port, address=r.addresses[0])
                 self.send_response(200, "Connection established")
                 self.end_headers()
                 self.wfile.flush()
@@ -180,7 +180,7 @@ class EgressProxy:
                                 "reason": "TLS server name does not match the CONNECT destination"})
                     return
                 try:
-                    up = proxy.connect(r.address, r.port)
+                    entry["address"], up = connect_any(r.addresses, r.port, proxy.connect)
                     up.sendall(hello)
                 except OSError as e:
                     proxy._log({**entry, "decision": "DENY", "status": 200,
@@ -204,7 +204,7 @@ class EgressProxy:
                     r = proxy.route(claims, u.hostname, port)
                 except AsmhError as e:
                     return self._refuse(403, str(e), entry)
-                entry.update(role=r.role, host=r.host, port=r.port, address=r.address)
+                entry.update(role=r.role, host=r.host, port=r.port, address=r.addresses[0])
                 inj = None
                 if handle:
                     if proxy.broker is None:
@@ -216,9 +216,12 @@ class EgressProxy:
                         return self._refuse(403, str(e), {**entry, "handle": handle})
                     entry["handle"] = handle
                     REDACTOR.register_secret(inj.secret)       # any later telemetry carrying it is scrubbed
-                n = int(self.headers.get("Content-Length") or 0)
-                if n > MAX_BODY or self.headers.get("Transfer-Encoding"):
-                    return self._refuse(413, "request body too large or chunked", entry)
+                try:
+                    n = body_length(self.headers)
+                except ValueError as e:
+                    return self._refuse(400, str(e), entry)
+                if n > MAX_BODY:
+                    return self._refuse(413, "request body too large", entry)
                 body = self.rfile.read(n) if n else b""
                 headers = [(k, v) for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP
                            and (inj is None or k.lower() != inj.header.lower())]
@@ -226,7 +229,7 @@ class EgressProxy:
                     headers = [(k, v) for k, v in headers if k.lower() != "accept-encoding"]
                     headers += [(inj.header, inj.value), ("Accept-Encoding", "identity")]
                 try:
-                    status, reason, rheaders, rbody = _exchange(proxy, r, inj is not None, self.command,
+                    status, reason, rheaders, rbody = _exchange(proxy, r, entry, inj is not None, self.command,
                                                                 u.path or "/", u.query, headers, body)
                 except (OSError, http.client.HTTPException, ValueError) as e:
                     return self._refuse(502, f"upstream failed: {e.__class__.__name__}", entry)
@@ -262,9 +265,9 @@ class EgressProxy:
         return srv
 
 
-def _exchange(proxy: EgressProxy, r: Route, use_tls: bool, method: str, path: str, query: str,
+def _exchange(proxy: EgressProxy, r: Route, entry: dict[str, Any], use_tls: bool, method: str, path: str, query: str,
               headers: list[tuple[str, str]], body: bytes) -> tuple[int, str, list[tuple[str, str]], bytes]:
-    sock = proxy.connect(r.address, r.port)
+    entry["address"], sock = connect_any(r.addresses, r.port, proxy.connect)
     try:
         if use_tls:
             sock = proxy.tls(sock, r.host)

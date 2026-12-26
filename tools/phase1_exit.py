@@ -2,6 +2,7 @@
 """Phase 1 exit coverage map (S1.15.1; FR-EV-01, FR-EV-07). Workstream EXIT.
 
   python tools/phase1_exit.py coverage [--json OUT] [--markdown OUT]
+        [--heldout-result FILE --approvals FILE --register FILE --microvm-artefacts DIR --microvm-rootfs FILE]
 
 For every mandatory item (MC requirement) and functional item of governance/exit-reports/templates/phase-1.json it
 lists what the repository offers as evidence: the phase 1 stories that carry the requirement (ledger), their status
@@ -12,6 +13,10 @@ the RTM acceptance-test id. It assigns a READINESS, never a verdict:
            and at least one named acceptance test exists;
   PENDING  stories exist but at least one is not yet candidate-ready, or names no existing test;
   GAP      no phase 1 story carries the item.
+
+FR-VR-19 (the qualified verifier, EV2-08) is READY only when the owner's signed result on the held-out suite is in force for
+exactly this verifier (asmh.evals.heldout_approval; the files as for its `status` command). Not asked, or not in force: PENDING,
+with every reason in the packet.
 
 PASS / FAIL verdicts come only from the signed exit evidence and the independent reviewer (phase 0 process:
 tools/phase0_evidence.py observe / prepare / sign / decide); this tool never marks anything PASS."""
@@ -51,7 +56,12 @@ def test_exists(ref: str, root: Path = ROOT, _cache: dict = {}) -> bool:  # noqa
     return name in _cache[key]
 
 
-def coverage(root: Path = ROOT) -> dict:
+NOT_ASKED = {"in_force": False, "problems": ["not asked: give --heldout-result, --approvals, --register and the microVM"]}
+
+
+def coverage(root: Path = ROOT, qualification: dict | None = None) -> dict:
+    """`qualification`: what asmh.evals.heldout_approval says of the verifier ({in_force, problems}); None = not asked."""
+    qualification = qualification or NOT_ASKED
     template = json.loads((root / TEMPLATE.relative_to(ROOT)).read_text())
     ledger = json.loads((root / LEDGER.relative_to(ROOT)).read_text())
     with open(root / RTM.relative_to(ROOT), newline="", encoding="utf-8") as f:
@@ -78,7 +88,10 @@ def coverage(root: Path = ROOT) -> dict:
                               "missing_tests": [t for t in tests if t not in existing],
                               "limitations": list(s.get("limitations") or ())})
             r = rtm.get(rid, {})
-            rows.append({"id": rid, "readiness": "GAP" if not carrying else ("READY" if ready else "PENDING"),
+            extra = {}
+            if rid == "FR-VR-19":
+                ready, extra = ready and qualification["in_force"] is True, {"qualification": dict(qualification)}
+            rows.append({"id": rid, "readiness": "GAP" if not carrying else ("READY" if ready else "PENDING"), **extra,
                          "requirement_status": (ledger["requirements"].get(rid) or {}).get("status"),
                          "rtm_test_id": r.get("test_id"), "rtm_stories": r.get("stories"), "stories": srows})
         counts = {k: sum(1 for r in rows if r["readiness"] == k) for k in ("READY", "PENDING", "GAP")}
@@ -97,6 +110,9 @@ def markdown(cov: dict) -> str:
             st = ", ".join(f"{s['story']} ({s['status']})" for s in r["stories"]) or "none"
             te = ", ".join(f"{s['existing_tests']}/{s['acceptance_tests']}" for s in r["stories"]) or "-"
             lines.append(f"| {r['id']} | {r['readiness']} | {st} | {te} |")
+        lines += ["", *(f"{r['id']}: verifier qualification "
+                        + ("in force" if r["qualification"]["in_force"] else "NOT in force: " + "; ".join(r["qualification"]["problems"]))
+                        for r in data["items"] if "qualification" in r)]
         lines.append("")
     return "\n".join(lines)
 
@@ -108,8 +124,23 @@ def main(argv=None) -> int:
     c.add_argument("--json")
     c.add_argument("--markdown")
     c.add_argument("--root", default=str(ROOT), help="repository tree to read (default: this checkout)")
+    held = ("heldout_result", "approvals", "register", "microvm_artefacts", "microvm_rootfs")
+    for name in held:
+        c.add_argument("--" + name.replace("_", "-"))
     a = ap.parse_args(argv)
-    cov = coverage(Path(a.root))
+    given = [getattr(a, n) for n in held]
+    if any(given) and not all(given):
+        ap.error("the verifier's qualification needs all of " + ", ".join("--" + n.replace("_", "-") for n in held))
+    qualification = None
+    if all(given):
+        sys.path.insert(0, str(ROOT))
+        from asmh.core.api import AsmhError
+        from asmh.evals.heldout_approval import protected_status
+        try:
+            qualification = protected_status(*given)
+        except AsmhError as e:
+            qualification = {"in_force": False, "problems": [str(e)]}
+    cov = coverage(Path(a.root), qualification)
     if a.json:
         Path(a.json).write_text(json.dumps(cov, indent=1, ensure_ascii=False) + "\n")
     if a.markdown:

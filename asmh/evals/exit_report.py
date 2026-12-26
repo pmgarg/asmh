@@ -198,10 +198,15 @@ class EvidenceRecord:
     verified_at: datetime
     verifier: str                   # identity that produced and signed the verification
     trusted: bool                   # the resolver verified provenance (signature, store, chain)
+    problems: tuple[str, ...] = ()  # why the record's own observations do not support its outcome (P0EV-06)
 
 
 class EvidenceResolver(Protocol):
     def resolve(self, ref: str) -> EvidenceRecord | None: ...
+
+    def trusted_failures(self, obligation_id: str, candidate_digest: str) -> list[str]:
+        """Refs of every trusted FAIL of the obligation at the candidate, cited by the report or not."""
+        ...
 
 
 def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolver: EvidenceResolver | None = None,
@@ -226,6 +231,9 @@ def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolv
             if resolver is None:
                 unverifiable.append(f"{item['id']}: no trusted evidence resolver available")
                 continue
+            failed = resolver.trusted_failures(item["id"], candidate_digest)
+            if failed:                          # P0EV-06: a trusted FAIL is never outvoted by a PASS beside it
+                reasons.append(f"{item['id']}: trusted FAIL evidence for this candidate ({', '.join(failed)})")
             if not item.get("evidence"):
                 reasons.append(f"{item['id']}: PASS without evidence")
                 continue
@@ -244,6 +252,7 @@ def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolv
                     bad.append("bound to another candidate")
                 if rec.outcome != "PASS":
                     bad.append(f"outcome {rec.outcome}")
+                bad += rec.problems
                 if rec.verifier in BUILDER_IDENTITIES:
                     bad.append("produced by the builder")
                 if not (now - max_age <= rec.verified_at <= now):

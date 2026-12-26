@@ -222,6 +222,14 @@ def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
 
 
+def test_an_author_written_as_human_id_is_the_same_person(w):
+    """SEC-12: a trace writes a person as human:<id>; the approver is compared by the bare directory id."""
+    ap = approver_for("SPEC")
+    rid, _ = w.ask("SPEC", authors=[f"human:{ap}"])
+    with guard_fails("author"):
+        w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
+
+
 @pytest.mark.parametrize("kind", OPEN_KINDS)
 @pytest.mark.parametrize("who", [{"id": "builder-1", "kind": "agent_role"}, {"id": "builder-1", "kind": "human"},
                                  {"id": "asmh-integration-controller", "kind": "service"}])

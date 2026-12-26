@@ -1,4 +1,5 @@
 """Write bundle.yaml for a profile bundle directory (file digests). Usage: make_profile_bundle.py <dir> [--check]."""
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -18,8 +19,13 @@ def manifest(d: Path) -> str:
 
 
 if __name__ == "__main__":
-    d = Path(sys.argv[1])
+    ap = argparse.ArgumentParser(description="Write (or --check) a profile bundle manifest")
+    ap.add_argument("directory")
+    ap.add_argument("--check", action="store_true", help="change nothing; fail if the stored manifest differs")
+    args = ap.parse_args()                                 # P0EV-10: an unknown argument is refused, never a rewrite
+    check = args.check
+    d = Path(args.directory)
     text = manifest(d)
-    if "--check" in sys.argv:
+    if check:
         sys.exit(0 if (d / "bundle.yaml").read_text() == text else "bundle.yaml out of date")
     (d / "bundle.yaml").write_text(text)

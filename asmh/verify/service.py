@@ -714,6 +714,7 @@ class VerificationPlan:
     pythonpath: tuple[str, ...] = (".",)
     timeout_s: int = 300
     security_relevant: bool = False
+    security_reason: str = ""                   # why it is, or is not (VER-06, build_jobs.security_trigger); recorded
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
     service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
     service_port: int = 8080
@@ -787,6 +788,8 @@ class VerificationRun:
     gaps: tuple[str, ...]
     executor: Mapping
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+    security_relevant: bool = False
+    security_reason: str = ""
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
         """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
@@ -978,7 +981,7 @@ class VerifierService:
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:], facts={"build_output": build_output(out)}))
-        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        all_tests = [p for p in fc.files if p.endswith(".py") and Path(p).name != "conftest.py" and MU.is_test_file(p)]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
         if (1 in levels or release_scope) and build_ok:
@@ -1007,7 +1010,8 @@ class VerifierService:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
-        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome, plan.security_relevant,
+                               plan.security_reason)
 
     def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
         """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the

@@ -8,8 +8,9 @@ import pytest
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.store import InMemoryStateStore
 from asmh.core.transitions import TransitionEngine
+from asmh.policy.approvals import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine
 from asmh.policy.risk import (ARCH_DIMENSIONS, BASELINE_ITEMS, QUALIFICATION_FIELDS, ConfigurationBaselines,
-                              RiskRegister, SupplierRegister, select_architecture)
+                              RiskRegister, SupplierRegister, risk_binds, select_architecture)
 from asmh.security.admission import OrgContext, admit
 from asmh.security.ai_governance import ModelInventory
 from tests.dev.test_ai_governance import PROFILE
@@ -31,9 +32,8 @@ class Clock:
         return self.t
 
 
-@pytest.fixture
-def engine():
-    return TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+DIRECTORY = Directory({"olivia": {"kind": "human", "roles": ["owner"]}, "sam": {"kind": "human", "roles": ["owner"]},
+                       "rob": {"kind": "human", "roles": ["reviewer"]}, "builder": {"kind": "agent_role"}})
 
 
 @pytest.fixture
@@ -41,9 +41,34 @@ def clock():
     return Clock()
 
 
+def _dt(clock):
+    from datetime import datetime
+    return lambda: datetime.fromisoformat(clock().replace("Z", "+00:00"))
+
+
+@pytest.fixture
+def engine(clock):
+    g = ApprovalGuards(DIRECTORY, {"risk": risk_binds}, clock=_dt(clock))
+    return TransitionEngine(InMemoryStateStore(),
+                            guards={**g.guards(), **{n: dispatch_by_machine(n, ps)
+                                                     for n, ps in g.machine_scoped().items()}}, effects={})
+
+
+@pytest.fixture
+def approvals(engine, clock):
+    return ApprovalService(engine, clock=_dt(clock))
+
+
+def granted(risks, approvals, key="R-1", by=OWNER):
+    """The risk owner's GRANTED RISK_ACCEPTANCE of what the register holds now."""
+    rid = risks.request_acceptance(approvals, key, requested_by=CTRL)
+    approvals.grant(rid, by, approvals.record(rid)["binds_digest"])
+    return rid
+
+
 @pytest.fixture
 def risks(engine, clock):
-    r = RiskRegister(engine, project_id=PRJ, now=clock)
+    r = RiskRegister(engine, project_id=PRJ, now=clock, directory=DIRECTORY)
     r.register(risk_key="R-1", title="tenant data leak via shared cache", source="THREAT_MODEL", owner=OWNER,
                likelihood="MEDIUM", impact="HIGH", treatment="MITIGATE", controls=["per-tenant cache keys"],
                evidence=["evd_01J00000000000000000000001"], residual="HIGH", review_date="2027-01-31T00:00:00Z",
@@ -54,13 +79,14 @@ def risks(engine, clock):
 
 
 # ------------------------------------------------------------------------------------------------------- risks
-def test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate(risks):
+def test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate(risks, approvals):
     """Proves AT-FR-POL-13 (register gate item): HIGH residual unaccepted FAILs."""
     g = risks.gate_item()
     assert g["status"] == "FAIL" and g["unaccepted"] == ["R-1"]
-    risks.accept("R-1", actor=OWNER, approval_ref="apr_01J00000000000000000000009", rationale="mitigated to cache "
+    risks.accept("R-1", actor=OWNER, approval_ref=granted(risks, approvals), rationale="mitigated to cache "
                  "keys; residual accepted until review")
-    assert risks.gate_item() == {"item": "risk_register.high_residual_accepted", "status": "PASS", "unaccepted": []}
+    assert risks.gate_item() == {"item": "risk_register.high_residual_accepted", "status": "PASS", "unaccepted": [],
+                                 "registered": 2}
 
 
 def test_acceptance_is_human_and_by_the_owner_only(risks):
@@ -79,8 +105,8 @@ def test_mitigation_cannot_drop_its_controls(risks):
         risks.update("R-1", actor=AGENT, controls=[])
 
 
-def test_change_after_acceptance_and_review_date_invalidate(risks, clock):
-    risks.accept("R-1", actor=OWNER, approval_ref="apr_x", rationale="ok")
+def test_change_after_acceptance_and_review_date_invalidate(risks, clock, approvals):
+    risks.accept("R-1", actor=OWNER, approval_ref=granted(risks, approvals), rationale="ok")
     risks.update("R-1", actor=AGENT, treatment="ACCEPT")
     assert risks.gate_item()["status"] == "FAIL"                           # assessed content changed
     risks.update("R-1", actor=AGENT, treatment="MITIGATE")
@@ -90,9 +116,57 @@ def test_change_after_acceptance_and_review_date_invalidate(risks, clock):
     with pytest.raises(PolicyDenied, match="review date"):
         risks.accept("R-1", actor=OWNER, approval_ref="apr_y", rationale="again")
     risks.update("R-1", actor=OWNER, review_date="2027-06-30T00:00:00Z")
-    risks.accept("R-1", actor=OWNER, approval_ref="apr_y", rationale="reviewed")
+    risks.accept("R-1", actor=OWNER, approval_ref=granted(risks, approvals), rationale="reviewed")
     assert risks.gate_item()["status"] == "PASS"
     risks.update("R-1", actor=OWNER, owner=OTHER)                          # new owner must accept again
+    assert risks.gate_item()["status"] == "FAIL"
+
+
+def test_only_a_registered_responsible_human_lowers_a_risk_or_names_its_owner(risks, engine, clock):
+    """EV2-04: an agent, a service, an unregistered name and a human without the role may raise a risk, never lower
+    it or hand it to somebody who then accepts it."""
+    for actor in (AGENT, CTRL, {"id": "mallory", "kind": "human"}, {"id": "rob", "kind": "human"},
+                  {"id": "olivia", "kind": "agent_role"}, {"id": "builder", "kind": "human"}):
+        for change in ({"residual": "LOW"}, {"residual": "MEDIUM"}, {"likelihood": "LOW"}, {"impact": "LOW"},
+                       {"owner": OTHER}, {"owner": {"id": "mallory", "kind": "human"}}):
+            with pytest.raises(PolicyDenied):
+                risks.update("R-1", actor=actor, **change)
+    risks.update("R-2", actor=AGENT, residual="HIGH")                      # raising it is anyone's
+    assert risks.gate_item()["unaccepted"] == ["R-1", "R-2"]
+    with pytest.raises(PolicyDenied, match="not a registered human"):
+        risks.update("R-1", actor=OWNER, owner={"id": "mallory", "kind": "human"})
+    with pytest.raises(PolicyDenied):                                      # no directory: nobody is recognised
+        RiskRegister(engine, project_id=PRJ, now=clock).update("R-1", actor=OWNER, residual="LOW")
+    risks.update("R-1", actor=OWNER, residual="LOW")
+    risks.update("R-2", actor=OTHER, residual="LOW")
+    assert risks.gate_item()["status"] == "PASS"
+    risks.update("R-1", actor=AGENT, residual="HIGH")
+    assert risks.gate_item()["unaccepted"] == ["R-1"]
+    risks.update("R-1", actor=OWNER, residual="LOW")                       # the same change again takes effect again
+    assert risks.gate_item()["status"] == "PASS"
+
+
+def test_an_acceptance_needs_the_owners_granted_approval_of_this_assessment(risks, approvals, clock):
+    """EV2-04: approval_ref ABSENT, not decided, denied, by another human, of another risk or of an older assessment is
+    refused; a grant that is revoked later stops counting."""
+    def refused(ref, why):
+        with pytest.raises(PolicyDenied, match=why):
+            risks.accept("R-1", actor=OWNER, approval_ref=ref, rationale="x")
+    refused("anything", "does not exist")
+    open_ = risks.request_acceptance(approvals, "R-1", requested_by=CTRL)
+    refused(open_, "REQUESTED, not GRANTED")
+    approvals.deny(open_, OWNER)
+    refused(open_, "DENIED, not GRANTED")
+    refused(granted(risks, approvals, by=OTHER), "not decided by the risk's owner")
+    refused(granted(risks, approvals, "R-2", by=OTHER), "not a RISK_ACCEPTANCE of this risk")
+    old = granted(risks, approvals)
+    risks.update("R-1", actor=AGENT, controls=["per-tenant cache keys", "tenant id in every key"])
+    refused(old, "another assessment")
+    assert risks.gate_item()["status"] == "FAIL"
+    good = granted(risks, approvals)
+    risks.accept("R-1", actor=OWNER, approval_ref=good, rationale="ok")
+    assert risks.gate_item()["status"] == "PASS"
+    approvals.revoke(good, OWNER)
     assert risks.gate_item()["status"] == "FAIL"
 
 

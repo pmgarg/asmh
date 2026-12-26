@@ -125,6 +125,19 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         same. Add the record to the "checkpoints" list of governance/archive-chain-checkpoints.json on
         governance/phase1-controls: the paid gate fails closed without a current one
 
+  reviewer_cli.py owner-operation --capability EVIDENCE_REVOCATION --operation revoke --project prj_...
+        --target evidence_id=evd_... --target reason=VERIFIER_DEFECT --ref REF [--hours 24] --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
+        --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
+        --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
+        exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
+        directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
+        status.txt you pass with --status: it names the plane and the key status the signature is bound to). The plane applies
+        it at its next maintenance round and moves it aside as applied, or as refused with the reason in refused.txt. Valid
+        for at most 24 h, for this project and target only, once. A shredded project cannot be recovered by anybody.
+
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
         Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
@@ -622,6 +635,60 @@ def classifier_labels(cred, packet: dict, labels: dict, *, confirm) -> dict:
     return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(body), CA.labels_phrase(body), confirm)
 
 
+def _plane_status(args) -> tuple[str, dict]:
+    """The plane and the project's entry of the status file the plane wrote for the owner."""
+    if not args.status:
+        raise ValidationError(f"{args.capability} needs --status: the status.txt of the plane's operations project")
+    try:
+        doc = json.loads(Path(args.status).read_text(encoding="utf-8"))
+        return str(doc["plane"]), dict(doc["projects"][args.project])
+    except KeyError:
+        raise ValidationError(f"the status file names no project {args.project}") from None
+    except (OSError, ValueError, TypeError):
+        raise ValidationError("the status file is not the one the plane wrote (or it states why it has none)") from None
+
+
+def owner_operation_predicate(args, now) -> dict:
+    """The exact operation the owner authorizes: capability, operation, project, target and, for the plane's operations, what
+    its status file says they are bound to."""
+    import uuid
+    from datetime import timedelta
+
+    from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL
+    if args.operation not in OWNER_OPERATIONS.get(args.capability, ()):
+        raise ValidationError(f"no operation {args.capability} {args.operation}; one of "
+                              f"{ {k: list(v) for k, v in OWNER_OPERATIONS.items()} }")
+    if not 0 < args.hours <= 24:
+        raise ValidationError("--hours is above 0 and at most 24")
+    target = dict(t.split("=", 1) for t in args.target if "=" in t)
+    if len(target) != len(args.target) or not target:
+        raise ValidationError("--target is name=value, each name once")
+    bound = {}
+    if args.capability in PLANE_OPERATIONS:
+        plane, entry = _plane_status(args)
+        want = {"reason", "scope"} if args.capability == LEGAL_HOLD else {"reason"}
+        if set(target) != want or not all(v.strip() for v in target.values()):
+            raise ValidationError(f"{args.capability} names the targets {sorted(want)}")
+        if args.capability == PROJECT_KEY_CONTROL:
+            bound = {"plane": plane, "prior": entry["prior"]}
+        else:
+            target["plane"] = plane
+
+    def iso(d) -> str:
+        return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"capability": args.capability, "operation": args.operation, "projects": [args.project], "target": target, **bound,
+            "decision_ref": args.ref, "nonce": uuid.uuid4().hex,
+            "granted_at": iso(now), "expires_at": iso(now + timedelta(hours=args.hours))}
+
+
+def owner_operation(cred, args, *, confirm) -> dict:
+    """The owner's signed operation for a running plane (asmh.sched.owner_operations). OWNER_APPROVER SSH-ED25519 only."""
+    from datetime import datetime, timezone
+
+    from asmh.policy.api import sign_owner_operation
+    return sign_owner_operation(owner_operation_predicate(args, datetime.now(timezone.utc)), cred, confirm)
+
+
 def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
     """CP22-04: the owner's signed authorization of one archive-authority operation (first bootstrap, adoption,
     baseline, archive or key retirement, root migration) exactly as the runner's dry run printed its REQUEST
@@ -790,6 +857,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--defective-test", action="store_true")
+    p = sub.add_parser("owner-operation")
+    p.add_argument("--credential-file")
+    for a in ("--project", "--capability", "--operation", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--target", action="append", default=[], required=True)
+    p.add_argument("--status")
+    p.add_argument("--hours", type=float, default=24)
     p = sub.add_parser("archive-op")
     p.add_argument("--credential-file")
     for a in ("--request", "--reason", "--ref", "--out"):
@@ -933,6 +1007,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                          ReviewerTrust(ReviewerRegister.load(Path(args.register))), expect=expect)
             print(json.dumps({"verified": True, "project_id": body["project_id"], "provenance": body["provenance"],
                               "attested_by": body["attested_by"], "attested_at": body["attested_at"]}, indent=1))
+        elif args.cmd == "owner-operation":
+            _write_new(args.out, owner_operation(load_credential(_cred_path(args)), args, confirm=confirm))
+            print(f"signed owner operation written to {args.out}: put it into the plane's owner-operations directory")
         elif args.cmd == "export-request":
             from asmh.evals import owner_decision as OD
             req = OD.build_request(args.kind, _read_json(args.packet), runner=args.runner,

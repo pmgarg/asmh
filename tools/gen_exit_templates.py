@@ -6,6 +6,7 @@ requirements. Writes asmh/evals/contracts/phase-obligations.json (with the inven
 governance/exit-reports/templates/. Approved changes and applicability decisions are applied at check time from
 asmh/evals/contracts/obligation-decisions.json.
 Usage: gen_exit_templates.py [--check]"""
+import argparse
 import hashlib
 import json
 import sys
@@ -41,8 +42,11 @@ def templates() -> dict[str, str]:
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description='Write (or --check) the phase obligations and exit templates')
+    ap.add_argument("--check", action="store_true", help="change nothing; fail if the stored output differs")
+    check = ap.parse_args().check                          # P0EV-10: an unknown argument is refused, never a rewrite
     obl = obligations()
-    if "--check" in sys.argv:
+    if check:
         bad = [] if OBL.exists() and OBL.read_text() == obl else [str(OBL)]
         if not bad:
             bad = [n for n, t in templates().items() if not (OUT / n).exists() or (OUT / n).read_text() != t]

@@ -44,6 +44,24 @@ def outcomes(b):
 
 
 @needs_grader
+def test_the_system_plan_carries_the_security_trigger_into_its_record(s):
+    """V-IB-03, VER-06: the system job asks the same trigger as a task's job, and the attempt keeps the reason either way."""
+    req = {"request_id": REQUEST, "subject": {"machine": "project", "id": s.p.prj}}
+    kw = s.sjobs(req)
+    assert kw["plan"].security_relevant is False and "no threat model" in kw["plan"].security_reason
+    rec = s.sys.verify(s.p.prj, REQUEST, **kw)
+    assert rec["level_selection"] == {"levels": [2], "security_relevant": False, "reason": kw["plan"].security_reason}
+    with s.p.store.read() as u:
+        kept = [thaw(a.data["level_selection"]) for a in u.projections.list("record:verification_attempt") if a.data.get("level_selection")]
+    assert rec["level_selection"] in kept and len(kept) == 2                                    # the task's run and the system's
+    from tests.dev.test_threat_model import model
+    from tests.dev.test_verify_build_jobs import _security_model
+    _security_model(s, model(project_id=s.p.prj))
+    plan = s.sjobs(req)["plan"]
+    assert plan.security_relevant is True and plan.security_reason
+
+
+@needs_grader
 def test_system_run_signs_current_pass_evidence_for_every_in_scope_criterion(s):
     assert outcomes(s) == []                                           # no system verification yet: P12 refuses
     kw = s.sjobs({"request_id": REQUEST, "subject": {"machine": "project", "id": s.p.prj}})

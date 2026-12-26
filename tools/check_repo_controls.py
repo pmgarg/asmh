@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "formal", "ajv-differential", "contract-validator",
-                   "contract-validator-full")
+                   *(f"contract-validator-full ({i})" for i in range(8)))   # exact context names, every shard (P0EV-05)
 
 
 def gh(path):
@@ -40,8 +40,7 @@ def evaluate(prot):
         code_owner_review=val(rv.get("require_code_owner_reviews") is True),
         min_one_approval=val((rv.get("required_approving_review_count") or 0) >= 1),
         dismiss_stale=val(rv.get("dismiss_stale_reviews") is True),
-        required_checks=val(rc.get("strict") is True and all(any(str(c).startswith(r) for c in ctx)
-                                                              for r in REQUIRED_CHECKS)),
+        required_checks=val(rc.get("strict") is True and set(REQUIRED_CHECKS) <= ctx),
         enforce_admins=val((prot.get("enforce_admins") or {}).get("enabled") is True),
         no_force_push=val(not (prot.get("allow_force_pushes") or {}).get("enabled", False)),
         no_deletion=val(not (prot.get("allow_deletions") or {}).get("enabled", False)))

@@ -548,6 +548,19 @@ def test_export_writes_the_request_without_any_key_and_verify_reports(repo, tmp_
     assert V.main(["verify", "--requirement", "FR-XX-01"]) == 0
 
 
+def test_verify_never_answers_verified_for_nothing(repo, monkeypatch, capsys):
+    """SW4-05: an unknown requirement, one without acceptance tests, or an empty checklist is not verified."""
+    for cmd in ("verify", "export"):
+        with pytest.raises(SystemExit) as e:
+            V.main([cmd, "--requirement", "FR-XX-01", "--requirement", "FR-VR-91"])
+        assert e.value.code == 2 and "FR-VR-91" in capsys.readouterr().err
+    import requirement_checklist as RC
+    monkeypatch.setattr(RC, "checklist", lambda phase: [{"requirement": "FR-XX-02", "acceptance_tests": []}])
+    assert V.main(["verify", "--requirement", "FR-XX-02"]) == 1
+    monkeypatch.setattr(RC, "checklist", lambda phase: [])
+    assert V.main(["verify"]) == 1
+
+
 def test_sign_needs_the_typed_confirmation_and_a_signer_role(repo):
     repo.run_ci()
     with pytest.raises(Exception, match="did not confirm"):

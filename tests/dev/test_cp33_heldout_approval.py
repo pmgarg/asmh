@@ -202,3 +202,54 @@ def test_the_owner_commands_sign_what_the_runner_wrote(w, tmp_path, capsys):
                               p("revocation.json"), *cred], confirm=yes) == 0
     rev = json.loads(Path(p("revocation.json")).read_text())
     assert "the owner revoked the approval" in status(w, result=result, doc=w.doc(approval, rev=[rev]), now=now)
+
+
+def test_the_result_must_be_signed_while_its_approval_is_valid(w):
+    """EV2-08: a result signed before its approval began, or after it ended, was not measured under it."""
+    late = H.sign_result(w.owner, H.aggregate(w.raw), w.approval, confirm=yes, now=NOW + timedelta(days=30))
+    early = H.sign_result(w.owner, H.aggregate(w.raw), w.approval, confirm=yes, now=NOW - timedelta(seconds=1))
+    for r in (late, early):
+        assert any("outside the validity of its approval" in p for p in status(w, result=r))
+    assert any("dated in the future" in p for p in status(w, now=NOW + timedelta(hours=1)))
+
+
+def test_a_protected_trial_states_whether_its_verifier_is_qualified(w, tmp_path, monkeypatch):
+    """EV2-08: the gate had no caller. Absent, empty, older, altered and good, as a protected run asks it."""
+    from tests.dev import acceptance_run as A
+    monkeypatch.setenv("ASMH_ACCEPTANCE_DIR", str(tmp_path / "private"))
+    (tmp_path / "private").mkdir()
+    f = tmp_path / "private" / A.HELDOUT_RESULT
+    real = H.qualification_status
+    monkeypatch.setattr(H, "qualification_status", lambda *a, now=None: real(*a, now=NOW + timedelta(hours=3)))
+    good = json.dumps(w.doc(w.approval)).encode()
+    ask = lambda raw=good, trust=w.trust, ex=w.ex: A.verifier_qualification(ex, approvals=raw, trust=trust)  # noqa: E731
+    assert not ask()["in_force"] and "was not run" in ask()["problems"][0]
+    f.write_text("")
+    assert "unreadable" in ask()["problems"][0]
+    f.write_text(json.dumps(w.result))
+    assert ask() == {"in_force": True, "problems": []}
+    assert not ask(raw=None)["in_force"] and not ask(raw=b"{}")["in_force"]
+    assert "no such approval on the governance ref" in ask(raw=json.dumps(w.doc()).encode())["problems"]
+    revoked = H.sign_revocation(w.owner, w.approval, reason="r", ref="x", confirm=yes, now=NOW)
+    assert "the owner revoked the approval" in ask(raw=json.dumps(w.doc(w.approval, rev=[revoked])).encode())["problems"]
+    assert not ask(ex=Executor(image="sha256:" + "2" * 64))["in_force"]
+    f.write_text(json.dumps({**w.result, "body": {**w.result["body"], "incomplete_candidates": 1}}))
+    assert not ask()["in_force"]
+    # no register or no reachable governance ref: a reason in the report, never a pass
+    monkeypatch.setattr(A, "protected_file", lambda path: None)
+    assert not A.verifier_qualification(w.ex)["in_force"]
+
+    def unreachable(path):
+        raise A.AcceptanceRefused("the protected governance ref could not be fetched")
+    monkeypatch.setattr(A, "protected_file", unreachable)
+    assert A.verifier_qualification(w.ex)["problems"] == ["the protected governance ref could not be fetched"]
+    assert A.public_summary({"verifier_qualification": ask()})["verifier_qualification"] == {"in_force": False}
+
+
+def test_the_status_command_reads_no_trust_anchor_from_the_checkout(w, tmp_path, capsys):
+    inside = Path(__file__).resolve()
+    args = ["status", "--result", str(tmp_path / "r.json"), "--microvm-artefacts", str(tmp_path), "--microvm-rootfs", str(tmp_path / "r")]
+    assert H._main([*args, "--approvals", str(inside), "--register", str(tmp_path / "x")]) == 1
+    assert "inside the checkout" in capsys.readouterr().err
+    (tmp_path / "a.json").write_text(json.dumps(w.doc()))
+    assert H._main([*args, "--approvals", str(tmp_path / "a.json"), "--register", str(inside)]) == 1
