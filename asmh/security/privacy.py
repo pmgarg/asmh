@@ -26,7 +26,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap, aes_key_wrap
@@ -530,6 +530,9 @@ class ProtectedStore:
                  log: Callable[[Mapping[str, Any]], None] = lambda e: None):
         self.path, self.kms, self.clock, self.log = Path(path), kms, clock, log
         self.retention = dict(retention_days or {})
+        # SEC-04: project -> its recorded, owner-authorized holds and releases in log order ({_id, operation, scope, by, reason}): set by
+        # the plane (ControlPlane.legal_hold_records). None (no plane): no hold can be placed or released
+        self.hold_records: Callable[[str], Sequence[Mapping[str, Any]]] | None = None
         self._c = _db(self.path)
         self._c.executescript("""
             CREATE TABLE IF NOT EXISTS rec (id TEXT PRIMARY KEY, project TEXT NOT NULL, class TEXT NOT NULL,
@@ -537,6 +540,8 @@ class ProtectedStore:
                 retain_until REAL NOT NULL, meta TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS hold (project TEXT NOT NULL, scope TEXT NOT NULL, by TEXT NOT NULL,
                 reason TEXT NOT NULL, PRIMARY KEY (project, scope));
+            CREATE TABLE IF NOT EXISTS hold_record (project TEXT NOT NULL, scope TEXT NOT NULL, record TEXT NOT NULL,
+                PRIMARY KEY (project, scope));
             CREATE TABLE IF NOT EXISTS proof (id TEXT PRIMARY KEY, project TEXT NOT NULL, envelope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS proof_body (id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, project TEXT NOT NULL, reason TEXT NOT NULL,
@@ -664,25 +669,42 @@ class ProtectedStore:
         return out
 
     # ---- holds and deletion -------------------------------------------------------------------------------
-    def place_hold(self, project_id: str, scope: str, *, by: Mapping[str, str], reason: str) -> None:
-        """scope: a record id or `class:<DATA_CLASS>`. Legal holds are human decisions."""
-        if by.get("kind") != "human":
-            raise PolicyDenied("legal holds are placed by a human")
-        self._c.execute("INSERT OR REPLACE INTO hold VALUES (?,?,?,?)", (project_id, scope, by["id"], reason))
+    def _hold_record(self, project_id: str, scope: str, record: str, operation: str) -> Mapping[str, Any]:
+        """The recorded owner decision `record`: the last one of this scope, and the wanted operation. A caller's word is no authority."""
+        rows = [r for r in (self.hold_records(project_id) if self.hold_records is not None else ()) if r["scope"] == scope]
+        if not rows or rows[-1]["_id"] != record or rows[-1]["operation"] != operation:
+            raise PolicyDenied(f"legal hold on {scope} of {project_id}: no owner-signed {operation} {record!r} is recorded on this plane "
+                               "(ControlPlane.place_legal_hold / release_legal_hold)")
+        return rows[-1]
 
-    def release_hold(self, project_id: str, scope: str, *, by: Mapping[str, str]) -> None:
-        if by.get("kind") != "human":
-            raise PolicyDenied("legal holds are released by a human")
+    def place_hold(self, project_id: str, scope: str, *, record: str) -> None:
+        """scope: a record id or `class:<DATA_CLASS>`. Legal holds are the owner's decisions: `record` is the owner-signed hold in the
+        plane's hash-chained log (SEC-04). The row here makes it hold on every plane that shares this store."""
+        r = self._hold_record(project_id, scope, record, "hold")
+        self._c.execute("INSERT OR REPLACE INTO hold VALUES (?,?,?,?)", (project_id, scope, r["by"]["id"], r["reason"]))
+        self._c.execute("INSERT OR REPLACE INTO hold_record VALUES (?,?,?)", (project_id, scope, record))
+
+    def release_hold(self, project_id: str, scope: str, *, record: str) -> None:
+        self._hold_record(project_id, scope, record, "release_hold")
         self._c.execute("DELETE FROM hold WHERE project=? AND scope=?", (project_id, scope))
+        self._c.execute("DELETE FROM hold_record WHERE project=? AND scope=?", (project_id, scope))
+
+    def hold_placed_by(self, project_id: str, scope: str) -> str | None:
+        """The record of the hold on this scope in the log of the plane that placed it (None: no hold, or one of before SEC-04)."""
+        r = self._c.execute("SELECT record FROM hold_record WHERE project=? AND scope=?", (project_id, scope)).fetchone()
+        return r[0] if r else None
 
     def holds(self, project_id: str) -> list[dict[str, str]]:
-        """Every legal hold on the project (record and class scope)."""
-        return [{"scope": sc, "by": by, "reason": r} for sc, by, r in self._c.execute(
-            "SELECT scope, by, reason FROM hold WHERE project=? ORDER BY scope", (project_id,))]
+        """Every legal hold on the project (record and class scope): the rows here (holds of every plane that shares this store) and
+        what this plane's log records, so a hold is not lost with its row."""
+        out = {sc: {"scope": sc, "by": by, "reason": r} for sc, by, r in self._c.execute(
+            "SELECT scope, by, reason FROM hold WHERE project=?", (project_id,))}
+        logged = {r["scope"]: r for r in (self.hold_records(project_id) if self.hold_records is not None else ())}
+        out.update({sc: {"scope": sc, "by": r["by"]["id"], "reason": r["reason"]} for sc, r in logged.items() if r["operation"] == "hold"})
+        return [out[sc] for sc in sorted(out)]
 
     def _held(self, project: str, record: str, data_class: str) -> bool:
-        return self._c.execute("SELECT 1 FROM hold WHERE project=? AND scope IN (?, ?)",
-                               (project, record, f"class:{data_class}")).fetchone() is not None
+        return any(h["scope"] in (record, f"class:{data_class}") for h in self.holds(project))
 
     def delete(self, project_id: str, record_ids: Iterable[str], *, reason: str, signer: Any) -> dict[str, Any]:
         """Delete (or, for audit-retained classes, crypto-shred) the records and return the signed proof.

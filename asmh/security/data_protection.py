@@ -52,7 +52,7 @@ _EVIDENCE_AUDIT = (
     "judged_review", "last_good", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
     "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_evidence",
     "qualification_review",
-    "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
+    "restore_drill", "kms_custody_backup", "project_key_status", "legal_hold", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
     "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap",
     # checkpoint 23 fix Fcold-01: B7 bounded waits, the Fverify-07 environment pin, the failure route's defect report

@@ -62,6 +62,7 @@ PATH_KEYS: Mapping[str, str] = {
     "kms_custody_root": "the KMS custodian target, on a dm-crypt volume SEPARATE from data, backups and drills",
 }
 KEY_FILE = "kms_custodian_key_file"
+OWNER_REGISTER = "policy_signer_register"
 OPERATIONS_PROJECT = "operations_project"
 # the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
 DATA_PROTECTION_JOBS = ("backup", "data_lifecycle", "data_protection_check", "kms_backup", "restore_drill")
@@ -147,13 +148,30 @@ def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
     return []
 
 
+def owner_authorizer_of(register: Any, *, checkout: Path | str | None) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """SEC-04: the verifier of the owner's signed key and legal hold operations (asmh.policy.api project_key_authorizer), over the policy
+    signers' register the deployment file names (`policy_signer_register`: governance/policies/policy-signers.json of the protected
+    governance ref, fetched outside the checkout). The register is read at every use; every operation is refused while it is missing."""
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        from asmh.policy.api import PolicyTrust, project_key_authorizer
+        if not isinstance(register, str) or not os.path.isabs(register) or not Path(register).is_file():
+            raise PolicyDenied(f"OWNER: {OWNER_REGISTER} of the data-protection file names no register ({register!r}): the policy signers' "
+                               "register of the protected governance ref, fetched outside the checkout, with the owner's key (role owner)")
+        if _inside(Path(register), checkout):
+            raise PolicyDenied(f"{OWNER_REGISTER} ({register}) lies inside the dispatched checkout: the trust anchor is the protected "
+                               "governance ref's register")
+        return project_key_authorizer(PolicyTrust.from_file(Path(register)))(envelope, request)
+    return check
+
+
 def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, signer: Any, qualified: bool,
                             checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
                             encryption_status: Callable[..., Any] | None = None,
                             retention_days: Mapping[tuple[str, str], int] | None = None,
                             other_stores: Mapping[str, str | os.PathLike] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
-    lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key-operation verifier;
+    lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key and legal hold operation
+    verifier (default: `owner_authorizer_of` the register the file names);
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
@@ -169,7 +187,8 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             backups_root=doc["backups_root"], drills_root=doc["drills_root"],
             kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
-            owner_authorizer=owner_authorizer, encryption_status=encryption_status, retention_days=retention_days,
+            owner_authorizer=owner_authorizer or owner_authorizer_of(doc.get(OWNER_REGISTER), checkout=checkout),
+            encryption_status=encryption_status, retention_days=retention_days,
             other_stores=other_stores, **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         problems = list(cp.data_protection_problems())
@@ -303,5 +322,5 @@ def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners,
 
 
 __all__ = ["DATA_PROTECTION_ENV", "DATA_PROTECTION_FORMAT", "DATA_PROTECTION_JOBS", "DataProtectionStatus",
-           "OperationsJobs", "PATH_KEYS", "ProtectedQaSigners", "QA_REGISTER_ENV", "compose_data_protection",
+           "OperationsJobs", "PATH_KEYS", "ProtectedQaSigners", "QA_REGISTER_ENV", "compose_data_protection", "owner_authorizer_of",
            "data_protection_config_problems", "production_verification_plane_of", "trial_maintenance"]

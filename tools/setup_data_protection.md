@@ -87,6 +87,27 @@ proves them, and prints `put_back`: where each part belongs. It never overwrites
 runner, move the old files aside, move the parts to the printed places, start the runner. Keep the restore directory on an
 encrypted volume (it holds the project keys) and delete it when done.
 
+## Legal holds and project keys
+
+A legal hold, its release, and the revocation, reinstatement or shred of a project's key are done only on the owner's signed
+authorization. Once: the owner's public key is registered with role `owner` in `governance/policies/policy-signers.json`
+(`tools/policy_sign.md`, section 1; today that register holds no owner key), and the deployment file gets
+`"policy_signer_register": "/home/RUNNER/.config/asmh/policy-signers.json"`, a copy of that file from the protected
+governance ref, outside every checkout. Then, each time:
+
+```bash
+# on the runner: what is to be signed (--state trial-NAME for a kept trial's project; default: the operations plane)
+python -m asmh.evals.data_protection_ops owner-request --operation hold --project prj_... --scope class:SPEC --reason "case 7" > request.json
+# on the owner's own machine: shows it, asks for the phrase, signs (valid at most 24 hours, single use)
+python3 tools/policy_sign.py authorize-data --request request.json --principal NAME --decision-ref REF --key ~/asmh-keys/cosign.key --out signed.json
+# on the runner
+python -m asmh.evals.data_protection_ops owner-apply --authorization signed.json
+```
+
+Operations: `hold`, `release_hold` (with `--scope`: a protected record's id or `class:<DATA_CLASS>`), `revoke`, `reinstate`,
+`shred`. A hold covers the protected store on every plane of the deployment; it is released on the plane that placed it. A shred
+also needs the lifecycle manager's signing service for its deletion proof, which this command does not compose yet: it refuses.
+
 ## If dm-crypt is missing (WSL2)
 
 The script prints the kernel (`uname -r`) and stops before changing anything when the kernel has no dm-crypt, no

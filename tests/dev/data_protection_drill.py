@@ -20,7 +20,7 @@ from asmh.evals import deployment as D
 from asmh.sched.composition import ControlPlane
 
 FORMAT = "asmh-data-protection-drill/1"
-CANARIES = (b"prompt: approve expense 42", b"prompt under investigation", b"managers approve", b"synthetic artifact body")      # what the tests store
+CANARIES = (b"prompt: approve expense 42", b"prompt under investigation", b"managers approve", b"synthetic artifact body", b"synthetic stored answer")  # what the tests store
 
 
 def _live(roots: Mapping[str, Path], drill: str) -> dict[str, tuple]:
@@ -55,6 +55,38 @@ class _Deployment:
     def plane(self) -> ControlPlane:
         from tests.dev.test_integration_flow import DIRECTORY, Clock
         return ControlPlane(SqliteStateStore(self.state), DIRECTORY, Clock())
+
+
+def _answer_and_shred(plane: tuple) -> None:
+    """SEC-03 and SEC-04 on the drill's second plane: a stored API answer of a second project is sealed in the idempotency table; a signed
+    hold (synthetic owner key) stops the project's signed shred, and after its signed release the shredded project's answer opens no more."""
+    from types import SimpleNamespace
+    from asmh.core.api import AsmhError, PolicyDenied, thaw
+    from tests.dev.test_at_production_root import _project
+    from tests.dev.test_cp23_fix_data import key_authorization, place_hold, release_hold
+    w, pid, answer = SimpleNamespace(p=plane[0]), new_id("prj"), {"status": 200, "body": {"text": CANARIES[-1].decode()}}
+    cp, scope = w.p.cp, f"k4:/projects/{pid}/answers"
+    _project(cp, pid)
+    rid = cp.data_protection.store.write(pid, "SPEC", b"managers approve")
+    with cp.store.transaction() as u:
+        u.idempotency.put(scope, "drill", "sha256:" + "0" * 64, answer)
+    with cp.store.read() as u:
+        assert thaw(u.idempotency.get(scope, "drill").response) == answer and u.idempotency.unsealed_count() == 0
+    place_hold(w, pid, rid)
+    shred = lambda: cp.shred_project(pid, reason="drill", authorization=key_authorization(w, "shred", pid))  # noqa: E731
+    try:
+        shred()
+        raise AssertionError("a project under a signed legal hold was shredded")
+    except PolicyDenied as e:
+        assert "legal hold" in str(e), e
+    release_hold(w, pid, rid)
+    assert shred()["status"] == "SHREDDED"
+    try:
+        with cp.store.read() as u:
+            u.idempotency.get(scope, "drill")
+        raise AssertionError("the stored answer of a shredded project still opens")
+    except AsmhError:
+        pass
 
 
 def _plaintext_in(folders: Mapping[str, Path]) -> list[str]:
@@ -102,6 +134,8 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
         out["AT-NFR-PR-02"] = "PASS: the expired record was deleted with a signed proof and no backup or key copy restores it"
         out["AT-NFR-PR-03"] = "PASS: the held record stayed; the crypto-shredded one keeps only its digest"
         C.test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project(plane)
+        _answer_and_shred(plane)
+        out["signed_hold_and_shred"] = "PASS: a signed hold stopped a signed shred; after its release the project's stored answers open no more"
         found = _plaintext_in(folders)
         assert found == [], f"plaintext of a synthetic record on disk: {found}"
         out["AT-NFR-PR-04"] = "PASS: only TLS 1.3 was accepted; no synthetic record is readable in any file of the drill"

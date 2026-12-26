@@ -64,7 +64,7 @@ from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_checkpoints import repo  # noqa: F401 (fixture)
 from tests.dev.test_cp23_anchor_inventory import (_anchor, _anchored_twice, _cut, _doc, _proc, _put, authorizer,
                                                   recovery_authorization)
-from tests.dev.test_cp23_fix_data import HUMAN, OK_ENC, key_authorization, w  # noqa: F401
+from tests.dev.test_cp23_fix_data import OK_ENC, key_authorization, place_hold, release_hold, w  # noqa: F401
 from tests.dev.test_cp23_project_encryption import world  # noqa: F401
 
 REFUSED = (PolicyDenied, Unavailable, ValidationError)
@@ -244,7 +244,7 @@ def _interrupted_held_shred(w, monkeypatch):
     with pytest.raises(OSError):
         w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
     monkeypatch.setattr(w.dp.kms, "shred_project", real)
-    w.dp.store.place_hold(w.a, rid, by=HUMAN, reason="litigation hold placed after the intent")
+    place_hold(w, w.a, rid, "litigation hold placed after the intent")
     return rid
 
 
@@ -275,7 +275,7 @@ def test_p3_pc02_a_refused_shred_intent_never_stops_retention_and_is_escalated_o
     assert len(calls) == 4 and len(_escalations(w)) == 1
     assert w.dp.kms.project_status(w.a) == "ACTIVE" and w.dp.store.get(rid).status == "ACTIVE"
     # the owner releases the legal hold, GRANTS the escalation and releases the operations project's hold
-    w.dp.store.release_hold(w.a, rid, by=HUMAN)
+    release_hold(w, w.a, rid)
     from tests.dev.test_integration_flow import OWNER as owner
     w.p.approvals.grant(esc[0].entity_id, owner, esc[0].data["binds_digest"])
     w.p.cp.lifecycle.release_hold(w.ops, actor={"id": "asmh-control-plane", "kind": "service"},   # the K4 hold API

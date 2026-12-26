@@ -59,7 +59,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id, store_head
 from tests.dev.conftest import *  # noqa: F401,F403
-from tests.dev.test_cp23_fix_data import HUMAN, OK_ENC, key_authorization, w  # noqa: F401
+from tests.dev.test_cp23_fix_data import OK_ENC, key_authorization, place_hold, release_hold, w  # noqa: F401
 from tests.dev.test_cp23_project_encryption import _evidence, _svc, _V, world  # noqa: F401
 
 REFUSED = (PolicyDenied, Unavailable, ValidationError)
@@ -84,7 +84,7 @@ def test_p2_01_forged_plaintext_shred_pending_is_never_completed(w):
     """Probe test_p2_forged_key_status.py. Pre-fix: statuses seen [(True, 'SHRED_PENDING')], completed
     [{'status': 'SHREDDED', ...}], KMS status of A SHREDDED and the held record SHREDDED."""
     rid_held = w.dp.store.write(w.a, "SPEC", b"HELD CONTENT")
-    w.dp.store.place_hold(w.a, rid_held, by=HUMAN, reason="litigation")
+    place_hold(w, w.a, rid_held, "litigation")
     _attacker_put(w, "project_key_status", new_id("art"),
                   {"project_id": w.ops, "subject_project": w.a, "status": "SHRED_PENDING", "reason": "forged",
                    "at": 0, "by": {"kind": "human", "id": "olivia-owner"}}, w.ops)
@@ -120,7 +120,7 @@ def test_p2_01_genuine_envelope_reused_in_a_forged_intent_is_refused_hold_and_si
     envelope already consumed by a completed shred placed into another intent."""
     cp = w.p.cp
     rid = w.dp.store.write(w.a, "SPEC", b"HELD")
-    w.dp.store.place_hold(w.a, "class:SPEC", by=HUMAN, reason="litigation")
+    place_hold(w, w.a, "class:SPEC", "litigation")
     env = key_authorization(w, "shred", w.a)
     with pytest.raises(PolicyDenied, match="legal hold"):
         cp.shred_project(w.a, reason="erasure", authorization=env)
@@ -142,11 +142,11 @@ def test_p2_01_interrupted_genuine_shred_completes_from_the_verified_envelope(w,
         w.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(w, "shred", w.a))
     assert _status(w, w.a) == ["SHRED_PENDING"]
     monkeypatch.setattr(w.dp.kms, "shred_project", real)
-    w.dp.store.place_hold(w.a, rid, by=HUMAN, reason="placed after the intent")
+    place_hold(w, w.a, rid, "placed after the intent")
     with pytest.raises(PolicyDenied, match="legal hold"):
         w.p.cp.complete_project_shreds()
     assert w.dp.kms.project_status(w.a) == "ACTIVE" and w.dp.store.get(rid).status == "ACTIVE"
-    w.dp.store.release_hold(w.a, rid, by=HUMAN)
+    release_hold(w, w.a, rid)
     out = w.p.cp.complete_project_shreds()
     assert [o["status"] for o in out] == ["SHREDDED"] and w.dp.kms.project_status(w.a) == "SHREDDED"
     proof = [p for p in w.dp.store.proofs() if p["proof"]["project_id"] == w.a][-1]

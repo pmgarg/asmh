@@ -109,13 +109,22 @@ def test_at_nfr_pr_02_retention_proofs_and_backup_rotation(env):
     assert any(e["event"] == "deletion.completed" for e in log)
 
 
+def _recorded(store, project, scope, operation, by=HUMAN, reason="litigation L-1"):
+    """An owner-signed decision in the plane's log, as ControlPlane.legal_hold_records gives it to the store (SEC-04; the plane, the
+    signature and the log themselves: tests/dev/test_ir2_sec04.py, test_at_data_protection_composed.py)."""
+    rows = list(store.hold_records(project)) if store.hold_records else []
+    rows.append({"_id": f"art_{len(rows)}", "operation": operation, "scope": scope, "by": by, "reason": reason})
+    store.hold_records = lambda p: rows if p == project else []
+    return rows[-1]["_id"]
+
+
 def test_at_nfr_pr_03_legal_hold_and_crypto_shred(env):
     store, kms, clock, log, signer, tmp = env
     held = store.write(PA, "TEST_DATA", b"held")                 # CR-0029 R3-a: a synthetic class tag
     audit = store.write(PA, "EVIDENCE_AUDIT", b"audit content with PII")
-    with pytest.raises(PolicyDenied):
-        store.place_hold(PA, held, by={"id": "bot", "kind": "agent_role"}, reason="x")
-    store.place_hold(PA, held, by=HUMAN, reason="litigation L-1")
+    with pytest.raises(PolicyDenied):                             # no recorded owner decision: nobody's word places a hold
+        store.place_hold(PA, held, record="art_x")
+    store.place_hold(PA, held, record=_recorded(store, PA, held, "hold"))
     out = store.delete(PA, [held, audit], reason="data subject erasure", signer=signer)
     outcomes = {r["record"]: r["outcome"] for r in _verify_proof(out, signer)["records"]}
     assert outcomes == {held: "RETAINED_LEGAL_HOLD", audit: "SHREDDED_DIGEST_RETAINED"}
@@ -126,7 +135,9 @@ def test_at_nfr_pr_03_legal_hold_and_crypto_shred(env):
         b"audit content with PII").hexdigest()                     # digest still verifies the original content
     with pytest.raises(NotFound):
         store.read(PA, audit)
-    store.release_hold(PA, held, by=HUMAN)
+    with pytest.raises(PolicyDenied):                             # the hold's own record releases nothing
+        store.release_hold(PA, held, record="art_0")
+    store.release_hold(PA, held, record=_recorded(store, PA, held, "release_hold"))
     out = store.delete(PA, [held], reason="hold released", signer=signer)
     assert _verify_proof(out, signer)["records"][0]["outcome"] == "DELETED"
 
@@ -134,7 +145,7 @@ def test_at_nfr_pr_03_legal_hold_and_crypto_shred(env):
 def test_class_hold_covers_every_record_of_the_class(env):
     store, kms, clock, log, signer, tmp = env
     r = store.write(PA, "TEST_DATA", b"t")
-    store.place_hold(PA, "class:TEST_DATA", by=HUMAN, reason="audit")
+    store.place_hold(PA, "class:TEST_DATA", record=_recorded(store, PA, "class:TEST_DATA", "hold"))
     assert store.delete(PA, [r], reason="x", signer=signer)["proof"]["records"][0]["outcome"] == "RETAINED_LEGAL_HOLD"
 
 

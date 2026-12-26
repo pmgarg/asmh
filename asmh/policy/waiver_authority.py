@@ -105,6 +105,10 @@ class WaiverAuthority:
 
 LOG_ANCHOR_RECOVERY = "LOG_ANCHOR_RECOVERY"
 PROJECT_KEY_CONTROL = "PROJECT_KEY_CONTROL"
+LEGAL_HOLD_CONTROL = "LEGAL_HOLD_CONTROL"
+# the owner operations of a project's protected data: operation -> the capability that authorizes it (SEC-04: legal holds too)
+DATA_OPERATIONS: Mapping[str, str] = {"revoke": PROJECT_KEY_CONTROL, "reinstate": PROJECT_KEY_CONTROL, "shred": PROJECT_KEY_CONTROL,
+                                      "hold": LEGAL_HOLD_CONTROL, "release_hold": LEGAL_HOLD_CONTROL}
 # checkpoint 23 fix (Fpolicy-07): an owner authorization of an operation that rewrites trust state is short-lived
 MAX_OPERATION_AUTHORIZATION = timedelta(hours=24)
 
@@ -176,12 +180,16 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
     the `plane` (the operations project that records key status), the `prior` key-status record the owner saw
     (ControlPlane.project_key_binding; None before any) and a `nonce`. The plane refuses a nonce or envelope it
     recorded before (single use, in its hash-chained log). Returns {decided_by, decision_ref, keyid, nonce,
-    authorization (the envelope's digest)}."""
+    authorization (the envelope's digest)}.
+
+    SEC-04 (NFR-PR-03): it also verifies ControlPlane.place_legal_hold and release_legal_hold: capability LEGAL_HOLD_CONTROL, operation
+    hold / release_hold, `prior` the project's last recorded hold or release, and the exact `scope` and `reason` the owner signed."""
     now_of = clock or (lambda: datetime.now(timezone.utc))
 
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
-        if request.get("operation") not in ("revoke", "reinstate", "shred"):
-            raise ValidationError(f"not a project key operation: {request.get('operation')!r}")
+        capability = DATA_OPERATIONS.get(str(request.get("operation")))
+        if capability is None:
+            raise ValidationError(f"not a project key or legal hold operation: {request.get('operation')!r}")
         now = now_of()
         at = request.get("decided_at")
         if at is not None:
@@ -190,13 +198,16 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
             if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
                 raise PolicyDenied("the recorded decision time of the authorization is not a past time")
             now = datetime.fromtimestamp(float(at), timezone.utc)
-        auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now)
+        auth, predicate = _bound_operation(envelope, trust, capability, request, now)
         if request.get("project") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover project {request.get('project')!r}")
         for k in ("plane", "prior"):
             if predicate.get(k) != request.get(k):
                 raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not "
                                    f"{request.get(k)!r} (the key status changed after the owner's decision)")
+        for k in ("scope", "reason") if capability == LEGAL_HOLD_CONTROL else ():
+            if not predicate.get(k) or predicate.get(k) != request.get(k):
+                raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not {request.get(k)!r}")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
                 "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope),
                 "verified_at": now.timestamp()}

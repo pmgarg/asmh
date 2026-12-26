@@ -33,18 +33,20 @@ from tests.dev.test_integration_flow import SVC, Clock, Platform
 from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
-HUMAN = {"id": "olivia", "kind": "human"}
 
 
 def compose_plane(roots, state, custodian_key, identity_keys, tmp):
     """(platform, project, data protection, lifecycle signer, tmp): one composed plane over ``roots`` (the arguments of
     ControlPlane.compose_data_protection), its state store at ``state``. The protected host's drill composes it on the owner's volumes."""
+    from asmh.policy.api import project_key_authorizer
+    from tests.dev.test_approvals import owner_trust
     from tests.dev.test_evidence import TRUST
     p = Platform(SqliteStateStore(state), Clock())
     pid = new_id("prj")
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     dp = p.cp.compose_data_protection(**roots, signer=signer, operations_project=pid, kms_custodian_key=custodian_key,
-                                      retention_days={(pid, "PROMPT_TRACE"): 1}, kms_backup_window_s=86400.0)
+                                      retention_days={(pid, "PROMPT_TRACE"): 1}, kms_backup_window_s=86400.0,
+                                      owner_authorizer=project_key_authorizer(owner_trust()))      # a synthetic owner key
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
@@ -73,7 +75,10 @@ def test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane(plane)
     trace = dp.store.write(pid, "PROMPT_TRACE", trace_body)
     held = dp.store.write(pid, "PROMPT_TRACE", held_body)
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
-    dp.store.place_hold(pid, held, by=HUMAN, reason="incident 7")
+    from types import SimpleNamespace
+    from tests.dev.test_cp23_fix_data import place_hold
+    hold = place_hold(SimpleNamespace(p=p), pid, held, "incident 7")   # the owner's signed hold, in the plane's hash-chained log (SEC-04)
+    assert [(r["_id"], r["by"]["id"]) for r in p.cp.legal_hold_records(pid)] == [(hold, "olivia-owner")]
     jobs = p.cp.maintenance(pid)
     out = jobs.run_due()
     assert out["data_lifecycle"] == "RAN" and out["backup"] == "RAN" and out["kms_backup"] == "RAN", out

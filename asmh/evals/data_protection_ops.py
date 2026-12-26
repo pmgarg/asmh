@@ -9,6 +9,10 @@ ends, so a systemd timer or cron runs it (tools/setup_data_protection.md, "Stand
 ``restore``  restores one backup (default: the newest), brought up to the last shipped event of every state store in it, into a NEW
              directory, proves it (digests, hash chains, projections, every sealed row and object opened with the keys of the newest KMS
              custodian backup), and prints where each part belongs. It never writes over a live file: the owner moves the parts.
+``owner-request``  what the owner has to sign for a legal hold, its release, or a project key's revocation, reinstatement or shred: the
+             exact operation and the state of the plane it applies to (``--state``: the operations plane, or a kept trial).
+``owner-apply``    does it, on the owner's signed authorization (``tools/policy_sign.py authorize-data``, on the owner's own machine):
+             verified against the register the deployment file names (``policy_signer_register``), single use, kept in the plane's log.
 
 Reads the deployment's data-protection file ($ASMH_DATA_PROTECTION_CONFIG) and, for the KMS key backup, the custodian key file it names:
 run it as the runner's user on the runner. Deletion proofs need the lifecycle manager's signing service; this command composes none
@@ -16,6 +20,7 @@ run it as the runner's user on the runner. Deletion proofs need the lifecycle ma
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -25,12 +30,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import EventLogShipper, PolicyDenied, SqliteStateStore, ValidationError, thaw
+from asmh.core.api import AsmhError, EventLogShipper, PolicyDenied, SqliteStateStore, ValidationError, thaw
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
 from asmh.security.api import EVENT_LOG_DIR
 
 REPO = Path(__file__).resolve().parents[2]
+OWNER_REQUEST_FORMAT = "asmh-owner-data-request/1"
 
 
 class NoSigner:
@@ -64,11 +70,72 @@ def kept_trials(states: str | os.PathLike | None) -> dict[str, Path]:
     return {f"trial-{d.name}": d for d in sorted(root.iterdir()) if (d / "trial.db").is_file()} if root.is_dir() else {}
 
 
+def _plane(path: Path, doc: Mapping[str, Any], trial: Path | None, *, clock: Any = None, signer: Any = None, checkout: Path | None = REPO,
+           encryption_status: Any = None, other_stores: Mapping[str, Path] | None = None) -> tuple[SqliteStateStore, Any]:
+    """The operations plane, or the plane of a kept trial, with the deployment's data protection. The caller closes the store."""
+    from asmh.policy.api import Directory
+    from asmh.sched.api import operations_plane
+    store = SqliteStateStore(Path(doc["data_root"]) / "operations.db" if trial is None else trial / "trial.db")
+    try:
+        cp = operations_plane(store, Directory({}), clock or WallClock())
+        store._clock = cp.clock.dt
+        status = D.compose_data_protection(cp, path, signer=signer or NoSigner(), qualified=False, checkout=checkout,
+                                           encryption_status=encryption_status, other_stores=other_stores)
+        if not status.composed:
+            raise PolicyDenied("; ".join(status.problems), issues=status.problems)
+    except BaseException:
+        store.close()
+        raise
+    return store, cp
+
+
+def owner_operation(project: str, operation: str | None = None, *, scope: str | None = None, reason: str | None = None,
+                    authorization: Mapping[str, Any] | None = None, state: str | None = None, states: str | os.PathLike | None = None,
+                    config: str | os.PathLike | None = None, checkout: Path | None = REPO, clock: Any = None, signer: Any = None,
+                    encryption_status: Any = None) -> dict[str, Any]:
+    """SEC-04. Without `authorization`: the request the owner signs. With it: the operation, decided by the plane's own verifier."""
+    from asmh.policy.api import DATA_OPERATIONS
+    if operation not in DATA_OPERATIONS:
+        raise ValidationError(f"operation {operation!r} is not one of {', '.join(DATA_OPERATIONS)}")
+    hold = operation in ("hold", "release_hold")
+    if not reason or hold != bool(scope):
+        raise ValidationError("a reason is needed, and a scope (a record id or class:<DATA_CLASS>) for a legal hold operation only")
+    path, doc = _config(config, checkout)
+    trials = kept_trials(states)
+    if state is not None and state not in trials:
+        raise ValidationError(f"no kept trial {state!r} (kept: {', '.join(sorted(trials)) or 'none'})")
+    lock = TR.lock_state(trials[state]) if state is not None else None           # refused while the trial runs
+    try:
+        store, cp = _plane(path, doc, trials.get(state) if state else None, clock=clock, signer=signer, checkout=checkout,
+                           encryption_status=encryption_status)
+        try:
+            dp = cp.data_protection
+            if authorization is None:
+                bound = cp.legal_hold_binding(project) if hold else cp.project_key_binding(project)
+                return {"status": "OK", "format": OWNER_REQUEST_FORMAT, "capability": DATA_OPERATIONS[operation], "operation": operation,
+                        "project": project, "reason": reason, "scope": scope, "state": state, **bound,
+                        "holds_now": dp.store.holds(project), "key_status_now": dp.kms.project_status(project)}
+            if hold:
+                act = cp.place_legal_hold if operation == "hold" else cp.release_legal_hold
+                done: Any = act(project, scope=scope, reason=reason, authorization=authorization)
+            else:
+                if operation == "shred" and isinstance(dp.lifecycle.signer, NoSigner):
+                    raise PolicyDenied("OWNER: a shred ends with a deletion proof signed by the lifecycle manager; no signing service of it "
+                                       "is composed here, so nothing was destroyed")
+                done = {"revoke": cp.revoke_project_key, "reinstate": cp.reinstate_project_key, "shred": cp.shred_project}[operation](
+                    project, reason=reason, authorization=authorization)
+            return {"status": "OK", "done": operation, "project": project, "result": done, "holds_now": dp.store.holds(project),
+                    "key_status_now": dp.kms.project_status(project)}
+        finally:
+            store.close()
+    finally:
+        if lock is not None:
+            lock.release()
+
+
 def run(config: str | os.PathLike | None = None, *, states: str | os.PathLike | None = None, checkout: Path | None = REPO,
         clock: Any = None, signer: Any = None, encryption_status: Any = None) -> dict[str, Any]:
     """The report of one maintenance round (module doc). `clock`, `signer`, `encryption_status`: for tests."""
-    from asmh.policy.api import Directory
-    from asmh.sched.api import operations_plane
     path, doc = _config(config, checkout)
     data = Path(doc["data_root"])
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -85,15 +152,9 @@ def run(config: str | os.PathLike | None = None, *, states: str | os.PathLike | 
                 shipped[name] = s.ship()
             except Exception:  # noqa: BLE001 - reported below, the other stores and the jobs go on
                 problems.append(f"{name}: {s.problem}")
-        store = SqliteStateStore(data / "operations.db")
+        store, cp = _plane(path, doc, None, clock=clock, signer=signer, checkout=checkout, encryption_status=encryption_status,
+                           other_stores={n: d / "trial.db" for n, d in trials.items()})
         try:
-            cp = operations_plane(store, Directory({}), clock or WallClock())
-            store._clock = cp.clock.dt
-            status = D.compose_data_protection(cp, path, signer=signer or NoSigner(), qualified=False, checkout=checkout,
-                                               encryption_status=encryption_status,
-                                               other_stores={n: d / "trial.db" for n, d in trials.items()})
-            if not status.composed:
-                raise PolicyDenied("; ".join(status.problems), issues=status.problems)
             dp = cp.data_protection
             dp.backups.trees.update({f"{n}-evidence": os.fspath(d / "evidence") for n, d in trials.items() if (d / "evidence").is_dir()})
             before = _latest(store, "backup")
@@ -181,20 +242,39 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("restore", help="restore a backup into a new directory and prove it")
     s.add_argument("--to", required=True, help="a new or empty directory on an encrypted volume")
     s.add_argument("--backup", help="the backup's directory name (default: the newest)")
+    for name, text in (("owner-request", "what the owner signs for a hold, release, revoke, reinstate or shred"),
+                       ("owner-apply", "do it, on the owner's signed authorization")):
+        o = sub.add_parser(name, help=text)
+        o.add_argument("--state", help="a kept trial (trial-<name>) whose plane the operation applies to (default: the operations plane)")
+        o.add_argument("--states", help=f"the root of the kept trials (default ${TR.STATE_ROOT_ENV})")
+        if name == "owner-request":
+            o.add_argument("--operation", required=True, choices=("hold", "release_hold", "revoke", "reinstate", "shred"))
+            o.add_argument("--project", required=True)
+            o.add_argument("--scope", help="hold and release_hold: a protected record's id or class:<DATA_CLASS>")
+            o.add_argument("--reason", required=True)
+        else:
+            o.add_argument("--authorization", required=True, help="the file tools/policy_sign.py authorize-data wrote")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "run":
             out = run(a.config, states=a.states)
         elif a.cmd == "list":
             out = {"status": "OK", "backups": backups(_config(a.config, REPO)[1])}
+        elif a.cmd == "owner-request":
+            out = owner_operation(a.project, a.operation, scope=a.scope, reason=a.reason, state=a.state, states=a.states, config=a.config)
+        elif a.cmd == "owner-apply":
+            signed = json.loads(Path(a.authorization).read_text(encoding="utf-8"))
+            want = json.loads(base64.b64decode(signed["payload"]))["predicate"]      # what to do; whether, the plane's verifier decides
+            out = owner_operation(want["projects"][0], want["operation"], scope=want.get("scope"), reason=want.get("reason"),
+                                  authorization=signed, state=a.state, states=a.states, config=a.config)
         else:
             out = restore(a.to, a.config, backup=a.backup)
-    except (PolicyDenied, ValidationError, OSError, ValueError) as e:
+    except (AsmhError, OSError, ValueError, KeyError, TypeError) as e:
         out = {"status": "REFUSED", "problems": [str(e)]}
     print(json.dumps(out, indent=1, sort_keys=True, default=str))
     return 0 if out["status"] in ("OK", "RESTORED", "BUSY") else 1
 
 
-__all__ = ["NoSigner", "backups", "kept_trials", "restore", "run"]
+__all__ = ["NoSigner", "backups", "kept_trials", "owner_operation", "restore", "run"]
 if __name__ == "__main__":
     sys.exit(main())

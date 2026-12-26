@@ -19,6 +19,12 @@ sees the other's private key. The bundle loads only when both registered keys ha
   policy_sign.py verify --bundle DIR --register policy-signers.json
       the registry's signature check (author + different human security approver), without loading the bundle.
 
+  policy_sign.py authorize-data --request REQUEST.json --principal NAME --decision-ref REF --key cosign.key --out FILE
+                                [--pub cosign.pub] [--hours 24]
+      the OWNER's authorization (registered key with role owner) of one legal hold, release, or project key revocation,
+      reinstatement or shred, exactly as `python -m asmh.evals.data_protection_ops owner-request` printed it; shows it,
+      asks for the confirmation phrase and signs. Single use, valid for at most 24 hours; `owner-apply` carries it out.
+
 The key password is read from a terminal prompt (getpass), never from argv or the caller's environment; it is handed
 only to the pinned cosign child process for the one signature. Needs the pinned cosign: run
 `python3 tools/fetch_policy_tools.py` once (digest-checked download to ~/.cache/asmh/bin).
@@ -33,13 +39,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import AsmhError, ValidationError  # noqa: E402
-from asmh.policy.api import (PolicyTrust, author_sign, check_bundle_signature, review_sign,  # noqa: E402
+from asmh.core.api import AsmhError, ValidationError, canonical_json  # noqa: E402
+from asmh.policy.api import (DATA_OPERATIONS, PolicyTrust, author_sign, check_bundle_signature, review_sign,  # noqa: E402
                              signed_statement)
-from asmh.security.api import CosignKeySigner, key_id  # noqa: E402
+from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, key_id, sign_envelope  # noqa: E402
 
 ROLES = ("policy_author", "security_approver", "owner")
 ALIASES = {"author": "policy_author"}
+OWNER_AUTHORIZATION = "urn:asmh:predicate:owner-authorization:v1"
 
 
 def _pub(args) -> str:
@@ -87,6 +94,32 @@ def _summary(bundle: Path) -> dict:
             "signatures": [s.get("keyid") for s in env.get("signatures", [])]}
 
 
+def authorize_data(args, prompt, confirm) -> dict:
+    """SEC-04: the signed owner authorization of the operation in REQUEST.json (asmh.policy.waiver_authority)."""
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    req = json.loads(Path(args.request).read_text("utf-8"))
+    op, out = req.get("operation"), Path(args.out)
+    if req.get("format") != "asmh-owner-data-request/1" or DATA_OPERATIONS.get(op) is None or req.get("capability") != DATA_OPERATIONS[op]:
+        raise ValidationError(f"{args.request} is no owner data request (python -m asmh.evals.data_protection_ops owner-request)")
+    if not 0 < args.hours <= 24:
+        raise ValidationError("--hours: more than 0, at most 24")
+    if out.exists():
+        raise ValidationError(f"{out} exists: never overwritten")
+    shown = {k: req.get(k) for k in ("operation", "project", "scope", "reason", "state", "plane", "prior", "holds_now", "key_status_now")}
+    phrase = f"{op} {req['project']}"
+    if confirm(f"{json.dumps(shown, indent=1)}\nType exactly: {phrase}\n").strip() != phrase:
+        raise ValidationError("confirmation phrase not typed: nothing signed")
+    at = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    predicate = {"capability": req["capability"], "projects": [req["project"]], "decided_by": args.principal, "decision_ref": args.decision_ref,
+                 "granted_at": at(now), "expires_at": at(now + timedelta(hours=args.hours)), "operation": op, "plane": req["plane"],
+                 "prior": req["prior"], "reason": req["reason"], "nonce": uuid.uuid4().hex, **({"scope": req["scope"]} if req.get("scope") else {})}
+    st = {"_type": "https://in-toto.io/Statement/v1", "subject": [], "predicateType": OWNER_AUTHORIZATION, "predicate": predicate}
+    out.write_text(json.dumps(sign_envelope(canonical_json(st), IN_TOTO_PAYLOAD_TYPE, [_signer(args, prompt)]), indent=1), "utf-8")
+    return {"signed": phrase, "by": args.principal, "expires_at": predicate["expires_at"], "authorization": str(out)}
+
+
 def main(argv=None, *, prompt=getpass.getpass, confirm=input) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -113,10 +146,17 @@ def main(argv=None, *, prompt=getpass.getpass, confirm=input) -> int:
     v = sub.add_parser("verify")
     v.add_argument("--bundle", required=True)
     v.add_argument("--register", required=True)
+    d = sub.add_parser("authorize-data")
+    for name in ("--request", "--principal", "--decision-ref", "--key", "--out"):
+        d.add_argument(name, required=True)
+    d.add_argument("--pub")
+    d.add_argument("--hours", type=float, default=24.0)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "register-entry":
             print(json.dumps(register_entry(args), indent=1))
+        elif args.cmd == "authorize-data":
+            print(json.dumps(authorize_data(args, prompt, confirm), indent=1))
         elif args.cmd == "sign":
             author_sign(Path(args.bundle), author=args.principal, reviewer=args.reviewer,
                         decision_ref=args.decision_ref, signer=_signer(args, prompt))
