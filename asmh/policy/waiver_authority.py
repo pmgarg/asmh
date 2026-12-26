@@ -202,3 +202,34 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
                 "verified_at": now.timestamp()}
 
     return check
+
+
+EVIDENCE_REVOCATION = "EVIDENCE_REVOCATION"
+# the single operations an owner authorizes one by one through the owner's file channel (asmh.sched.owner_operations)
+OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",)}
+
+
+def owner_operation_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+                               ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """The verifier of one owner operation of OWNER_OPERATIONS. It accepts only an OWNER AUTHORIZATION (a human `owner`
+    key of the signer register) with the request's capability and operation, in force now and at most 24 h long, whose
+    `projects` list is exactly the project and whose predicate names the exact `target` and a nonce. The caller refuses
+    a nonce or envelope it recorded before (single use). Returns {decided_by, decision_ref, keyid, nonce,
+    authorization (the envelope's digest)}."""
+    now_of = clock or (lambda: datetime.now(timezone.utc))
+
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        capability = str(request.get("capability"))
+        if request.get("operation") not in OWNER_OPERATIONS.get(capability, ()):
+            raise ValidationError(f"not an owner operation: {capability} {request.get('operation')!r}")
+        auth, predicate = _bound_operation(envelope, trust, capability, request, now_of())
+        if auth.projects != {request.get("project")}:
+            raise PolicyDenied(f"the owner's authorization covers {sorted(auth.projects)}, not exactly project "
+                               f"{request.get('project')!r}")
+        if not request.get("target") or predicate.get("target") != request.get("target"):
+            raise PolicyDenied(f"the owner's authorization names target {predicate.get('target')!r}, not "
+                               f"{request.get('target')!r}")
+        return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
+                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope)}
+
+    return check

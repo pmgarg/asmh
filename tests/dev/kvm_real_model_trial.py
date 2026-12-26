@@ -1021,6 +1021,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
         def protect(new_plane):
             """The composed plane's data protection, before its first write; a paid generation is refused without it."""
+            new_plane.cp.owner_operations = owner_operations(new_plane.cp, state)
             return _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
 
         def before_first_call(new_plane):
@@ -1116,6 +1117,17 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
         raise PolicyDenied("a paid generation needs its recovery, policy and reservation in order; no provider call was made: "
                            + "; ".join(problems), issues=problems)
     return out
+
+
+def owner_operations(cp, state: Path):
+    """SW4-02: where the owner's signed single operations (tools/owner_operation.py; a revocation of signed evidence)
+    are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the policy
+    signers' register of the protected governance ref, fetched when a file is there."""
+    from asmh.policy.api import PolicyTrust
+    from asmh.sched.api import OwnerOperations
+    from tests.dev.owner_policy import protected_register
+    return OwnerOperations(cp, state / "owner-operations",
+                           trust_of=lambda: PolicyTrust.from_records(json.loads(protected_register())["signers"]))
 
 
 def _data_protection(report: dict, plane, producer, *, required: bool = False):

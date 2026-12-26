@@ -804,6 +804,12 @@ class ControlPlane:
     # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
     # runner composes the same step as a conductor worker)
     requirement_review_dir: Any = None
+    # SW4-02 (FR-VR-11): the owner's file channel for single operations (asmh.sched.owner_operations.OwnerOperations),
+    # run by the `owner_operations` maintenance job. None = the plane takes no owner operation. `evidence_producers`:
+    # project -> the producer that signs a K3 revocation record as the verification controller (the project's
+    # verification plane registers its own)
+    owner_operations: Any = None
+    evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
     # gates each call through B's ModelInventory over THIS plane's engine and the run's project's supplier register
@@ -3381,6 +3387,13 @@ class ControlPlane:
             return str(e)
         return None
 
+    def evidence_revoked(self, project_id: str, evidence_id: str) -> None:
+        """FR-TG-08: signed evidence of the project was revoked outside T12, so the capability register is derived
+        again now (a VERIFIED capability that rested on it turns REGRESSED before the next planning cycle). Nothing
+        happens for a project without a register, or when the derived status does not change."""
+        if self.capabilities.register(project_id) is not None:
+            self.capabilities.on_evidence(project_id, idempotency_key=f"evidence-revoked:{evidence_id}")
+
     def gates(self, project_id: str, *, inputs: Callable, evidence_store: Any, catalogue: Any = None,
               current_binds: Callable | None = None) -> GateService:
         """The project's gate service over B's signed evidence store. gate.evaluate outbox items reach it through
@@ -3401,6 +3414,7 @@ class ControlPlane:
                           catalogue_of=catalogue_of,
                           checks={HIGH_RESIDUAL_CHECK: high_residual_check})
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
+        evidence_store.on_revocation(lambda eid: self.evidence_revoked(project_id, eid))       # SW4-02: capabilities
         self._gates[project_id] = svc
         return svc
 
@@ -3462,6 +3476,8 @@ class ControlPlane:
             rr = SignedRequirementReview(self, self.requirement_review_dir,
                                          log=logging.getLogger("asmh.requirement_review").warning)
             jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
+        if self.owner_operations is not None:
+            jobs.register("owner_operations", HEARTBEAT, lambda: self.owner_operations.step(project_id))
         if self.run_sandbox is not None:          # checkpoint 24 round 2 (FR-RT-06): cancel requests are acted on
             # checkpoint 29 (E04): with the plane's verification controller as the stop port of a VERIFYING task
             # (before, none was composed here: its verification_stop was never recorded and T19 stayed refused, so the
