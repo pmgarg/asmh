@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, KEY_FILE, compose_data_protection, data_protection_config_problems
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, compose_data_protection, data_protection_config_problems, key_bytes
 
 STORE_FILE = "trial.db"
 JOBS = (*DATA_PROTECTION_JOBS, "owner_operations")
@@ -126,7 +126,8 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
         raise ValidationError(f"{backup!r} is no backup of this deployment")
-    custody = KmsCustody(doc["kms_custody_root"], Path(doc[KEY_FILE]).read_bytes())
+    custodian, master = key_bytes(doc)
+    custody = KmsCustody(doc["kms_custody_root"], custodian, master=master)
     bad = custody.unreadable()
     good = [n for n in custody.backups() if n not in bad]
     if not good:

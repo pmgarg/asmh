@@ -1166,7 +1166,7 @@ class ControlPlane:
                                 retention_days: Mapping[tuple[str, str], int] | None = None,
                                 kms_backup_window_s: float = 7 * 86400.0,
                                 kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
-                                evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
+                                kms_master_key: bytes | None = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
                                 logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
                                 archive_root: Any = None, encryption_status: Callable[..., Any] | None = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
@@ -1204,6 +1204,8 @@ class ControlPlane:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
         custody = None
+        if kms_master_key is not None and kms_master_key == kms_custodian_key:
+            raise PolicyDenied("the KMS master key and the custodian key are two keys (one copy must not open both)")
         if (kms_custody_root is None) != (kms_custodian_key is None):
             raise ValidationError("the KMS custodian target needs both its root and the custodian's key")
         if kms_custody_root is not None:
@@ -1217,9 +1219,9 @@ class ControlPlane:
                                        f"keys of what is backed up there)")
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o700)
-        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s, master=kms_master_key)
         if kms_custody_root is not None:
-            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts)
+            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts, master=kms_master_key)
             kms.custody = custody
         # cp23 B1 (Fpolicy-05 owner decision 2026-12-18): per-project envelope encryption at the content boundary:
         # one content key per project in this KMS; the state store seals every new event payload and projection data
