@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
                              replaced_obligations, sign_attestation, verdict_body, verify_attestation)
@@ -215,7 +215,9 @@ class QaManifestChannel:
 
     def step(self, pv: Any, project_id: str) -> list[str]:
         packet = pv.qa_packet(project_id)
-        if packet is None or pv.manifest_ready(project_id)[0]:
+        if packet is None:
+            return []
+        if not pv.manifest_problems(project_id):        # EV2-01: raises Unavailable in an outage: nobody is asked for anything
             return []
         d, out = self.folder(project_id), []
         d.mkdir(parents=True, exist_ok=True)
@@ -240,6 +242,8 @@ class QaManifestChannel:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
                                    require_use=self.require_use)
+        except Unavailable:                 # an outage is no fault of the person's answer: it stays and is read next round
+            raise
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
@@ -248,9 +252,27 @@ class QaManifestChannel:
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
-        if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
+        if pv.qa_packet(project_id) is None:
+            return []
+        try:
+            open_ = pv.manifest_problems(project_id)
+        except Unavailable:
+            open_ = []
+        outage = pv.signers_outage()
+        if outage is not None:
+            return [{"kind": "QA_SIGNER_REGISTER", "action": f"nothing to sign: the run waits for the register ({outage})"}]
+        if not open_:
             return []
         return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
+
+
+def _signed_evidence(obligation_set: Mapping | None) -> dict:
+    """The evidence records of a task's current obligation set and the outcome each one states (worst first if it has several)."""
+    said: dict[str, set] = {}
+    for o in (obligation_set or {}).get("observed") or []:
+        if o.get("evidence_id"):
+            said.setdefault(str(o["evidence_id"]), set()).add(str(o.get("outcome")))
+    return {"evidence": sorted(said), "outcomes": {e: min(x - {"PASS"} or x) for e, x in sorted(said.items())}}
 
 
 def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, isolation: Mapping[str, str]) -> dict:
@@ -266,15 +288,6 @@ def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, 
     with cp.store.read() as u:
         p = u.projections.get("project", project_id)
         jobs = {t.entity_id: {k: (t.data.get("verification_job") or {}).get(k) for k in ("candidate", "candidate_digest",
-def _signed_evidence(obligation_set: Mapping | None) -> dict:
-    """The evidence records of a task's current obligation set and the outcome each one states (worst first if it has several)."""
-    said: dict[str, set] = {}
-    for o in (obligation_set or {}).get("observed") or []:
-        if o.get("evidence_id"):
-            said.setdefault(str(o["evidence_id"]), set()).add(str(o.get("outcome")))
-    return {"evidence": sorted(said), "outcomes": {e: min(x - {"PASS"} or x) for e, x in sorted(said.items())}}
-
-
                                                                                       "environment_digest")}
                 | {"state": t.state, **_signed_evidence(t.data.get("obligation_set"))}
                 for t in u.projections.list("task") if t.data.get("project_id") == project_id and t.data.get("verification_job")}
@@ -329,6 +342,8 @@ def verdict_problems(packet: Mapping, signed: Mapping, signers: QaSignerRegister
         out.append("the verdict was signed for another evidence packet")
     if body.get("verdict") != "PASS":
         out.append(f"the QA verdict is {body.get('verdict')}")
+    if require_use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != "QUALIFIED":       # EV2-06
+        out.append(f"the runtime manifest was signed for {(packet.get('manifest') or {}).get('use')} use: no qualified verdict over it")
     return out + readiness_problems(packet)
 
 
@@ -342,8 +357,6 @@ def _tty(text: str) -> str:
 
 
 def _now() -> str:
-    if require_use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != "QUALIFIED":       # EV2-06
-        out.append(f"the runtime manifest was signed for {(packet.get('manifest') or {}).get('use')} use: no qualified verdict over it")
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -404,6 +417,12 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
             f"Product session {s.get('id')}: {s.get('verdict')}, "
             f"{sum(v == 'PASS' for v in checked.values())} of {len(checked)} checks passed\n"
             f"Isolation: {sorted(set((packet.get('isolation') or {}).values()))}\n"
+            f"Runtime manifest signed for: {(packet.get('manifest') or {}).get('use')} use\n"
+            + (f"NOTE: a {use} verdict over it does not count\n" if use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != use else "")
+            + "".join(f"NOTE: task {t} is {j['state']}: it delivered nothing\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      if j.get("state", "SUCCEEDED") != "SUCCEEDED")
+            + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
             + "".join(f"PROBLEM: {w}\n" for w in why))
     note = ""
     while True:
@@ -417,12 +436,6 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
     _confirm(body, ask, f"You sign {v.upper()} for this evidence packet.")
     return dict(sign(body))
 
-            f"Runtime manifest signed for: {(packet.get('manifest') or {}).get('use')} use\n"
-            + (f"NOTE: a {use} verdict over it does not count\n" if use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != use else "")
-            + "".join(f"NOTE: task {t} is {j['state']}: it delivered nothing\n" for t, j in sorted((packet.get("verification") or {}).items())
-                      if j.get("state", "SUCCEEDED") != "SUCCEEDED")
-            + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
-                      for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
 
 def key_id_of(key: Path) -> str:
     return parse_public_key(Path(f"{key}.pub").read_text(encoding="utf-8"))[1]

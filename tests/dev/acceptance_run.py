@@ -17,9 +17,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from asmh.core.api import AsmhError, Unavailable
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT
 
 SUITES_PATH, SUITES_FORMAT = "governance/acceptance-suites.json", "asmh-acceptance-suites/1"
@@ -32,15 +34,39 @@ class AcceptanceRefused(RuntimeError):
     pass
 
 
+class ProtectedRefUnavailable(Unavailable, AcceptanceRefused):
+    """The protected ref could not be read NOW. Before a trial opens this refuses it; inside a running trial it is an outage the
+    conductor waits out (EV2-01): nobody's signature is accepted meanwhile, and nothing already signed is refused."""
+
+
+FETCH_TIMEOUT_S, FETCH_PAUSES_S = 20, (1, 4)              # three attempts, about a minute at most: a turn holds the plane's lock
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=FETCH_TIMEOUT_S,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(args, 255, b"", type(exc).__name__.encode())
+
+
 def protected_file(path: str, root: Path = ROOT) -> bytes | None:
-    """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it."""
+    """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it. Raises
+    ProtectedRefUnavailable when the ref cannot be read: an older copy is never used in its place."""
     ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
-    fetch = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
-                            f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, text=True)
-    if fetch.returncode != 0:
-        raise AcceptanceRefused("the protected governance ref could not be fetched")
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
-    return show.stdout if show.returncode == 0 and show.stdout.strip() else None
+    for pause in (*FETCH_PAUSES_S, None):
+        if _git(root, "fetch", "--no-tags", "--depth=1", "origin", f"+refs/heads/{GOVERNANCE_REF}:{ref}").returncode == 0:
+            break
+        if pause is None:
+            raise ProtectedRefUnavailable("the protected governance ref could not be fetched")
+        time.sleep(pause)
+    show = _git(root, "show", f"{ref}:{path}")
+    if show.returncode == 0:
+        return show.stdout if show.stdout.strip() else None
+    listed = _git(root, "ls-tree", ref, "--", path)
+    if listed.returncode != 0 or listed.stdout.strip():
+        raise ProtectedRefUnavailable(f"{path} of the protected governance ref could not be read")
+    return None
 
 
 def recorded_suite(reservation: str, raw: bytes | None) -> dict | None:
@@ -70,7 +96,6 @@ def private_dir() -> Path:
 def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: Any = None, require_use: str = "QUALIFIED") -> dict:
     """What a protected trial needs, or AcceptanceRefused before anything is opened or spent. ``suites``, ``signers`` and
     ``require_use`` exist for tests and a local rehearsal; a dispatched run passes none."""
-    from asmh.core.api import AsmhError
     from asmh.evals.qa_review import load_suite
     from asmh.verify.api import QaSignerRegister
     row = recorded_suite(reservation, protected_file(SUITES_PATH) if suites is None else suites)
@@ -90,7 +115,11 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
     if signers is None:
         def signers():                                    # read again at every use: a key revoked during the run stops counting
             raw = protected_file(QA_SIGNERS_PATH)
-            return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+            try:
+                return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+            except (AsmhError, ValueError, KeyError, TypeError) as exc:
+                raise ProtectedRefUnavailable(f"{QA_SIGNERS_PATH} on {GOVERNANCE_REF} is not a valid register "
+                                              f"({type(exc).__name__}): the trial waits until the owner corrects it") from None
     return {"name": row["name"], "loaded": loaded, "signers": signers, "require_use": require_use}
 
 
@@ -156,6 +185,7 @@ def _plain(x: Any, hidden: re.Pattern | None = None) -> Any:
 
 def public_summary(report: Mapping) -> dict:
     """The only thing a private run publishes. A field nobody listed here is not published, whatever a later report adds."""
+    hidden = _hidden_ids(report)
     out: dict[str, Any] = {"format": "asmh-private-trial-summary/1",
                            "report": "kept on the runner; it holds the independent reviewer's task, so only the owner reads it"}
     out.update({k: _plain(report[k], hidden) for k in _SCALARS[1:] if k in report})
@@ -188,7 +218,6 @@ def run_private(outer: Path, body: str, *, publish_report: bool = False) -> dict
     mine = [n for n, a in enumerate(argv) if not a.startswith("-") and a.endswith(".py") and Path(a).name == outer.name]
     if len(mine) != 1:
         raise AcceptanceRefused("a private run is started with exactly its own test file")
-    hidden = _hidden_ids(report)
     argv[mine[0]] = str(outer.with_name(body).relative_to(ROOT)) if outer.is_relative_to(ROOT) else str(outer.with_name(body))
     argv[0] = sys.executable
     folder = private_dir() / "runs" / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}-{os.environ.get('GITHUB_RUN_ATTEMPT') or 1}"
