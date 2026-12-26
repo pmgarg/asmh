@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reviewer_cli as CLI  # noqa: E402
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
+from asmh.evals.approval_review import nobody_signs, verdicts_of  # noqa: E402
 from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
@@ -101,12 +102,17 @@ def pending(state: Path, reviews: Path) -> dict[str, dict]:
     out.update(_qa(state))
     out.update(_research(state))
     for d in sorted((reviews / "approvals").glob("*")) if reviews.is_dir() else ():
-        if _open(d):
+        if _open(d) and not nobody_signs(_read(d / "packet.json")):
             out[f"approval/{d.name}"] = {"kind": "approval-review", "dir": d}
     for d in sorted(reviews.glob("*")) if reviews.is_dir() else ():
         if d.name != "approvals" and _open(d) and (d / "source.tar").is_file():
             out[f"source/{d.name}"] = {"kind": "source-review", "dir": d}
     return out
+
+
+def no_signer(reviews: Path) -> list[str]:
+    """The approvals the run asks for and no key can sign, each with who is needed (P2C-05): said, never offered for signing."""
+    return [why for d in sorted((reviews / "approvals").glob("*")) if _open(d) and (why := nobody_signs(_read(d / "packet.json")))]
 
 
 def _export(kind: str, packet: str, runner: str) -> dict:
@@ -129,7 +135,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
                 break
             continue
         if clock() - t0 >= wait_s:
-            raise ValidationError("the trial needs no signature now")
+            raise ValidationError("; ".join(["the trial needs no signature now", *no_signer(reviews)]))
         if not told:
             print("Waiting until the run needs a signature. Leave this window open.", flush=True)
             told = True
@@ -152,7 +158,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
         items.append(item)
     write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
     os.chmod(out, 0o600)                          # it may hold a protected test body
-    return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes())}
+    return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes()), "no_signer": no_signer(reviews)}
 
 
 # ---------------------------------------------------------------------------------------------- the person's own machine
@@ -226,6 +232,33 @@ def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
         note = _not_taken(a, ("PASS", "FAIL"))
 
 
+def _statement(packet: dict, ask) -> tuple[str, dict]:
+    """The person's verdict and what they state with it, for a question that no APPROVE or DENY answers (CORE2-12)."""
+    can, content = verdicts_of(packet), packet["content"]
+    print(json.dumps({"what it does": packet.get("effect"), **content}, indent=1, sort_keys=True).replace("\\n", "\n"), file=sys.stderr)
+    note = ""
+    while True:
+        word, _, why = ask(f"{note}\nType {' or '.join(can)}" + (" and why, on the same line " if "reason" in next(iter(can.values())) else " ")).partition(" ")
+        v = word.upper()
+        if v in can and (why.strip() or "reason" not in can[v]):
+            break
+        note = _not_taken(f"{word} {why}", tuple(can)) if len(can) > 1 else f"\n>>> Not taken: type {next(iter(can))} and why, or press Ctrl-D to leave it open.\n"
+    said = {"reason": why.strip()} if "reason" in can[v] else {}
+    if "criterion" in can[v]:
+        ways, note = content.get("bindings") or [], ""
+        if not ways:
+            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT or SPEC_GAP")
+        while len(said) == 1:
+            a = ask(note + "\nWhich criterion and obligation does it protect?\n" + "".join(
+                f"  {n}. {b['criterion']} by {b['obligation_id']}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
+            if a.isdigit() and 1 <= int(a) <= len(ways):
+                said.update(ways[int(a) - 1])
+            note = "\n>>> Not taken: type one of the numbers.\n"
+    if "environments" in can[v]:
+        said["environments"] = json.loads(ask("\nPaste the list of environments on one line, as shown above "))
+    return v, said
+
+
 def _unpack(tar: Path, to: Path) -> None:
     """The regular files of the checked archive, each strictly under `to` (no links; works on every Python 3.9 as well)."""
     with tarfile.open(tar) as t:
@@ -271,6 +304,9 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         elif kind == "research-catalog":          # the sources the run proposes; not typing the phrase leaves it open
             (work / "catalog.yaml").write_text(json.dumps(item["packet"]["catalog"]["proposed"]), encoding="utf-8")
             argv += ["--catalog", str(work / "catalog.yaml")]
+        elif kind == "approval-review" and set(verdicts_of(item["packet"])) != {"APPROVE", "DENY"}:
+            verdict, said = _statement(item["packet"], ask)
+            argv += ["--verdict", verdict, "--statement", json.dumps(said)]
         elif kind == "claim-check":
             verdict, why = _claim_answer(item["packet"], item["job"], ask)
             argv += ["--job", item["job"], "--verdict", verdict, "--rationale", why]
@@ -358,7 +394,8 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "collect":
             got = collect(Path(a.state), Path(a.reviews), a.runner, Path(a.out), wait_s=a.wait_minutes * 60)
-            print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}")
+            print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}"
+                  + "".join(f"\nNOTE: {w}" for w in got["no_signer"]))
             return 0
         if a.cmd == "sign":
             got = sign(Path(a.bundle), a.credential_file, Path(a.out),

@@ -398,7 +398,11 @@ class Conductor:
                 continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
-                if rec.human_wait_s < self.human_wait_s:
+                nobody = self._nobody_answers(rec.pending_human)
+                if nobody:                       # P2C-05: nobody can answer any of it, so waiting is no use: end now and say who is needed
+                    rec.blockers = [{"needed": why} for why in nobody]
+                    logging.getLogger("asmh.evals.conductor").warning("the run stops for a person: %s", "; ".join(nobody))
+                elif rec.human_wait_s < self.human_wait_s:
                     t0 = self.monotonic()
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
@@ -703,6 +707,12 @@ class Conductor:
             except AsmhError as exc:         # EV2-01: this runs outside every actor's turn; a refusal here ended the whole run
                 out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
+
+    def _nobody_answers(self, pending: list[dict]) -> list[str]:
+        """Who or what is needed, when the human port says that nobody can answer ANY of the pending items here; else []."""
+        ask = getattr(self.human, "unanswerable", None)
+        said = [ask(d) for d in pending] if callable(ask) else []
+        return sorted(set(said)) if said and all(said) else []
 
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
         """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the
