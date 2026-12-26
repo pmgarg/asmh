@@ -131,22 +131,34 @@ class ProductValidationService:
         self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
                         for rid, v, d in sorted(ts, key=lambda x: x[2]["order"])}
 
-    def _save_session(self, s: Session) -> None:
+    def _save_session(self, s: Session, tickets: list[Ticket]) -> None:
+        """The session and the tickets it opened or changed, in one transaction (P2B-07): a session never names a ticket that was
+        lost with the process, because a current session is not run again."""
         if self.engine is None:
             return
+        rids = [t.rid or new_id("art") for t in tickets]
+
+        def put_tickets(ctx) -> None:
+            for t, rid in zip(tickets, rids):
+                ctx.put_entity(f"record:{TICKET_RECORD}", rid, "RECORDED", {**self._ticket_data(t), "project_id": self.project_id}, t.version)
         self.engine.put_record(SESSION_RECORD, new_id("art"),
                                {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
                                 "environment": s.environment, "judged_pending": list(s.judged_pending),
                                 "attempt_id": s.attempt_id},
                                project_id=self.project_id, actor=dict(CONTROLLER),
-                               idempotency_key=f"pvs:{self.project_id}:{s.order}")
+                               idempotency_key=f"pvs:{self.project_id}:{s.order}", then=put_tickets)
+        for t, rid in zip(tickets, rids):
+            t.rid, t.version = rid, t.version + 1
+
+    @staticmethod
+    def _ticket_data(t: Ticket) -> dict:
+        return {"ticket_id": t.id, "record": t.record, "status": t.status, "order": t.order}
 
     def _save_ticket(self, t: Ticket) -> None:
         if self.engine is None:
             return
         rid = t.rid or new_id("art")
-        p = self.engine.put_record(TICKET_RECORD, rid, {"ticket_id": t.id, "record": t.record, "status": t.status,
-                                                        "order": t.order},
+        p = self.engine.put_record(TICKET_RECORD, rid, self._ticket_data(t),
                                    project_id=self.project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"dt:{t.id}:{t.version}", expected_version=t.version)
         t.rid, t.version = rid, p.version
@@ -351,10 +363,9 @@ class ProductValidationService:
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
         s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending(), attempt_id)
-        self._save_session(s)
-        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", [])
-                                or self.tickets[t["id"]].record.get("closed_by") == sid)}:
-            self._save_ticket(self.tickets[tid])
+        changed = {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", [])
+                               or self.tickets[t["id"]].record.get("closed_by") == sid)}
+        self._save_session(s, [self.tickets[tid] for tid in sorted(changed)])
         self.sessions.append(s)
         if self.phase2 is not None:          # FR-VR-38: each defect has its executable scenario from the session that found it
             self.phase2.propose(self.project_id, [self.tickets[t].record for t in tickets])

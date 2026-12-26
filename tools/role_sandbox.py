@@ -61,7 +61,8 @@ sys.path.insert(1, str(ROOT / "tools"))
 import bench_env  # noqa: E402
 from asmh.core.interfaces import new_id  # noqa: E402
 from asmh.security.broker import CredentialGrant, SecretBroker  # noqa: E402
-from asmh.security.egress_proxy import REDACTED, EgressProxy, _default_resolve, _default_tls  # noqa: E402
+from asmh.security.egress_proxy import REDACTED, EgressProxy, _default_tls  # noqa: E402
+from asmh.security.connect import resolve as resolve_name  # noqa: E402
 from asmh.security.identity import WorkloadIdentityIssuer  # noqa: E402
 from asmh.security.roles import (INTERFACE_DONE_PORT, ROLE_INIT, ROLE_INIT_PATH, TEST_INTERFACE_PORT,  # noqa: E402
                                  check_role_vm_config, expected_probe, guest_devices, plan_vm, probe_boots,
@@ -372,7 +373,7 @@ class ProbeProxy:
             identity=iss, run_profile=self._profiles.__getitem__,
             allowlist=lambda p, r: [REGISTRY, f"{PROBE_NAME}:443"], registries=lambda p: [REGISTRY],
             log=self.log.append, broker=broker,
-            resolve=lambda h, p: [PROBE_ADDR] if h == PROBE_NAME else _default_resolve(h, p),
+            resolve=lambda h, p: [PROBE_ADDR] if h == PROBE_NAME else resolve_name(h, p),
             connect=lambda a, p: (socket.create_connection(("127.0.0.1", echo_port), 10) if a == PROBE_ADDR
                                   else socket.create_connection((a, p), 10)),
             tls=lambda s, h: s if h == PROBE_NAME else _default_tls(s, h))

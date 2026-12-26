@@ -73,6 +73,28 @@ def test_sessions_and_tickets_survive_a_restart_of_the_controller():
     assert third.merge_check(TPV.REQV, dict(TPV.ENV, image="other"))("t", TREE2)[0] is False   # environment changed
 
 
+def test_a_session_and_its_tickets_are_stored_together_or_not_at_all(monkeypatch):
+    """P2B-07: a stop between the two left a FAIL session naming tickets that do not exist; as it is current, it never ran again."""
+    eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+    s = svc(eng, {TREE: ["BROKEN_OP:list_expenses"]})
+    s.registry.attest_obligations(MANIFEST["journeys"] + MANIFEST["checks"], QA)
+    s.registry.register(MANIFEST, TPV.REQV, produced_by=TPV.AGENT)
+    write = eng._write_entity
+
+    def stop_at_a_ticket(u, cmd, etype, *a, **k):
+        if etype == "record:defect_ticket":
+            raise KeyboardInterrupt("the process is stopped here")
+        return write(u, cmd, etype, *a, **k)
+    monkeypatch.setattr(eng, "_write_entity", stop_at_a_ticket)
+    with pytest.raises(KeyboardInterrupt):
+        s.validate(TPV.Snap(TREE), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap(CAND))
+    monkeypatch.undo()
+    again = svc(eng, {TREE: ["BROKEN_OP:list_expenses"]})
+    assert again.sessions == [] and again.tickets == {}                       # so the tree is validated again
+    bad = again.validate(TPV.Snap(TREE), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap(CAND))
+    assert set(svc(eng).tickets) == set(bad.record["defect_tickets"]) != set()
+
+
 def test_a_ticket_closed_after_a_restart_stays_closed():
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     s = svc(eng, {V1: ["DEAD_CONTROL:add-expense"]})

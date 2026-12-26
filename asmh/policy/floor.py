@@ -227,6 +227,7 @@ def _fetches(text: str, depth: int = 0) -> bool:
     return False
 
 
+_VARIABLE = re.compile(r"^\$\{?\w+\}?$")
 _FETCH_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(FETCHERS)) + r")(?![\w-])", re.I)
 _PIPED_TEXT = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(FETCHERS)) + r")(?![\w-])[^|\n]*\|\s*(?:sudo\s+)?(?:[\w./-]*/)?"
                          r"(?:sh|bash|zsh|dash|ksh|python[0-9.]*|perl|ruby|node)(?:\s+-s?)?\s*(?=$|[;&|)\"'`\n])", re.I)
@@ -259,9 +260,13 @@ def _runs_input(words: list[Word], depth: int = 0) -> bool:
     name = _base(words[0])
     if name in ("source", ".") and len(words) > 1 and words[1] in _STDIN_FILES:
         return True
+    if _VARIABLE.match(words[0]):                            # `| $SHELL`: whatever the variable names reads the download
+        return len(words) == 1 or words[1] in ("-", "-s", *_STDIN_FILES)
     if not _lang(name):
         return False
     how, prog = _invocation(name, words[1:])
+    if how == "code" and prog.strip() == "{}":               # `| xargs -I{} sh -c '{}'`
+        return True
     if how == "stdin":
         return True
     if how == "module":
@@ -292,6 +297,7 @@ def _pipe_to_shell(command: str) -> str | None:
     chain: list[tuple[Command, list[Word]]] = []             # the stages that feed the current command
     seen: list[tuple[Command, list[Word]]] = []
     saved: dict[str, str] = {}
+    held: dict[str, str] = {}                                # variables that hold a download
     for c in cmds:
         words = _unwrap(c.words)
         chain = seen[:] if c.after_group else chain if c.piped else []
@@ -301,6 +307,11 @@ def _pipe_to_shell(command: str) -> str | None:
         shown = " ".join(words)
         if feeding is not None and _runs_input(words):
             return " ".join(feeding) + " | " + shown
+        for w in c.words:
+            if not (m := _ASSIGN.match(w)):
+                break
+            if any(_fetches(b) for b in w.subs):
+                held[m[0].rstrip("+=")] = w
         runs: list[Word] = []                                # words whose text or file this command executes
         if _lang(name):
             how, prog = _invocation(name, args)
@@ -315,6 +326,8 @@ def _pipe_to_shell(command: str) -> str | None:
         for w in runs:
             if any(_fetches(b) for b in w.subs) or posixpath.normpath(w) in saved:
                 return (saved.get(posixpath.normpath(w), "") + " ; " + shown).strip(" ;")
+            if v := next((x for x in re.findall(r"\$\{?(\w+)", w) if x in held), None):
+                return held[v] + " ; " + shown
         if name in FETCHERS:
             for f in (*_saved_as(name, args), *(posixpath.normpath(x) for x in c.writes)):
                 saved[f] = shown
