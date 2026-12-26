@@ -775,7 +775,11 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     rec = approvals.record(apr.entity_id)
     assert rec["kind"] == "SPEC" and rec["state"] == "REQUESTED"
     assert rec["binds"]["requirement_versions"] == [{"id": rid, "version": 1}]
-    assert sorted(rec["binds"]["artifact_digests"]) == sorted([spec_binding(data), record_digest(thaw(data["review"]))])
+    # CP33-IR03: the assumption it cites is part of what the owner approves (no report is recorded in this test, so it is bound
+    # as an id without a record, never left out)
+    assumed = {"assumptions": [{"id": "ASM-1", "statement": None}]}
+    assert sorted(rec["binds"]["artifact_digests"]) == sorted([spec_binding(data), record_digest(thaw(data["review"])),
+                                                               record_digest(assumed)])
     assert list(apr.data["required_acknowledgements"]) == ["ASM-1"]
     owner = {"id": "olivia", "kind": "human"}
     with pytest.raises(Conflict):

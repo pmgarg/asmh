@@ -147,6 +147,13 @@ class Env:
         self.ep.close()
 
 
+def out_tokens(turn: dict) -> int:
+    """What the scripted model reports for one answer (CP33-IR07): 4 bytes a token over the text and each tool call's input with
+    its opening "{}", at least 5."""
+    said = len(turn.get("text") or "") + sum(len(json.dumps(t["input"])) + 2 for t in turn.get("tools") or ())
+    return max(5, (said + 3) // 4)
+
+
 def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
     script = [
         {"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
@@ -180,9 +187,12 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert len(b.reserved) == len(env.model.requests) == 6 and not b.released
         assert {r[0] for r in b.reserved} == {env.view.run_id} and {r[2] for r in b.reserved} == {"model"}
         assert len({r[3] for r in b.reserved}) == 6
-        assert all(b.settled[f"rsv-{i}"]["tokens"] == 15 for i in range(1, 7))
-        assert all(b.settled[f"rsv-{i}"]["cost_usd"] == pytest.approx((10 * 1.0 + 5 * 5.0) / 1e6) for i in range(1, 7))
-        assert all(r[1]["cost_usd"] > b.settled["rsv-1"]["cost_usd"] for r in b.reserved)   # worst case reserved
+        out = [out_tokens(t) for t in script]
+        assert len(set(out)) > 1 and [b.settled[f"rsv-{i}"]["tokens"] for i in range(1, 7)] == [10 + o for o in out]
+        assert [b.settled[f"rsv-{i}"]["cost_usd"] for i in range(1, 7)] == \
+            [pytest.approx((10 * 1.0 + o * 5.0) / 1e6) for o in out]
+        dearest = max(s["cost_usd"] for s in b.settled.values())
+        assert all(r[1]["cost_usd"] > dearest for r in b.reserved)                          # worst case reserved
     finally:
         env.close()
 
@@ -366,8 +376,9 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
         assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens"]
         assert {s.attributes["asmh.max_tokens"] for s in model} == {4096}       # the run profile's limit
         assert env.model.requests[0]["max_tokens"] == 4096 and "stopped at max_tokens" in logs
-        assert all(s.attributes["gen_ai.usage.input_tokens"] == 10 and s.attributes["gen_ai.usage.output_tokens"] == 5
-                   and s.attributes["asmh.cost_usd"] == round((10 * 1 + 5 * 5) / 1e6, 8) for s in model)
+        assert [(s.attributes["gen_ai.usage.input_tokens"], s.attributes["gen_ai.usage.output_tokens"],
+                 s.attributes["asmh.cost_usd"]) for s in model] == \
+            [(10, o, round((10 * 1 + o * 5) / 1e6, 8)) for o in (out_tokens(t) for t in script)]
         (r,) = [s for s in spans if s.name == "asmh.run"]
         assert r.parent_id == root_span_id(task) and r.attributes["asmh.status"] == "COMPLETED"
         assert "sk-ant-AAAA" not in json.dumps(col.otlp_json())          # redacted before storage
