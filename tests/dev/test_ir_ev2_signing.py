@@ -19,7 +19,7 @@ import pytest
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError
 from asmh.evals import heldout_approval as H
 from asmh.evals import qa_review as Q
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import UNREADABLE_NEED, Conductor
 from asmh.security import signer_server as S
 from asmh.verify.api import CONTROLLER
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
@@ -389,3 +389,17 @@ def test_a_signed_status_the_counts_contradict_is_not_believed(suite_world, chan
     change(shared["report"])
     signed = H.sign_result(w.owner, shared, w.approval, confirm=HT.yes, now=HT.NOW + timedelta(hours=2))
     assert any(said in p for p in HT.status(w, result=signed))
+
+
+def test_a_need_that_cannot_be_read_is_a_wait_and_not_the_end_of_the_run():
+    """EV2-01: what a person must do is read outside every actor's turn, so one refused read ended the whole trial. It is
+    listed as a need of its own; the run waits and reads it again. Trusts the error the port raised."""
+    from asmh.core.api import InMemoryStateStore
+    from tests.dev import test_integration_flow as IF
+    p, *_ = IF._manifest_world(InMemoryStateStore(), given="none")
+
+    def unreadable(pid):
+        raise Unavailable("the store of the need is away")
+    c = Conductor(p.cp, p.prj, human=SimpleNamespace(decide=lambda a: None), human_dependencies={"x": unreadable})
+    assert [d for d in c.pending_human() if d.get("dependency") == "x"] == [
+        {"dependency": "x", "kind": UNREADABLE_NEED, "action": "could not be read: Unavailable: the store of the need is away"}]

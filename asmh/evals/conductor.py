@@ -74,6 +74,7 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 LIMITS_RECORD = "trial_limits"
+UNREADABLE_NEED = "NEED_UNREADABLE"              # what a person must do could not be read this round: a wait, never a crash
 AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
 AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
 
@@ -273,6 +274,7 @@ class Conductor:
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
+        self._said: set[tuple[str, str]] = set()
         self._tokens: dict[str, Any] = {}
         self._round_seq: int | None = None          # CP25-05: last event seq a round measured its progress on
         self._round_started_at: float | None = None  # CP25-05: lease clock when the last round started
@@ -733,10 +735,11 @@ class Conductor:
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
                if not self._held_for_requirement_review(a)]
-        for name, fn in self.builtin_human_dependencies().items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
-        for name, fn in self.human_dependencies.items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
+            try:
+                out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+            except AsmhError as exc:         # EV2-01: this runs outside every actor's turn; a refusal here ended the whole run
+                out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
 
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
@@ -876,6 +879,7 @@ class Conductor:
                                **({"infrastructure": True} if isinstance(exc, Outage) else       # SW2-04
                                   {"unavailable": True} if isinstance(exc, Unavailable) else {}),
                                **({"failed": failed} if failed else {})})
+            self._say_error(rec.errors[-1])
             return
         except _infrastructure_errors() as exc:
             # checkpoint 22 full review Fe2e-04: an outage of the plane's own infrastructure inside an actor's turn
@@ -884,6 +888,7 @@ class Conductor:
             # else moves (E09), instead of the exception aborting the conductor and its runner with no outcome
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
                                "infrastructure": True})
+            self._say_error(rec.errors[-1])
             return
         except LockOrderViolation:      # the debug lock-order checker reports a defect of the plane: never contained
             raise
@@ -896,6 +901,15 @@ class Conductor:
                                "unexpected": True})
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
+
+    def _say_error(self, e: Mapping[str, Any]) -> None:
+        """Who watches the run reads an actor's error when it first happens (review 4 R4B-7: a launcher that raised every round
+        was repeated about 75 times and said so only in the final report). Each different error of an actor once."""
+        key = (e["actor"], e["error"])
+        if key not in self._said:
+            self._said.add(key)
+            logging.getLogger("asmh.evals.conductor").warning("round %s: %s: %s (said once; the report lists every round)", e["round"],
+                                                              e["actor"], e["error"][:500])
 
     # ------------------------------------------------------------------------------------------------ humans
     def open_approvals(self) -> list[dict]:
