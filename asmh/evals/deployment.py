@@ -63,6 +63,7 @@ PATH_KEYS: Mapping[str, str] = {
 }
 KEY_FILE = "kms_custodian_key_file"
 OPERATIONS_PROJECT = "operations_project"
+RETENTION = "retention_days"
 # the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
 DATA_PROTECTION_JOBS = ("backup", "data_lifecycle", "data_protection_check", "kms_backup", "restore_drill")
 
@@ -124,7 +125,28 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
     out += _key_file_problems(doc.get(KEY_FILE), checkout)
+    out += _retention(doc.get(RETENTION))[1]
     return doc, out
+
+
+def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
+    """The file's optional `retention_days` (NFR-PR-02 "configured per data class and project"; SEC-01):
+    {"*" or a project id: {data class: whole days}} as ((project, class) -> days, problems)."""
+    from asmh.security.privacy import DEFAULT_RETENTION_DAYS
+    if doc is None:
+        return {}, []
+    want = f"{RETENTION} is {{\"*\" or a project id: {{data class: whole days, at least 1}}}}"
+    if not isinstance(doc, dict) or not all(isinstance(v, dict) for v in doc.values()):
+        return {}, [want]
+    out, bad = {}, []
+    for project, classes in doc.items():
+        for tag, days in classes.items():
+            if (project != "*" and not project.startswith("prj_")) or tag not in DEFAULT_RETENTION_DAYS \
+                    or type(days) is not int or days < 1:
+                bad.append(f"{want}; not {project!r}: {tag!r}: {days!r}")
+            else:
+                out[(project, tag)] = days
+    return out, bad
 
 
 def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
@@ -177,7 +199,8 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             backups_root=doc["backups_root"], drills_root=doc["drills_root"],
             kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
-            owner_authorizer=owner_authorizer, encryption_status=encryption_status, retention_days=retention_days,
+            owner_authorizer=owner_authorizer, encryption_status=encryption_status,
+            retention_days=retention_days if retention_days is not None else _retention(doc.get(RETENTION))[0],
             **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         problems = list(cp.data_protection_problems())

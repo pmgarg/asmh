@@ -510,7 +510,9 @@ class ProtectedStore:
                 at REAL NOT NULL, records TEXT NOT NULL);""")
 
     def _days(self, project: str, data_class: str) -> int:
-        return int(self.retention.get((project, data_class), DEFAULT_RETENTION_DAYS[data_class]))
+        """The project's own period of the class, else the deployment's ("*"), else the default."""
+        return int(self.retention.get((project, data_class),
+                                      self.retention.get(("*", data_class), DEFAULT_RETENTION_DAYS[data_class])))
 
     @staticmethod
     def _aad(record: str, project: str, data_class: str) -> bytes:

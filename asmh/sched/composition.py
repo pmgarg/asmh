@@ -1707,7 +1707,8 @@ class ControlPlane:
         """The data_lifecycle maintenance job (checkpoint 23 pass 3 P3-PC-02): interrupted project shreds are
         completed (a refused intent is escalated to the owner, never a job error), and the retention / deletion run
         (NFR-PR-03) ALWAYS runs for every project, whatever happened to the shreds. An unexpected shred failure (KMS
-        or signer down) is re-raised AFTER the retention run, so the job is recorded FAILED and retried."""
+        or signer down) is re-raised AFTER the retention run, so the job is recorded FAILED and retried. SEC-01: so is
+        a record past its period in a store that cannot delete it (RetentionIncomplete): never a silent success."""
         dp = self._require_dp()
         shreds: list[dict[str, Any]] = []
         failure: BaseException | None = None
@@ -1718,7 +1719,27 @@ class ControlPlane:
         retention = dp.lifecycle.run()
         if failure is not None:
             raise failure
+        late = self.overdue_records()
+        if late:
+            from asmh.security.api import RetentionIncomplete
+            raise RetentionIncomplete("kept past the retention period, and only the whole project can be deleted: " + "; ".join(
+                f"{r['records']} {r['data_class']} in {r['store']} of {r['project_id']} ({r['days']} days)" for r in late[:10]))
         return {"shreds": shreds, "retention": retention}
+
+    def overdue_records(self) -> list[dict[str, Any]]:
+        """SEC-01 (NFR-PR-02): what the plane's other stores keep past its retention period (asmh.security.retention_scan)."""
+        from asmh.security.api import overdue
+        dp = self._require_dp()
+        shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
+        holds: dict[str, set[str]] = {}
+
+        def held(project: str, data_class: str) -> bool:
+            if project not in holds:
+                holds[project] = {h["scope"] for h in dp.store.holds(project)}
+            return bool(holds[project] & {"project", f"class:{data_class}"})
+        return overdue({"state": getattr(self.store, "path", None), "evidence": dp.roots["evidence"],
+                        "artifacts": dp.roots["artifacts"], "protected tests": self.protected_root, "logs": dp.roots["logs"]},
+                       days=dp.store._days, now=self.clock.ts(), gone=shredded.__contains__, held=held)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log

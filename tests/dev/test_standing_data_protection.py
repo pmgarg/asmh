@@ -221,3 +221,47 @@ def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
     assert T.main(["restore", "--config", str(idle.dep.config), "--backup", "../data", "--to", str(to)]) == 1
     os.replace(idle.dep.key, str(idle.dep.key) + ".lost")
     assert T.main(["backups", "--config", str(idle.dep.config)]) == 1
+
+
+# ------------------------------------------------------------------------------------------------ SEC-01
+def _late(cp):
+    return {(r["store"], r["data_class"]) for r in cp.overdue_records()}
+
+
+def test_the_lifecycle_job_fails_while_a_store_keeps_what_is_past_its_period(lived_in):  # noqa: F811
+    """400 days after the writes the job said RAN with no proof, and the run's prompt trace was still there."""
+    w = lived_in
+    jobs = w.cp.maintenance(w.dep.ops)
+    assert jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.overdue_records() == []
+    w.cp.engine.put_record("run_context", new_id("art"), {"project_id": w.trial, "prompt": "TEXT"}, project_id=w.trial,
+                           actor=SVC, idempotency_key="trace")
+    now = time.time()
+    w.cp.clock.at = w.cp.clock.at.fromtimestamp(now + 100 * 86400, tz=w.cp.clock.at.tzinfo)
+    assert _late(w.cp) == {("state", "PROMPT_TRACE")}
+    said = jobs.run_due()["data_lifecycle"]
+    assert said.startswith("FAILED: RetentionIncomplete") and "1 PROMPT_TRACE in state" in said and w.trial in said
+    w.cp.clock.advance(days=365 * 10 + 5)
+    assert _late(w.cp) >= {("state", "SPEC"), ("artifacts", "SPEC"), ("evidence", "EVIDENCE_AUDIT")}
+
+
+def test_retention_periods_come_from_the_deployment_file_and_a_hold_keeps(tmp_path, lifecycle_signer):  # noqa: F811
+    dep = Deployment(tmp_path)
+    a, b = new_id("prj"), new_id("prj")
+    config = dep.write({**dep.doc, "retention_days": {"*": {"PROMPT_TRACE": 10}, b: {"PROMPT_TRACE": 200}}}, "r.json")
+    cp = dep.plane()
+    compose(cp, config, signer=lifecycle_signer, qualified=True, checkout=None, encryption_status=dep.status)
+    for pid in (a, b):
+        _project(cp, pid)
+        cp.engine.put_record("run_context", new_id("art"), {"project_id": pid}, project_id=pid, actor=SVC, idempotency_key=pid)
+    cp.clock.at = cp.clock.at.fromtimestamp(time.time() + 11 * 86400, tz=cp.clock.at.tzinfo)
+    assert [(r["project_id"], r["data_class"], r["days"]) for r in cp.overdue_records()] == [(a, "PROMPT_TRACE", 10)]
+    cp._data_protection.store.recorded_holds = lambda p: [{"scope": "class:PROMPT_TRACE"}] if p == a else []
+    assert cp.overdue_records() == []
+
+
+@pytest.mark.parametrize("bad", [[], {"*": 5}, {"*": {"PROMPT_TRACE": 0}}, {"*": {"PROMPT_TRACE": 1.5}}, {"*": {"PROMPT_TRACE": True}},
+                                 {"*": {"SECRET": 5}}, {"all": {"SPEC": 5}}])
+def test_a_wrong_retention_setting_is_a_problem_of_the_file(tmp_path, bad):
+    dep = Deployment(tmp_path)
+    _doc, problems = D.data_protection_config_problems(dep.write({**dep.doc, "retention_days": bad}, "r.json"), checkout=None)
+    assert problems and "retention_days" in problems[0]
