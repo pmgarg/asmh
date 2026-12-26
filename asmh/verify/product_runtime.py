@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import json
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
 from asmh.verify import bounded
 from asmh.verify import product_deps as PD
+from asmh.verify.jcs_values import readable
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
@@ -86,8 +88,7 @@ print(json.dumps(out))
 """
 
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
-_HTTP = r"""
-import json, sys, time, urllib.request, urllib.error
+_HTTP = "import json, sys, time, urllib.request, urllib.error\n" + inspect.getsource(readable) + r"""
 r = json.loads(sys.argv[1]); t0 = time.monotonic()
 data = None if r.get("body") is None else json.dumps(r["body"]).encode()
 req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"), headers={"Content-Type": "application/json"})
@@ -102,7 +103,7 @@ except Exception as e:
 out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
 if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
 text = raw.decode("utf-8", "replace")
-try: out["body"] = json.loads(text)
+try: out["body"] = readable(json.loads(text))
 except Exception: out["text"] = text
 print(json.dumps(out))
 """
