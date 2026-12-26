@@ -1105,8 +1105,8 @@ class ControlPlane:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
-        with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
-        `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
+        with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store,
+        `other_stores` (e.g. {"evidence": path}) and every file under the evidence and artifact roots (SEC-02). The KMS is NOT copied into data backups (crypto-shredding reaches
         every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
         then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once.
 
@@ -1187,7 +1187,10 @@ class ControlPlane:
             data_file = clean / m["stores"]["data"]["file"]
             if custody is not None and not m.get("kms_custody"):
                 return ["no KMS custodian backup to restore the data keys from"]
-            return restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
+            from asmh.sched.restored_content import restored_content_problems
+            restored = kms_of_backup(clean, m)
+            return restored_sample_problems(restored, data_file, live=store) + restored_content_problems(
+                clean, m, ProjectCipher(restored))
         backups = None
         if backups_root is not None:
             backups = BackupSchedule(
@@ -1198,7 +1201,7 @@ class ControlPlane:
                 # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
                 kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
                                       custody.export(kms))[1]) if custody is not None else None,
-                restored_cipher=restored_cipher,
+                restored_cipher=restored_cipher, trees={"evidence": evidence_root, "artifacts": artifacts_root},
                 notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
                               "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
                               f"both rotated after {kms_backup_window_s:.0f} s, so a destroyed data key leaves every "

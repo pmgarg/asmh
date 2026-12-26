@@ -140,6 +140,7 @@ def composes_backs_up_and_restores(dep, lifecycle_signer):
     with pytest.raises(ValidationError):                          # NFR-PR-01: an unclassified write is refused
         cp.engine.put_record("no_such_record_type", new_id("art"), {"x": 1}, project_id=trial, actor=SVC,
                              idempotency_key="untagged")
+    evidence_id, artifact = signed_evidence_and_artifact(cp, trial, lifecycle_signer)
     jobs = D.trial_maintenance(cp, trial)
     assert isinstance(jobs, D.OperationsJobs)
     assert {f"operations.{j}" for j in D.DATA_PROTECTION_JOBS} <= set(jobs.jobs) and "lease_reap" in jobs.jobs
@@ -148,14 +149,42 @@ def composes_backs_up_and_restores(dep, lifecycle_signer):
         assert ran[f"operations.{j}"] == "RAN", ran
     (backup,) = _records(cp, "backup")
     assert backup["project_id"] == dep.ops and "data" in backup["stores"] and "state" in backup["stores"]
+    assert backup["files"] == {"artifacts": 2, "evidence": 1}      # SEC-02: the artifact with its class tag, the evidence store
     assert backup.get("kms_custody")                              # the KMS key backup at the separate custodian
     (drill,) = _records(cp, "restore_drill")
     assert drill["verdict"] == "PASS" and drill["problems"] == [] and drill["backup"] == backup["dir"]
     assert drill["events_restored"] == backup["events"] > 0
     assert drill["rto_s"] <= drill["rto_target_s"] and drill["rpo_s"] <= drill["rpo_target_s"]
+    assert drill["files_restored"] == backup["files"]
+    doc = json.loads(Path(dep.config).read_text())
+    assert not any(Path(doc["drills_root"]).iterdir())            # restored into a clean directory, then discarded
+    assert list(Path(doc["kms_custody_root"]).iterdir())          # the custodian copy is outside the data volume
+    # SEC-02: the drill is no PASS once the evidence and artifacts are gone: the next backup and its drill say so
+    from asmh.security.api import DrillFailed
+    for root in ("evidence_root", "artifacts_root"):
+        os.rename(doc[root], doc[root] + "-lost")
+    cp.data_protection.backups.backup()
+    with pytest.raises(DrillFailed, match="are gone or hold fewer rows") as e:
+        cp.data_protection.backups.drill()
+    assert evidence_id in str(e.value) and artifact.split(":")[1] in str(e.value)
+    for root in ("evidence_root", "artifacts_root"):
+        os.rename(doc[root] + "-lost", doc[root])
+    cp.data_protection.backups.backup()
+    assert cp.data_protection.backups.drill()["verdict"] == "PASS"
     return backup, drill
-    assert not any(Path(dep.doc["drills_root"]).iterdir())        # restored into a clean directory, then discarded
-    assert list(Path(dep.doc["kms_custody_root"]).iterdir())      # the custodian copy is outside the data volume
+
+
+def signed_evidence_and_artifact(cp, project, signing):
+    """SEC-02: real content in the plane's own evidence and artifact stores (synthetic, signed with the synthetic keys), and a record of
+    the state that names the evidence. Returns (evidence id, artifact digest)."""
+    from asmh.security.api import SignerKeyRegister
+    from asmh.thread.api import EvidenceProducer, EvidenceVerifier
+    from tests.dev.test_evidence import TRUST, record
+    store = cp.data_protection.evidence_store(project, EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signing.public_keys())))
+    eid = store.append_evidence(EvidenceProducer(signing).produce(record(id=new_id("evd"), project_id=project)))
+    cp.engine.put_record("note", new_id("art"), {"project_id": project, "text": "synthetic", "evidence_ids": [eid]}, project_id=project,
+                         actor=SVC, idempotency_key=f"names-{eid}")
+    return eid, cp.data_protection.artifact_store(project).put(b"synthetic artifact body", data_class="SPEC")
 
 
 def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs(p, conducted, monkeypatch,  # noqa: F811

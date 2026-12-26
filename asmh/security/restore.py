@@ -1,7 +1,8 @@
 """Backups and the restore drill (S1.13.4; NFR-PR-07; RPO/RTO targets from NFR-RE-01).
 
 `backup_all` takes a consistent online copy (SQLite backup API) of every store: the state store with its
-hash-chained event log, the evidence store and the protected data store. `restore_drill` restores the latest backup
+hash-chained event log, the evidence store and the protected data store, and of every file under the evidence and
+artifact roots (`trees`, SEC-02: the per-project evidence stores are made while the plane runs). `restore_drill` restores the latest backup
 into a CLEAN directory, then proves it usable: the event chain verifies, projections rebuilt from the restored log
 equal the restored projections, the evidence and data stores open and their row counts match the backup manifest.
 It measures RTO (wall time from start of restore to verified) and RPO (age of the newest committed event in the
@@ -45,6 +46,61 @@ def _copy(src: Path, dest: Path) -> None:
     d.close()
 
 
+def _is_sqlite(path: Path) -> bool:
+    with open(path, "rb") as f:
+        return f.read(16) == b"SQLite format 3\0"
+
+
+def _sync(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _tree_files(root: Path) -> list[Path]:
+    """Every regular file below `root` (a SQLite journal belongs to its database: the online copy reads it), relative."""
+    out = []
+    for d, _subs, files in os.walk(root):
+        for f in files:
+            p = Path(d) / f
+            if p.is_file() and not p.is_symlink() and not (f.endswith(("-wal", "-shm", "-journal"))
+                                                           and p.with_name(f.rsplit("-", 1)[0]).is_file()):
+                out.append(p.relative_to(root))
+    return sorted(out)
+
+
+def _copy_tree(root: Path, dest: Path) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for rel in _tree_files(root):
+        src, target = root / rel, dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if db := _is_sqlite(src):
+            _copy(src, target)
+        else:
+            shutil.copyfile(src, target)
+        _sync(target)
+        out[rel.as_posix()] = {"sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                               **({"counts": _counts(target)} if db else {})}
+    return out
+
+
+def _lost(prior: Mapping[str, Any] | None, trees: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """SEC-02: what an earlier backup held and this one does not: the evidence and artifact stores only grow, so a file that is gone or
+    a database with fewer rows is a loss. {tree: {file: the rows it had}}; carried from backup to backup until the file is back."""
+    out: dict[str, dict[str, int]] = {}
+    for name, files in ((prior or {}).get("trees") or {}).items():
+        had = {rel: sum((m.get("counts") or {}).values()) for rel, m in files.items()}
+        for rel, n in (((prior or {}).get("lost") or {}).get(name) or {}).items():
+            had[rel] = max(n, had.get(rel, 0))
+        now = {rel: sum((m.get("counts") or {}).values()) for rel, m in (trees.get(name) or {}).items()}
+        gone = {rel: n for rel, n in had.items() if now.get(rel, -1) < n}
+        if gone:
+            out[name] = gone
+    return out
+
+
 def _counts(path: Path) -> dict[str, int]:
     c = sqlite3.connect(os.fspath(path))
     try:
@@ -62,25 +118,36 @@ def _newest_event_ts(state: SqliteStateStore) -> str | None:
 
 
 def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike, *,
-               clock: Callable[[], float] = time.time, notes: Mapping[str, Any] | None = None) -> dict[str, Any]:
+               clock: Callable[[], float] = time.time, notes: Mapping[str, Any] | None = None,
+               trees: Mapping[str, str | os.PathLike] | None = None,
+               prior: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """stores: {"state": <SqliteStateStore path>, "evidence": ..., "data": ...}; "state" is required. `notes` are
-    recorded in the manifest (e.g. where the data keys are backed up, cp22 Fpolicy-08)."""
+    recorded in the manifest (e.g. where the data keys are backed up, cp22 Fpolicy-08). `trees` (SEC-02): directories
+    copied file by file ({"evidence": root, "artifacts": root}); a root that does not exist holds no file. The state store is
+    copied FIRST: evidence and artifacts are written before the state names them, so what it names is in the later copies.
+    `prior`: the manifest of the backup before this one, for the files that are gone since (`lost`)."""
     if "state" not in stores:
         raise ValidationError("the state store (event log) is part of every backup")
+    if set(trees or {}) & {*(f"{n}.db" for n in stores), "manifest.json"}:
+        raise ValidationError("a backed-up directory is named like a store file")
     out = Path(dest)
     out.mkdir(parents=True, exist_ok=False)
     manifest = {"taken_at": clock(), "stores": {}}
     if notes:
         manifest["notes"] = dict(notes)
-    for name, src in sorted(stores.items()):
+    for name, src in sorted(stores.items(), key=lambda s: (s[0] != "state", s[0])):
         target = out / f"{name}.db"
         _copy(Path(src), target)
+        _sync(target)
         manifest["stores"][name] = {"file": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
                                     "counts": _counts(target)}
+    manifest["trees"] = {name: _copy_tree(Path(root), out / name) for name, root in sorted((trees or {}).items())}
+    manifest["lost"] = _lost(prior, manifest["trees"])
     st = SqliteStateStore(out / "state.db", verify_on_open=False)
     manifest["newest_event"] = _newest_event_ts(st)
     manifest["events"] = sum(1 for _ in st.iter_events())
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    _sync(out / "manifest.json")
     return manifest
 
 
@@ -109,6 +176,19 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
         shutil.copyfile(src, clean / m["file"])
         if _counts(clean / m["file"]) != m["counts"]:
             problems.append(f"{name}: restored row counts differ from the manifest")
+    for name, files in (manifest.get("trees") or {}).items():
+        for rel, m in files.items():
+            src, target = b / name / rel, clean / name / rel
+            if not src.is_file() or hashlib.sha256(src.read_bytes()).hexdigest() != m["sha256"]:
+                problems.append(f"{name}/{rel}: backup file is missing or its digest differs from the manifest")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+            if "counts" in m and _counts(target) != m["counts"]:
+                problems.append(f"{name}/{rel}: restored row counts differ from the manifest")
+    for name, files in (manifest.get("lost") or {}).items():
+        problems.append(f"{name}: {len(files)} file(s) of an earlier backup are gone or hold fewer rows, e.g. {sorted(files)[0]}: "
+                        f"lost from the live store; restore them from an earlier backup")
     state = SqliteStateStore(clean / "state.db", verify_on_open=False)
     chain = state.verify_chain()
     if not chain.ok:
@@ -140,7 +220,13 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
     verdict = "PASS" if not problems and rpo <= rpo_target_s and rto <= rto_target_s else "FAIL"
     return {"verdict": verdict, "problems": problems, "rto_s": round(rto, 3), "rto_target_s": rto_target_s,
             "rpo_s": rpo, "rpo_target_s": rpo_target_s, "events_restored": chain.events,
+            "files_restored": {n: len(fs) for n, fs in (manifest.get("trees") or {}).items()},
             "events_after_backup": lost_events, "drill_at": clock(), "backup_taken_at": manifest["taken_at"]}
+
+
+def _age(r: Mapping[str, Any]) -> tuple:
+    """The order of recorded backups (two of one clock reading: by the events they hold, the earlier backup's record is one)."""
+    return (r["taken_at"], r.get("events", 0))
 
 
 def event_ts(s: str) -> float:
@@ -162,8 +248,11 @@ class BackupSchedule:
                  rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time,
                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
                  notes: Mapping[str, Any] | None = None, kms_custody: Callable[[], str] | None = None,
-                 restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None):
-        """`kms_custody` (cp22d Fpolicy-05/08): takes the KMS key backup at the separate custodian target right after
+                 restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
+                 trees: Mapping[str, str | os.PathLike] | None = None):
+        """`trees` (SEC-02): the directories backed up file by file (the evidence and artifact roots).
+
+        `kms_custody` (cp22d Fpolicy-05/08): takes the KMS key backup at the separate custodian target right after
         each data backup and returns its name, recorded with the backup (`kms_custody`); the drill then passes it to
         `verify_restored` in the manifest (`manifest["kms_custody"]`) so the restored data is decrypted with a KMS
         restored from the custodian, not with the live KMS. A backup recorded without it FAILs that drill."""
@@ -176,6 +265,7 @@ class BackupSchedule:
             raise ValidationError("keep at least one backup")
         self.engine, self.project_id, self.clock = engine, project_id, clock
         self.stores = {"state": path, **{k: os.fspath(v) for k, v in stores.items()}}
+        self.trees = {k: os.fspath(v) for k, v in dict(trees or {}).items() if v is not None}
         self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
@@ -197,15 +287,22 @@ class BackupSchedule:
         now = self.clock()
         dest = self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}"
         self.backups_root.mkdir(parents=True, exist_ok=True)
-        manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes)
+        before = sorted((r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()),
+                        key=_age)
+        prior = json.loads((self.backups_root / before[-1]["dir"] / "manifest.json").read_text()) if before else None
+        manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes, trees=self.trees, prior=prior)
         digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
-                "events": manifest["events"], "stores": sorted(manifest["stores"])}
+                "events": manifest["events"], "stores": sorted(manifest["stores"]),
+                "files": {n: len(fs) for n, fs in manifest["trees"].items()},
+                **({"lost": {n: sorted(fs)[:20] for n, fs in manifest["lost"].items()}} if manifest["lost"] else {})}
         if self.kms_custody is not None:
             data["kms_custody"] = self.kms_custody()          # after the data copy: every backed-up key is in it
         self._put(BACKUP_RECORD, data)
-        recorded = sorted(self._records(BACKUP_RECORD), key=lambda r: r["taken_at"])
-        for old in recorded[:-self.keep]:                     # retention: the newest `keep` backups stay on disk
+        recorded = sorted(self._records(BACKUP_RECORD), key=_age)
+        # retention: the newest `keep` backups stay on disk; while something is lost (SEC-02) no older backup is deleted, one of
+        # them holds it
+        for old in [] if manifest["lost"] else recorded[:-self.keep]:
             shutil.rmtree(self.backups_root / old["dir"], ignore_errors=True)
         return data
 
@@ -223,7 +320,7 @@ class BackupSchedule:
         elif not live:
             problems.append("no recorded backup on disk to restore")
         else:
-            newest = max(live, key=lambda r: r["taken_at"])
+            newest = max(live, key=_age)
             b = self.backups_root / newest["dir"]
             if hashlib.sha256((b / "manifest.json").read_bytes()).hexdigest() != newest["manifest_sha256"]:
                 problems.append(f"{newest['dir']}: manifest differs from the recorded backup")

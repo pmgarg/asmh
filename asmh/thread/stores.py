@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json
+from asmh.core.api import AsmhError, Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json
 
 _HEX = set("0123456789abcdef")
 
@@ -215,7 +215,8 @@ class EvidenceStore:
 
     _COLS = "record_id, kind, evidence_id, subject_key, outcome, signer, payload_digest, envelope"
 
-    def _aad(self, row: tuple) -> dict[str, Any]:
+    @staticmethod
+    def _aad(row: tuple) -> dict[str, Any]:
         return {"store": "evidence", "record_id": row[0], "kind": row[1], "evidence_id": row[2],
                 "subject_key": row[3], "outcome": row[4], "signer": row[5], "payload_digest": row[6]}
 
@@ -345,3 +346,29 @@ class EvidenceStore:
         key = subject_key({**record_like, "project_id": self.project_id})
         return [self.verifier.verify_evidence(json.loads(e)).record
                 for e in self._envelopes("subject_key = ? AND kind = 'EVIDENCE'", (key,))]
+
+
+def open_evidence_rows(path: str | os.PathLike, cipher: Any) -> tuple[set[str], list[str]]:
+    """SEC-02: (the evidence ids `path` holds, the rows that do not open), for a restored copy of an evidence store read with the cipher of
+    the restored KMS: a sealed row must open for its own identity. A row of a project whose key is revoked or shredded is held, not opened. A
+    file with no such table holds nothing."""
+    held: set[str] = set()
+    problems: list[str] = []
+    c = sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(evidence)")}
+        rows = c.execute(f"SELECT {EvidenceStore._COLS} FROM evidence ORDER BY seq").fetchall() if "envelope" in cols and "kind" in cols else []
+    finally:
+        c.close()
+    for row in rows:
+        if row[1] == "EVIDENCE":
+            held.add(row[2])
+        try:
+            sealed = json.loads(row[7])
+            if not (isinstance(sealed, dict) and "asmh_sealed" in sealed):
+                continue                                       # an unsealed store: data_protection_problems reports it
+            if cipher.readable(sealed["project"]):
+                cipher.open_json(sealed["project"], EvidenceStore._aad(row), sealed)
+        except (AsmhError, ValueError, KeyError, TypeError) as e:
+            problems.append(f"row {row[0]} does not open: {e}"[:300])
+    return held, problems
