@@ -403,7 +403,15 @@ class ProtectedTestJobs:
             o = it.get("obligation_id")
             if o not in latest or (decided.get(rid, ("", "")), rid) > (decided.get(latest[o][1], ("", "")), latest[o][1]):
                 latest[o] = (it, rid)
+        # E2E-07: the denied test stays listed for ever; once its obligation has the usable tests P07 asks for, the denial
+        # is answered: no further rework, no spent bound, no owner's escalation
+        ready = {o for o, st in store.obligation_status(CONTROLLER, purpose="denied TEST_REVIEW answered (FR-VR-06)",
+                                                        obligation_ids=[o for o in latest if o]).items() if st == "READY"}
         for it, rid in denied:
+            if it.get("obligation_id") in ready:
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
+                            "reason": "the obligation has an accepted test: the denial is answered, no rework"})
+                continue
             if latest[it.get("obligation_id")][1] != rid:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
                             "reason": "a later test of this obligation was denied too; the rework answers that one"})
