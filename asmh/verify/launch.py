@@ -30,11 +30,12 @@ Rules (refusals name the reason):
 from __future__ import annotations
 
 import copy
+import json
 import re
 from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import ValidationError, canonical_json, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify.disk import DISK_SCHEMA
 
@@ -233,8 +234,25 @@ def declaration_problems(configuration: Iterable[Mapping] | None) -> list[str]:
 
 
 def validate_design_compilation(content: Mapping) -> list[str]:
-    """K5 design-compilation (with the CR-0020 overlay) + the declaration checks. Empty: valid."""
+    """K5 design-compilation (with the CR-0020 overlay) + the declaration checks. Empty: valid.
+
+    The same design is asked about in every guard and by every worker of every round, partly under the store's lock, where the
+    permission answers of a live run wait for it (five late ones in a row end the run: CI 51743478241). The answer is a pure function
+    of the content, so it is kept per CONTENT (its whole canonical JSON is the key: another content is another question)."""
+    try:
+        key = canonical_json(content if isinstance(content, dict) else thaw(content))
+    except (ValueError, TypeError, RecursionError):             # what JCS cannot represent is judged as it is
+        return _design_errors(content)
+    return list(_kept_design_errors(key))
+
+
+def _design_errors(content: Mapping) -> list[str]:
     return schema_errors("design-compilation", content) + declaration_problems(content.get("configuration"))
+
+
+@lru_cache(maxsize=64)
+def _kept_design_errors(canonical: bytes) -> tuple[str, ...]:
+    return tuple(_design_errors(json.loads(canonical)))
 
 
 # ------------------------------------------------------------------ test side

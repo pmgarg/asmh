@@ -25,10 +25,11 @@ JOBS = {"kvm-eval-trial": "eval-trial", "kvm-verify-executor": "verify-executor"
 
 
 def zip_members(members: dict[str, bytes]) -> bytes:
+    """The same members give the same artifact bytes (fixed member timestamps; see cp24_ci_fake.zip_of)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in members.items():
-            z.writestr(name, data)
+            z.writestr(zipfile.ZipInfo(name, date_time=(2026, 12, 20, 10, 0, 0)), data, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 

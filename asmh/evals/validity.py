@@ -35,6 +35,7 @@ from pathlib import Path
 
 from asmh.core.api import ValidationError, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
+from asmh.core.api import workdirs
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
@@ -211,7 +212,7 @@ def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: boo
     """The repository's own test suite (REPO_INTEGRATION): counts of passed, failed, errors and skipped tests
     (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed.
     `targets` (default: the task's repo_tests) lets the benchmark executor run the task's original visible tests."""
-    with tempfile.TemporaryDirectory(prefix="asmh-repo-") as tmp:
+    with workdirs.held("repo") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws, symlinks=True)      # a candidate symlink is copied, never followed
         out = Path(tmp) / "out"
@@ -237,7 +238,7 @@ def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: boo
 def run_build_check(workspace: Path, task: TaskPackage) -> bool:
     """BUILD_SUCCESS for a Python workspace: every source file byte-compiles, checked in the isolated grader (the
     candidate's code is compiled, never imported or run). False on any error or timeout."""
-    with tempfile.TemporaryDirectory(prefix="asmh-build-") as tmp:
+    with workdirs.held("build") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws, symlinks=True)
         for d in [ws, *_real_dirs(ws)]:
@@ -264,7 +265,7 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int], *,
     """Copy `workspace` to scratch, add the hidden tests of `steps` (read-only), run them in the isolated grader;
     return node id -> passed|failed|skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests
     that module's outcome. A workspace file or directory named like the hidden-test directory is replaced."""
-    with tempfile.TemporaryDirectory(prefix="asmh-validity-") as tmp:
+    with workdirs.held("validity") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws, symlinks=True)
         if (ws / HIDDEN_DIR).is_symlink() or (ws / HIDDEN_DIR).is_file():
@@ -343,7 +344,7 @@ def check_validity(task: TaskPackage, cache: Path, flake_runs: int = FLAKE_RUNS)
     problems = spec_coverage(task)
     steps = []
     repo_suite = {}
-    with tempfile.TemporaryDirectory(prefix="asmh-states-") as tmp:
+    with workdirs.held("states") as tmp:
         state = Path(tmp) / "S1"
         materialise_start(task, state, cache)
         if task.run.get("repo_tests"):

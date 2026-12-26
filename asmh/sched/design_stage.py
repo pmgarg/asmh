@@ -866,7 +866,7 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     service recorded (the evaluation operator's record:operator_decision; a human denial records none). None when
     there is no such requirement. The digest covers the requirement ids and the denied approvals, so a new denial is a
     new digest and a revised requirement drops out."""
-    from asmh.req.api import requirement_binds
+    from asmh.req.api import requirement_binds, spec_binding
     # Fruntime-02 (pass 2): a member returned with its set by a DEFECTS requirement review, with no defect of its own,
     # has nothing to revise: it is resubmitted with the revised set (never a rework of its own)
     drafts = {p.entity_id for p in view.projections("requirement")
@@ -875,6 +875,8 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
                        and (p.data.get("quality_review") or {}).get("review_id") == p.data.get("returned_with_set"))}
     if not drafts:
         return None
+    defective = {p.entity_id: thaw(p.data) for p in view.projections("requirement")
+                 if p.entity_id in drafts and p.data.get("quality_defects")}
     denied: dict[str, list[str]] = {}
     live: set[str] = set()
     for a in view.projections("approval"):
@@ -884,6 +886,12 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
                 or (d.get("subject") or {}).get("type") != "requirement"):
             continue
         current = requirement_binds(view, rid)
+        if a.state == "DENIED" and rid in defective:
+            # paid run 51895543022: the binds also hold the digest of the set's automated review, which changes with any
+            # other draft of the set. Defects the human review recorded stay until this requirement itself is revised
+            # (revise_draft clears them), so its denial stands on its content alone; before, a rework that left it
+            # unrevised hid it here and the run stalled with nothing opened and nobody asked
+            current = {"artifact_digests": [spec_binding(defective[rid])]}
         if current is None or not _binds_cover(thaw(d.get("binds") or {}), current):
             continue                                  # made for other content: the agent revised it since
         if a.state == "DENIED":

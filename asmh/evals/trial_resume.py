@@ -1096,3 +1096,38 @@ def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
         out["clock"]["moved_forward_s"] = round((latest - at).total_seconds(), 3)
     out["clock"]["now"] = clock.at.isoformat()
     return out
+
+
+def anchor_rollback_problems(local: Mapping[str, Any] | None, checkpointed: Mapping[str, Any] | None) -> list[str]:
+    """CR-0070 (E02 external rollback witness): why a resumed trial store is behind the owner's archive chain
+    checkpoint. ``local``: asmh.evals.run_archive.log_anchor_summary of the trial's anchor now; ``checkpointed``: the
+    latest summary of the same store under the owner's signed head (run_archive.checkpointed_log_anchor). A resume
+    needs both. A lower generation is a rollback of store, anchor and witness together (the local checks cannot see
+    it); the same generation with another digest is a diverged inventory. A higher generation means the store moved on
+    after its last checkpointed archive: a generation ran whose archive was not written or not checkpointed, and CR-0070
+    clause 4 says such a generation cannot be resumed. The trial driver writes the archive last (after the conductor's
+    final anchor) and checks before the next start anchors again, so a resume in order sees the same generation."""
+    if checkpointed is None:
+        return ["NO_CHECKPOINTED_ANCHOR: no archive of this trial store is under the owner's signed archive chain "
+                "checkpoint; the owner checkpoints the chain head after the generation's archive (replay_checks.py "
+                "--checkpoint-request, tools/reviewer_cli.py archive-checkpoint) before a resume"]
+    if local is None:
+        return ["ANCHOR_INVALID: the trial store's log anchor is absent or does not verify"]
+    if local.get("store_id") != checkpointed.get("store_id"):
+        return [f"ANCHOR_FOREIGN: the local anchor is of store {local.get('store_id')!r}, the checkpointed one of "
+                f"{checkpointed.get('store_id')!r}"]
+    lg, cg = local.get("generation"), checkpointed.get("generation")
+    if not isinstance(lg, int) or not isinstance(cg, int):
+        return ["ANCHOR_INVALID: an anchor generation is not an integer"]
+    if lg < cg:
+        return [f"ANCHOR_ROLLBACK: the trial store's log anchor is at generation {lg}, behind generation {cg} under "
+                "the owner's signed archive checkpoint (store, anchor and witness rolled back together)"]
+    if lg > cg:
+        return [f"ANCHOR_UNARCHIVED: the trial store's log anchor is at generation {lg}, after generation {cg} under the "
+                "owner's signed archive checkpoint: a generation ran whose archive was not written or not checkpointed "
+                "(CR-0070 clause 4: it cannot be resumed)"]
+    if lg == cg and local.get("digest") != checkpointed.get("digest"):
+        return [f"ANCHOR_DIVERGED: generation {lg} of the trial store's log anchor differs from the one under the "
+                "owner's signed archive checkpoint"]
+    return []
+

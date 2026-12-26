@@ -33,6 +33,7 @@ import json
 import os
 import platform
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -167,6 +168,62 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
             "budget_usd": budget if limits_budget is None else limits_budget,
             "model_id": MODEL_ID,
             "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
+
+
+def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
+    """One tiny real call before anything else of a paid generation: does the provider's CURRENT answer settle MEASURED? Trial run
+    51758007523 learned in its first agent run that no answer did, booked USD 2.07 for three calls, and waited 25 minutes for starts
+    the accounting refused. Same gateway, reservation and process budget as the runs; a streamed tool call, as they make. An answer
+    that does not settle stops the generation here, with the reason (what the pinned protocol does not know)."""
+    from asmh.security.api import RoutedGateway, RunRequirements
+    g = RoutedGateway(rm["ledger_run"], RunRequirements(frozenset({"SOURCE_CODE"})), (rm["route"],), rm["ledger"], dict(transports or {}),
+                      ledger_path=rm["ledger_path"], reservation_purpose=rm["reservation_purpose"])
+    g.gateway.budget = rm["process_budget"]
+    calls.append(g)                                     # its spend is in the report like every other call's
+    # as the agents call: thinking on by default (its tokens count) and no forced tool, which Claude 5.5 models answer with 400
+    # (run 51793438541 stopped here on `tool_choice: any`)
+    body = json.dumps({"model": rm["model_id"], "max_tokens": 1024, "stream": True, "tool_choice": {"type": "auto"},
+                       "tools": [{"name": "answer", "description": "Give the answer.", "input_schema": {
+                           "type": "object", "properties": {"sum": {"type": "integer"}}, "required": ["sum"]}}],
+                       "messages": [{"role": "user", "content": "What is 2 + 2? Give the answer with the answer tool."}]}).encode()
+    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most; each is booked
+        status, _ctype, _body = g.handle("/v1/messages", {"content-type": "application/json"}, body)
+        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status != "ERROR":
+            break
+        time.sleep(wait_s)
+    last = g.records[-1]
+    out = {"status": status, "usage_status": last.usage_status, "problem": last.usage_problem or last.refused or "",
+           "usd": round(last.charged_usd, 6), "protocol": last.usage_protocol}
+    if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
+        out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
+    if last.usage_status != "COMPLETE":
+        raise RuntimeError(f"PROTOCOL PROBE: the provider's answer does not settle measured, no agent run is started: {out}")
+    return out
+
+
+def paid(agent_side: dict) -> bool:
+    """`drive_trial`'s agent side reaches the provider: a real-model composition whose upstream is not a scripted one."""
+    return "scripted_upstream" not in (agent_side.get("real_model") or {"scripted_upstream": None})
+
+
+def require_protected_runner() -> None:
+    """USD 0, before a paid trial opens (a refusal here uses no reservation): the owner's data-protection file is usable, every
+    path it names and the trial states' lie on encrypted volumes, and no plaintext working copy of an ended process is left in
+    the temporary root (deleted first: this job holds the paid runner alone). The composed plane is checked again, in full,
+    before the first call (`_data_protection`)."""
+    from asmh.core.api import PolicyDenied, workdirs
+    from asmh.evals import deployment as D
+    from asmh.security.api import unencrypted_paths
+    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT)
+    if not problems:
+        workdirs.sweep(tempfile.gettempdir())
+        left = workdirs.leftovers(tempfile.gettempdir())
+        problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
+        problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
+                                       "trial states": run_state("reservation:any").parent})
+    if problems:
+        raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
+                           issues=list(problems))
 
 
 def _usage(p, run_ids) -> dict:
@@ -707,17 +764,24 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     _governance_register()      # N3-04: no governance reviewer register, no trial (refused before the trial opens)
+    # CP32 final closure, "Policy activation": paid use only under the OWNER-SIGNED base bundle, verified against the
+    # protected governance ref's policy signers' register (tests/dev/owner_policy.py), never the synthetic development
+    # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
+    from tests.dev.owner_policy import owner_signed_policy
+    owner_trust, owner_bundle, activation = owner_signed_policy()
+    require_protected_runner()
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
                 "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
-                         producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+                         producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
                          monkeypatch=monkeypatch,
                          environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
                          plane=plane, carry_of=_pi_carry,
-                         process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+                         process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
+                         anchor_witness=owner_checkpointed_anchor_problems)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -733,7 +797,27 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     thaw(report)
 
 
-def _open_generation(state: Path, *, ledger_run: str, budget: float, environment, process: dict):
+def owner_checkpointed_anchor_problems(state: Path, reservation: str) -> list[str]:
+    """CR-0070 (E02 external rollback witness) for a paid resume: the trial store's log anchor against the latest anchor
+    summary under the owner's signed archive chain checkpoint (the governance ref's list the workflow fetched,
+    $ASMH_ARCHIVE_CHECKPOINTS, verified against the governance reviewer register): asmh.evals.trial_resume
+    anchor_rollback_problems."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals import run_archive as RA
+    from asmh.evals.reviewers import ReviewerTrust
+    records, probs = RG.governance_checkpoints(os.environ.get(RG.CHECKPOINTS_ENV), checkout=ROOT)
+    if probs:
+        return list(probs)
+    anchor = TR.log_anchor_of(state, reservation)
+    cp, probs = RA.checkpointed_log_anchor(RG.paid_archive_root(), anchor.store_id, checkpoints=records,
+                                           trust=ReviewerTrust(_governance_register()))
+    if probs:
+        return list(probs)
+    return TR.anchor_rollback_problems(RA.log_anchor_summary(anchor), cp)
+
+
+def _open_generation(state: Path, *, ledger_run: str, budget: float, environment, process: dict,
+                     anchor_witness=None):
     """Begin the trial (base reservation) or resume it (continuation reservation): every identity, continuation,
     environment and budget check of asmh.evals.trial_resume runs BEFORE any carried state is loaded. On success the
     record is RUNNING for this process (and only then must this process finalize it). A resume opens the trial
@@ -751,6 +835,12 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
         raise TR.TrialStateError("no kept trial store for this reservation")
     variant = kept["config"].get("request_variant")
     assert variant in ("full", "service-only"), variant
+    if anchor_witness is not None:
+        # CR-0070 (E02): the kept store's log anchor must not be behind the anchor the owner's signed archive chain
+        # checkpoint fixed (a rollback of store, anchor and witness together passes every local check)
+        problems = anchor_witness(state, reservation)
+        if problems:
+            raise TR.TrialStateError("refused: resume: " + "; ".join(problems))
     rec_doc, rec_path = _reconciliation(state)
     store = SqliteStateStore(state / "trial.db")
     try:
@@ -767,7 +857,8 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
-                requirement_review=None) -> dict:
+                requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
+                data_protection_required: bool = False) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -776,7 +867,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process carries (None: keep the previous); `source_review(report)` -> the source review port;
     `requirement_review(report, state)` -> the owner's requirement review channel (TB-2; default
     _requirement_review: the governance register and <state>/requirement-review; None from it: the scripted
-    DEVELOPMENT stand-ins of a $0 drill).
+    DEVELOPMENT stand-ins of a $0 drill). Data protection that is not composed or does not hold refuses the generation
+    before anything is spent (phase 1 review of 5438de11, P1) when the agent side reaches the provider (`paid`) or the
+    driver asks for it (`data_protection_required`: the protected free run); a paid generation's tiny first call
+    (`protocol_probe`) comes only after that check passed.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -793,14 +887,18 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
+    if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
+        report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state)
     try:
-        g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process)
+        g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
+                             anchor_witness=anchor_witness)
         _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
                         report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                         monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
-                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review)
+                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
+                        data_protection_required=data_protection_required)
     finally:
         lock.release()
     return report
@@ -808,7 +906,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
-                    requirement_review) -> None:
+                    requirement_review, data_protection_required: bool = False) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order."""
     meta, res, carry, variant = g["meta"], g["res"], g["carry"], g["variant"]
     trial_budget, allowance, store = g["trial_budget"], g["allowance"], g["store"]
@@ -851,12 +949,22 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     "the kept trial store does not hold the identity record's project"
         # checkpoint 23 F-core-02: the kept store is verified against the trial's signed log anchor (composed from
         # the runner's state; witness outside the state directory) in ControlPlane.start, on begin and on resume
+        agent_side = plane(allowance, trial_budget, gateways)
+
+        def protect(new_plane):
+            """The composed plane's data protection, and only then the generation's first provider call."""
+            st = _data_protection(report, new_plane, producer,
+                                  required=paid(agent_side) or data_protection_required)
+            if paid(agent_side):
+                report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
+                print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
+            return st
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
-                                     data_protection=lambda plane: _data_protection(report, plane, producer),
+                                     data_protection=protect,
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
-                                     **plane(allowance, trial_budget, gateways))
+                                     **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
         p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
@@ -874,7 +982,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             _spend_report(report, gateways)
             if p is not None:
                 try:
-                    _plane_report(report, p, op)
+                    _plane_report(report, p, op, log_anchor=TR.log_anchor_of(state, reservation))
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
             if channel is not None:
@@ -896,15 +1004,27 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
-def _data_protection(report: dict, plane, producer):
+def _data_protection(report: dict, plane, producer, *, required: bool = False):
     """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
     owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
-    silently): this development run then holds synthetic or public data only."""
+    silently): this development run then holds synthetic or public data only. ``required`` (a paid generation; phase 1 review of
+    5438de11, P1): protection that is not composed or does not hold refuses the generation, before any provider call."""
+    from asmh.core.api import workdirs
     from asmh.evals import deployment as D
+    if os.environ.get(D.DATA_PROTECTION_ENV):
+        # phase 2 paid run 51758007523: the earlier steps of this dispatch (replay gate, scale preflight) and earlier
+        # dispatches left plaintext working copies in the protected temporary root. This job holds the paid runner
+        # alone (concurrency group kvm-runner), so every asmh-* entry no running process owns is deleted here, before
+        # the check, and the count is reported (never silently)
+        report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None))
     report["data_protection"] = st.as_report()
+    if required and not report["data_protection"]["holds"]:
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("a paid generation needs data protection that holds; no provider call was made: "
+                           + "; ".join(st.problems), issues=list(st.problems))
     return st
 
 
@@ -937,10 +1057,12 @@ def _spend_report(report: dict, gateways: list) -> None:
                   statuses=sorted({str(r.status) for r in recs}),
                   calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
                           "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
-                          "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
+                          "out": r.output_tokens, "usd": round(r.charged_usd, 6),
+                          **({"problem": (r.usage_problem or r.refused)[:300]} if r.usage_problem or r.refused else {})}
+                         for r in recs])
 
 
-def _plane_report(report: dict, p, op) -> None:
+def _plane_report(report: dict, p, op, log_anchor=None) -> None:
     """What the plane of this generation shows: tasks, runs, diagnostics, provenance, isolation, evidence classes and
     usage, and the private run archive."""
     sr = getattr(p, "source_reviewer", None)
@@ -969,11 +1091,23 @@ def _plane_report(report: dict, p, op) -> None:
         root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
         of = getattr(p.cp, "protected_store_of", None)
         ev_of = getattr(p.cp, "evidence_store_of", None)
-        arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
-                             of(p.prj) if of is not None else None, CONTROLLER,
-                             evidence_store=ev_of(p.prj) if ev_of is not None else None)
-        report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
-            else arch.name
+        from asmh.evals.run_archive import log_anchor_summary
+        # CR-0070: the archive's inventory entry fixes this store's anchor generation under the owner's checkpoint
+        anchor = log_anchor_summary(log_anchor) if log_anchor is not None else None
+        report["log_anchor"] = anchor
+        if getattr(p.store, "content_cipher", None) is not None and anchor is not None:
+            # CR-0072: under per-project encryption the run's content is never archived (Fcold-05); only its log
+            # anchor goes into the inventory, so the owner's checkpoint still witnesses it for a resume (CR-0070)
+            from asmh.evals.run_archive import write_log_anchor_entry
+            seq = write_log_anchor_entry(root, os.environ.get("GITHUB_RUN_ID", "local"), anchor)
+            report["run_archive"] = (f"ANCHOR ONLY (CR-0072): inventory entry {seq}; the run's content is under "
+                                     "per-project encryption and is not archived")
+        else:
+            arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
+                                 of(p.prj) if of is not None else None, CONTROLLER,
+                                 evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=anchor)
+            report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
+                else arch.name
     except Exception as exc:          # the archive never hides the run's own outcome or spend
         report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
 

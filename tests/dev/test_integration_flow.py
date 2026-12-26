@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core.api import workdirs
 from asmh.core.api import (BudgetExhausted, PolicyDenied, bytes_digest, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
@@ -2617,7 +2618,9 @@ SLICE_REF = "req_01JS1REF0000000000000000S1.AC1"   # the slice's reference crite
 @functools.lru_cache(maxsize=1)
 def _qa_key():
     """A synthetic SSH-Ed25519 key of the human QA (temp dir; the builder never holds a real QA key)."""
-    d = Path(tempfile.mkdtemp(prefix="asmh-qa-key-"))
+    # owner-marked (asmh.core.workdirs): the paid runner's sweep of plaintext leftovers never deletes it while this
+    # process runs, and the data-protection check never counts it; removed when the process exits
+    d = Path(workdirs.make("qa-key"))
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(d / "qa")], check=True)
     return d / "qa", (d / "qa.pub").read_text()
 
@@ -3117,7 +3120,7 @@ class PiRuntime:
         if microvm:
             from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
             # the VMs' vsock relay sockets live under the runs root: keep it short (AF_UNIX paths are <= 107 bytes)
-            vms = microvm.get("runs_root") or tempfile.mkdtemp(prefix="asmh-vms-")
+            vms = microvm.get("runs_root") or str(workdirs.make("vms", short=True))
             kw = {"runtime": MicrovmRuntime(microvm["artefacts"], vms), "sandbox_backend": MicrovmSandboxBackend}
         self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
                              require_qualification=False, **kw)
@@ -5148,12 +5151,13 @@ def test_a_pending_manifest_act_reconciles_only_against_its_exact_registration(s
 
 
 @pytest.mark.parametrize("change", [{"requirement_version": 99}, {"review_binding_digest": "sha256:" + "3" * 64}])
-def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(store, change):
+def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(store, change, monkeypatch):
     """Re-review CP15-06: a PENDING SPEC_SUBMIT is finalised only by the committed DRAFT -> submitted transition of
     that requirement at the act's recorded version and review binding, by the operator. A submission of another
     version or review, or by someone else, never finalises it."""
     from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck
     from asmh.evals.api import protocol_digest
+    monkeypatch.setattr(EvaluationOperator, "_whole_set", staticmethod(lambda *a: True))   # the act alone: this task never runs
     proto, review = _eval_protocol(None)
     rc = RuleCheck(proto, review)
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
@@ -5174,11 +5178,12 @@ def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(stor
 
 
 @pytest.mark.parametrize("when", ["before", "after"])
-def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when):
+def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store, when, monkeypatch):
     """N06 for the other act with an external effect (SPEC_SUBMIT, amendment 1): PENDING before Q01, finalised from
     the requirement's committed state after a restart, or submitted then finalised; never lost, never doubled."""
     from asmh.evals.operator import DECISION_RECORD, EvaluationOperator, RuleCheck, audit_sample, decision_population
     from asmh.evals.api import protocol_digest
+    monkeypatch.setattr(EvaluationOperator, "_whole_set", staticmethod(lambda *a: True))   # the act alone: this task never runs
     proto, review = _eval_protocol(None)
     rc = RuleCheck(proto, review)
     p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)

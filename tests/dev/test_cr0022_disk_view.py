@@ -130,6 +130,18 @@ def test_the_test_review_binds_the_disk_expectation_with_the_body():
     assert any("disk expectation" in p and "not bound" in p for p in probs)
     from asmh.verify.test_jobs import review_binds
     assert dd in review_binds(item)["artifact_digests"]
+    # cp33: the review the plane itself orders is accepted (the disk digest used to be required AND refused as "not
+    # current", so no test with a disk expectation could ever be reviewed); one more or another digest is not
+    from asmh.gates.api import binds_digest
+    binds = review_binds(item)
+
+    def problems(b):
+        return s.review_binding_problems(h, {"binds": b, "binds_digest": binds_digest(b)})
+    assert problems(binds) == []
+    other = "sha256:" + "0" * 64
+    assert problems(dict(binds, artifact_digests=[*binds["artifact_digests"], other])) == [
+        f"artifact {other} is not current"]
+    assert problems(dict(binds, artifact_digests=[f["body_digest"], other]))
 
 
 def test_the_digest_is_of_the_normalised_expectation():

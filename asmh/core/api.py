@@ -7,6 +7,8 @@ LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
+from asmh.core import workdirs  # noqa: F401
+from asmh.core.shared_db import SharedConnection  # noqa: F401
 from asmh.core.config import (ConfigModel, ConfigSnapshot, KeySpec, apply_overrides, config_model,  # noqa: F401
                               loosening, snapshot, validate_config, validate_partial)
 from asmh.core.frozen import FrozenDict, freeze, thaw  # noqa: F401
@@ -78,3 +80,4 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
             "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
             "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
             "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]
+__all__ += ["workdirs", "SharedConnection"]

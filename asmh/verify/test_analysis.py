@@ -38,11 +38,11 @@ from __future__ import annotations
 import ast
 import re
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import bytes_digest
+from asmh.core.api import workdirs
 
 ANALYSIS_VERSION = "cr0024-test-analysis/4"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
@@ -487,7 +487,7 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
     if not black and not mods:
         return {"version": ANALYSIS_VERSION, "status": "INAPPLICABLE", "passed_on": [], "runs": {},
                 "detail": "the IN_PROCESS test imports no candidate module"}
-    base = Path(tempfile.mkdtemp(prefix="asmh-null-", dir=workdir))
+    base = Path(workdirs.make("null", dir=workdir))
     runs: dict[str, str] = {}
     passed: list[str] = []
     try:

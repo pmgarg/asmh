@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
@@ -38,6 +37,7 @@ from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
 from asmh.core.interfaces import PolicyDenied, bytes_digest, record_digest
+from asmh.core.api import workdirs
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
@@ -186,8 +186,8 @@ class PiAdapter(ContainerAdapter):
         self.tool_admissions: dict[str, dict[str, str]] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._runs_lock = threading.Lock()
-        self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
-        self._outputs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-outputs-"))
+        self._runs_root = Path(workdirs.make("pi-runs"))
+        self._outputs_root = Path(workdirs.make("pi-outputs"))
         self.criteria_of = criteria_of
         # the kinds the plane's proposal pipeline commits (PiTrial.bind: its committers); None: the contract's kinds
         self.composed_kinds = composed_kinds

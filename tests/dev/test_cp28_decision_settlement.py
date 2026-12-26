@@ -292,14 +292,22 @@ def test_a_failed_log_commit_is_settled_as_one_logged_deny(world):
     assert w.ask("key-commit-failed").body == r.body and len(w.logged()) == 1
 
 
-def test_a_lost_commit_acknowledgement_answers_the_decision_that_landed(world):
-    w = world
-    w.store.ack_lost = 1                                            # the ALLOW committed; its caller saw an error
-    r = w.ask("key-ack-lost")
-    w.wait_decisions()
+def test_a_lost_commit_acknowledgement_answers_the_decision_that_landed(base_registry, tmp_path):
+    for n in range(3):
+        (tmp_path / str(n)).mkdir()
+        w = World(base_registry, tmp_path / str(n))
+        w.store.ack_lost = 1                                        # the ALLOW committed; its caller saw an error
+        r = w.ask("key-ack-lost")
+        w.wait_decisions()
+        if r.status == 200:
+            break
+        # CI 51752367768: on a busy machine the settlement itself can end past the deadline: nothing is answered, and nothing ever runs
+        assert r.status == 503 and "decision" not in r.body and executed(w.ask("key-ack-lost")) == 0, r
+        w.close()
     rec = assert_settled(w, r)                                      # whatever is answered is what landed, once
     assert executed(r) == (1 if rec["decision"] == "ALLOW" else 0)
     assert w.ask("key-ack-lost").body == r.body and len(w.logged()) == 1
+    w.close()
 
 
 def test_a_decision_log_that_stays_down_answers_no_unlogged_decision_and_the_resend_settles_once(world):
@@ -409,19 +417,29 @@ def test_trust_anchor_a_planted_record_settles_its_request_exactly_as_logged(wor
     assert rec["decision"] == "DENY" and executed(r) == 0
 
 
-def test_trust_anchor_another_runs_request_with_the_same_key_is_its_own_request(world):
+def test_trust_anchor_another_runs_request_with_the_same_key_is_its_own_request(base_registry, tmp_path):
     """ALTERNATE PATH: the request id is made by the endpoint from the AUTHENTICATED run and the key, so one run's
     settled request never answers another run's request with the same idempotency key."""
-    w = world
-    w.gate = threading.Event()
-    r1 = w.ask("key-shared-01")                                     # run 1: settled DENY endpoint_timeout
-    w.gate.set()
-    w.gate = None
-    w.wait_decisions()
-    other = w.runs.add()
-    b = header(other, "key-shared-01")
-    b.update({"tool": "read_file", "params": dict(READ), "params_digest": record_digest(READ)})
-    r2 = w.ep.handle("permission", other.run_id, token=f"tok-{other.run_id}", idempotency_key="key-shared-01", body=b)
-    w.wait_decisions()
-    assert r1.body["decision"] == "DENY" and r2.status == 200 and r2.body["decision"] == "ALLOW"
+    for n in range(3):
+        (tmp_path / str(n)).mkdir()
+        w = World(base_registry, tmp_path / str(n))
+        w.gate = threading.Event()
+        r1 = w.ask("key-shared-01")                                 # run 1: settled DENY endpoint_timeout
+        w.gate.set()
+        w.gate = None
+        w.wait_decisions()
+        other = w.runs.add()
+        b = header(other, "key-shared-01")
+        b.update({"tool": "read_file", "params": dict(READ), "params_digest": record_digest(READ)})
+        r2 = w.ep.handle("permission", other.run_id, token=f"tok-{other.run_id}", idempotency_key="key-shared-01", body=b)
+        w.wait_decisions()
+        assert r1.body["decision"] == "DENY" and r1.body["decision_id"] != r2.body.get("decision_id"), (r1, r2)
+        if r2.status == 200:
+            break
+        # CI 51795579552: on a busy machine run 2's own ALLOW can be final only past its deadline: it is answered as
+        # nothing (fail closed), never as run 1's settled DENY, and nothing runs; the positive control is tried again
+        assert r2.status == 503 and "decision" not in r2.body and executed(r2) == 0, r2
+        w.close()
+    assert r2.status == 200 and r2.body["decision"] == "ALLOW", r2
     assert r1.body["decision_id"] != r2.body["decision_id"] and len(w.logged()) == 2
+    w.close()

@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import Unavailable, ValidationError
 from asmh.security.toolchain import tool_path
+from asmh.core.api import workdirs
 
 IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
 _TIMEOUT_S = 20
@@ -59,7 +60,7 @@ class CosignKeySigner:
 
     def sign(self, data: bytes) -> bytes:
         cosign = tool_path("cosign")
-        with tempfile.TemporaryDirectory(prefix="asmh-sign-") as d:
+        with workdirs.held("sign") as d:
             blob, sig = Path(d, "blob"), Path(d, "sig")
             blob.write_bytes(data)
             r = subprocess.run([cosign, "sign-blob", "--yes", "--tlog-upload=false", "--key", str(self.private_key),
@@ -86,7 +87,7 @@ def verify_signature(data: bytes, signature: bytes, public_key_pem: str) -> bool
         cosign = tool_path("cosign")
     except Unavailable:
         return False
-    with tempfile.TemporaryDirectory(prefix="asmh-verify-") as d:
+    with workdirs.held("verify") as d:
         blob, sig, pub = Path(d, "blob"), Path(d, "sig"), Path(d, "key.pub")
         blob.write_bytes(data)
         sig.write_bytes(base64.b64encode(signature))

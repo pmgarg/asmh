@@ -193,7 +193,7 @@ def test_a_consistent_split_is_complete_with_its_exact_cost(why, ctype, body, co
 
 # ============================================================================================ protocol versioning
 def test_the_stricter_protocol_is_versioned_and_old_records_are_distinguishable():
-    assert G.PROTOCOL.version == "anthropic-messages/2023-06-01/asmh-cp26"
+    assert G.PROTOCOL.version == "anthropic-messages/2023-06-01/asmh-p2-1"
     assert OLD_PROTOCOL in G.SUPERSEDED_PROTOCOLS and G.PROTOCOL.version not in G.SUPERSEDED_PROTOCOLS
     assert charge(GOOD).usage_protocol != OLD_PROTOCOL
 

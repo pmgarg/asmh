@@ -348,7 +348,49 @@ def _good():
         {**delta(), "context_management": None}, STOP)
 
 
+    yield "JSON as the provider answers today", "application/json", jbody(doc(
+        container=None, diagnostics=None, stop_details=None, content=[{**tu, "caller": {"type": "direct"}}], stop_reason="tool_use",
+        usage={**GOOD_USAGE, **TODAY}))
+    yield "JSON refusal with its details", "application/json", jbody(doc(
+        content=[], stop_reason="refusal", stop_details={"type": "refusal", "category": None, "explanation": "no"}))
+    yield "SSE as the provider answers today", "text/event-stream", sse(
+        {**S, "message": {**S["message"], "stop_details": None, "container": None, "usage": {
+            **S["message"]["usage"], "service_tier": "standard", "inference_geo": "global", "speed": "standard"}}},
+        tool_start(caller={"type": "direct"}), cb_stop(), today_delta(stop="tool_use"), STOP)
+
+
+TODAY = {"service_tier": "standard", "inference_geo": "global", "speed": "standard", "server_tool_use": {"web_search_requests": 0},
+         "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+         "output_tokens_details": {"thinking_tokens": 3}}         # the shape of the reference's example (read 2026-12-25)
+
+
+def today_delta(details=None, **kw) -> dict:
+    d = delta(**kw)
+    return {**d, "delta": {**d["delta"], "stop_details": None, "container": None},
+            "usage": {**d["usage"], "output_tokens_details": details or {"thinking_tokens": 3}}}
+
+
 GOOD = list(_good())
+
+
+@pytest.mark.parametrize("why, want, body", [
+    ("US-only inference bills 1.1 times", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "inference_geo": "us"}}),
+    ("a geography no table names", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "inference_geo": "not_available"}}),
+    ("fast mode is another price", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "speed": "fast"}}),
+    ("priority tier", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "service_tier": "priority"}}),
+    ("geography not a string", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "inference_geo": ["global"]}}),
+    ("thinking above the output that includes it", "INVALID", {"usage": {**GOOD_USAGE, "output_tokens_details": {"thinking_tokens": 13}}}),
+    ("thinking not a count", "INVALID", {"usage": {**GOOD_USAGE, "output_tokens_details": {"thinking_tokens": "3"}}}),
+    ("an unknown output detail", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "output_tokens_details": {"thinking_tokens": 1, "audio": 2}}}),
+    ("a server tool used", "UNSUPPORTED", {"usage": {**GOOD_USAGE, "server_tool_use": {"web_search_requests": 1}}}),
+    ("a tool called by a server tool", "UNSUPPORTED", {"stop_reason": "tool_use", "content": [{
+        "type": "tool_use", "id": "toolu_1", "name": "f", "input": {}, "caller": {"type": "code_execution_20260120", "tool_id": "x"}}]}),
+    ("a text block with a caller", "UNSUPPORTED", {"content": [{"type": "text", "text": "4", "caller": {"type": "direct"}}]}),
+    ("refusal details without a refusal", "UNSUPPORTED", {"stop_details": {"type": "refusal", "category": None}}),
+    ("refusal details with an unknown field", "UNSUPPORTED", {"stop_reason": "refusal", "stop_details": {"type": "refusal", "fee": 1}}),
+])
+def test_a_price_or_feature_the_reservation_does_not_hold_books_the_maximum(tmp_path, why, want, body):
+    _books_maximum(tmp_path, "r:p2geo", Provider(jbody(doc(**body)), "application/json"), want)
 
 
 @pytest.mark.parametrize("why, ctype, body", GOOD, ids=[g[0] for g in GOOD])

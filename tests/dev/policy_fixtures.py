@@ -41,8 +41,9 @@ def trust_for(keys, *, extra=()):
 
 
 def copy_base(dest: Path) -> Path:
+    """The base bundle without its owners' signatures (the tests sign with synthetic keys)."""
     from asmh.policy.api import BASE_BUNDLE
-    shutil.copytree(BASE_BUNDLE, dest)
+    shutil.copytree(BASE_BUNDLE, dest, ignore=shutil.ignore_patterns("signatures"))
     return dest
 
 

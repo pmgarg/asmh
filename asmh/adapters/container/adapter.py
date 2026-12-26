@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -16,6 +15,7 @@ import subprocess
 from asmh.adapters.container.sandbox import plan_mount_problems
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, link_problems, store_of, workspace_problems
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
+from asmh.core.api import workdirs
 
 ADAPTER_NAME = "asmh-container-cli"
 ADAPTER_VERSION = "0.1.0"
@@ -58,8 +58,8 @@ class ContainerAdapter(AdapterBase):
         self._version = (self.rt.engine_version() if hasattr(self.rt, "engine_version") else self.isolation)
         if hasattr(self.rt, "version_supported") and not self.rt.version_supported(self._version):
             raise LaunchRefused(f"container engine {self._version} outside the supported range")
-        self._bundles = Path(tempfile.mkdtemp(prefix="asmh-bundles-"))
-        self._stores = Path(tempfile.mkdtemp(prefix="asmh-stores-"))
+        self._bundles = Path(workdirs.make("bundles"))
+        self._stores = Path(workdirs.make("stores"))
         # CR-0014: the run's execution profile, from committed state (composition); without it the request's role
         # names the profile (planner, builder, research); a role with no Z4 profile (verifier) is refused.
         self.profile_of = profile_of

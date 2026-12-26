@@ -33,7 +33,7 @@ from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, 
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
-from asmh.sched.api import RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record, derive_coverage
+from asmh.sched.api import RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record, derive_coverage
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 DESIGN_RECORD = "design_compilation"
@@ -221,6 +221,16 @@ class EvaluationOperator:
             cur = u.projections.get("requirement", requirement_id)
         return cur if cur is not None and cur.state == "DRAFT" and not cur.data.get("derived_from") else None
 
+    @staticmethod
+    def _whole_set(u: Any, project_id: str, drafts: list) -> bool:
+        """May the project's requirements be submitted now? Paid run 51895543022: a SPEC approval binds the coverage report
+        of the whole set, so a member submitted while the requirements agent still writes (its ELICITATION task has not
+        handed over), or while another member still has the defects of its human review, can never be granted once that
+        other one changes. The set is submitted together; until then every submission waits."""
+        writing = any(t.data.get("project_id") == project_id and t.data.get("kind") == "ELICITATION"
+                      and t.state not in (*TASK_ENDED, "VERIFYING") for t in u.projections.list("task"))
+        return not writing and not any(p.data.get("quality_defects") for p in drafts)
+
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
         requirement whose automated review is attached to its CURRENT version and passes the SPEC checks, through C's
@@ -234,6 +244,7 @@ class EvaluationOperator:
             drafts = [] if not ok else sorted(
                 (p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id
                  and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+            whole = self._whole_set(u, project_id, drafts)
         out = []
         for p in drafts:
             # checkpoint 20 (CP19-01 Pi drill): the checks and the decision key are read from ONE state of the draft.
@@ -276,6 +287,8 @@ class EvaluationOperator:
                 self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
+            if not whole:
+                continue                                 # its set is not whole yet: wait, decide nothing
             self._write_act(p.entity_id, project_id, d.pending(), extra, key=act)      # N06
             # Fruntime-02 (pass 2): the submit is keyed by the content AND the attached set review, so an unchanged
             # member returned with its set is submitted again once the revised set has a new review (keyed by the

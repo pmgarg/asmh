@@ -354,6 +354,14 @@ def _content_blocks(req: dict):
 #  * a usage figure the price table does not price - server tool use, a service tier other than standard, any other
 #    non-zero count, any other cache_creation count - is UNSUPPORTED (check_request refuses the requests that cause
 #    them, so an answer reporting them is not the call this gateway bounded);
+#  * what the provider's current answers carry beside the counts (phase 2, trial run 51758007523: every answer was
+#    UNSUPPORTED, so three calls were booked at their maximum; reference read 2026-12-25: platform.claude.com/docs/en/api/
+#    messages/create and .../manage-claude/data-residency). Named here with the values that change no price, and only those:
+#    usage.inference_geo "global" (the standard rate; "us" bills 1.1 times every rate, which the reservation does not hold:
+#    UNSUPPORTED); usage.speed "standard" ("fast" is another price); usage.output_tokens_details {thinking_tokens}: a count that
+#    is part of output_tokens, "the inclusive, authoritative total used for billing", so above it is a contradiction (INVALID); a
+#    tool_use block's caller {"type": "direct"} (the model itself; any other caller is a server tool's); stop_details of a
+#    refusal {type, category, explanation}, only with stop_reason "refusal";
 #  * plausibility: the generated content the answer itself carries (text, thinking, tool input JSON; not the opaque
 #    signature or redacted thinking) is at most `output_bytes_per_token` UTF-8 bytes per reported output token. A
 #    deliberately generous BOUND (natural text and code average about 4 bytes a token), never an estimate: it can
@@ -401,6 +409,8 @@ class ProviderProtocol:
     block_deltas: Mapping[str, frozenset]           # content block type -> the delta types it admits
     stop_reasons: frozenset
     service_tiers: frozenset                        # usage.service_tier values the price table prices (None: absent)
+    inference_geos: frozenset                       # usage.inference_geo, the same
+    speeds: frozenset                               # usage.speed, the same
     output_bytes_per_token: int
     # checkpoint 25 CP24-02: the strict shapes (see the schema rules above)
     message_fields: tuple                           # every key of a message (JSON answer, message_start.message)
@@ -410,7 +420,7 @@ class ProviderProtocol:
 
 
 PROTOCOL = ProviderProtocol(
-    version="anthropic-messages/2023-06-01/asmh-cp26",
+    version="anthropic-messages/2023-06-01/asmh-p2-1",
     anthropic_version="2023-06-01",
     stream_events=frozenset({"message_start", "content_block_start", "content_block_delta", "content_block_stop",
                              "message_delta", "message_stop", "ping", "error"}),
@@ -422,6 +432,8 @@ PROTOCOL = ProviderProtocol(
     stop_reasons=frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal",
                             "model_context_window_exceeded"}),
     service_tiers=frozenset({None, "standard"}),
+    inference_geos=frozenset({None, "global"}),
+    speeds=frozenset({None, "standard"}),
     output_bytes_per_token=64,
     message_fields=("id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "usage"),
     block_fields=types.MappingProxyType({
@@ -442,6 +454,8 @@ SUPERSEDED_PROTOCOLS = types.MappingProxyType({
     "anthropic-messages/2023-06-01/asmh-cp24": "checkpoint 26 CP25-01: the cache-creation TTL split was not checked "
                                                "across frames (a same-total reclassification to the cheaper tier "
                                                "settled COMPLETE) and was not kept in the partial figures",
+    "anthropic-messages/2023-06-01/asmh-cp26": "phase 2, run 51758007523: did not name the provider's current usage fields "
+                                               "(inference_geo, speed, output_tokens_details), so no real answer was measured",
 })
 if PROTOCOL.version in SUPERSEDED_PROTOCOLS:
     raise RuntimeError("PROTOCOL: the pinned version is listed as superseded")
@@ -484,6 +498,9 @@ class _Bad(Exception):
         self.status, self.reason = status, reason
 
 
+_PRICED_NAMES = {"service_tier": "service_tiers", "inference_geo": "inference_geos", "speed": "speeds"}
+
+
 def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> dict:
     """The billing counts of one usage object (validated); invalid -> _Bad(INVALID); missing required -> INCOMPLETE;
     a figure the pinned price table does not price -> UNSUPPORTED."""
@@ -523,10 +540,22 @@ def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> 
     for k, v in u.items():
         if k in USAGE_FIELDS or k == "cache_creation":
             continue
-        if k == "service_tier":
-            if not (v is None or isinstance(v, str)) or v not in PROTOCOL.service_tiers:
-                raise _Bad(UNSUPPORTED, f"{where}: usage.service_tier {v!r} is not priced by the pinned protocol "
+        if k in _PRICED_NAMES:
+            allowed = getattr(PROTOCOL, _PRICED_NAMES[k])
+            if not (v is None or isinstance(v, str)) or v not in allowed:
+                raise _Bad(UNSUPPORTED, f"{where}: usage.{k} {v!r} is not priced by the pinned protocol "
                                         f"{PROTOCOL.version}")
+        elif k == "output_tokens_details" and isinstance(v, dict):
+            t = v.get("thinking_tokens", 0)
+            if not _count(t):
+                raise _Bad(INVALID, f"{where}: usage.output_tokens_details.thinking_tokens is {t!r}, not a non-negative integer")
+            other = {a: b for a, b in v.items() if a != "thinking_tokens" and not _zero(b)}
+            if other:
+                raise _Bad(UNSUPPORTED, f"{where}: usage.output_tokens_details {other!r} is not in the pinned protocol "
+                                        f"{PROTOCOL.version}")
+            if t > out.get("output_tokens", 0):
+                raise _Bad(INVALID, f"{where}: usage.output_tokens_details.thinking_tokens {t} is more than output_tokens "
+                                    f"{out.get('output_tokens', 0)}, which includes them (contradictory usage)")
         elif not _zero(v):
             raise _Bad(UNSUPPORTED, f"{where}: usage.{k} = {v!r} is not priced by the pinned protocol "
                                     f"{PROTOCOL.version} (unpriced spend: never settled below the maximum)")
@@ -642,6 +671,17 @@ def _only(obj: dict, known: Any, where: str) -> None:
                                     f"(an unknown feature may bill: never settled below the maximum)")
 
 
+def _stop_details(obj: dict, where: str) -> None:
+    """What a refusal says about itself (it bills nothing): only its named text fields, only with that stop reason."""
+    d = obj.get("stop_details")
+    if d is None:
+        return
+    if not isinstance(d, dict) or obj.get("stop_reason") != "refusal" or d.get("type") != "refusal" \
+            or set(d) - {"type", "category", "explanation"} \
+            or not all(v is None or isinstance(v, str) for v in d.values()):
+        raise _Bad(UNSUPPORTED, f"{where}: stop_details {str(d)[:200]} is not in the pinned protocol {PROTOCOL.version}")
+
+
 def _block(b: Any, where: str, *, streamed: bool = False) -> int:
     """A content block of a pinned type in its strict shape; the generated bytes it carries. `streamed`: a
     content_block_start's block, whose thinking signature arrives later (signature_delta) and is checked at its
@@ -653,7 +693,8 @@ def _block(b: Any, where: str, *, streamed: bool = False) -> int:
         raise _Bad(UNSUPPORTED, f"{where}: content block type {kind[:80]!r} is not in the pinned protocol "
                                 f"{PROTOCOL.version}")
     fields = PROTOCOL.block_fields[kind]
-    _only(b, ("type", *fields), where)
+    direct = kind == "tool_use" and b.get("caller") == {"type": "direct"}      # called by the model itself, not by a server tool
+    _only(b, ("type", *fields, *(("caller",) if direct else ())), where)
     for k, how in fields.items():
         if streamed and kind == "thinking" and k == "signature":
             if k in b and not isinstance(b[k], str):
@@ -689,7 +730,8 @@ def _message(msg: dict, where: str, model: str | None) -> None:
     missing = [k for k in PROTOCOL.message_fields if k not in msg]
     if missing:
         raise _Bad(INCOMPLETE, f"{where}: the message lacks {', '.join(missing)}")
-    _only(msg, PROTOCOL.message_fields, where)
+    _only(msg, (*PROTOCOL.message_fields, "stop_details"), where)
+    _stop_details(msg, where)
     if msg["type"] != "message":
         raise _Bad(INVALID, f"{where}: carries a {str(msg['type'])[:80]!r}, not a message")
     if msg["role"] != "assistant":
@@ -832,7 +874,8 @@ def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
             for k in ("stop_reason", "stop_sequence"):
                 if k not in d:
                     raise _Bad(INCOMPLETE, f"message_delta: delta.{k} is absent")
-            _only(d, ("stop_reason", "stop_sequence"), "message_delta.delta")
+            _only(d, ("stop_reason", "stop_sequence", "stop_details"), "message_delta.delta")
+            _stop_details(d, "message_delta.delta")
             sr = _stop_reason(d["stop_reason"], "message_delta")
             _stop_sequence(d["stop_sequence"], "message_delta")
             if stop is not None and sr != stop:
