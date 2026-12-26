@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Outage, ValidationError
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE

@@ -43,7 +43,7 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons

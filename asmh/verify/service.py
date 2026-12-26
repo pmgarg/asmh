@@ -45,7 +45,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, tree_archive
 from asmh.schemas import k5
 from asmh.verify import behaviour as BEHAVIOUR
-from asmh.verify import bounded as BOUNDED
+from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH

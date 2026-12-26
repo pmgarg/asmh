@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Mapping
 
 from asmh.core.api import workdirs
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import journeys as J
 from asmh.verify.jcs_values import encode, readable
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on

@@ -30,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -43,7 +42,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.api import drive_listing, dump_tree, plan_vm
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
 from asmh.verify.service import RUNNER_SCRIPT, ExecResult, ExecutorUnavailable
