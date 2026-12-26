@@ -497,3 +497,32 @@ def test_text_nobody_may_see_and_a_font_the_file_does_not_have_stay_doubts_of_th
     assert "background" in doubts(pdf(far + WHITE + show("limit 300") + BLACK), FAR)
     assert "too small" in doubts(pdf(far + show("limit 300", 50, 700, 1)), FAR)
     assert "not known" in doubts(two_fonts(far + b"BT /F3 12 Tf 50 700 Td (limit 300) Tj ET "), FAR)
+
+
+# ------------------------------------------------------------------------------------------------ follow-ups of P2B-05 and P2A-07
+def test_the_jobs_judge_a_state_test_with_the_transitions_of_its_machine():
+    from asmh.verify.build_jobs import stated_contracts
+    kept = {"id": "OB-1", "tier": 2, "interfaces": ["IF-USER"], "contract": REACTIVATE}
+    got = dict(stated_contracts({"test_obligations": [kept, {**kept, "id": "OB-2", "interfaces": []}], "interfaces": [USERS]}))
+    assert got["OB-1"] == B.with_machine(kept, [USERS]) != REACTIVATE and got["OB-2"] == REACTIVATE
+
+
+def test_every_reader_of_a_commit_message_reads_one_that_is_no_utf_8(tmp_path):
+    from asmh.adapters import workspaces
+    from asmh.context import warmstart
+    from asmh.core import checkpoints
+    from asmh.sched.phase2_constraints import commit_message
+    from asmh.verify import service
+    d = tmp_path / "latin"
+    make_repo(d, {"a.txt": "one\n"})
+    raw = subprocess.run(["git", "-C", str(d), "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    sha = subprocess.run(["git", "-C", str(d), "hash-object", "-t", "commit", "-w", "--stdin"], capture_output=True, check=True,
+                         input=raw.split(b"\n\n")[0] + b"\n\n" + "caf\xe9 ge\xf6ffnet".encode("latin-1")).stdout.decode().strip()
+    git(d, "update-ref", "HEAD", sha)
+    want = "caf\\xe9 ge\\xf6ffnet"
+    log = ("log", "-1", "--format=%B")
+    assert commit_message(d, "HEAD").strip() == want
+    assert checkpoints._git(d, *log).strip() == want
+    assert service._git(d, *log).strip() == want
+    assert warmstart._git(d, *log).strip() == want
+    assert workspaces._git(d, *log) == (0, want)

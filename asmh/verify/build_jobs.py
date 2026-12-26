@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, Unavailable, new_id, thaw
-from asmh.verify.behaviour import expectations
+from asmh.verify.behaviour import expectations, with_machine
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.verify.native_verify import native_plan
 from asmh.thread.api import CurrentVersions
@@ -41,7 +41,7 @@ BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
 
 def stated_contracts(comp: Mapping) -> tuple[tuple[str, Mapping], ...]:
     """(obligation id, contract) of the design's tier 2 obligations that state a behaviour in executable form."""
-    return tuple(sorted(((o["id"], dict(o["contract"])) for o in comp.get("test_obligations") or []
+    return tuple(sorted(((o["id"], with_machine(o, comp.get("interfaces") or ())) for o in comp.get("test_obligations") or []
                          if o.get("tier") == 2 and expectations(o.get("contract"))), key=lambda x: x[0]))
 
 

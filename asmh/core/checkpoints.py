@@ -148,7 +148,7 @@ def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: by
     r = subprocess.run(["git", "-C", str(repo), *args], env=e, input=input, capture_output=True, timeout=120)
     if r.returncode != 0:
         raise Conflict(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
-    return r.stdout.decode()
+    return r.stdout.decode(errors="backslashreplace")
 
 
 def tree_digest(repo: Path, commit: str) -> str:

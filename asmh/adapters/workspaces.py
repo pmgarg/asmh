@@ -38,7 +38,7 @@ ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env, check=False)
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", env=env, check=False)
     return r.returncode, r.stdout.strip()
 
 

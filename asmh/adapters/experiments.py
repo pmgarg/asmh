@@ -86,7 +86,7 @@ def _git(*args: str, env: Mapping[str, str] | None = None) -> subprocess.Complet
          "GIT_TERMINAL_PROMPT": "0", **(env or {})}
     return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "safe.directory=*",
                            "-c", "user.name=asmh-adapter", "-c", "user.email=adapter@asmh.invalid", *args],
-                          capture_output=True, text=True, timeout=300, env=e)
+                          capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", timeout=300, env=e)
 
 
 def _ok(r: subprocess.CompletedProcess, what: str) -> str:

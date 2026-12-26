@@ -112,7 +112,7 @@ def _git(repo: Path, *args: str, binary: bool = False):
                        env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
     if r.returncode != 0:
         raise ValidationError(f"git {args[0]} failed: {r.stderr.decode(errors='replace')[:300]}")
-    return r.stdout if binary else r.stdout.decode().strip()
+    return r.stdout if binary else r.stdout.decode(errors="backslashreplace").strip()
 
 
 def _hash_tree(root: Path) -> dict[str, str]:

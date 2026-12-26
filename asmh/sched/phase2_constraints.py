@@ -97,7 +97,8 @@ def outside(host: Any, tree: str, files: Mapping[str, str]) -> list[str]:
 
 
 def commit_message(repo: Any, commit: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%B", commit], capture_output=True, text=True,
+    r = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%B", commit], capture_output=True,
+                       text=True, encoding="utf-8", errors="backslashreplace",
                        timeout=60)
     return r.stdout if r.returncode == 0 else None
 

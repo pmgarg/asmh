@@ -221,7 +221,7 @@ def spec_coverage(task: TaskPackage) -> list[str]:
 
 
 def _git(args: list[str], cwd: Path | None = None) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, errors="backslashreplace",
                           env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin:/usr/local/bin",
                                "HOME": str(Path.home())}).stdout.strip()
 
