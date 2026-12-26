@@ -139,9 +139,11 @@ class OwnerOperations:
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
         tickets = [{k: n[k] for k in ("ticket", "session", "class", "where")} for n in pv.human_needs(project_id)] if pv is not None else []
-        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {})}
+        charges = [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)]
+        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {}),
+               **({"charges": charges} if charges else {})}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
-        if (rows or tickets) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+        if (rows or tickets or charges) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
             d.mkdir(parents=True, exist_ok=True)
             write_text_atomic(f, text)
 

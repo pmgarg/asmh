@@ -396,8 +396,8 @@ class RoutedGateway:
                 try:
                     return outer.handle(path, headers, body)
                 except PolicyDenied as e:
-                    return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
-                                                                          "message": str(e)}}).encode()
+                    return 403, "application/json", json.dumps({"error": {
+                        "type": e.extensions.get("gateway_error") or "gateway_refused", "message": str(e)}}).encode()
         return ModelGateway.serve(_Served(), host, port)      # type: ignore[arg-type]  # uses .cfg and .handle only
 
     def _reservation_current(self) -> reservation_registry.Authority:

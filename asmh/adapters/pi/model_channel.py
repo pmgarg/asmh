@@ -126,7 +126,7 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                     got.append(handler(self.path, headers, body))
                 except Exception as e:          # a refusal raised by the gateway (policy, inventory): never forwarded
                     got.append((403, "application/json", json.dumps({"error": {
-                        "type": "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
+                        "type": getattr(e, "extensions", {}).get("gateway_error") or "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
                 finally:
                     done.set()
             if not wants_stream(body):

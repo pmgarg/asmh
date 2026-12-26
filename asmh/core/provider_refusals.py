@@ -13,7 +13,8 @@ from typing import Any
 REFUSAL_TYPES = frozenset({"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error",
                            "conflict_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error"})
 # What our own gateway and model channel answer when they sent nothing to the provider.
-NOT_SENT_TYPES = frozenset({"budget_exhausted", "gateway_refused", "gateway_unreachable", "request_too_large"})
+ACCOUNTING_HOLD = "accounting_hold"          # a charge of the plane waits for the owner: no further paid call (CR-0074)
+NOT_SENT_TYPES = frozenset({ACCOUNTING_HOLD, "budget_exhausted", "gateway_refused", "gateway_unreachable", "request_too_large"})
 
 
 def _once(pairs: list) -> dict:
