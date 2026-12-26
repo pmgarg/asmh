@@ -1448,8 +1448,9 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     if trig == "CLI" and route == BLACK_BOX_TEST:
         served = [str(i.get("id")) for i in _interfaces(obligation, compilation) if served_over_network(i)]
         # E2E-05: the trigger of a served operation written as a command is the design author's slip, not a missing route
-        out.append(("trigger", _r("NEED_TRIGGER_KIND", f"{oid}: trigger CLI cannot be performed on {served}, which is served over the "
-                                  "network interface; write the trigger CALL with that interface as its ref") if served else
+        out.append(("trigger", _r("NEED_TRIGGER_KIND", f"{oid}: a CLI-triggered obligation covers commands only (CR-0018); trigger "
+                                  f"CLI cannot be performed on {served}, which is served over the network interface; write the trigger "
+                                  "CALL with that interface as its ref") if served else
                     _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation journey only when every "
                        "criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")))
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
