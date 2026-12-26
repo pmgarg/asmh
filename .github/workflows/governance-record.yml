@@ -1,0 +1,35 @@
+# Required check of the owner's records branch (SI-02 in governance/standing-instructions.md). It lets GitHub auto-merge
+# a PR into governance/phase1-controls once the owner has approved it, and stops one whose approval is missing or was
+# given for a different change. `edited`: the approval line lives in the PR description.
+name: governance-record
+on:
+  pull_request:
+    branches: ["governance/phase1-controls"]
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+concurrency:
+  group: governance-record-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  governance-record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - name: Frozen baseline matches its release manifest and lock
+        run: python3 -I -B tools/verify_baseline.py
+      - name: Baseline, protected tests, evidence and owner verdicts are not changed by this PR
+        run: python3 -I -B tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
+      - name: Implementation ledger accounting lint (not acceptance)
+        run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
+      - name: Phase 1 workstream plan
+        run: python3 -I -B tools/check_phase_plan.py
+      - name: Owner records kept, and the owner's approval named and still current
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.md"
+          python3 -I -B tools/check_governance_record.py "origin/$BASE_REF" "$HEAD_SHA" --body-file "$RUNNER_TEMP/pr-body.md"
