@@ -46,7 +46,7 @@ jobs:
         id: tool
         run: |
           if [ -f tests/dev/kvm_eval_trial.py ] && [ -f asmh/security/agent_vm.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
-          else echo "tests/dev/kvm_eval_trial.py or asmh/security/agent_vm.py is not on this commit, nothing to run"; fi
+          else echo "tests/dev/kvm_eval_trial.py or asmh/security/agent_vm.py is not on this commit: failed, nothing was run (P0EV-11)"; exit 1; fi
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen

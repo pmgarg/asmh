@@ -225,7 +225,9 @@ jobs:
           esac
           case "$RUN_TEST" in *..*|*" "*) echo "refused: $RUN_TEST"; exit 1 ;; esac
           test -f "$RUN_TEST"
-          .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" -m pytest -q -p no:cacheprovider "$RUN_TEST"
+          # exec: the trial is the step's own process, so a cancelled job's signal reaches it and it ends its generation in
+          # order (its anchor entry is written, CORE-02) instead of being killed with the shell
+          exec .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" -m pytest -q -p no:cacheprovider "$RUN_TEST"
       - name: Trial report
         if: always()
         run: cat "$RUNNER_TEMP/real-model-trial.json" 2>/dev/null || true

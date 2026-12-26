@@ -15,6 +15,8 @@ Fails (exit 1) when:
     file, or an existing shared file it does not own; a workstream branch whose ledger change touches another
     workstream's stories, acceptance or independent-review fields, risks or phase reviews (no self-acceptance); a
     governance branch that changes product code;
+ 5b. (SW4-06) any other branch (claude/*, phase0/*, ...) that changes a protected path, unless the file is exactly as on
+    a governance/* branch or the change goes into a governance/* branch, where the owner reviews it;
  6. a CANDIDATE_READY or ACCEPTED story without full traceability: its backlog requirement ids, acceptance tests that
     exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit;
  7. (integration checkpoint, owner review 2026-12-12 items 2 and 4) the integration branch (plan `integration_branch`)
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -224,13 +227,17 @@ def _owner_of(plan: dict, f: str) -> str | None:
 
 
 def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
-    """ref -> {path: blob} for every given ref (one ls-tree per ref)."""
+    """ref -> {path: "mode blob"} for every given ref (one ls-tree per ref). The mode counts: a script made executable, or a
+    file turned into a link, is a change (V-IA-06)."""
     out = {}
     for ref in pattern_refs:
-        r = subprocess.run(["git", "ls-tree", "-r", "--full-tree", ref], cwd=ROOT, capture_output=True, text=True)
+        r = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=ROOT, capture_output=True)
         if r.returncode == 0:
-            out[ref] = {ln.split("\t", 1)[1]: ln.split()[2] for ln in r.stdout.splitlines() if "\t" in ln}
+            out[ref] = {ln.split("\t", 1)[1]: " ".join(ln.split()[0:3:2]) for ln in os.fsdecode(r.stdout).split("\0") if "\t" in ln}
     return out
+
+
+GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
 
 
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
@@ -345,7 +352,40 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
     return mine is not None and any(_blob(head, src + name) == mine for src in sources)
 
 
-def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None) -> list[str]:
+def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
+    """Rule 5b (SW4-06): on a branch in no lane, a protected path is as on a governance branch, exactly. V-IA-06: as on the
+    current governance line (GOVERNANCE_LINE), or as on a governance branch whose version was made on top of the line's latest
+    change of that file: an old copy that some earlier governance branch still holds is not a current decision of the owner."""
+    hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
+    if not hit:
+        return []
+    refs = _origin_refs(("governance/",))
+    trees = _trees(refs + ([head] if head else []))
+    here = trees.get(head, {}) if head else {}
+
+    def current(f: str) -> bool:
+        same = [r for r in refs if trees.get(r, {}).get(f) == here[f]]
+        return GOVERNANCE_LINE in same or any(_built_on_line(r, f) for r in same)
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the governance line "
+            f"and from every governance branch made on top of it; change it on a governance/* branch for the owner to review"
+            for f in hit if here.get(f) is None or not current(f)]                                  # a deletion never
+
+
+def _built_on_line(ref: str, f: str) -> bool:
+    """Whether `ref` contains the governance line's latest change of `f`. No line, or a history cut short: False."""
+    last = subprocess.run(["git", "log", "-1", "--format=%H", GOVERNANCE_LINE, "--", f], cwd=ROOT, capture_output=True, text=True)
+    commit = last.stdout.strip()
+    if last.returncode != 0:
+        return False
+    if not commit:                                   # a file the line never had: any governance branch may introduce it
+        return True
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=ROOT, capture_output=True).returncode == 0
+
+
+def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None,
+                  target: str = "") -> list[str]:
+    """`target`: the branch the change goes to. Into a governance/* branch the owner reviews the protected paths there,
+    so rule 5b does not apply."""
     errors: list[str] = []
     phase = plan["phase"]
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
@@ -365,8 +405,10 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
     m = re.match(rf"^phase{phase}/ws-([a-z]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]
-    if not m:
-        return errors                                   # not a phase branch: only the global rules apply
+    if not m:                                           # not a phase branch: the global rules and rule 5b
+        if pats and re.match(pats["governance"], target):
+            return errors
+        return errors + protected_copy_errors(plan, changes, head)
     w = m.group(1).upper()
     if w not in plan["workstreams"]:
         return errors + [f"branch {branch}: unknown workstream {w}"]
@@ -397,9 +439,11 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
 
 
 def changed_files(base: str, head: str) -> list[tuple[str, str]]:
-    out = subprocess.run(["git", "diff", "--name-status", "--no-renames", f"{base}...{head}"], cwd=ROOT, check=True,
-                         capture_output=True, text=True).stdout
-    return [(x.split("\t", 1)[1], x.split("\t", 1)[0]) for x in out.splitlines() if x]
+    # -z: names unquoted, whatever characters they hold (P0EV-03, SW4-06); fields alternate status, path
+    out = subprocess.run(["git", "diff", "--name-status", "--no-renames", "-z", f"{base}...{head}"], cwd=ROOT,
+                         check=True, capture_output=True).stdout
+    f = [os.fsdecode(x) for x in out.split(b"\0")[:-1]]
+    return list(zip(f[1::2], f[0::2], strict=True))
 
 
 def main(argv=None) -> int:
@@ -413,7 +457,8 @@ def main(argv=None) -> int:
     errors = check_plan(plan, ledger)
     if a.changed:
         base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1])
+        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1],
+                                target=a.changed[0].removeprefix("origin/"))
     counts: dict[str, int] = {}
     for v in plan["stories"].values():
         counts[v["ws"]] = counts.get(v["ws"], 0) + 1
