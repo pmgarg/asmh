@@ -37,6 +37,7 @@ import platform
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pickle
@@ -1191,7 +1192,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                       # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
                       # report of the workers and triggers, in order (what verification said when it ran)
                       actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
-                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
+                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")
+                               or (a["actor"] == "jobs" and " FAILED" in str(a["action"]))][-200:])     # SW2-06
     finally:
         stop.ending = True
         try:
@@ -1276,7 +1278,12 @@ def owner_operations(cp, state: Path):
     are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the reviewer
     register of the protected governance ref, fetched when a file is there."""
     from asmh.sched.api import OwnerOperations
-    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust)
+    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust, clock=real_time)
+
+
+def real_time():
+    """The machine's time: the owner signs in it, while the trial's plane keeps its own clock."""
+    return datetime.now(timezone.utc)
 
 
 def owner_trust():
@@ -1337,7 +1344,8 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         # the check, and the count is reported (never silently)
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
-                                   signer=getattr(producer, "signer", None), owner_trust_of=owner_trust)
+                                   signer=getattr(producer, "signer", None), owner_trust_of=owner_trust,
+                                   owner_clock=real_time)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied

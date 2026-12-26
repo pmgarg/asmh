@@ -1505,18 +1505,52 @@ class RequirementsService:
         """CR-0021 section 6: for each elicitation-report ambiguity or conflict that names a request part and carries a
         proposed resolution (status no longer OPEN), record the resolution bound to the part and request digests and
         request the owner's ASK approval of it, once per exact record. Only the owner's grant resolves it (B)."""
+        from asmh.req import coverage
+        made = []
+        for aid, rec in self.proposed_resolutions(project_id).items():
+            with self.engine.store.read() as u:
+                if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
+                    continue             # asked already; a lapsed or lost ask is the plane's (LapsedQuestions, below)
+            try:
+                self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"request-resolution:{aid}", expected_version=0)
+            except Conflict:
+                continue                                           # already requested for exactly this record
+            self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                   binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
+            made.append(aid)
+        return made
+
+    def ensure_resolution_asks(self, project_id: str) -> list[str]:
+        """Maintenance: request the ASK of every recorded resolution in force that has none (a crash between its record
+        and its request). Returns the resolution ids it asked about."""
+        from asmh.req import coverage
+        proposed = self.proposed_resolutions(project_id)
+        with self.engine.store.read() as u:
+            asked = {s["id"] for a in u.projections.list("approval") if (s := a.data.get("subject") or {})
+                     and s.get("type") == coverage.RESOLUTION_SUBJECT}
+            lost = [i for i in proposed if i not in asked
+                    and u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", i) is not None]
+        for aid in lost:
+            self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                   binds_digest=coverage.resolution_binds_digest(proposed[aid]), requested_by=ACTOR["id"])
+        return lost
+
+    def proposed_resolutions(self, project_id: str) -> dict[str, dict[str, Any]]:
+        """resolution id -> its record, for every ambiguity or conflict of the elicitation reports in force that names a
+        request part of the accepted request and carries a proposed resolution (status no longer OPEN)."""
         from asmh.core.api import ReadView
         from asmh.req import coverage
         with self.engine.store.read() as u:
             view = ReadView(u)
             got = coverage.accepted_request(view, project_id)
             if got is None:
-                return []
+                return {}
             _, entries = coverage.report_entries(coverage.project_reports(view, project_id))
         rid, text = got
         parts = coverage.request_parts(text)
         by_id = {p["id"]: p for p in parts}
-        made = []
+        out = {}
         for e in entries:
             if e.get("status") == "OPEN" or not str(e.get("resolution") or "").strip():
                 continue
@@ -1524,20 +1558,8 @@ class RequirementsService:
                 for part in ([by_id[name]] if name in by_id else [p for p in parts if p["statement"] == name]):
                     rec = coverage.resolution_record(project_id=project_id, request_id=rid, request_text=text,
                                                      part=part, entry=e)
-                    aid = coverage.resolution_id(rec)
-                    with self.engine.store.read() as u:
-                        if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
-                            continue                               # already requested for exactly this record
-                    try:
-                        self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id,
-                                               actor=ACTOR, idempotency_key=f"request-resolution:{aid}",
-                                               expected_version=0)
-                    except Conflict:
-                        continue                                   # already requested for exactly this record
-                    self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
-                                           binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
-                    made.append(aid)
-        return made
+                    out[coverage.resolution_id(rec)] = rec
+        return out
 
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest

@@ -11,7 +11,7 @@ import pytest
 
 from asmh.adapters.api import context_strategy_of
 from asmh.adapters.pi.adapter import DEFAULT_CONTEXT_CONFIG, PI_STRATEGIES, context_strategy
-from asmh.adapters.pi.runtime import pi_settings, workspace_pi_config
+from asmh.adapters.pi.runtime import PI_RETRY, pi_settings, workspace_pi_config
 from asmh.adapters.sdk import LaunchRefused
 from asmh.core.api import ReadView, thaw
 from tests.dev.test_integration_flow import to_implementation
@@ -23,11 +23,11 @@ from tests.dev.test_scripted_agent import _debug, _trial
 def test_the_strategy_comes_from_configuration_and_says_how_pi_applies_it():
     rec = context_strategy(DEFAULT_CONTEXT_CONFIG, model_id="m", task_kind="IMPLEMENTATION")
     assert rec["strategy"] == "compact" and rec["source"] == "default" and rec["runtime"] == "pi"
-    assert pi_settings(rec) == {"compaction": {"enabled": True}} and "not C12.2" in rec["mechanism"]
+    assert pi_settings(rec) == {"compaction": {"enabled": True}, "retry": PI_RETRY} and "not C12.2" in rec["mechanism"]
     cfg = {"context.strategy": {"default": "compact", "per_task_kind": {"DISCOVERY": "continue"}}}
     rec = context_strategy(cfg, model_id="m", task_kind="DISCOVERY")
     assert rec["strategy"] == "continue" and rec["source"] == "per_task_kind:DISCOVERY"
-    assert pi_settings(rec) == {"compaction": {"enabled": False}}
+    assert pi_settings(rec) == {"compaction": {"enabled": False}, "retry": PI_RETRY}
     with pytest.raises(LaunchRefused, match="CONTEXT_STRATEGY_UNSUPPORTED"):
         context_strategy({"context.strategy": "reset"}, model_id="m", task_kind="IMPLEMENTATION")
     assert set(PI_STRATEGIES) == {"continue", "compact"}
@@ -75,7 +75,7 @@ def test_a_run_records_and_applies_the_configured_strategy(continue_trial):
     assert rec is not None and rec["strategy"] == "continue" and rec["source"] == "default", rec
     assert rec["digest"] and rec["pi_settings"] == {"compaction": {"enabled": False}}
     seen = agent.tool_results(impl)[0]                      # what Pi was configured with, read inside the sandbox
-    assert json.loads(seen.split("\n[exit code")[0]) == {"compaction": {"enabled": False}}, seen
+    assert json.loads(seen.split("\n[exit code")[0]) == {"compaction": {"enabled": False}, "retry": PI_RETRY}, seen
 
 
 def test_a_repository_shipping_pi_configuration_is_refused_before_pi_runs(continue_trial):

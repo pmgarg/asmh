@@ -67,14 +67,13 @@ def test_a_link_to_a_folder_is_part_of_the_digest(repo):
     assert tree_digest(repo.path, c) == dir_digest(repo.path)
 
 
-def test_a_name_that_is_not_utf8_is_refused_with_its_reason(repo):
-    """V-IC-04: it raised UnicodeDecodeError through the merge worker."""
+def test_a_name_that_is_not_utf8_is_read_with_its_bytes_escaped(repo):
+    """V-IC-04, SW2-07: it raised UnicodeDecodeError through the merge worker."""
     base = repo.commit({"a.txt": "a"})
     c = repo.commit({os.fsdecode(b"bad\xff.txt"): "x"})
     host = GitHost(repo.path)
-    for ask in (lambda: host.changed_paths(base, c), lambda: host.tree_paths(repo("rev-parse", f"{c}^{{tree}}"))):
-        with pytest.raises(ValidationError, match=r"not UTF-8.*xff"):
-            ask()
+    assert host.changed_paths(base, c) == ["bad\\xff.txt"]
+    assert host.tree_paths(repo("rev-parse", f"{c}^{{tree}}")) == ["a.txt", "bad\\xff.txt"]
     assert host.file_reader(c)("a.txt") == b"a" and host.file_reader(c)("none") is None
 
 

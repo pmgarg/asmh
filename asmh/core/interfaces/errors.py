@@ -49,3 +49,9 @@ class PreconditionFailed(AsmhError):
 class Unavailable(AsmhError):
     """A dependency is unavailable; the operation fails closed."""
     status, title, type_uri = 503, "Unavailable (fail closed)", "urn:asmh:problem:unavailable"
+
+
+class Outage(Unavailable):
+    """A service outside the plane did not answer usably (refused, 5xx, cut or not its own format): an infrastructure
+    failure that is waited out. It says nothing about the subject of the operation, so nobody records it as a refusal or
+    as a fault of the product."""

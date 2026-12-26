@@ -484,6 +484,9 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
                 return _t10(engine, p, "UNRECOVERABLE", f"no defect report can be built for the builder: {e}", clock)
             report = desk.deliver(task_id, ob, ProtectedMaterial.build(()))
         except CapReached:
+            state = _task(engine, task_id).state
+            if state != "FAILED_TERMINAL":               # said only when it happened: else the wait is counted
+                return {"task": task_id, "action": "T10_REFUSED", "reason": f"defect report cap reached, task {state}"}
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",
                     "reason": "defect report cap reached (escalated)"}
         engine.put_record(REPORT_RECORD, report["id"], dict(report, failing_criteria=sorted(
@@ -550,7 +553,8 @@ def delivered_reports(view: Any, task_id: str) -> list[dict]:
         rep = view.projection(f"record:{REPORT_RECORD}", r.data.get("report_id"))
         if rep is not None:
             out.append(thaw(rep.data))
-    return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
+    # by time first: the numbers start again when the owner reopens the task (SW3-07)
+    return sorted(out, key=lambda x: (str(x.get("created_at")), x.get("report_no") or 0, x.get("id")))
 
 
 __all__ = ["DISPUTE_AFTER", "DISPUTE_RECORD", "dispute_id", "not_ready_observation", "DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",

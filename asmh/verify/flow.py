@@ -28,11 +28,13 @@
 """
 from __future__ import annotations
 
+import logging
+import subprocess
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Outage, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
 from asmh.verify.enforcement import monitor_open, unaudited_run
 from asmh.verify.attempts import (level_selection, attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
@@ -40,8 +42,10 @@ from asmh.verify.attempts import (level_selection, attempt_regression, attempt_t
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
-from asmh.verify.service import LEVEL4_PENDING, own_test_failures
+from asmh.verify.service import LEVEL4_PENDING, ExecutorUnavailable, own_test_failures
 from asmh.thread.api import obligation_set_problem
+
+log = logging.getLogger("asmh.verify.flow")
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -517,7 +521,8 @@ class VerificationController:
         :meth:`settle_non_build` then :meth:`complete`. Build kinds: ``build_job(request)`` returns the keyword arguments of
         :meth:`verify_task` (candidate, repo, plan, builder, ...) or None when it cannot serve the request yet; then
         :meth:`complete`. A request it cannot serve stays pending and is reported (action WAITING), never settled."""
-        out = []
+        out: list[dict] = []
+        outage: BaseException | None = None      # SW2-05: an outage met for one task: raised once the others had theirs
         self.recover(project_id)                 # CP16-01: no STARTED attempt outlives a controller crash unrecorded
         for tid in self.settled_unfinished(project_id):
             # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
@@ -527,9 +532,15 @@ class VerificationController:
                 out.append({"task": tid, "action": "HELD",
                             "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
                 continue
-            res = self.complete(tid)
-            if res["action"] == "T12_REFUSED":
-                res = self._route_or_wait(project_id, tid, res)
+            try:
+                res = self.complete(tid)
+                if res["action"] == "T12_REFUSED":
+                    res = self._route_or_wait(project_id, tid, res)
+            except (ExecutorUnavailable, Outage, OSError, subprocess.SubprocessError) as e:
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this task, counted, never a success
+                res = self._contained(project_id, tid, e)
             out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
@@ -560,6 +571,13 @@ class VerificationController:
                     except (ValidationError, PolicyDenied) as e:
                         out.append(self._verification_error(tid, e))
                         continue
+                    except (AsmhError, ExecutorUnavailable, OSError, subprocess.SubprocessError):
+                        raise
+                    except Exception as e:  # noqa: BLE001 - SW2-05: an input nobody foresaw is met again by every repeat
+                        # of the same verification: recorded and bounded like a job the controller refuses (T10, owner)
+                        log.exception("verification of task %s raised", tid)
+                        out.append(self._verification_error(tid, e))
+                        continue
                     res = self.complete(tid)
                     res["run_outcome"] = getattr(run, "outcome", None)
                     if res["action"] == "T12_REFUSED":
@@ -569,17 +587,35 @@ class VerificationController:
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
+            except Outage as e:
+                outage = outage or e
+                continue
             except (Unavailable, Conflict, ValidationError) as e:
                 res = {"task": tid, "action": "WAITING", "reason": f"{type(e).__name__}: {e}"}
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
+            except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+                outage = outage or e
+                continue
+            except Exception as e:  # noqa: BLE001 - SW2-05: contained to this task, counted, never a success
+                res = self._contained(project_id, tid, e)
             out.append(res)
         if self.waits is not None:
             out = [self._bounded(project_id, res) for res in out]
         if self.checkpoint is not None:
             from asmh.verify.verification_checkpoints import checkpoint_verifying
             self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
+        if outage is not None:
+            raise outage
         return out
+
+    @staticmethod
+    def _contained(project_id: str, task_id: str, e: Exception) -> dict:
+        """SW2-05: a refusal or fault of ONE task's turn: logged and reported as that task's ERROR (a counted wait: the
+        owner is asked at the bound); the tasks after it have their turn."""
+        log.warning("verification turn of task %s (project %s): %s: %s", task_id, project_id, type(e).__name__, e,
+                    exc_info=not isinstance(e, AsmhError))
+        return {"task": task_id, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"[:1000]}
 
     def _bounded(self, project_id: str, res: dict) -> dict:
         """Checkpoint 23 B7: a WAITING verification of a task is counted (escalated at the bound); progress clears it."""

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -73,8 +74,12 @@ def _claims(envelope: Any) -> dict[str, Any]:
 
 
 class OwnerOperations:
-    def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any]):
-        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use."""
+    def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any],
+                 clock: Callable[[], datetime] | None = None):
+        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use. `clock`: the time the hours of
+        an authorization are held against, default the plane's. A trial's plane keeps its own time and the owner signs in
+        real time, so a trial passes the machine's clock."""
+        self.now = clock or (lambda: self.cp.clock.dt())
         self.cp, self.dir, self.trust_of = cp, Path(directory), trust_of
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
@@ -142,7 +147,7 @@ class OwnerOperations:
         trust = self.trust_of()
         if trust is None:
             raise Unavailable("the register of the owner's keys cannot be read")
-        grant = owner_operation_authorizer(trust, clock=self.cp.clock.dt)(
+        grant = owner_operation_authorizer(trust, clock=self.now)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):

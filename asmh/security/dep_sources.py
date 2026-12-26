@@ -32,7 +32,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import Outage, PolicyDenied, ValidationError
 from asmh.security.egress import EgressPolicy, canonical_host, connect_any
 
 REDIRECTS = (301, 302, 303, 307, 308)
@@ -129,6 +129,8 @@ class GuardedFetcher:
             raise PolicyDenied(f"{url}: {host}:{port} is not an approved destination of registry "
                                f"{self.source.registry} ({d.reason})")
         addrs = self.resolve(d.host, port)
+        if not addrs:                   # an approved destination whose name does not resolve now: an outage, no decision
+            raise Outage(f"{url}: {d.host} does not resolve now")
         d = policy.decide_resolved(d.host, port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"{url}: {d.reason}")
