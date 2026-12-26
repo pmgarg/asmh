@@ -49,7 +49,8 @@ SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest"
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
-STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",)},
+STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
+                                      "NOT_A_DEFECT": ("reason",)},
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
@@ -58,7 +59,8 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "APPROVE releases what waits for one more bounded round; DENY keeps it held",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
-           "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it",
+           "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it; NOT_A_DEFECT says that the product is right (for a "
+           "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",
            ("ENVIRONMENT_REGISTRY", "environment_registry"): "STATE records the project's environments; with no production environment: "
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "

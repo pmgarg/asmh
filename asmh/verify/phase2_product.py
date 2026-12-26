@@ -60,11 +60,16 @@ class Phase2Product:
     protected_store_of: Callable[[str], Any] = lambda _pid: None
     explore_budget: int | None = None           # total actions of the web job (None: the job's own per-surface allowance and cap)
     native_budget: int = DEFAULT_BUDGET
+    versions_of: Callable[[str], Mapping | None] = lambda _pid: None       # the design and requirement versions in force (CR-0077)
 
     # ------------------------------------------------------------------ composition
     def withdrawn(self, project_id: str) -> list[str]:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
+
+    def no_defects(self, project_id: str) -> dict[tuple[str, str], str]:
+        """CR-0077: the findings a person called no defect for the design and requirement versions in force."""
+        return self.suite(project_id).no_defects(self.versions_of(project_id))
 
     def withdrawal_hint(self, project_id: str, tests: Iterable[str]) -> str:
         """What a person can do about the REJECTED ones of ``tests``, whose check a build no longer offers (CR-0068)."""
@@ -74,13 +79,14 @@ class Phase2Product:
             ". The review of such a test was a rejection; when what it acts on is gone for good, a person ends it: "
             f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
 
-    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
+    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = (), no_defects: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
-        budget, in another native toolchain image or before a regression test was withdrawn is not current."""
+        budget, in another native toolchain image, before a regression test was withdrawn or under another set of findings a person
+        called no defect is not current."""
         native = native_adapter(manifest) if manifest is not None else None
         return {"exploration": EXPLORATION_FORMAT, "explore_budget": self.explore_budget, "native_budget": self.native_budget,
                 "adapter": native, "native_image": CXX_IMAGE if native else None,
-                **({"withdrawn": sorted(withdrawn)} if withdrawn else {})}
+                **({"withdrawn": sorted(withdrawn)} if withdrawn else {}), **({"no_defects": sorted(no_defects)} if no_defects else {})}
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
@@ -124,6 +130,10 @@ class Phase2Product:
                 ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
                                        "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
                 ex["completed"] = True
+        decided = self.no_defects(project_id)
+        for f in ex["findings"]:                          # CR-0077: it stays in the record with who decided what, and decides nothing
+            if f.get("source") != "regression" and (sid := decided.get((str(f.get("class")), str(f.get("where") or "")))):
+                f.update(mandatory=False, no_defect=sid)
 
     def _replays(self, project_id: str, open_tests: set, act, manifest: Mapping) -> dict:
         out: dict[str, dict] = {}
@@ -158,6 +168,9 @@ class Phase2Product:
         if (obs.get("phases") or {}).get("START") == "PASS":
             if ((obs.get("exploration") or {}).get("job") or {}).get("format") != EXPLORATION_FORMAT:
                 why.append("exploratory validation job: NOT_RUN (phase 2, FR-VR-34)")
+            ex = obs.get("exploration") or {}
+            if ex.get("incomplete") and ex.get("findings") and not any(f.get("mandatory", True) for f in ex["findings"]):
+                why.append("exploration: NOT_RUN to completion (action budget exhausted)")       # no finding left that decides instead
             bad = sorted(f"{sid}: {r['problem']}" for sid, r in (obs.get("replays") or {}).items() if r.get("problem"))
             if bad:
                 why.append(f"regression replay: NOT_RUN for {bad[:5]}")

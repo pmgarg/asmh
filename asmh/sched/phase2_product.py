@@ -33,7 +33,7 @@ from asmh.core.api import RUNTIME_PHASE, ReadView, Unavailable, ValidationError,
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
-from asmh.verify.api import (PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
+from asmh.verify.api import (NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
                              Phase2Product, committed_writes, request_test_review, route_work_item)
 
 ROUTE_RECORD = "defect_route"
@@ -55,7 +55,14 @@ def compose(cp: Any) -> Phase2Product | None:
     if product_phase(cp) < PHASE2_PRODUCT:
         return None
     return Phase2Product(cp.engine, cp.clock.iso, human_roles=cp.directory.human_roles,
-                         protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None)
+                         protected_store_of=lambda pid: cp.protected_store_of(pid) if cp.protected_store_of else None,
+                         versions_of=partial(versions_in_force, cp))
+
+
+def versions_in_force(cp: Any, project_id: str) -> dict | None:
+    """The versions a decision about a finding holds for (CR-0077): the design's and those of the requirements it was compiled from."""
+    comp = cp._compilation(project_id)
+    return None if not comp else {"design": comp["version"], "requirements": [dict(r) for r in comp["requirement_versions"]]}
 
 
 def register_jobs(cp: Any, project_id: str, jobs: Any) -> None:
@@ -105,7 +112,8 @@ class ProductDefects:
             p = self._view(lambda v: v.projection("requirement", rid))
             requirement = {"id": rid, "version": p.data.get("version", p.version)}
         return self.phase2.suite(self.pid).review(scenario_id, principal, decision=decision, reason=reason, criterion=criterion,
-                                                  obligation_id=obligation_id, requirement=requirement)
+                                                  obligation_id=obligation_id, requirement=requirement,
+                                                  versions=self.phase2.versions_of(self.pid) if decision == NOT_A_DEFECT else None)
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str) -> dict:
         """CR-0068. Whether the defect is closed is read from the committed tickets and sessions, never taken from the caller: a person
@@ -153,9 +161,18 @@ class ProductDefects:
         return out
 
     def _triage(self, tickets: Mapping[str, dict]) -> list[dict]:
-        """A SPEC_GAP review is recorded on its K5 ticket (P09 §2.3) once."""
+        """A SPEC_GAP review is recorded on its K5 ticket (P09 §2.3) once, and NOT_A_DEFECT closes it (CR-0077): found again after the
+        versions changed, it is a new defect with a question of its own."""
         suite, out = self.phase2.suite(self.pid), []
         for tid, t in tickets.items():
+            said = getattr(suite.entries.get(t["record"]["regression_test"]), "review", None) or {}
+            if said.get("decision") == NOT_A_DEFECT and t["status"] == "OPEN":
+                rec = {**t["record"], "closed_by_human": dict(said["by"]), "close_reason": f"{NOT_A_DEFECT}: {said['reason']}"}
+                self.cp.engine.put_record(TICKET_RECORD, t["rid"], {"ticket_id": tid, "record": rec, "status": "CLOSED", "order": t["order"]},
+                                          project_id=self.pid, actor=dict(VERIFICATION_CONTROLLER),
+                                          idempotency_key=f"dt-no-defect:{tid}:{t['version']}", expected_version=t["version"])
+                out.append({"action": NOT_A_DEFECT, "ticket": tid})
+                continue
             tri = suite.triage(t["record"]["regression_test"])
             if tri is None or t["record"].get("triage") == tri:
                 continue

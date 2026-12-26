@@ -61,7 +61,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         own machine on a copy of packet.json, then copy only DECISION.json back beside the packet on the runner. An
         approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER.
         Some packets take a statement: a regression scenario --verdict ACCEPT with --statement '{"reason": "...", "criterion":
-        "...", "obligation_id": "..."}' (one of the packet's bindings), or REJECT or SPEC_GAP with a reason; the environments
+        "...", "obligation_id": "..."}' (one of the packet's bindings), or REJECT, SPEC_GAP or NOT_A_DEFECT with a reason; the environments
         STATE with '{"environments": [...]}'; an escalation you denied REOPEN with a reason
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
@@ -905,7 +905,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--verdict", choices=("APPROVE", "DENY", "ACCEPT", "REJECT", "SPEC_GAP", "STATE", "REOPEN"))
+    p.add_argument("--verdict", choices=("APPROVE", "DENY", "ACCEPT", "REJECT", "SPEC_GAP", "NOT_A_DEFECT", "STATE", "REOPEN"))
     p.add_argument("--statement", type=json.loads)
     p.add_argument("--acknowledge", action="append", default=[])
     p.add_argument("--notes", default="")

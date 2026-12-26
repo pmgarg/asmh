@@ -275,7 +275,7 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
     if "criterion" in can[v]:
         ways, note = content.get("bindings") or [], ""
         if not ways:
-            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT or SPEC_GAP")
+            raise ValidationError("no criterion of the current design can take this scenario: answer REJECT, SPEC_GAP or NOT_A_DEFECT")
         while len(said) == 1:
             a = ask(note + "\nWhich criterion and obligation does it protect?\n" + "".join(
                 f"  {n}. {b['criterion']} by {b['obligation_id']}\n" for n, b in enumerate(ways, 1)) + "Type its number ")

@@ -280,7 +280,7 @@ class ProductValidationService:
         ran, registered = sep.get("isolation"), environment.get("isolation")
         if ran is not None and registered is not None and ran != registered:
             raise ExecutorUnavailable(f"the product sandbox ran as {ran}, not as the registered {registered}")
-        defects = J.defects_from(obs)
+        defects = [d for d in J.defects_from(obs) if not d.get("no_defect")]        # CR-0077: a person decided on it
         extra, comps = {}, set()
         if stage in ("RELEASE_CANDIDATE", "STAGING"):
             _, dv, _, dart, _ = self._run(snapshot, m, packaged=False)

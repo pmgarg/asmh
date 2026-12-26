@@ -53,6 +53,11 @@ GENESIS = "sha256:" + "0" * 64
 FORMS = ("REPLAY", "NATIVE_REPLAY", "SESSION_CHECK")
 OUTCOMES = ("RECURRED", "NOT_RECURRED", "NOT_CHECKED")
 REVIEW_ROLES = frozenset({"qa", "reviewer", "owner"})
+# CR-0077 (P2B-04): the findings of the exploration a person can call no defect. After the first kind the product cannot be used, or data was lost or
+# changed: only the owner decides on them. A failed journey, check, start or comparison is none of these: its rule is what a person changes.
+OWNERS_FINDINGS = frozenset({"CRASH", "HANG", "EXITED", "SERVER_ERROR", "NOT_PERSISTED", "STATE_LOST_ON_RESTART", "UNEXPECTED_STATE"})
+DECIDABLE_FINDINGS = OWNERS_FINDINGS | {"VIEW_MISMATCH", "CONTROL_NO_EFFECT", "OBSERVATION_FAILED", "INTERFACE_MISMATCH", "NONDETERMINISTIC"}
+NOT_A_DEFECT = "NOT_A_DEFECT"
 ROUTE_OWNERS = {
     "IMPLEMENTATION_REPAIR": ("builder", "repair the implementation; the scenario is the failing check"),
     "ARCHITECTURE_REDESIGN": ("architect", "revise the design (interfaces, state or dependency) before any repair"),
@@ -365,8 +370,9 @@ class RegressionSuite:
         return str(principal["id"])
 
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None, requirement: Mapping | None = None) -> dict:
-        """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage."""
+               obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None) -> dict:
+        """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage. NOT_A_DEFECT (CR-0077)
+        ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
         if e is None or e.status != "PROPOSED":
@@ -383,8 +389,18 @@ class RegressionSuite:
         elif decision in ("REJECT", "SPEC_GAP"):
             self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason),
                                     "at": self.clock()}, status="REJECTED")
+        elif decision == NOT_A_DEFECT:
+            cls = str(e.scenario["class"])
+            if cls not in DECIDABLE_FINDINGS:
+                raise ValidationError(f"CR-0077: {cls} is not a finding of the exploration: change the journey, check, requirement or design it follows from")
+            if cls in OWNERS_FINDINGS and "owner" not in set(self.human_roles(who)):
+                raise PolicyDenied(f"CR-0077: only the owner can say that {cls} is no defect")
+            if not versions:
+                raise ValidationError("CR-0077: there is no design in force that the decision could hold for")
+            self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock(),
+                                    "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions))}, status="REJECTED")
         else:
-            raise ValidationError("decision is ACCEPT, REJECT or SPEC_GAP")
+            raise ValidationError("decision is ACCEPT, REJECT, SPEC_GAP or NOT_A_DEFECT")
         return copy.deepcopy(e.review)
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str, defect: str | None) -> dict:
@@ -401,6 +417,11 @@ class RegressionSuite:
         self._change(e, status="WITHDRAWN", withdrawal={"by": {"kind": "human", "id": who}, "reason": reason, "at": self.clock(),
                                                         "test": e.handle, "digest": e.scenario["digest"]})
         return copy.deepcopy(e.withdrawal)
+
+    def no_defects(self, versions: Mapping | None) -> dict[tuple[str, str], str]:
+        """CR-0077: {(class, place): scenario} of the findings a person called no defect for exactly these versions."""
+        return {(e.review["class"], e.review["where"]): sid for sid, e in self.entries.items()
+                if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions)}
 
     def triage(self, scenario_id: str) -> dict | None:
         """K5 defect-ticket ``triage`` for a SPEC_GAP review (P09 §2.3), else None."""
