@@ -1139,6 +1139,21 @@ class Conductor:
         return out
 
 
+def _still_defective(ticket: Mapping[str, Any], base: Mapping[str, Any] | None, sessions: list[Mapping[str, Any]]) -> bool:
+    """CORE2-11 (LLD C13.23, FR-VR-38 "a fixed build is a new subject"): whether an OPEN ticket is about the current
+    product. Its subject is the merge tree the session saw, so a ticket of a rejected merge candidate stays OPEN for
+    good (it closes only on the same subject, by a person). It no longer speaks of the product exactly when the verified
+    baseline's own tree PASSED the same whole-product session (which replays every earlier defect it can, and is not a
+    PASS when one was not replayed) and the defect was not found in that tree. Anything else counts: no baseline, no PASS
+    session of its tree, another stage, a ticket without its subject."""
+    rec = ticket.get("record") or {}
+    affected, tree = rec.get("affected") or ([rec["subject"]] if rec.get("subject") else []), (base or {}).get("tree")
+    if not affected or not tree or tree in affected or rec.get("stage") != "MERGE_CANDIDATE":
+        return True
+    own = [s for s in sessions if s.get("stage") == "MERGE_CANDIDATE" and (s.get("binding") or {}).get("artifact") == tree]
+    return not own or own[-1].get("verdict") != "PASS"
+
+
 def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     """The phase 1 completion facts, each read from committed state: fact -> problem ("" = holds).
 
@@ -1149,7 +1164,8 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     * verified_baseline: a verified baseline of sequence >= 1 whose merge request is MERGED and reconciled (MATCH);
     * system_verification_of_baseline: the latest system verification PASSED on exactly that baseline's commit,
       with no gaps and no criterion without evidence;
-    * no_open_mandatory_defects: no OPEN mandatory defect ticket;
+    * no_open_mandatory_defects: no OPEN mandatory defect ticket of the product the verified baseline holds
+      (`_still_defective`; a ticket of an earlier merge candidate that a later build replaced is history);
     * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
     * no_live_runs; no_open_approvals."""
     pid = project_id
@@ -1162,6 +1178,8 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
+        sessions = [d.get("record") or {} for d in sorted(
+            (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")
     if p is None:
         return {k: "no such project" for k in COMPLETION_FACTS}
@@ -1189,7 +1207,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     elif base is None or sv.get("candidate") != base.get("commit"):
         out["system_verification_of_baseline"] = "the system verification is not of the verified baseline commit"
     open_defects = [t.get("ticket_id") for t in tickets if t.get("status") == "OPEN"
-                    and (t.get("record") or {}).get("mandatory", True)]
+                    and (t.get("record") or {}).get("mandatory", True) and _still_defective(t, base, sessions)]
     if open_defects:
         out["no_open_mandatory_defects"] = f"OPEN mandatory defects {sorted(open_defects)}"
     not_done = sorted(f"{t.data.get('kind')}:{t.state}" for t in tasks if t.state not in TASK_DONE)
