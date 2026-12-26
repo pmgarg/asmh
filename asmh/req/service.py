@@ -75,6 +75,11 @@ def decision_ack_id(digest: str) -> str:
     return new_id("art", ms=0, rand=h[:10])
 
 
+def _state_of(u: Any, approval: Any) -> str | None:
+    a = u.projections.get("approval", approval) if isinstance(approval, str) and approval else None
+    return a.state if a is not None else None
+
+
 FINISHED_TASK = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
 
 
@@ -1359,17 +1364,42 @@ class RequirementsService:
         return done
 
     def open_questions(self, project_id: str) -> list[dict[str, Any]]:
-        """RUN-05: the agents' blocking questions the owner has not answered, with what a signed answer names (the
-        conductor's human dependency; the owner operation CONSULTATION / answer)."""
-        with self.engine.store.read() as u:
-            tasks = [p for p in u.projections.list("task")
-                     if p.data.get("project_id") == project_id and p.state not in FINISHED_TASK]
-        return [{"kind": "OWNER_QUESTION", "task": p.entity_id, "consultation": cid, "question": rec["question"],
-                 "options": list(rec["options"]), "digest": intake.question_digest(rec),
+        """RUN-05: the agents' questions the owner has not answered, with what a signed answer names (the conductor's human
+        dependency; the owner operation CONSULTATION / answer). A question the owner said no to (its ASK is DENIED) takes no answer
+        any more: it is `denied_questions`' (V-SEE-03)."""
+        return [{"kind": "OWNER_QUESTION", "task": task, "consultation": cid, "question": rec["question"],
+                 "options": list(rec["options"]), "digest": intake.question_digest(rec), "blocking": bool(rec.get("blocking")),
                  "action": "the owner signs an owner operation CONSULTATION / answer naming the consultation, this digest and one "
                            "option as its choice (tools/reviewer_cli.py owner-operation)"}
-                for p in tasks for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items())
-                if rec.get("status") == "OPEN" and rec.get("blocking") and not rec.get("recovery")]
+                for task, cid, rec, denied in self._questions(project_id) if not denied]
+
+    def denied_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """V-SEE-03: the blocking questions whose ASK the owner denied. Nothing asks them again, and their task stays suspended."""
+        return [{"kind": "OWNER_DENIED_QUESTION", "question": rec["question"], "task": task, "consultation": cid,
+                 "action": "the owner denied this question, so its task stays suspended: cancel the task, or change the requirements"}
+                for task, cid, rec, denied in self._questions(project_id) if denied and rec.get("blocking")]
+
+    def _questions(self, project_id: str) -> list[tuple[str, str, dict, bool]]:
+        with self.engine.store.read() as u:
+            return [(p.entity_id, cid, rec, _state_of(u, rec.get("approval")) == "DENIED")
+                    for p in u.projections.list("task") if p.data.get("project_id") == project_id and p.state not in FINISHED_TASK
+                    for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items())
+                    if rec.get("status") == "OPEN" and not rec.get("recovery")]
+
+    def asked_as_question(self, approval: Mapping[str, Any]) -> bool:
+        """V-SEE-03: the owner sees this approval as a question with its options, so a yes or no to it would decide nothing (or end the
+        question): the ASK of an open question, and the ESCALATION of a task that is suspended until its question is answered."""
+        s = thaw(approval.get("subject") or {})
+        if s.get("type") != "task" or approval.get("kind") not in ("ASK", "ESCALATION"):
+            return False
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", str(s.get("id")))
+        if t is None:
+            return False
+        mine = [r for r in (thaw(t.data).get("consultations") or {}).values() if r.get("status") == "OPEN" and not r.get("recovery")]
+        if approval["kind"] == "ASK":
+            return any(approval["id"] == r.get("approval") for r in mine)
+        return t.state == "SUSPENDED" and t.data.get("suspension_reason") == "CONSULTATION" and any(r.get("blocking") for r in mine)
 
     def answer_question(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
         """RUN-05 (FR-RQ-06): the owner's authenticated answer (a signed owner operation): the consultation's ASK is granted by

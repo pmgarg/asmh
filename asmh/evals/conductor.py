@@ -781,9 +781,10 @@ class Conductor:
         """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
         approval held back by the requirement review (never put to anyone until the review allows it) is not a
         person's pending work (checkpoint 23 fix wave Fruntime-02)."""
+        needless = _needless(self.cp, self.project_id)
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
-               if not self._held_for_requirement_review(a)]
+               if a["id"] not in needless and not self._held_for_requirement_review(a) and not self._asked_as_question(a)]
         for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
             try:
                 out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
@@ -809,7 +810,7 @@ class Conductor:
             out["requirement review"] = req.review_needs
             out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
-            out["question to the owner"] = req.open_questions               # RUN-05
+            out["question to the owner"] = lambda pid: [*req.open_questions(pid), *req.denied_questions(pid)]      # RUN-05, V-SEE-03
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
@@ -1041,6 +1042,11 @@ class Conductor:
             q = u.projections.get("requirement", str(subj.get("id")))
         ptr = thaw(q.data).get("quality_review") if q is not None else None
         return f":{record_digest(ptr)}" if ptr else ""
+
+    def _asked_as_question(self, a: Mapping[str, Any]) -> bool:
+        """V-SEE-03: an approval that belongs to an agent's question, which `open_questions` names already."""
+        told = getattr(getattr(self.cp, "requirements", None), "asked_as_question", None)
+        return callable(told) and told(a)
 
     def _held_for_requirement_review(self, a: Mapping[str, Any]) -> bool:
         """A SPEC approval of a requirement whose independent requirement-quality review (C06.7) does not allow it
@@ -1288,7 +1294,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
-        upkeep = maintenance_questions(ReadView(u), pid)
+        upkeep = maintenance_questions(ReadView(u), pid) | _needless(cp, pid)
         sessions = [d.get("record") or {} for d in sorted(
             (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")
@@ -1333,6 +1339,12 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     if waiting:
         out["no_open_approvals"] = f"open approvals {waiting}"
     return out
+
+
+def _needless(cp: Any, project_id: str) -> set[str]:
+    """The open escalations nothing waits for any more (asmh.sched.lapsed): no person's pending work."""
+    told = getattr(getattr(cp, "lapsed_questions", None), "needless", None)
+    return told(project_id) if callable(told) else set()
 
 
 TASK_ENDED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})

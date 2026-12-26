@@ -106,6 +106,30 @@ class LapsedQuestions:
                     out.append(max(mine, key=lambda a: (str(a.data["created_at"]), a.entity_id)).entity_id)
         return out
 
+    def needless(self, project_id: str) -> set[str]:
+        """V-SEE-03: open ESCALATIONs whose task or intent does not wait any more (the agent's question was answered, a budget was
+        raised, a person resumed or cancelled the task), or waits on a newer escalation that is open or granted. No transition reads an
+        answer to such a request, so it is nobody's pending work and holds up nothing; left alone, it runs out (A03)."""
+        out = set()
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            rows = [a for a in view.projections("approval") if a.data.get("project_id") == project_id
+                    and a.data.get("kind") == "ESCALATION" and a.state in ("REQUESTED", "GRANTED")
+                    and ("ESCALATION", (a.data.get("subject") or {}).get("type")) in WAITING_STATES]
+            for a in rows:
+                s = (a.data["subject"]["type"], str(a.data["subject"]["id"]))
+                p = view.projection(*s)
+                if a.state != "REQUESTED" or p is None:
+                    continue
+                if p.state not in WAITING_STATES[("ESCALATION", s[0])]:
+                    out.add(a.entity_id)
+                    continue
+                now = self.guards.current_digest(view, s)
+                if a.data.get("binds_digest") != now and any(b.data.get("binds_digest") == now and b is not a and s == (
+                        b.data["subject"]["type"], str(b.data["subject"]["id"])) for b in rows):
+                    out.add(a.entity_id)
+        return out
+
     def refused_stops(self, project_id: str) -> list[dict[str, Any]]:
         """The stopped tasks and intents whose current escalation the owner DENIED (SW3-02), and the DISCOVERY and
         request part questions the owner answered with a no while the project still waits for a yes (V-RD-02): a durable

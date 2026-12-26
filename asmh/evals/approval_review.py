@@ -66,7 +66,18 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
            "start. Leave it unsigned to keep it held"}
+BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
 BOUND = ("project_id", "approval_id", "binds_digest")
+
+
+def _effect(approval: Mapping[str, Any], content: Mapping[str, Any]) -> str:
+    """What APPROVE and DENY of this approval do, said for the case at hand."""
+    kind, stype = approval.get("kind"), (approval.get("subject") or {}).get("type")
+    task = content.get(f"task/{(approval.get('subject') or {}).get('id')}") or {}
+    if (kind, stype) == ("ESCALATION", "task") and task.get("suspension_reason") in BUDGET_STOPS:
+        return ("this task stopped because its budget is spent. APPROVE alone does not let it go on: its budget has to be raised first "
+                "(an owner operation); DENY leaves it stopped")
+    return EFFECTS.get((kind, stype), "")
 
 
 def _now() -> str:
@@ -276,11 +287,34 @@ class RunnerApprovalReviewer:
                 return d
         if (a.get("kind"), (a.get("subject") or {}).get("type")) in ELSEWHERE:
             return None
+        if self._not_a_packet(a):
+            return None
         st = self._statements()
         if st is not None and st.answers(a):
             return None                                         # its answer is a statement: `settle` puts the question
         self._take(a, self._packet(a), self._apply)
         return None                                             # applied there, with the signed item, not by the conductor
+
+    def _not_a_packet(self, a: Mapping[str, Any]) -> bool:
+        """V-SEE-03: the round puts it as a question with its options, or its task does not wait for an answer any more."""
+        told = getattr(getattr(self.p.cp, "requirements", None), "asked_as_question", None)
+        needless = getattr(getattr(self.p.cp, "lapsed_questions", None), "needless", None)
+        return callable(told) and told(a) or callable(needless) and a["id"] in needless(str(a.get("project_id")))
+
+    def _withdraw_packets(self, project_id: str) -> None:
+        """V-SEE-03: a packet nobody has answered, whose approval or question is not open any more (decided elsewhere, run out, the
+        subject changed) or is put as a question now, is taken away: the owner's round offers every packet it finds."""
+        with self.p.store.read() as u:
+            live = {a.entity_id: {**thaw(a.data), "id": a.entity_id} for a in u.projections.list("approval") if a.state == "REQUESTED"}
+        live = {i for i, a in live.items() if not self._not_a_packet(a)}
+        st = self._statements()
+        live |= {q["id"] for q in (st.questions(project_id) if st is not None else ())}
+        for f in sorted(self.dir.glob(f"*/{PACKET_FILE}")) if self.dir.is_dir() else ():
+            if f.parent.name in live or (f.parent / DECISION_FILE).exists() or any(f.parent.glob(f"{DECISION_FILE}.applied-*")):
+                continue
+            if json.loads(f.read_text(encoding="utf-8")).get("project_id") == project_id:
+                f.unlink()
+                self._packets.pop(f.parent.name, None)
 
     def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
@@ -355,6 +389,7 @@ class RunnerApprovalReviewer:
             asks = [a for a in u.projections.list("approval") if a.state == "GRANTED" and a.data.get("kind") == "ESCALATION"
                     and (a.data.get("decision_binding") or {}).get("format") == DECISION_FORMAT]
         out = self._questions(project_id)
+        self._withdraw_packets(project_id)
         out += self._lift_hold(project_id, {a.entity_id: str((a.data.get("approver") or {}).get("id")) for a in asks})
         for a in asks:
             subj, who = thaw(a.data.get("subject") or {}), thaw(a.data["approver"])
@@ -396,7 +431,7 @@ class RunnerApprovalReviewer:
         content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a) if content is None else (dict(content), {})
         more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
         content.update(json.loads(json.dumps(more, default=str)))
-        packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
+        packet = {"format": PACKET_FORMAT, "effect": effect or _effect(a, content),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related}
