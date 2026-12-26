@@ -1128,11 +1128,20 @@ def owner_operations(cp, state: Path):
     """SW4-02: where the owner's signed single operations (tools/owner_operation.py; a revocation of signed evidence)
     are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the policy
     signers' register of the protected governance ref, fetched when a file is there."""
-    from asmh.policy.api import PolicyTrust
     from asmh.sched.api import OwnerOperations
-    from tests.dev.owner_policy import protected_register
-    return OwnerOperations(cp, state / "owner-operations",
-                           trust_of=lambda: PolicyTrust.from_records(json.loads(protected_register())["signers"]))
+    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust)
+
+
+def owner_trust():
+    """The policy signers' register as it is now on the protected governance ref (PolicyTrust); Unavailable when the ref cannot be
+    read, so an operation of the owner waits instead of being refused."""
+    from asmh.core.api import Unavailable
+    from asmh.policy.api import PolicyTrust
+    from tests.dev.owner_policy import OwnerPolicyRefused, protected_register
+    try:
+        return PolicyTrust.from_records(json.loads(protected_register())["signers"])
+    except OwnerPolicyRefused as e:
+        raise Unavailable(str(e)) from None
 
 
 def _data_protection(report: dict, plane, producer, *, required: bool = False):
@@ -1150,7 +1159,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         # the check, and the count is reported (never silently)
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
-                                   signer=getattr(producer, "signer", None))
+                                   signer=getattr(producer, "signer", None), owner_trust_of=owner_trust)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied

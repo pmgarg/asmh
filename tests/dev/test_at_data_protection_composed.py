@@ -33,11 +33,12 @@ from tests.dev.test_integration_flow import SVC, Clock, Platform
 from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
-HUMAN = {"id": "olivia", "kind": "human"}
 
 
 @pytest.fixture
 def plane(tmp_path, identity_keys):
+    from asmh.policy.api import data_protection_authorizer
+    from tests.dev.test_approvals import owner_trust
     from tests.dev.test_evidence import TRUST
     p = Platform(SqliteStateStore(tmp_path / "state.db"), Clock())
     pid = new_id("prj")
@@ -47,7 +48,7 @@ def plane(tmp_path, identity_keys):
         drills_root=tmp_path / "drills", kms_custody_root=tmp_path / "custodian" / "kms",
         kms_custodian_key=CUSTODIAN_KEY, evidence_root=tmp_path / "evidence", artifacts_root=tmp_path / "artifacts",
         temp_dir=tmp_path / "tmp", logs_dir=tmp_path / "logs", retention_days={(pid, "PROMPT_TRACE"): 1},
-        kms_backup_window_s=86400.0)
+        kms_backup_window_s=86400.0, owner_authorizer=data_protection_authorizer(owner_trust))
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
@@ -69,7 +70,9 @@ def test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane(plane)
     trace = dp.store.write(pid, "PROMPT_TRACE", trace_body)
     held = dp.store.write(pid, "PROMPT_TRACE", held_body)
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
-    dp.store.place_hold(pid, held, by=HUMAN, reason="incident 7")
+    from types import SimpleNamespace
+    from tests.dev.test_cp23_fix_data import hold
+    hold(SimpleNamespace(p=p, dp=dp), "place", pid, held, reason="incident 7")
     jobs = p.cp.maintenance(pid)
     out = jobs.run_due()
     assert out["data_lifecycle"] == "RAN" and out["backup"] == "RAN" and out["kms_backup"] == "RAN", out

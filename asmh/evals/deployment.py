@@ -150,9 +150,12 @@ def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
 def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, signer: Any, qualified: bool,
                             checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
                             encryption_status: Callable[..., Any] | None = None,
-                            retention_days: Mapping[tuple[str, str], int] | None = None) -> DataProtectionStatus:
+                            retention_days: Mapping[tuple[str, str], int] | None = None,
+                            owner_trust_of: Callable[[], Any] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
-    lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key-operation verifier;
+    lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner-provisioned signer register (PolicyTrust) read
+    from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
+    on it (SEC-04; `owner_authorizer` replaces it in tests); without either, a qualified deployment is refused;
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
@@ -160,6 +163,12 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
     doc, problems = data_protection_config_problems(config_path, checkout=checkout)
     if signer is None:
         problems.append("no lifecycle manager signing service is composed (its signed deletion proofs, NFR-PR-02)")
+    if owner_authorizer is None and owner_trust_of is not None:
+        from asmh.policy.api import data_protection_authorizer
+        owner_authorizer = data_protection_authorizer(owner_trust_of, clock=cp.clock.dt)
+    if owner_authorizer is None:
+        problems.append("no signer register of the owner is composed (owner_trust_of): a legal hold and a project key "
+                        "revocation or crypto-shred could not be ordered (NFR-PR-03/04)")
     if not problems:
         key = Path(doc[KEY_FILE]).read_bytes()
         status.operations_project = doc[OPERATIONS_PROJECT]

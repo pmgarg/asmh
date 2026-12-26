@@ -1230,6 +1230,7 @@ class ControlPlane:
         # checkpoint 23 pass 3 (P3-PC-03): a missing record data key reads as a crypto-shred only when the plane's
         # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
         store.shred_status = self._recorded_shred_status
+        store.recorded_holds = self._recorded_holds          # SEC-04: a hold is the owner's signed, logged decision
         from asmh.core.api import SqliteStateStore
         if isinstance(self.store, SqliteStateStore):
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
@@ -1284,15 +1285,19 @@ class ControlPlane:
     # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
     def _key_status_rows(self) -> list[dict[str, Any]]:
         """Every recorded key status (`record:project_key_status`, hash-chained in the log), in log order."""
+        return self._security_rows("project_key_status", "key status")
+
+    def _security_rows(self, rtype: str, what: str) -> list[dict[str, Any]]:
+        """Every record of a security record type of the operations project, in log order, each with its id as `_id`."""
         with self.store.read() as u:
-            rows = [(p.last_seq, p.entity_id, thaw(p.data)) for p in u.projections.list("record:project_key_status")]
+            rows = [(p.last_seq, p.entity_id, thaw(p.data)) for p in u.projections.list(f"record:{rtype}")]
             if getattr(self.store, "content_cipher", None) is not None:
                 # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): under per-project encryption a key status is a
                 # security record accepted only from a SEALED row (a store-file writer without the KMS cannot write
                 # one); a plaintext one is a forgery: refused, never acted on
-                plain = [rid for _s, rid, _d in rows if not u.projections.sealed("record:project_key_status", rid)]
+                plain = [rid for _s, rid, _d in rows if not u.projections.sealed(f"record:{rtype}", rid)]
                 if plain:
-                    raise PolicyDenied(f"key status record(s) {', '.join(sorted(plain))} are not sealed under the "
+                    raise PolicyDenied(f"{what} record(s) {', '.join(sorted(plain))} are not sealed under the "
                                        f"plane's cipher: forged or downgraded, refused (human restore required)")
         return [{**d, "_id": rid} for _seq, rid, d in sorted(rows, key=lambda r: (r[0], r[1]))]
 
@@ -1356,6 +1361,82 @@ class ControlPlane:
         if self._data_protection is None:
             raise PolicyDenied("data protection is not composed on this plane")
         return self._data_protection
+
+    # ---------------------------------------------- SEC-04: legal holds (NFR-PR-03)
+    def _recorded_holds(self, project_id: str) -> list[dict[str, str]]:
+        """The project's legal holds: the owner's place decisions in the hash-chained log that no later release of the
+        same scope ended. Raises PolicyDenied for a record that is not sealed (a forged release must free nothing)."""
+        held: dict[str, dict[str, str]] = {}
+        for r in self._security_rows("legal_hold", "legal hold"):
+            if r["subject_project"] != project_id:
+                continue
+            held.pop(r["scope"], None)
+            if r["operation"] == "place":
+                held[r["scope"]] = {"scope": r["scope"], "by": r["by"]["id"], "reason": r["reason"], "record": r["_id"]}
+        return list(held.values())
+
+    def legal_holds(self, project_id: str) -> list[dict[str, str]]:
+        """Every legal hold in force on the project."""
+        return self._require_dp().store.holds(project_id)
+
+    def _legal_hold(self, operation: str, project_id: str, scope: str, reason: str, authorization: Any) -> str:
+        from asmh.security.api import DATA_CLASSES
+        dp = self._require_dp()
+        if authorization is None:
+            raise PolicyDenied(f"legal hold {operation} needs the owner's signed LEGAL_HOLD authorization")
+        if dp.owner_authorizer is None:
+            raise PolicyDenied(f"legal hold {operation} refused: no owner-authorization verifier is composed")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValidationError(f"legal hold {operation} states its reason")
+        request = {"capability": "LEGAL_HOLD", "operation": operation, "project": project_id,
+                   "target": {"plane": dp.project, "scope": scope, "reason": reason}}
+        grant = dp.owner_authorizer(authorization, request)
+        if not isinstance(grant, Mapping) or not all(grant.get(k) for k in ("decided_by", "nonce", "authorization")):
+            raise PolicyDenied(f"legal hold {operation}: the authorization names no decider, nonce or digest")
+        for r in self._security_rows("legal_hold", "legal hold"):
+            if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
+                raise PolicyDenied(f"legal hold {operation}: this owner authorization (or its nonce) was already used "
+                                   f"({r['_id']}): single use")
+        held = any(h["scope"] == scope for h in dp.store.holds(project_id))
+        if operation == "release" and not held:
+            raise NotFound(f"project {project_id} has no legal hold on {scope}")
+        if operation == "place" and scope != "project" and scope not in {f"class:{c}" for c in DATA_CLASSES} \
+                and dp.store.get(scope).project_id != project_id:       # NotFound for no record at all
+            raise NotFound(f"no record {scope} in this project")
+        rid = new_id("art")
+        self.engine.put_record(
+            "legal_hold", rid,
+            {"project_id": dp.project, "subject_project": project_id, "operation": operation, "scope": scope,
+             "reason": reason, "at": self.clock.ts(),
+             "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
+                    "decision_ref": str(grant.get("decision_ref"))},
+             "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
+            project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=rid)
+        if operation == "release":
+            dp.store.drop_hold_row(project_id, scope)              # a hold kept from before the log recorded them
+        return rid
+
+    def place_legal_hold(self, project_id: str, scope: str, *, reason: str, authorization: Any) -> str:
+        """Hold the project's data (NFR-PR-03) on the owner's signed authorization: `scope` is a record id,
+        `class:<DATA_CLASS>` or `project`. Held data outlive their retention period and refuse the project's
+        crypto-shred until the owner releases the same scope. Returns the id of its record in the log."""
+        return self._legal_hold("place", project_id, scope, reason, authorization)
+
+    def release_legal_hold(self, project_id: str, scope: str, *, reason: str, authorization: Any) -> str:
+        return self._legal_hold("release", project_id, scope, reason, authorization)
+
+    def data_protection_status(self) -> dict[str, Any]:
+        """What the owner needs to sign a key operation or a legal hold: this plane and, per project, the latest key
+        status (its record is `prior`) and the holds. Ids, scopes and statuses only, no project content."""
+        dp = self._require_dp()
+        latest = {r["subject_project"]: r for r in self._key_status_records()}
+        with self.store.read() as u:
+            projects = {p.entity_id for p in u.projections.list("project")}
+        return {"plane": dp.project, "projects": {
+            pid: {"prior": latest[pid]["_id"] if pid in latest else None,
+                  "key": latest[pid]["status"] if pid in latest else "ACTIVE",
+                  "legal_holds": [h["scope"] for h in dp.store.holds(pid)]}
+            for pid in sorted(projects | set(latest))}}
 
     def revoke_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                            actor: Mapping[str, str] | None = None) -> str:
@@ -1712,6 +1793,10 @@ class ControlPlane:
         except PolicyDenied as e:                  # checkpoint 23 fix wave 2: a forged key status is a problem
             out.append(f"key status records: {e}")
             statuses = []
+        try:
+            self._security_rows("legal_hold", "legal hold")
+        except PolicyDenied as e:                  # SEC-04: a forged hold or release stops every deletion
+            out.append(f"legal hold records: {e}")
         for rec in statuses:
             if rec["status"] == "SHRED_PENDING":
                 out.append(f"project {rec['subject_project']}: crypto-shred recorded ({rec['_id']}) but not completed "

@@ -11,6 +11,16 @@ password never leave it.
       <owner operations>/<project>/ : the plane applies it at its next maintenance round and moves it aside as
       ``applied``, or as ``refused`` with the reason in refused.txt.
 
+Legal holds and project keys (SEC-04) are operations of the whole plane. Copy the plane's
+<owner operations>/<operations project>/status.txt to this machine and pass it with --status: it names the plane and
+the key status the signature is bound to. The signed file goes into that same directory.
+
+  owner_operation.py sign --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
+                          --target scope=project|class:SPEC|art_... --target reason=... (key options as above)
+  owner_operation.py sign --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
+                          --status status.txt --target reason=... (key options as above)
+      A shredded project cannot be recovered by anybody. Holds must be released first.
+
 An operation is valid for at most 24 hours, for this project and target only, and is applied once."""
 from __future__ import annotations
 
@@ -25,12 +35,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import AsmhError, ValidationError, canonical_json  # noqa: E402
-from asmh.policy.api import OWNER_OPERATIONS  # noqa: E402
+from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL  # noqa: E402
 from asmh.policy.waiver_authority import PREDICATE  # noqa: E402
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope  # noqa: E402
 from tools.policy_sign import _signer  # noqa: E402
 
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
+
+
+def _status(args) -> tuple[str, dict]:
+    """The plane and the project's entry of the status file the plane wrote for the owner."""
+    if not args.status:
+        raise ValidationError(f"{args.capability} needs --status: the status.txt of the plane's operations project")
+    try:
+        doc = json.loads(Path(args.status).read_text(encoding="utf-8"))
+        return str(doc["plane"]), dict(doc["projects"][args.project])
+    except KeyError:
+        raise ValidationError(f"the status file names no project {args.project}") from None
+    except (ValueError, TypeError):
+        raise ValidationError("the status file is not the one the plane wrote (or it states why it has none)") from None
 
 
 def predicate(args, now: datetime) -> dict:
@@ -42,10 +65,20 @@ def predicate(args, now: datetime) -> dict:
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
+    bound = {}
+    if args.capability in PLANE_OPERATIONS:
+        plane, entry = _status(args)
+        want = {"reason", "scope"} if args.capability == LEGAL_HOLD else {"reason"}
+        if set(target) != want or not all(v.strip() for v in target.values()):
+            raise ValidationError(f"{args.capability} names the targets {sorted(want)}")
+        if args.capability == PROJECT_KEY_CONTROL:
+            bound = {"plane": plane, "prior": entry["prior"]}
+        else:
+            target["plane"] = plane
 
     def iso(d: datetime) -> str:
         return d.strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"capability": args.capability, "operation": args.operation, "projects": [args.project], "target": target,
+    return {"capability": args.capability, "operation": args.operation, "projects": [args.project], "target": target, **bound,
             "decided_by": args.principal, "decision_ref": args.decision_ref, "nonce": uuid.uuid4().hex,
             "granted_at": iso(now), "expires_at": iso(now + timedelta(hours=args.hours))}
 
@@ -68,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument(f"--{name}", required=True)
     s.add_argument("--target", action="append", default=[], required=True)
     s.add_argument("--pub")
+    s.add_argument("--status", help="the plane's status.txt (legal holds and project keys)")
     s.add_argument("--hours", type=float, default=24)
     s.add_argument("--yes", action="store_true")
     args = ap.parse_args(argv)

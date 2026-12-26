@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 from asmh.policy.bundle import PolicyTrust
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, verify_envelope
 
@@ -109,7 +109,7 @@ PROJECT_KEY_CONTROL = "PROJECT_KEY_CONTROL"
 MAX_OPERATION_AUTHORIZATION = timedelta(hours=24)
 
 
-def _envelope_digest(envelope: Mapping[str, Any]) -> str:
+def envelope_digest(envelope: Mapping[str, Any]) -> str:
     from asmh.core.api import canonical_json
     return "sha256:" + hashlib.sha256(canonical_json(dict(envelope))).hexdigest()
 
@@ -162,7 +162,7 @@ def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], da
             raise PolicyDenied("the owner's restore authorization names other anchor/witness files than the ones "
                                "present (LogAnchor.recovery_binding): the inventory changed after the owner's review")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate.get("nonce"), "authorization": _envelope_digest(envelope)}
+                "nonce": predicate.get("nonce"), "authorization": envelope_digest(envelope)}
 
     return check
 
@@ -198,7 +198,7 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
                 raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not "
                                    f"{request.get(k)!r} (the key status changed after the owner's decision)")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope),
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope),
                 "verified_at": now.timestamp()}
 
     return check
@@ -206,7 +206,11 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
 
 EVIDENCE_REVOCATION = "EVIDENCE_REVOCATION"
 # the single operations an owner authorizes one by one through the owner's file channel (asmh.sched.owner_operations)
-OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",)}
+LEGAL_HOLD = "LEGAL_HOLD"
+# SEC-04: operations of the whole plane (its operations project records them), each about one project
+PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
+                                                   LEGAL_HOLD: ("place", "release")}
+OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), **PLANE_OPERATIONS}
 
 
 def owner_operation_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
@@ -220,6 +224,8 @@ def owner_operation_authorizer(trust: PolicyTrust, *, clock: Callable[[], dateti
 
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
         capability = str(request.get("capability"))
+        if capability == PROJECT_KEY_CONTROL:
+            raise ValidationError("a project key operation is verified by project_key_authorizer (plane, prior status)")
         if request.get("operation") not in OWNER_OPERATIONS.get(capability, ()):
             raise ValidationError(f"not an owner operation: {capability} {request.get('operation')!r}")
         auth, predicate = _bound_operation(envelope, trust, capability, request, now_of())
@@ -230,6 +236,21 @@ def owner_operation_authorizer(trust: PolicyTrust, *, clock: Callable[[], dateti
             raise PolicyDenied(f"the owner's authorization names target {predicate.get('target')!r}, not "
                                f"{request.get('target')!r}")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope)}
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope)}
+
+    return check
+
+
+def data_protection_authorizer(trust_of: Callable[[], PolicyTrust | None], *, clock: Callable[[], datetime] | None = None
+                               ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """SEC-04 (NFR-PR-03/04): the verifier a deployment composes for the owner's project key operations and legal holds
+    (ControlPlane.compose_data_protection owner_authorizer). `trust_of()` is the owner-provisioned signer register, read
+    again at every use, so a key revoked there stops counting at once; without it every operation is refused."""
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        trust = trust_of()
+        if trust is None:
+            raise Unavailable("the owner's signer register cannot be read")
+        make = project_key_authorizer if request.get("capability") == PROJECT_KEY_CONTROL else owner_operation_authorizer
+        return make(trust, clock=clock)(envelope, request)
 
     return check

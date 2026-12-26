@@ -625,25 +625,44 @@ class ProtectedStore:
         return out
 
     # ---- holds and deletion -------------------------------------------------------------------------------
+    # SEC-04 (NFR-PR-03): set by the control plane's data protection: (project) -> its legal holds in the plane's
+    # hash-chained log, each an owner-signed decision ([{scope, by, reason, record}]). With it, a hold is placed and
+    # released only through ControlPlane.place_legal_hold / release_legal_hold; a row in this file's own table can only
+    # add a hold, never take one away. None = a standalone store (no plane log).
+    recorded_holds: Callable[[str], list[dict[str, str]]] | None = None
+
+    def _standalone_hold(self) -> None:
+        if self.recorded_holds is not None:
+            raise PolicyDenied("legal holds of this plane are the owner's signed decisions "
+                               "(ControlPlane.place_legal_hold / release_legal_hold), never a caller's word")
+
     def place_hold(self, project_id: str, scope: str, *, by: Mapping[str, str], reason: str) -> None:
-        """scope: a record id or `class:<DATA_CLASS>`. Legal holds are human decisions."""
+        """scope: a record id, `class:<DATA_CLASS>` or `project`. Legal holds are human decisions."""
+        self._standalone_hold()
         if by.get("kind") != "human":
             raise PolicyDenied("legal holds are placed by a human")
         self._c.execute("INSERT OR REPLACE INTO hold VALUES (?,?,?,?)", (project_id, scope, by["id"], reason))
 
     def release_hold(self, project_id: str, scope: str, *, by: Mapping[str, str]) -> None:
+        self._standalone_hold()
         if by.get("kind") != "human":
             raise PolicyDenied("legal holds are released by a human")
+        self.drop_hold_row(project_id, scope)
+
+    def drop_hold_row(self, project_id: str, scope: str) -> None:
+        """Remove a hold of this file's own table (the plane calls it after it recorded the owner's release)."""
         self._c.execute("DELETE FROM hold WHERE project=? AND scope=?", (project_id, scope))
 
     def holds(self, project_id: str) -> list[dict[str, str]]:
-        """Every legal hold on the project (record and class scope)."""
-        return [{"scope": sc, "by": by, "reason": r} for sc, by, r in self._c.execute(
-            "SELECT scope, by, reason FROM hold WHERE project=? ORDER BY scope", (project_id,))]
+        """Every legal hold on the project (record, class and project scope): the plane's log and this file's table.
+        Raises PolicyDenied when the plane's hold records cannot be trusted: nothing is deleted then."""
+        own = {sc: {"scope": sc, "by": by, "reason": r} for sc, by, r in self._c.execute(
+            "SELECT scope, by, reason FROM hold WHERE project=?", (project_id,))}
+        logged = {h["scope"]: dict(h) for h in self.recorded_holds(project_id)} if self.recorded_holds else {}
+        return [h for _scope, h in sorted({**own, **logged}.items())]
 
     def _held(self, project: str, record: str, data_class: str) -> bool:
-        return self._c.execute("SELECT 1 FROM hold WHERE project=? AND scope IN (?, ?)",
-                               (project, record, f"class:{data_class}")).fetchone() is not None
+        return any(h["scope"] in (record, f"class:{data_class}", "project") for h in self.holds(project))
 
     def delete(self, project_id: str, record_ids: Iterable[str], *, reason: str, signer: Any) -> dict[str, Any]:
         """Delete (or, for audit-retained classes, crypto-shred) the records and return the signed proof.

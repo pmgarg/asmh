@@ -89,6 +89,12 @@ class Deployment:
         return ControlPlane(SqliteStateStore(self.enc / "state" / "state.db"), DIRECTORY, Clock())
 
 
+def compose(cp, config, **kw):
+    """The production root with the owner's (test) signer register, as a deployment passes it (SEC-04)."""
+    from tests.dev.test_approvals import owner_trust
+    return D.compose_data_protection(cp, config, **{"owner_trust_of": owner_trust, **kw})
+
+
 @pytest.fixture
 def lifecycle_signer(identity_keys):
     from asmh.security.api import SigningService
@@ -121,7 +127,7 @@ def test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_b
     from asmh.core.api import ValidationError
     dep = Deployment(tmp_path)
     cp = dep.plane()
-    st = D.compose_data_protection(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+    st = compose(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                    encryption_status=dep.status)
     assert st.composed and st.problems == [] and st.operations_project == dep.ops, st.as_report()
     assert cp.data_protection.custody is not None and cp.data_protection.backups is not None
@@ -165,7 +171,7 @@ def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_d
     from tests.dev.test_production_runner import World, _f
     dep = Deployment(tmp_path)
     real = dep.plane()
-    D.compose_data_protection(real, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+    compose(real, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                               encryption_status=dep.status)
     _project(real, dep.ops)
     w = World(p)
@@ -206,10 +212,10 @@ def test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_o
     }
     for name, (cfg, why) in cases.items():
         with pytest.raises(PolicyDenied, match=why):
-            D.compose_data_protection(dep.plane(), cfg, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+            compose(dep.plane(), cfg, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                       encryption_status=dep.status)
         cp = dep.plane()
-        st = D.compose_data_protection(cp, cfg, signer=lifecycle_signer, qualified=False, checkout=ROOT,
+        st = compose(cp, cfg, signer=lifecycle_signer, qualified=False, checkout=ROOT,
                                        encryption_status=dep.status)
         assert not st.composed and any(why in x for x in st.problems), (name, st.problems)
         assert st.as_report()["holds"] is False and cp.data_protection is None
@@ -220,18 +226,18 @@ def test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_o
         dep.key.write_bytes(content)
         os.chmod(dep.key, mode)
         with pytest.raises(PolicyDenied, match=why):
-            D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+            compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                       encryption_status=dep.status)
     dep.key.write_bytes(os.urandom(32))
     os.chmod(dep.key, 0o600)
     inside = dep.write({**dep.doc, D.KEY_FILE: str(ROOT / "pyproject.toml")}, "d.json")
     with pytest.raises(PolicyDenied, match="inside the dispatched checkout"):
-        D.compose_data_protection(dep.plane(), inside, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+        compose(dep.plane(), inside, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                   encryption_status=dep.status)
     # the owner's volume is not encrypted (the real mount table of this container): composed, but refused qualified
     with pytest.raises(PolicyDenied, match="storage encryption not verified"):
-        D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT)
-    st = D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=False, checkout=ROOT)
+        compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT)
+    st = compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=False, checkout=ROOT)
     assert st.composed and any("storage encryption not verified" in x for x in st.problems)
 
 
@@ -323,3 +329,13 @@ def test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_registe
         with pytest.raises(PolicyDenied, match="QA signer register: OWNER"):
             w.runner.run(trial)
         assert w.runtime.launches == 0 and trial not in w.reg.entries and w.created == []
+
+
+def test_a_deployment_without_the_owners_signer_register_is_refused(tmp_path, lifecycle_signer):
+    """SEC-04: no production caller composed the verifier, so a legal hold or key revocation could never be ordered."""
+    dep = Deployment(tmp_path)
+    kw = {"signer": lifecycle_signer, "checkout": ROOT, "encryption_status": dep.status, "owner_trust_of": None}
+    with pytest.raises(PolicyDenied, match="no signer register of the owner"):
+        compose(dep.plane(), dep.config, qualified=True, **kw)
+    st = compose(dep.plane(), dep.config, qualified=False, **kw)
+    assert not st.composed and any("no signer register of the owner" in x for x in st.problems)
