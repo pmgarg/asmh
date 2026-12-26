@@ -6,10 +6,11 @@ import json
 
 import pytest
 
-from asmh.core.api import Outage, PolicyDenied, Unavailable, new_id
+from asmh.core.api import Conflict, Outage, PolicyDenied, Unavailable, new_id
 from asmh.evals import conductor as C
 from asmh.verify import product_deps
 from asmh.verify.api import ExecutorUnavailable
+import tests.dev.test_integration_flow as F
 from tests.dev.test_cp26_runtime_stall import _conductor, _plane
 from tests.dev.test_dep_controller import AGENT, LOCK, env, publish  # noqa: F401
 
@@ -152,7 +153,8 @@ def test_sw2_04_an_outage_ends_the_trial_as_an_infrastructure_failure_only_when_
 
 
 # ------------------------------------------------------------------------------------------------------------ SW2-06
-def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypatch, caplog):
+@pytest.mark.parametrize("answer", ["silent", "deny"])
+def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypatch, caplog, answer):
     p, _impl, clock = _plane()
     monkeypatch.setattr(p.cp, "_projection_consistency", lambda: (_ for _ in ()).throw(OSError(28, "No space left")))
     jobs = p.cp.maintenance(p.prj)
@@ -170,7 +172,50 @@ def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypa
         clock.advance(seconds=301)
         jobs.run_due()
     assert len(asks()) == 1 and not p.proj("project", p.prj).data.get("on_hold")
+    # V-RD-03: the question is about the plane, not about the product: it never keeps a finished product open
+    (ask,) = asks()
+    assert ask.entity_id not in C.completion_facts(p.cp, p.prj).get("no_open_approvals", "")
+    other = p.cp.waits.escalate(p.prj, "verifier-gap:x", "a gap of the verifier", hold=False)["escalation"]
+    assert other in C.completion_facts(p.cp, p.prj)["no_open_approvals"]         # any other open question still does
+    p.approvals.deny(other, F.OWNER)
+    if answer == "deny":
+        p.approvals.deny(ask.entity_id, F.OWNER)
+        assert {d["escalation"] for d in p.cp.waits.denied(p.prj)} == {ask.entity_id, other}
     monkeypatch.undo()
     clock.advance(seconds=301)
     p.cp.maintenance(p.prj).run_due()
     assert jobs.state("projection_consistency")[1]["failures"] == 0
+    # and it is withdrawn when the job works again
+    assert asks() == [] and p.state("approval", ask.entity_id) == ("DENIED" if answer == "deny" else "STALE")
+    assert [d["escalation"] for d in p.cp.waits.denied(p.prj)] == [other]
+    clock.advance(days=9)
+    p.cp.maintenance(p.prj).run_due()
+    assert asks() == []                                         # nothing asks about it again
+
+
+def test_v_rd_03_a_withdrawal_that_fails_is_tried_again_and_a_new_streak_asks_anew(monkeypatch):
+    p, _impl, clock = _plane()
+    run = lambda: p.cp.maintenance(p.prj).run_due()  # noqa: E731
+
+    def asks():
+        return [a for a in p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+
+    def fail():
+        monkeypatch.setattr(p.cp, "_projection_consistency", lambda: (_ for _ in ()).throw(OSError(28, "No space left")))
+        clock.advance(days=8)
+        for _ in range(5):
+            clock.advance(seconds=301)
+            run()
+        monkeypatch.undo()
+    fail()
+    (first,) = asks()
+    monkeypatch.setattr(p.cp.waits, "withdraw", lambda *a: (_ for _ in ()).throw(Conflict("busy")))
+    clock.advance(seconds=301)
+    assert run()["projection_consistency"] == "RAN" and asks() == [first]
+    monkeypatch.undo()
+    clock.advance(seconds=301)
+    run()
+    assert asks() == []
+    fail()
+    (second,) = asks()
+    assert second.entity_id != first.entity_id

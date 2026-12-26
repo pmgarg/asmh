@@ -30,7 +30,8 @@ same advance (cycle guard).
 * each firing uses an idempotency key derived from (transition, entity, version): a repeated advance after a crash
   replays instead of firing twice.
 
-Human-act triggers (P16, P17, Q05, T17, I07, A01, A02, A05) are never fired here."""
+Human-act triggers (P16, P17, Q05, T17, I07, A01, A02, A05) are never fired here. The grant of a failed
+task's escalation is acted on (T17, as the person who granted) by asmh.sched.lapsed.LapsedQuestions.reopen_granted."""
 from __future__ import annotations
 
 from typing import Any, Mapping

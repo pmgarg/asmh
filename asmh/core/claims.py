@@ -223,6 +223,12 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::due": (
         "NON_AUTHORITY", "SW3-01 trigger only: a question that lapsed (EXPIRED, STALE, or GRANTED past expires_at) is asked "
                          "again as a new REQUESTED approval; the sweep grants nothing"),
+    "asmh/sched/lapsed.py::reopen_granted": (
+        "AUTHORITY", "V-RD-01: a human's GRANT of a FAILED_TERMINAL task's ESCALATION whose binds digest is the task's "
+                     "CURRENT one fires T17 as that human, once per approval; T17's guard approval_current decides again"),
+    "asmh/sched/lapsed.py::_refused_questions": (
+        "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
+                         "content is in force; authorises nothing"),
     "asmh/policy/approvals.py::renew": (
         "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
     "asmh/sched/composition.py::_discovery_grants": (

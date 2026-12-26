@@ -14,7 +14,7 @@ import tests.dev.test_request_coverage as Q
 import tests.dev.test_runflow as TR
 from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, ValidationError, new_id, thaw
 from asmh.context.loop import RunLoopMonitor
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import Conductor, TrialRecord
 from asmh.req.proposals import proposal_committers
 from asmh.sched import design_stage as DSM
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
@@ -106,7 +106,8 @@ def test_sw3_01_an_unanswered_spec_approval_is_asked_again_and_either_answer_cou
 
 
 # ------------------------------------------------------------------------------------------- SW3-01 request resolution
-def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_outlives_the_build(p):
+@pytest.mark.parametrize("answer", ["grant", "deny"])
+def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_outlives_the_build(p, answer):
     elic = F.to_requirements(p)
     Q._request(p, Q.RUN37)
     e = {"id": "AMB-1", "text": "$PORT unclear", "severity": "MAJOR", "affects": ["S2.d"],
@@ -126,10 +127,15 @@ def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_o
     assert "ASK" in later(p, days=91)
     old, new = asks(p, "ASK", "request_resolution")
     assert (old.state, new.data["renews"]) == ("EXPIRED", old.entity_id) and kinds()
+    if answer == "deny":                                     # V-RD-02: a no is the owner's pending item
+        p.approvals.deny(new.entity_id, OWNER)
+        later(p, days=1)
+        assert kinds() and refused(p) == [("ASK", None)]
+        return
     p.grant(new.entity_id)
     assert not kinds()
     later(p, days=30)
-    assert not kinds()                                       # the decision still holds a month later
+    assert not kinds() and refused(p) == []                  # the decision still holds a month later
 
 
 # ------------------------------------------------------------------------------------------- SW3-01 task escalation
@@ -142,7 +148,7 @@ def test_sw3_01_the_escalation_of_a_failed_task_is_asked_again_until_the_task_mo
     new = asks(p, "ESCALATION", "task")[-1]
     assert new.data["renews"] == first.entity_id
     p.grant(new.entity_id)
-    p.fire("task", elic.entity_id, "T17", OWNER)
+    later(p, minutes=1)                                      # V-RD-01: the grant itself reopens it
     assert p.state("task", elic.entity_id) == "READY"
     n = len(asks(p, "ESCALATION", "task"))
     later(p, days=8)
@@ -264,6 +270,97 @@ def test_sw3_02_a_denial_is_the_owners_pending_item_and_an_answer_to_another_sto
     assert p.state("task", task) == "SUSPENDED"
     assert [(x["kind"], x["task"], x["reason"]) for x in pending if x.get("dependency") == "owner-denied stop"] == [
         ("OWNER_DENIED_STOP", task, "LOOP_DETECTED")]
+
+
+# ------------------------------------------------------------------------------------------------------------- V-RD-01
+def test_v_rd_01_the_owners_grant_reopens_a_failed_task_once_and_a_second_failure_needs_a_new_answer(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+
+    def fail():
+        F.run_task(p, task)
+        p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+        return [a.entity_id for a in asks(p, "ESCALATION", "task") if a.state == "REQUESTED"][-1]
+    first = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"                  # nobody answered: nothing reopens it
+    p.grant(first)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [task] and p.state("task", task) == "READY"
+    with p.store.read() as u:
+        fired = [e for e in u.events.since(0, project_id=p.prj) if e.transition_id == "T17"]
+    assert [dict(e.envelope["actor"]) for e in fired] == [{"kind": "human", "id": OWNER["id"]}]       # the act of who granted it
+    p.fire("execution_run", p.proj("task", task).data["current_run_id"], "R11", F.RUNTIME)   # the stopped run ended
+    p.tick()
+    assert p.state("task", task) == "LEASED"
+    second = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL" and second != first               # the old grant is used
+    p.approvals.deny(second, OWNER)
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"
+
+
+def test_v_rd_01_a_grant_that_ran_out_reopens_nothing_and_is_asked_again(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+    F.run_task(p, task)
+    p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+    ask = asks(p, "ESCALATION", "task")[-1]
+    p.grant(ask.entity_id)
+    p.clock.advance(days=30)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [] and p.state("task", task) == "FAILED_TERMINAL"
+    later(p, minutes=2)
+    assert asks(p, "ESCALATION", "task")[-1].data["renews"] == ask.entity_id
+
+
+# ------------------------------------------------------------------------------------------------------------- V-RD-02
+def refused(p):
+    pending = Conductor(p.cp, p.prj, human=None, clock=p.clock.dt).pending_human()
+    return [(x["question"], x["reason"]) for x in pending if x.get("kind") == "OWNER_DENIED_QUESTION"]
+
+
+def test_v_rd_02_a_no_to_discovery_is_the_owners_pending_item_until_new_content_is_asked_about(p):
+    apr = in_discovery(p)
+    assert refused(p) == []
+    p.approvals.deny(apr, OWNER, notes="wrong product")
+    later(p, days=8)
+    assert refused(p) == [("DISCOVERY", "wrong product")]
+    c = Conductor(p.cp, p.prj, human=None, clock=p.clock.dt)
+    assert c.no_progress_reason(TrialRecord(p.prj)) == "AWAITING_HUMAN"
+    pj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"discovery_report_digest": "sha256:" + "9" * 64}, expected_version=pj.version,
+                      project_id=p.prj, actor=SVC, note="another report")
+    assert refused(p) == []
+
+
+@needs_grader
+def test_v_rd_02_a_no_to_the_renewed_discovery_question_is_listed(evidence, tmp_path, monkeypatch):  # noqa: F811
+    p = F.Platform(InMemoryStateStore(), evidence=evidence)
+    _intake(p, tmp_path, monkeypatch)("a")
+    later(p, days=8)
+    p.approvals.deny(asks(p, "DISCOVERY")[-1].entity_id, OWNER)
+    later(p, days=8)
+    assert refused(p) == [("DISCOVERY", None)] and len(asks(p, "DISCOVERY")) == 2
+
+
+def test_v_rd_02_one_question_that_cannot_be_asked_never_keeps_the_others_from_being_asked(p, monkeypatch):
+    elic = F.to_requirements(p)
+    F.approved_requirement(p, elic)
+    F.run_task(p, elic.entity_id)
+    p.fire("task", elic.entity_id, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+    p.clock.advance(days=8)
+    p.approvals.expire_due()
+    due, real = p.cp.lapsed_questions.due(p.prj), p.cp.approvals.renew
+    assert len(due) >= 2
+
+    def renew(rid):
+        if rid == due[0]:
+            raise Conflict("this one cannot be asked now")
+        return real(rid)
+    monkeypatch.setattr(p.cp.approvals, "renew", renew)
+    with pytest.raises(Conflict, match="this one"):
+        p.cp.lapsed_questions.sweep(p.prj)
+    assert p.cp.lapsed_questions.due(p.prj) == due[:1]
 
 
 # ------------------------------------------------------------------------------------------------------------- SW3-03

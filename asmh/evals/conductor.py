@@ -57,7 +57,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
-from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation
+from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, maintenance_questions
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
@@ -786,6 +786,9 @@ class Conductor:
         pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
+        stops = getattr(self.cp, "lapsed_questions", None)
+        if callable(getattr(stops, "reopen_granted", None)):      # V-RD-01: T17 of a granted FAILED_TERMINAL escalation
+            self._turn(rec, "granted reopens", lambda: [f"T17 {t}" for t in stops.reopen_granted(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
         if callable(getattr(self.cp, "diagnose_run_failures", None)):
             # CP19-01: a failed agent run is diagnosed before the scheduler's tick, so its retry (T14) or escalation
@@ -1198,7 +1201,8 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     * no_open_mandatory_defects: no OPEN mandatory defect ticket of the product the verified baseline holds
       (`_still_defective`; a ticket of an earlier merge candidate that a later build replaced is history);
     * all_tasks_done: every task SUCCEEDED (or CANCELLED/INVALIDATED), at least one IMPLEMENTATION SUCCEEDED;
-    * no_live_runs; no_open_approvals."""
+    * no_live_runs; no_open_approvals (V-RD-03: a question about the plane's own maintenance jobs is none of the
+      product's)."""
     pid = project_id
     with cp.store.read() as u:
         p = u.projections.get("project", pid)
@@ -1209,6 +1213,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
+        upkeep = maintenance_questions(ReadView(u), pid)
         sessions = [d.get("record") or {} for d in sorted(
             (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")
@@ -1249,7 +1254,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     live = sorted(r.entity_id for r in runs if r.state in LIVE_RUN_STATES)
     if live:
         out["no_live_runs"] = f"live runs {live}"
-    waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED")
+    waiting = sorted(a.entity_id for a in approvals if a.state == "REQUESTED" and a.entity_id not in upkeep)
     if waiting:
         out["no_open_approvals"] = f"open approvals {waiting}"
     return out
