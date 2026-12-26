@@ -36,14 +36,21 @@ BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 # SW1-01: what a Then must SHOW, not which words it holds. A status is a number at a status's place ("HTTP 400", "the status is
 # 404", "answers 409"), never any number of 3 digits ("the total is 450"). A refusal is a word of refusing or an error said
 # to happen; "the field error is null", "no error" and "the count of failed logins" say something else.
+_CODE = (r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
+         r"(?=\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
+         r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
+         r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
+         r"rather|without|naming|saying|that|whose|which|the)\b))")
 _STATUS = re.compile(r"(?:^|(?<![\w$.,-])(?:https?(?:/\d(?:\.\d)?)?|status(?:[- ]codes?)?|codes?|answers?|responses?|respon(?:ds?|ded)|replies|"
-                     r"reply|returns?|returned|gets?|receives?|errors?|with|refused|rejected|denied|fails?|a|an|or|and|either)"
-                     r"(?:\s+(?:is|are|of|with|status|code|a|an|by|as|either|error|be|must|http|[=:]))*\s*[=:]?\s*)"
-                     r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
-                     r"(?=\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
-                     r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
-                     r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
-                     r"rather|without|naming|saying|that|whose|which|the)\b))", re.IGNORECASE)
+                     r"reply|returns?|returned|gets?|receives?|errors?|with|refused|rejected|denied|fails?|a|an|any|or|and|either)"
+                     r"(?:\s+(?:is|are|of|with|status|code|a|an|any|by|as|either|error|be|must|http|[=:]))*\s*[=:]?\s*)" + _CODE, re.IGNORECASE)
+# "the client sees 400", "gives 422": a status only where the criterion is about a request ("the sum gives 450" is a value)
+_SEEN = re.compile(r"\b(?:sees?|gives?|yields?|shows?|produces?|results? in|ends? (?:in|with))\s+(?:an?\s+|http\s+)*" + _CODE, re.IGNORECASE)
+_REQUEST = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/|\bhttp\b|(?i:\b(?:http )?requests?\b)")
+# "the status is 200, not 401 or 403" (paid run 51946599942, "no authentication"): the answer to observe is the 200, the others are
+# examples of what it is not. "not 401" alone, and "404, not 200", stay as written.
+_NOT_STATUS = re.compile(r"[,;(]?\s*(?:and\s+|but\s+)?(?:not|never)\s+(?:an?\s+)?(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d)"
+                         r"(?:\s*(?:,\s*(?:or\s+|nor\s+)?|/|or\s+|nor\s+)(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d))*\)?", re.IGNORECASE)
 _REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|(?:not|never) (?:be )?(?:allowed|permitted|accepted|possible)|"
                       r"unauthori[sz]ed|(?:is|are|be|gets?|was|were) blocked|turned (?:down|away))\b", re.IGNORECASE)
 _FAILS = re.compile(r"\b(?:(?:an?|the|with|as) (?:[\w'-]+ ){0,3}?(?:error|failure|exception)|error (?:message|text|code|status|answer|response|page|"
@@ -63,13 +70,21 @@ _LIMIT = re.compile(r"\b(?:at most|at least|no more than|no fewer than|maximum|m
                     r"exceed\w*|up to|within|under|below|above|over)\b|[<>]=?|≤|≥", re.IGNORECASE)
 
 
-def named_statuses(then: Any) -> list[str]:
-    """The HTTP statuses a Then names, in its order ("400", "4xx")."""
+def _observed(then: str) -> str:
+    """The Then without the statuses it only excludes, when it names the success to observe."""
+    rest = _NOT_STATUS.sub(" ", then)
+    return rest if rest != then and any(m["n"][0] in "23" for m in _STATUS.finditer(rest)) else then
+
+
+def named_statuses(then: Any, about: Any = "") -> list[str]:
+    """The HTTP statuses a Then names, in its order ("400", "4xx"); ``about``: the whole criterion, for a Then that says a status
+    without the word."""
     from asmh.req import coverage as C
     text = " ".join(str(then or "").split())
     quoted = [m.span() for m in C._QUOTE.finditer(text)]                   # the text of an answer, not its status
     out = []
-    for m in _STATUS.finditer(text):
+    seen = [*_STATUS.finditer(text), *(_SEEN.finditer(text) if _REQUEST.search(f"{about or ''} {text}") else ())]
+    for m in sorted(seen, key=lambda m: m.start("n")):
         if not any(a < m.start("n") < b and not re.fullmatch(r"\W*[2-5]\d\d\W*", text[a:b]) for a, b in quoted):
             out.append(m["n"].lower())
     # "409 or 422", "400/422", "400, 404": the list a status starts
@@ -80,12 +95,12 @@ def named_statuses(then: Any) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def refused_outcome(then: Any) -> list[str]:
+def refused_outcome(then: Any, about: Any = "") -> list[str]:
     """[ERROR|REFUSAL] of what a Then must show: a named 4xx/5xx status, or a refusal or error said in words. A Then that also
     names a success status shows a success ("HTTP 200 and the total is 450"); what it says beside that is a value the `values`
     check demands."""
     from asmh.req import coverage as C
-    names = named_statuses(then)
+    names = named_statuses(then, about)
     if any(n[0] in "23" for n in names):
         return []
     said = _NOT_REFUSED.sub(" ", C._QUOTE.sub(" ", " ".join(str(then or "").split())))
@@ -108,7 +123,8 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     else:
         text = then = str(criterion or "")
         gw = ""
-    pol = refused_outcome(then) + (["LIMIT"] if _LIMIT.search(then) else [])
+    then = _observed(then)
+    pol = refused_outcome(then, text) + (["LIMIT"] if _LIMIT.search(then) else [])
     if C._negative(then):
         pol.append("NEGATED")
     return {"values": C.statement_values(text), "then_values": C.statement_values(then),

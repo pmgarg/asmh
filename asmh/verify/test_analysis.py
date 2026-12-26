@@ -521,7 +521,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                              "criterion states" if sent else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         from asmh.req.api import named_statuses
-        named = [n for n in named_statuses(then) if n[0] in "45"]
+        named = [n for n in named_statuses(then, " ".join(str(v) for v in crit.values())) if n[0] in "45"]
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
         followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(named))}
         neg = bool(followed) or _negative(tree, named)
