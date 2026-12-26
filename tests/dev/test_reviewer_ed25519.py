@@ -124,7 +124,8 @@ def test_exit_evidence_signed_with_ed25519_resolves_trusted_from_the_register(en
     v = env["c"]["ver"]
     ref = "ev-1"
     rec = prepare_evidence(ref=ref, obligation_id="OB-1", candidate=candidate_ref("a" * 40, "b" * 40), outcome="PASS",
-                           observations=[{"job": "x"}], verifier=v, rationale="r")
+                           observations=[{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40,
+                                          "conclusion": "success"}], verifier=v, rationale="r")
     s = sign_evidence(rec, v, lambda summary: summary.split("Type exactly: ")[1].strip())
     assert SignedEvidenceResolver(env["trust"], [s]).resolve(ref).trusted is True
     tampered = {**s, "outcome": "FAIL"}

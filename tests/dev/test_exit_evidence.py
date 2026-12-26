@@ -200,3 +200,76 @@ def test_a_validly_signed_confirmation_must_name_this_exact_body():
         bad = {**rec, "owner_confirmation": {**rec["owner_confirmation"], field: value}, "signature": None}
         bad["signature"] = _mac(v._key, {k: val for k, val in bad.items() if k != "signature"})
         assert not SignedEvidenceResolver(trust, [bad]).resolve("ev:FR-EV-01").trusted, field
+
+
+# ---------------------------------------------------------------- P0EV-06: contradicting and unsupported evidence
+def _all_passing(v):
+    ids: list[str] = []
+    rep = _report(ids)
+    return rep, ids, [signed(v, obligation=i) for i in ids]
+
+
+def _force_signed(v, observations):
+    """A PASS over `observations`, signed without this module's checks (an older or altered signing tool)."""
+    from asmh.evals import reviewers as R
+    rec = {**prepare_evidence(ref="ev:FR-EV-01", obligation_id="FR-EV-01", candidate=CAND, outcome="FAIL",
+                              observations=observations, verifier=v, rationale="r"), "outcome": "PASS"}
+    body = R._evidence_body(rec)
+    rec["owner_confirmation"] = {"confirmed": True, "phrase": R._evidence_phrase(body),
+                                 "record_body_digest": R.record_digest(body),
+                                 "confirmed_at": _ts(datetime.now(timezone.utc))}
+    return {**rec, "signature": v.sign(R._evidence_signed_payload(rec))}
+
+
+def test_a_trusted_fail_blocks_the_exit_whatever_its_ref_or_the_report_cites():
+    v, trust = _setup()
+    rep, ids, recs = _all_passing(v)
+    fail = {**prepare_evidence(ref="ev:second-look", obligation_id=ids[0], candidate=CAND, outcome="FAIL",
+                               observations=OBS, verifier=v, rationale="wrong"), }
+    fail = sign_evidence(fail, v, lambda s: s.split("Type exactly: ")[1].strip())
+    for order in (recs + [fail], [fail] + recs):
+        d = phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, order))
+        assert d["status"] == "CRITERIA_NOT_MET" and any("ev:second-look" in r for r in d["reasons"])
+    stranger = {**fail, "signature": "00"}                   # an unsigned FAIL is nobody's verdict
+    assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, recs + [stranger]))["status"] == "CRITERIA_MET"
+
+
+def test_two_records_under_one_ref_are_refused():
+    v, trust = _setup()
+    a, b = signed(v), signed(v, outcome="FAIL")
+    for pair in ([a, b], [b, a]):
+        with pytest.raises(ValidationError, match="ev:FR-EV-01"):
+            SignedEvidenceResolver(trust, pair)
+    assert SignedEvidenceResolver(trust, [a, dict(a)]).resolve("ev:FR-EV-01").trusted      # the same file twice
+
+
+@pytest.mark.parametrize("obs", [
+    [{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40, "conclusion": "failure"}],
+    [{"kind": "ci_check_run", "name": "python", "head_sha": "e" * 40, "conclusion": "success"}],
+    [{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40, "conclusion": "skipped"}],
+    OBS + [{"kind": "ci_check_run", "name": "formal", "head_sha": "a" * 40, "conclusion": None}],
+    OBS + [{"kind": "ci_check_run", "name": "formal [push]", "head_sha": "a" * 40, "conclusion": "skipped"}],
+    OBS + [{"kind": "runner_run", "name": "kvm", "id": "1", "head_sha": "a" * 40, "conclusion": "failure"}],
+    [{"job": "x"}]])
+def test_a_pass_needs_observations_that_succeeded_at_the_candidate(obs):
+    v, trust = _setup()
+    with pytest.raises(ValidationError, match="do not support"):
+        prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=obs,
+                         verifier=v, rationale="r")
+    forced = _force_signed(v, obs)
+    with pytest.raises(PolicyDenied, match="nothing signed"):
+        sign_evidence({**forced, "owner_confirmation": None, "signature": None}, v, lambda s: "x")
+    rep, ids, recs = _all_passing(v)
+    recs = [forced if r["ref"] == forced["ref"] else r for r in recs]
+    assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, recs))["status"] == "CRITERIA_NOT_MET"
+
+
+def test_the_signer_sees_every_observation_and_a_push_twin_or_other_commits_runner_run_is_no_problem():
+    v, _ = _setup()
+    obs = OBS + [{"kind": "ci_check_run", "name": "python [push]", "head_sha": "a" * 40, "conclusion": "skipped"},
+                 {"kind": "runner_run", "name": "kvm", "id": "77", "head_sha": "e" * 40, "conclusion": "success"}]
+    rec = prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=obs,
+                           verifier=v, rationale="r")
+    seen = []
+    sign_evidence(rec, v, lambda s: seen.append(s) or s.split("Type exactly: ")[1].strip())
+    assert "python : success at aaaaaaaaaaaa" in seen[0] and "kvm 77: success at eeeeeeeeeeee (ANOTHER COMMIT)" in seen[0]

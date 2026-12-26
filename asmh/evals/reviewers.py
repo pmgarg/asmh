@@ -586,6 +586,38 @@ def candidate_ref(commit: str, tree: str) -> str:
     return f"git:{commit}:{tree}"
 
 
+def observation_problems(candidate: Any, observations: Any) -> list[str]:
+    """P0EV-06: why these observations cannot support a PASS of `candidate` (empty: they can). At least one CI check
+    run at the candidate's exact commit succeeded; every CI check run named is of that commit and succeeded (a job
+    skipped on the push run counts as nothing when the same check succeeded in the pull request's run); every runner
+    run named succeeded (it may be of another commit: the signer is shown which)."""
+    commit = str(candidate).split(":")[1] if str(candidate).startswith("git:") and str(candidate).count(":") == 2 else None
+    obs = [o for o in observations or [] if isinstance(o, Mapping)]
+    ci = [o for o in obs if o.get("kind") == "ci_check_run"]
+    green = {o.get("name") for o in ci if o.get("head_sha") == commit and o.get("conclusion") == "success"}
+    out = [] if commit and green else ["no successful CI check run at the candidate's commit"]
+    if len(obs) != len(observations or []):
+        out.append("an observation is not a record")
+    for o in ci:
+        name = str(o.get("name"))
+        if o.get("head_sha") != commit:
+            out.append(f"CI check {name} is of commit {str(o.get('head_sha'))[:12]}, not the candidate's")
+        elif o.get("conclusion") != "success" and not (
+                o.get("conclusion") == "skipped" and name.endswith(" [push]") and name.removesuffix(" [push]") in green):
+            out.append(f"CI check {name}: {o.get('conclusion')}")
+    out += [f"runner run {o.get('id')} ({o.get('name')}): {o.get('conclusion')}" for o in obs
+            if o.get("kind") == "runner_run" and o.get("conclusion") != "success"]
+    return out
+
+
+def _observation_lines(candidate: Any, observations: Iterable[Mapping[str, Any]]) -> str:
+    """Each observation as the signer sees it: what it is, its result, and whether it is of the candidate's commit."""
+    commit = (str(candidate).split(":") + [""])[1]
+    return "".join(f"  {o.get('kind')} {o.get('name')} {o.get('id') or ''}: {o.get('conclusion')} at "
+                   f"{str(o.get('head_sha'))[:12]}{'' if o.get('head_sha') == commit else ' (ANOTHER COMMIT)'}\n"
+                   for o in observations)
+
+
 def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: str, observations: list[Mapping],
                      verifier: LoadedCredential | Mapping[str, str], rationale: str) -> dict:
     """An unsigned exit-evidence record: what the independent verifier checked (actual CI jobs / runner runs at the
@@ -594,6 +626,8 @@ def prepare_evidence(*, ref: str, obligation_id: str, candidate: str, outcome: s
         raise ValidationError("outcome is PASS or FAIL")
     if not observations:
         raise ValidationError("evidence names the job records it relies on")
+    if outcome == "PASS" and (why := observation_problems(candidate, observations)):
+        raise ValidationError(f"the observations do not support a PASS: {'; '.join(why)}")
     v = verifier if isinstance(verifier, Mapping) else {"identity": verifier.identity, "role": verifier.role,
                                                         "key_id": verifier.key_id}
     return {"format": EVIDENCE_FORMAT, "ref": ref, "obligation_id": obligation_id, "candidate": candidate,
@@ -640,13 +674,17 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
         raise PolicyDenied("record names another signer, role or key")
     if record.get("owner_confirmation") is not None:
         raise ValidationError("not an unsigned exit-evidence record")
+    if record.get("outcome") == "PASS" and (why := observation_problems(record.get("candidate"),
+                                                                        record.get("observations"))):
+        raise PolicyDenied(f"the observations do not support a PASS; nothing signed: {'; '.join(why)}")
     body = _evidence_body(record)
     phrase = _evidence_phrase(body)
     confirmed_at = now or _now()
     if _parse_utc(confirmed_at) is None:
         raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
     typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
-                    f"Observations: {len(record['observations'])}\nRecord digest {record_digest(body)}\n\n"
+                    f"Observations ({len(record['observations'])}):\n"
+                    f"{_observation_lines(record['candidate'], record['observations'])}Record digest {record_digest(body)}\n\n"
                     f"Type exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
@@ -659,13 +697,23 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
 class SignedEvidenceResolver:
     """A trusted EvidenceResolver for phase_exit_decision: resolves a ref to a record signed by an ACTIVE
     INDEPENDENT_VERIFIER key of the register (keys held by the verifier on the owner's evaluation account).
-    Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted."""
+    Anything unsigned, unknown, revoked, mis-roled or tampered resolves as untrusted. P0EV-06: two different records
+    under one ref are refused (neither may stand in for the other), and `trusted_failures` names every trusted FAIL."""
 
     def __init__(self, trust: ReviewerTrust, records: Iterable[Mapping[str, Any]], *,
                  now: datetime | None = None):
         self.trust = trust
-        self.records = {r.get("ref"): r for r in records}
+        self.records: dict[Any, Mapping[str, Any]] = {}
+        for r in records:
+            if self.records.setdefault(r.get("ref"), r) != r:
+                raise ValidationError(f"two different evidence records have the ref {r.get('ref')!r}")
         self.now = now
+
+    def trusted_failures(self, obligation_id: str, candidate_digest: str) -> list[str]:
+        """The refs of every trusted FAIL of this obligation at this candidate, whatever the exit report cites."""
+        got = [self.resolve(ref) for ref in self.records]
+        return sorted(str(e.ref) for e in got if e.trusted and e.outcome == "FAIL"
+                      and e.obligation_id == obligation_id and e.candidate_digest == candidate_digest)
 
     def resolve(self, ref: str):
         from asmh.evals.exit_report import EvidenceRecord
@@ -693,4 +741,6 @@ class SignedEvidenceResolver:
         # An untrusted record keeps the epoch so it can never look fresh; a trusted one carries the SIGNED time.
         at = verified_at if (trusted and verified_at is not None) else datetime(1970, 1, 1, tzinfo=timezone.utc)
         return EvidenceRecord(ref=ref, obligation_id=r.get("obligation_id"), candidate_digest=r.get("candidate"),
-                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted)
+                              outcome=r.get("outcome"), verified_at=at, verifier=s.get("identity"), trusted=trusted,
+                              problems=tuple(observation_problems(r.get("candidate"), r.get("observations")))
+                              if r.get("outcome") == "PASS" else ())

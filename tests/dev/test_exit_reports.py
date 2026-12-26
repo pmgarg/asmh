@@ -158,12 +158,15 @@ class Resolver:
     def __init__(self, **over):
         self.over = over
 
+    def trusted_failures(self, obligation_id, candidate_digest):
+        return [f"other:{obligation_id}"] if self.over.get(obligation_id, {}).get("failed_elsewhere") else []
+
     def resolve(self, ref):
         oid = ref.split(":", 1)[1]
         rec = dict(ref=ref, obligation_id=oid, candidate_digest=CAND, outcome="PASS",
                    verified_at=NOW - timedelta(days=1), verifier="independent-reviewer", trusted=True)
         rec.update(self.over.get(oid, {}))
-        return None if rec.get("missing") else EvidenceRecord(**{k: v for k, v in rec.items() if k != "missing"})
+        return None if rec.get("missing") else EvidenceRecord(**{k: v for k, v in rec.items() if k not in ("missing", "failed_elsewhere")})
 
 
 def test_arbitrary_evidence_strings_are_unverifiable_without_resolver():
@@ -177,6 +180,8 @@ def test_trusted_evidence_meets_criteria():
 
 @pytest.mark.parametrize("override,status", [
     ({"trusted": False}, "CRITERIA_NOT_MET"),
+    ({"problems": ("CI check python: failure",)}, "CRITERIA_NOT_MET"),
+    ({"failed_elsewhere": True}, "CRITERIA_NOT_MET"),
     ({"obligation_id": "FR-EV-02"}, "CRITERIA_NOT_MET"),
     ({"candidate_digest": "sha256:" + "cd" * 32}, "CRITERIA_NOT_MET"),
     ({"outcome": "FAIL"}, "CRITERIA_NOT_MET"),
