@@ -1,0 +1,274 @@
+{
+  "format": "asmh-e07-acceptance/1",
+  "checks": [
+    {
+      "id": "acc-1",
+      "behaviour": "The health endpoint returns a JSON ready status.",
+      "method": "GET",
+      "path": "/health",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.status",
+          "equals": "ok"
+        }
+      ]
+    },
+    {
+      "id": "acc-2",
+      "behaviour": "Zero seconds converts to zero hours, minutes and seconds.",
+      "method": "GET",
+      "path": "/duration?seconds=0",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 0
+        },
+        {
+          "field": "body.minutes",
+          "equals": 0
+        },
+        {
+          "field": "body.seconds",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "acc-3",
+      "behaviour": "A duration shorter than one minute remains entirely in seconds.",
+      "method": "GET",
+      "path": "/duration?seconds=59",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 0
+        },
+        {
+          "field": "body.minutes",
+          "equals": 0
+        },
+        {
+          "field": "body.seconds",
+          "equals": 59
+        }
+      ]
+    },
+    {
+      "id": "acc-4",
+      "behaviour": "Exactly one minute converts to one minute with no remaining seconds.",
+      "method": "GET",
+      "path": "/duration?seconds=60",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 0
+        },
+        {
+          "field": "body.minutes",
+          "equals": 1
+        },
+        {
+          "field": "body.seconds",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "acc-5",
+      "behaviour": "A duration just below an hour retains the remaining minutes and seconds.",
+      "method": "GET",
+      "path": "/duration?seconds=3599",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 0
+        },
+        {
+          "field": "body.minutes",
+          "equals": 59
+        },
+        {
+          "field": "body.seconds",
+          "equals": 59
+        }
+      ]
+    },
+    {
+      "id": "acc-6",
+      "behaviour": "Exactly one hour converts to one hour with no remainder.",
+      "method": "GET",
+      "path": "/duration?seconds=3600",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 1
+        },
+        {
+          "field": "body.minutes",
+          "equals": 0
+        },
+        {
+          "field": "body.seconds",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "acc-7",
+      "behaviour": "The largest allowed duration converts to its correct hours, minutes and seconds.",
+      "method": "GET",
+      "path": "/duration?seconds=86399",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 200
+        },
+        {
+          "field": "body.hours",
+          "equals": 23
+        },
+        {
+          "field": "body.minutes",
+          "equals": 59
+        },
+        {
+          "field": "body.seconds",
+          "equals": 59
+        }
+      ]
+    },
+    {
+      "id": "acc-8",
+      "behaviour": "A negative duration returns the invalid-seconds error.",
+      "method": "GET",
+      "path": "/duration?seconds=-1",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 400
+        },
+        {
+          "field": "body.error",
+          "equals": "invalid seconds"
+        }
+      ]
+    },
+    {
+      "id": "acc-9",
+      "behaviour": "A duration exceeding the allowed maximum returns the invalid-seconds error.",
+      "method": "GET",
+      "path": "/duration?seconds=86400",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 400
+        },
+        {
+          "field": "body.error",
+          "equals": "invalid seconds"
+        }
+      ]
+    },
+    {
+      "id": "acc-10",
+      "behaviour": "A fractional duration returns the invalid-seconds error.",
+      "method": "GET",
+      "path": "/duration?seconds=1.5",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 400
+        },
+        {
+          "field": "body.error",
+          "equals": "invalid seconds"
+        }
+      ]
+    },
+    {
+      "id": "acc-11",
+      "behaviour": "A nonnumeric duration returns the invalid-seconds error.",
+      "method": "GET",
+      "path": "/duration?seconds=abc",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 400
+        },
+        {
+          "field": "body.error",
+          "equals": "invalid seconds"
+        }
+      ]
+    },
+    {
+      "id": "acc-12",
+      "behaviour": "A missing seconds parameter returns the invalid-seconds error.",
+      "method": "GET",
+      "path": "/duration",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 400
+        },
+        {
+          "field": "body.error",
+          "equals": "invalid seconds"
+        }
+      ]
+    },
+    {
+      "id": "acc-13",
+      "behaviour": "An undeclared GET path returns the not-found error.",
+      "method": "GET",
+      "path": "/unknown",
+      "body": null,
+      "expect": [
+        {
+          "field": "code",
+          "equals": 404
+        },
+        {
+          "field": "body.error",
+          "equals": "not found"
+        }
+      ]
+    }
+  ]
+}

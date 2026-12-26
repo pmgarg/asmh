@@ -131,8 +131,10 @@ def test_the_project_waits_for_a_person_until_their_signed_manifest_is_registere
     assert w.ch.step(w.pv, w.prj) == ["QA packet written for 1 criteria"]
     assert [n["kind"] for n in w.ch.needs(w.pv, w.prj)] == ["QA_MANIFEST"] and w.pv.manifest_ready(w.prj)[0] is False
     assert w.ch.step(w.pv, w.prj) == [] and w.p.listing("record:runtime_manifest") == []     # no stand-in fills the gap
+    packet = w.packet()
     (msg,) = w.deliver(w.signed())
     assert "signed by quinn for this packet" in msg
+    assert not (w.ch.folder(w.prj) / Q.PACKET_FILE).exists()                         # nothing is asked any more
     assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.needs(w.pv, w.prj) == []
     (man,) = w.p.listing("record:runtime_manifest")
     checks = {c["id"]: c for c in man.data["record"]["manifest"]["checks"]}
@@ -141,7 +143,7 @@ def test_the_project_waits_for_a_person_until_their_signed_manifest_is_registere
     att = manifest_attestation(w.p.eng, w.prj)
     assert att["use"] == "DEVELOPMENT" and att["signer"] == "quinn" and att["acceptance"]["digest"] == loaded["digest"]
     assert att["requirements_digest"] == w.pv.requirements(w.prj).digest
-    said = json.dumps([w.logged, msg, w.packet()])
+    said = json.dumps([w.logged, msg, packet])
     assert "SENTINEL" not in said and "/add?" not in said                           # no check in a log or a packet
 
 
@@ -267,7 +269,8 @@ def test_the_person_must_place_every_criterion_and_confirm(w):
 # ---------------------------------------------------------------------------------------------- the signed verdict
 def evidence():
     d = "sha256:" + "a" * 64
-    return {"format": Q.VERDICT_PACKET_FORMAT, "project_id": "prj_1", "project_state": "DONE", "requirements_digest": d,
+    return {"format": Q.VERDICT_PACKET_FORMAT, "project_id": "prj_1", "project_state": "VERIFICATION", "requirements_digest": d,
+            "completion": {"project_in_verification": "", "no_live_runs": ""},
             "criteria": ["r.AC1"], "manifest": {"use": "DEVELOPMENT", "requirements_digest": d, "acceptance": {"digest": d}},
             "delivered": {"sequence": 1, "commit": "c" * 40, "tree": "d" * 40},
             "session": {"id": "pvs_1", "verdict": "PASS", "executed": True, "evidence_digest": d, "environment": d,
@@ -293,7 +296,7 @@ def test_a_signed_pass_counts_for_exactly_the_packet_it_was_signed_for():
 
 
 @pytest.mark.parametrize("change", [
-    {"project_state": "RUNNING"}, {"session": None}, {"delivered": {}}, {"verification": {}}, {"isolation": {}},
+    {"completion": {"no_live_runs": "run_1"}}, {"completion": {}}, {"session": None}, {"delivered": {}}, {"verification": {}}, {"isolation": {}},
     {"isolation": {"run:1": "UNAUTHENTICATED"}}, {"manifest": {"use": "UNSIGNED"}}, {"acceptance": {"digest": "sha256:" + "0" * 64}}])
 def test_no_pass_can_be_signed_over_a_problem(change):
     e = {**evidence(), **change}

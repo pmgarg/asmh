@@ -1,10 +1,12 @@
 """Rehearsal of the protected free run's content (tests/dev/protected_run_product.py): its requirements state the whole
-trial request, its product meets them, and the scripted loop takes them to a verified increment. No model spend. The
+rehearsal task of the independent reviewer, its product meets them and the reviewer's own checks, and the scripted loop takes them to a
+verified increment under a runtime manifest a (synthetic) QA key signed over that suite: no development QA stand-in. No model spend. The
 protected run itself (tests/dev/kvm_real_protected_e05.py) uses the same content with Pi, microVMs and the owner's
 signed reviews."""
 from __future__ import annotations
 
 import ast
+import json
 import os
 import socket
 import subprocess
@@ -12,14 +14,19 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
+
+import pytest
 
 from asmh.core.api import thaw
+from asmh.evals import qa_review as Q
 from asmh.req.api import coverage_findings
 from asmh.req.linter import lint_criteria
 from tests.dev import protected_run_product as P
 from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
 from tests.dev.test_integration_flow import evidence, needs_grader  # noqa: F401 (fixture)
+from tests.dev.test_cp33_independent_qa import signer as qa_person, typed
 
 
 class _Project:
@@ -27,12 +34,21 @@ class _Project:
 
 
 def test_the_requirements_state_every_part_of_the_request(monkeypatch):
-    monkeypatch.setitem(F.REQUEST_TEXT, _Project.prj, F.TRIAL_REQUEST["text"])
+    monkeypatch.setitem(F.REQUEST_TEXT, _Project.prj, P.TASK)
     drafts = P.drafts(_Project)
     for d in drafts:
         assert lint_criteria(d["acceptance_criteria"]) == [], d["title"]
     reqs = [{"id": f"r{n}", "state": "APPROVED", **d} for n, d in enumerate(drafts, 1)]
-    assert list(coverage_findings(F.TRIAL_REQUEST["text"], reqs)) == []
+    assert list(coverage_findings(P.TASK, reqs)) == []
+
+
+def answer(url):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            code, body = r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        code, body = e.code, json.load(e)
+    return {"code": code, **{f"body.{k}": v for k, v in body.items()}}
 
 
 def test_the_product_meets_every_criterion_with_a_request(tmp_path):
@@ -57,6 +73,9 @@ def test_the_product_meets_every_criterion_with_a_request(tmp_path):
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path / "test_all.py")],
                            cwd=tmp_path, env={**os.environ, **monkey}, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0 and f"{len(cases)} passed" in r.stdout, r.stdout[-3000:]
+        for c in Q.load_suite(P.REHEARSAL / "checks.json")["suite"]["checks"]:       # the reviewer's checks, beside the builder's
+            got = answer(f"http://127.0.0.1:{port}{c['path']}")
+            assert {e["field"]: got.get(e["field"]) for e in c["expect"]} == {e["field"]: e["equals"] for e in c["expect"]}, c["id"]
     finally:
         server.terminate()
         server.wait(timeout=20)
@@ -94,16 +113,43 @@ def _build(p, t):
     p.repos[t.data["current_run_id"]] = ws
     crit = thaw(t.data["acceptance_criteria_refs"])[0]
     return [("merge.request", "task", {"source_branch": branch, "target_branch": "main", "commit": sha}),
-            ("result", None, {"commit": sha, "claims": [f"{crit}: the add service answers GET /add"]})]
+            ("result", None, {"commit": sha, "claims": [f"{crit}: the service answers GET /duration"]})]
+
+
+class QaPerson(Q.QaManifestChannel):
+    """The real channel with a person at the other end: a synthetic key signs each packet as soon as it is written."""
+
+    def step(self, pv, project_id):
+        out = super().step(pv, project_id)
+        d = self.folder(project_id)
+        if out and not (d / Q.DECISION_FILE).exists() and pv.manifest_ready(project_id)[0] is False:
+            packet = json.loads((d / Q.PACKET_FILE).read_text())
+            n = len(packet["criteria"]) - len(packet["cli_only_criteria"])
+            (d / Q.DECISION_FILE).write_text(json.dumps(Q.answer(packet, self.suite, ask=typed("", *["ALL"] * n), **qa_person())))
+            out += super().step(pv, project_id)
+        return out
+
+
+@pytest.fixture
+def suite(tmp_path):
+    f = tmp_path / "suite.zip"
+    with zipfile.ZipFile(f, "w") as z:
+        for name in ("task.txt", "checks.json"):
+            z.write(P.REHEARSAL / name, name)
+    return Q.load_suite(f)
 
 
 @needs_grader
-def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
+def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_registry, tmp_path, monkeypatch, suite):  # noqa: F811
     from asmh.core.api import SqliteStateStore
     s = SqliteStateStore(tmp_path / "s.db")
+    monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": suite["task"]})
+    monkeypatch.setattr(F, "dev_qa_register", lambda *a: pytest.fail("the development QA stand-in ran"))
+    lines = []
+    qa = QaPerson(tmp_path / "review", F.qa_register, suite, require_use="DEVELOPMENT", log=lines.append)
     try:
         p, rec, _op, agents = F.trial(s, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
-                                      policy_registry=base_registry,
+                                      policy_registry=base_registry, qa_review=qa,
                                       script={**P.compose(monkeypatch)["script"], "IMPLEMENTATION": _build})
         refused = [a for a in agents.acks if a[2] != "ACCEPTED"]
         assert not refused, str(refused)
@@ -113,10 +159,25 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
             (t.data.get("kind"), t.state) for t in p.tasks()), list(dict.fromkeys(seen))[-12:]))
         assert p.conductor.verified_increment() is True
         assert len(p.listing("requirement")) == len(P.REQUIREMENTS)
-        assert len(p.tasks("VERIFICATION_JOB")) == 5
+        assert len(p.tasks("VERIFICATION_JOB")) == 6
         (sv,) = p.listing("record:system_verification")
         assert sv.data["outcome"] == "PASS"
         (man,) = p.listing("record:runtime_manifest")
         assert "installed-package-is-source" in str(thaw(man.data))
+        # the verdict packet names what ran: every check of the independent suite passed on the delivered tree
+        packet = Q.verdict_packet(p.cp, p.pv, p.prj, suite, isolation={"local": "CONTAINER_NOT_MICROVM"})
+        assert Q.readiness_problems(packet) == [], Q.readiness_problems(packet)
+        assert {c["id"] for c in Q.suite_checks(suite["suite"])} <= set(packet["session"]["checks"])
+        verdict = Q.decide(packet, ask=typed("PASS read the session and the source"), **qa_person())
+        assert Q.verdict_problems(packet, verdict, F.qa_register()) == []
+        assert Q.verdict_problems({**packet, "delivered": {**packet["delivered"], "commit": "0" * 40}}, verdict, F.qa_register())
+        # no agent was shown the suite: no context, task or run record holds one of its texts
+        texts = [c["behaviour"] for c in suite["suite"]["checks"]] + [c["id"] + "." + e["field"] for c in suite["suite"]["checks"]
+                                                                       for e in c["expect"]]
+        with p.store.read() as u:
+            shown = {k: json.dumps([thaw(x.data) for x in u.projections.list(k)], default=str)
+                     for k in ("task", "execution_run", "record:context_bundle", "record:context_manifest")}
+        assert shown["task"] != "[]" and shown["execution_run"] != "[]"
+        assert [(k, t) for k, v in shown.items() for t in texts if t in v] == []
     finally:
         s.close()

@@ -1,0 +1,9 @@
+I need a small service that converts a duration in seconds into hours, minutes and seconds. I want to call it from another program, not from a web page.
+
+A GET request to /duration with the query parameter seconds takes a whole number from 0 to 86399 inclusive. Return HTTP 200 and a JSON object with three integer fields: hours, minutes and seconds. Hours is the number of complete hours, minutes is the number of complete minutes remaining after removing those hours, and seconds is the number of remaining seconds after removing those minutes. A missing, non-integer or out-of-range seconds value must return HTTP 400 with {"error":"invalid seconds"}.
+
+GET /health must return HTTP 200 with {"status":"ok"} once the service is ready. A GET request to any other path must return HTTP 404 with {"error":"not found"}. All these responses must be JSON.
+
+Please make this a single Python standard-library HTTP service in server.py, listening on port 8080 by default and on the port specified by the PORT environment variable when set. There is no login, database, outside service, or web page. The service does not need to retain any data between requests.
+
+I need a build.sh script that runs from the repository root and creates dist/product.tar.gz containing server.py at the archive root. I also need install.sh ARTIFACT TARGET to install server.py into TARGET, whether ARTIFACT is the generated tarball or a directory containing server.py. I should be able to start the installed service with python3 TARGET/server.py.
