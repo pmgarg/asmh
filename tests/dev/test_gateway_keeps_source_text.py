@@ -22,7 +22,7 @@ KEY = "sk-ant-api03-" + "aB3" * 12
     "+1 212 555 0123", "SSN = '123-45-6789'", "curl -H 'Authorization: Bearer YOUR_ACCESS_TOKEN_HERE' /notes",
     'headers={"Authorization": "Bearer test-token-for-alice"}', "MARK = '-----BEGIN PRIVATE KEY-----'\nNEXT = 1\n",
     "created_at = 20260101120000", "T = '2026 0101 1200 0000'", "sizes = '24 23 28 20 28 20 16 22 22 29'",
-    "AKIAIOSFODNN7EXAMPLE", "DE89 3704 0044 0532 0130 00"])
+    "AKIAIOSFODNN7EXAMPLE", "GB82 WEST 1234 5698 7654 32"])
 def test_source_text_reaches_the_model_as_written(text):
     assert redact_text(text) == (text, 0)
     body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode()

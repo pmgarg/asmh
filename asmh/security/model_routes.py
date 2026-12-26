@@ -67,11 +67,12 @@ _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 # no one's mailbox: the documentation and never-resolving names (RFC 2606, 6761, 6762), addresses a machine sends from
 # or that name a repository host's account or a key algorithm (ssh-ed25519-cert-v01@openssh.com), and a Python matrix product (`x@self.weights`)
 _NO_MAILBOX = re.compile(r"^(?:git|hg|svn|no-?reply|do-?not-?reply)@|@(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|net|org)|openssh\.com|"
-                         r"(?:[A-Za-z0-9-]+\.)(?:invalid|test|localhost|example|local|localdomain))$"
+                         r"(?:[A-Za-z0-9-]+\.)(?:invalid|test|localhost|local|localdomain))$"
                          r"|@(?:self|cls|super|torch|np|numpy)\."
                          r"|@[\w.]+\.(?:weights?|bias|values?|matrix|array|kernel|transpose|grad)$", re.IGNORECASE)
-# card numbers the payment providers publish for tests; no account stands behind them
-_TEST_CARDS = frozenset("""4242424242424242 4111111111111111 4012888888881881 4000056655665556 4222222222222
+# card numbers the payment providers publish for tests; no account stands behind them. Not among them: 4111 1111 1111 1111,
+# which AT-NFR-PR-06 uses as a customer's card (as it does DE89 3704 ..., a +44 20 7946 number and a `.example` address)
+_TEST_CARDS = frozenset("""4242424242424242 4012888888881881 4000056655665556 4222222222222
     5555555555554444 5105105105105100 5200828282828210 2223003122003222 2223000048400011 378282246310005
     371449635398431 378734493671000 6011111111111117 6011000990139424 6011981111111113 3056930009020004
     30569309025904 38520000023237 36227206271667 3566002020360505 3530111333300000 6555900000604105 6200000000000005
@@ -81,14 +82,13 @@ _TEST_CARDS = frozenset("""4242424242424242 4111111111111111 4012888888881881 40
     4000000000005126 4000000000006975 4000000000009235 4000000000009979 4000000000009987 4000000000009995
     4000002500003155 4000002760003184 4000003800000446 4000008260003178 4000008400001629 4100000000000019""".split())
 _DIGITS = re.compile(r"(?<![\w.+])\d[\d -]{11,24}\d(?![\w.])|(?<![\w.+])\d{13,19}\b")
-# telephone numbers set aside for fiction: the North American 555 numbers and the UK's drama ranges
+# telephone numbers set aside for fiction: the North American 555 numbers
 _FICTION_PHONE = re.compile(r"(?<![\w.+])(?:(?:\+1[\s.-]?)?(?:\(555\)\s?|555[\s.-])\d{3}[\s.-]?\d{4}"
-                            r"|(?:\+1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)555[\s.-]?01\d\d"
-                            r"|\+44[\s.-]?(?:7700[\s.-]?900\d{3}|20[\s.-]?7946[\s.-]?0\d{3}))(?![\w.])")
+                            r"|(?:\+1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)555[\s.-]?01\d\d)(?![\w.])")
 # US social security numbers that are never issued (area 000, 666, 9xx; group 00; serial 0000) or are published samples
 _NO_SSN = re.compile(r"\b(?:(?:000|666|9\d\d)-\d{2}-\d{4}|\d{3}-00-\d{4}|\d{3}-\d{2}-0000|123-45-6789|078-05-1120|"
                      r"219-09-9999)\b")
-_SAMPLE_IBAN = re.compile(r"\b(?:DE89\s?3704\s?0044\s?0532\s?0130\s?00|GB(?:82\s?WEST\s?1234\s?5698\s?7654\s?32|"
+_SAMPLE_IBAN = re.compile(r"\b(?:GB(?:82\s?WEST\s?1234\s?5698\s?7654\s?32|"
                           r"29\s?NWBK\s?6016\s?1331\s?9268\s?19)|FR14\s?2004\s?1010\s?0505\s?0001\s?3M02\s?606|"
                           r"NL91\s?ABNA\s?0417\s?1643\s?00|CH93\s?0076\s?2011\s?6238\s?5295\s?7)\b")
 _BEARER = re.compile(r"(?i:bearer)\s+([A-Za-z0-9._~+/=-]{16,})")
@@ -148,6 +148,7 @@ def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRou
     raise PolicyDenied(f"no model route allows data classes {sorted(req.data_classes)} under the run's terms")
 
 
+_NEVER_RESOLVES = re.compile(r"@(?:[A-Za-z0-9-]+\.)+(?:invalid|test|localhost)$", re.IGNORECASE)
 _SLOT = "\ue000%s\ue001"                                    # private-use characters: no redaction pattern matches them
 _KEEP: tuple[tuple[re.Pattern[str], Any], ...] = (
     (_EMAIL, lambda m: bool(_NO_MAILBOX.search(m.group(0))) or m.string[m.end():m.end() + 1] in ("(", "[")),
@@ -156,11 +157,12 @@ _KEEP: tuple[tuple[re.Pattern[str], Any], ...] = (
     (_NO_SSN, lambda m: True), (_DIGITS, lambda m: re.sub(r"\D", "", m.group(0)) in _TEST_CARDS))
 
 
-def redact_text(s: str) -> tuple[str, int]:
+def redact_text(s: str, *, published: bool = True) -> tuple[str, int]:
     """cp22 Fpolicy-06: the shared telemetry redactor's patterns (secret shapes incl. github_pat_ and bearer tokens,
     secrets registered by the broker/egress proxy, e-mail, payment cards, SSN, IBAN, phone numbers), so the model
     gateway is never narrower than telemetry, but for the published values above that belong to no one. A secret
-    registered with the redactor is removed even when it looks like one of them."""
+    registered with the redactor is removed even when it looks like one of them. `published` False (project memory, which
+    holds no source text): only the names that never resolve are left (`_NEVER_RESOLVES`)."""
     from asmh.security.telemetry import DEFAULT as REDACTOR
     kept: list[str] = []
 
@@ -170,7 +172,7 @@ def redact_text(s: str) -> tuple[str, int]:
         return _SLOT % "".join(chr(0xE010 + int(d)) for d in str(len(kept) - 1))
     s, n = REDACTOR.registered(s)
     if "\ue000" not in s:
-        for pattern, belongs_to_no_one in _KEEP:
+        for pattern, belongs_to_no_one in _KEEP if published else ((_EMAIL, lambda m: bool(_NEVER_RESOLVES.search(m.group(0)))),):
             s = pattern.sub(lambda m, f=belongs_to_no_one: slot(m.group(0)) if f(m) else m.group(0), s)
     out, k = REDACTOR.text(s)
     for i in range(len(kept) - 1, -1, -1):
