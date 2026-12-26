@@ -118,8 +118,13 @@ def test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_b
 
     Failing before (checkpoint 24 round 3, fd58a89): ImportError: cannot import name 'deployment' from 'asmh.evals'
     (no production root called ControlPlane.compose_data_protection or registered the backup job and drill)."""
+    composes_backs_up_and_restores(Deployment(tmp_path), lifecycle_signer)
+
+
+def composes_backs_up_and_restores(dep, lifecycle_signer):
+    """The test above on ``dep`` (config, operations project, encryption check, plane). Returns the backup and drill records, which the
+    protected host's drill (tests/dev/data_protection_drill.py) reports for the owner's own volumes."""
     from asmh.core.api import ValidationError
-    dep = Deployment(tmp_path)
     cp = dep.plane()
     st = D.compose_data_protection(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                    encryption_status=dep.status)
@@ -148,6 +153,7 @@ def test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_b
     assert drill["verdict"] == "PASS" and drill["problems"] == [] and drill["backup"] == backup["dir"]
     assert drill["events_restored"] == backup["events"] > 0
     assert drill["rto_s"] <= drill["rto_target_s"] and drill["rpo_s"] <= drill["rpo_target_s"]
+    return backup, drill
     assert not any(Path(dep.doc["drills_root"]).iterdir())        # restored into a clean directory, then discarded
     assert list(Path(dep.doc["kms_custody_root"]).iterdir())      # the custodian copy is outside the data volume
 
