@@ -90,7 +90,7 @@ def signers_of(ref, monkeypatch, tmp_path):
     monkeypatch.setenv("ASMH_ACCEPTANCE_DIR", str(tmp_path))
     f = T.write_zip(tmp_path / "s.zip")
     row = {"name": "s", "file": "s.zip", "sha256": Q.load_suite(f)["file_sha256"], "reservations": ["r"]}
-    return A.acceptance_for("r", suites=json.dumps({"format": A.SUITES_FORMAT, "suites": [row]}).encode())["signers"]
+    return A.acceptance_for("r", suites=json.dumps({"format": A.SUITES_FORMAT, "suites": [row]}).encode(), require_use="DEVELOPMENT")["signers"]
 
 
 def conductor(w, rounds, during):

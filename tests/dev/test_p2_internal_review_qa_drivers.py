@@ -54,43 +54,10 @@ def test_a_run_nobody_could_sign_for_is_refused_before_it_spends(owner):  # noqa
     for signers in (registered(status="REVOKED"), registered(use="DEVELOPMENT"), lambda: None):
         with pytest.raises(A.AcceptanceRefused, match="no ACTIVE QUALIFIED QA key"):
             A.acceptance_for(RUN, suites=listed(owner[1]), signers=signers)
+    def gone():
+        raise A.ProtectedRefUnavailable("the protected governance ref could not be fetched")
     with pytest.raises(A.AcceptanceRefused, match="could not be fetched"):          # the first read is never a guess
-        A.SignerRegister(read=lambda: (_ for _ in ()).throw(A.AcceptanceRefused("the protected governance ref could not be fetched")))
-
-
-class Net:
-    """The protected ref as the runner reads it: its answer can fail, and time moves by hand."""
-
-    def __init__(self, status="ACTIVE"):
-        self.now, self.up, self.reads, self.status = 0.0, True, 0, status
-        self.register = A.SignerRegister(self.read, clock=lambda: self.now)
-
-    def read(self):
-        self.reads += 1
-        if not self.up:
-            raise A.AcceptanceRefused("the protected governance ref could not be fetched")
-        return json.dumps({"entries": T.register(self.status).entries}).encode()
-
-    def ask(self, at):
-        self.now = at
-        try:
-            return self.register()
-        finally:
-            if self.register._reader is not None:
-                self.register._reader.join(10)
-
-
-def test_a_failed_read_ends_nothing_an_old_register_accepts_no_key_and_a_revocation_counts():
-    n = Net()
-    assert n.ask(30.0).entries and n.reads == 1                       # not one fetch per round
-    n.up = False
-    assert n.ask(100.0).entries and n.reads == 2                      # the fault: the last read still counts
-    with pytest.raises(Unavailable, match="last read 700 s ago .*could not be fetched"):
-        n.ask(700.0)
-    n.up, n.status = True, "REVOKED"
-    with pytest.raises(Unavailable):
-        n.ask(701.0)                                                  # this ask starts the read that works again
-    assert n.ask(702.0).entries[0]["status"] == "REVOKED"
+        A.acceptance_for(RUN, suites=listed(owner[1]), signers=gone)
 
 
 def test_a_hanging_fetch_is_a_failed_read(monkeypatch):
@@ -110,16 +77,19 @@ def test_a_run_waits_while_the_register_cannot_be_read_and_the_signed_answer_sta
     w = T.World(loaded, tmp_path)
     w.ch.step(w.pv, w.prj)
     signed = w.signed()
-    n = Net()
-    w.pv.qa_signers = w.ch.signers = lambda: n.ask(n.now)
-    n.now, n.up = 700.0, False
+    up = False
+
+    def signers():
+        if not up:
+            raise A.ProtectedRefUnavailable("the protected governance ref could not be fetched")
+        return T.register()
+    w.pv.qa_signers = w.ch.signers = signers
     c = Conductor(w.p.cp, w.prj, human=SimpleNamespace(decide=lambda a: None), max_rounds=6, wait=lambda s: None,
                   workers={"qa manifest": lambda pid: w.ch.step(w.pv, pid)}, human_dependencies={"qa manifest": lambda pid: w.ch.needs(w.pv, pid)})
     rec = c.run()                                                     # was: the conductor raised and the run ended CRASHED
     assert rec.outcome == "ROUND_LIMIT" and rec.rounds == 6           # it went on (no launcher here: a run stays requested)
-    assert "QA_SIGNERS_UNAVAILABLE" in {d.get("kind") for d in c.pending_human()}
-    n.up = True
-    n.register.refresh()
+    assert "QA_SIGNER_REGISTER" in {d.get("kind") for d in c.pending_human()}
+    up = True
     assert any("registered, signed by" in s for s in w.deliver(signed))
     assert w.ch.needs(w.pv, w.prj) == []
 
@@ -131,7 +101,8 @@ def test_an_answer_is_not_refused_because_the_network_was_down(tmp_path, monkeyp
     signed = w.signed()
     real = w.pv.register_signed
     monkeypatch.setattr(w.pv, "register_signed", lambda *a, **k: (_ for _ in ()).throw(Unavailable("the register is old")))
-    assert w.deliver(signed) == ["the signed QA manifest waits: the register is old"]
+    with pytest.raises(Unavailable, match="the register is old"):                    # the conductor waits an outage out (the test above)
+        w.deliver(signed)
     assert (w.ch.folder(w.prj) / Q.DECISION_FILE).exists() and not (w.ch.folder(w.prj) / Q.REFUSAL_FILE).exists()
     monkeypatch.setattr(w.pv, "register_signed", real)
     assert any("registered, signed by" in s for s in w.ch.step(w.pv, w.prj))

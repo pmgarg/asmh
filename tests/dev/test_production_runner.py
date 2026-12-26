@@ -483,7 +483,7 @@ def durable_end(monkeypatch):
     monkeypatch.setattr(Conductor, "_end", end)
 
 
-class Crash(Exception):
+class Crash(BaseException):
     """A process dying at a boundary (failure injection)."""
 
 

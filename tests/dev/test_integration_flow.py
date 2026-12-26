@@ -4247,7 +4247,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
     before = int(lim()["rounds"])
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
 
     c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
@@ -4367,7 +4367,7 @@ def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_ou
     q, c, holds, commit_event = _completed_trial(store)
     lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
     real_save = c._save
 

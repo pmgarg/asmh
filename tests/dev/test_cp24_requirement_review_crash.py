@@ -48,7 +48,7 @@ from tests.dev.test_integration_flow import OWNER, Clock, Platform
 SETTLEMENT = "record:requirement_review_settlement"
 
 
-class Crash(RuntimeError):
+class Crash(BaseException):
     """The process dies here (fault injection): nothing after this point of the round runs."""
 
 
