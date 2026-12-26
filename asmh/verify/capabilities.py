@@ -328,8 +328,10 @@ _DEPENDENCY_CLASS_RE = re.compile(
 # over to it or fetches from it (the product is the subject, or the sentence is passive: "each sum is handed to ..."), or when
 # the text says whose it is ("another program", "the supplier's website"), whoever acts.
 # LIMIT: a person's step at another program that carries no such sign is read as a step at the product.
+# LIMIT: "sums are booked in the ledger program" and "the tax service on port 9001 runs" do not say who does it or whose it is; both are
+# read as the product. The approved design has to name such a program as an interface.
 _PROGRAMS = r"(?:programs?|sites?|websites?|servers?|services?|systems?|applications?|apps?|apis?|portals?|boards?)"
-_ANOTHER = r"(?:the|a|an|another|our|their|his|her)\s+(?!(?:same|new|running|web|http|own|whole)\s+(?:service|server|api|program|app\w*|site|system))"
+_ANOTHER = r"(?:the|a|an|another|our|their|his|her)\s+(?!(?:same|new|running|web|http|own|whole)\s+(?:service|server|api|program|app\w*|site|system))(?!(?:file|operating)\s+system)"
 _FOREIGN_NAME = (r"(?:(?:[\w'-]+\s+){1,4}?(?:programs?|sites?|websites?|servers?|services?|systems?|apis?|portals?)|"
                  r"(?:company|corporate|staff|employee|active)\s+directory)(?![\w-])")
 _FOREIGN_APP = r"(?:[\w'-]+\s+){1,4}?(?:applications?|apps?)(?![\w-])"
@@ -349,7 +351,36 @@ _OTHER_PROGRAM_RE = re.compile(
     rf"wholesalers?|company|authority)(?:'s?|’s?)\s+(?:[\w'-]+\s+)?{_PROGRAMS}(?![\w-])|"
     r"(?<![\w-])(?P<port>(?!(?:the|this|a|its|http|web|own|candidate|and|or|when|while|if|that|running|new|our)\s)[a-z][\w-]*\s+(?:program|service|"
     r"server|process|system|application|app)\s+(?:on|at|listening\s+on)\s+port\s+\d+)|"
+    # V-SAA-04: the short form of the passive: "prices taken from the supplier portal"
+    r"(?<![\w-])(?<!client )(?<!user )(?<!member )(?<!customer )(?<!caller )(?:read|fetched|taken|loaded|pulled|downloaded|imported|copied|retrieved|obtained)"
+    rf"\s+from\s+{_ANOTHER}{_FOREIGN_NAME}(?!\s+by\s+(?:the|a|an|each)\s+(?!service|server|app|system|product))|"
     r"(?<![\w-])active\s+directory(?![\w-])")
+# V-SAA-04: the product keeps a thing in the system that is named after that thing or after the product's own people ("stores a
+# new booking in the booking system", "creates an account in the member portal"): that system is the product itself, unless
+# the text says whose it is. Handing over ("sends the order to the order system") and any other name ("opens a ticket in the
+# support system") still mean another program. LIMIT: a foreign program that a text names only in this way is read as the product.
+_KEPT_IN = re.compile(
+    r"(?<![\w-])(?:store|save|create|register|submit|record|book|write|open|file|keep)(?:e?s)?\s+(?P<thing>(?:(?!(?:to|from|in|on|at|with|by|and)\s)[\w'-]+\s+){1,5}?)"
+    r"(?:in|on|at|(?<=\s)to)\s+(?:the|(?:the\s+)?company(?:'s|\u2019s))\s+(?P<name>(?:[\w-]+\s+){1,2}?)(?:systems?|portals?|apps?|applications?|boards?|services?|sites?|websites?)$")
+_OWN_PEOPLE = frozenset(("member", "customer", "user", "visitor", "guest", "student", "patient", "reader"))
+_ONE_THING = {"reservation": "booking", "purchase": "order", "client": "customer"}
+
+
+def _stem(word: str) -> str:
+    word = word[:-3] + "y" if word.endswith("ies") else word[:-1] if word.endswith("s") and not word.endswith("ss") else word
+    return _ONE_THING.get(word, word)
+
+
+def _keeps_its_own(clause: str) -> bool:
+    """Whether `clause` (up to the end of the program's name) keeps a thing in the system named after it, see _KEPT_IN."""
+    m = _KEPT_IN.search(clause)
+    if not m:
+        return False
+    named = [_stem(w) for w in m["name"].split()]
+    things = {_stem(w) for w in m["thing"].split()} | (_OWN_PEOPLE if "account" in m["thing"] or "profile" in m["thing"] else set())
+    return all(w in things for w in named)
+
+
 _HANDED_TO = re.compile(r"(?<![\w-])(?:to|from|by|with|at|calls?|asks?|tells?|uses?|needs?)\s+(?:the|a|an|another|our|their)\s+(?:[\w-]+\s+){0,2}$")
 # who acts in the clause: the product or a part of it, by what it is called in ordinary requests
 _PRODUCT_ACTOR = re.compile(
@@ -380,6 +411,8 @@ def _other_program(text: str, own: frozenset[str] = frozenset()) -> re.Match | N
         before = text[:m.start()]
         if (m.group("asks") or m.group("gives")) and not _product_acts(before):
             continue                            # a person (a client, a member, ann) at the product
+        if _keeps_its_own(re.split(r"[.;\n]", before)[-1][-200:] + m.group(0)):
+            continue
         if m.group("port") and (not _HANDED_TO.search(before) or re.search(r"(?<![\w-])(?:clients?|users?|tests?|callers?)\s+\w+\s[^.;]*$", before)):
             continue                            # the candidate's own name and port, or the call a client makes to it
         name = [w for w in re.findall(r"[a-z0-9][\w-]*", re.split(r"(?:^|\s)(?:the|a|an|another|our|their|his|her)\s+",
