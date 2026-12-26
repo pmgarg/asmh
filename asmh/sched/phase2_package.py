@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import workdirs
-from asmh.arch.api import current_design_record
+from asmh.arch.api import current_design_record, rule_spec_problems
 from asmh.core.api import PolicyDenied, ReadView, bytes_digest, record_digest, thaw
 from asmh.sched.design_stage import compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
@@ -64,7 +64,8 @@ class PackageControl:
         bounds = []
         for a in adrs:
             for c in a.get("checks") or []:
-                layers = (specs.get(str(c.get("ref"))) or {}).get("layers") if c.get("kind") == "LAYERING" else None
+                rule = specs.get(str(c.get("ref"))) if c.get("kind") == "LAYERING" else None
+                layers = None if rule is None or rule_spec_problems("LAYERING", rule) else rule["layers"]    # a malformed one: ARC-1 names it
                 for i, lay in enumerate(layers or []):
                     bounds.append({"id": f"{a['id']}:{lay['name']}", "version": a["version"],
                                    "module": ", ".join(lay["modules"]),

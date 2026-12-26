@@ -59,7 +59,18 @@ class Check:
 
 
 def _finite(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:                                    # an integer no float holds is no bound a measurement is compared with
+        return False
+
+
+def _text(v: Any) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _texts(v: Any, least: int = 1) -> bool:
+    return isinstance(v, list) and len(v) >= least and all(_text(x) for x in v)
 
 
 def adr_problems(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None) -> list[str]:
@@ -88,29 +99,69 @@ def adr_problems(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None
     return E
 
 
-def spec_problems(kind: str, spec: Mapping[str, Any]) -> list[str]:
+MAX_RULE = 64 * 1024                        # characters of an inline rule, and of a command: more than a program can be started with is no rule
+
+
+def inline_rule(ref: str) -> tuple[dict[str, Any] | None, str]:
+    """(the rule, "") of a check's ``json:{...}`` reference, or (None, why it is none). A rule holds only what a record can hold (no NaN, no
+    broken text): the gate signs the digest of the rules it applied."""
+    if len(ref) > MAX_RULE:
+        return None, f"it is longer than {MAX_RULE} characters"
+    try:
+        spec = json.loads(ref[5:])
+        if not isinstance(spec, dict):
+            return None, "not an object"
+        record_digest(spec)
+    except (ValueError, RecursionError) as e:
+        return None, str(e)[:200] or type(e).__name__
+    return spec, ""
+
+
+def rule_problems(checks: Iterable[Mapping[str, Any]]) -> list[str]:
+    """What is wrong with the rules an ADR carries itself (inline ones: a named rule is recorded, and checked, on its own)."""
     E = []
+    for i, c in enumerate(checks):
+        kind, ref = c.get("kind"), str(c.get("ref"))
+        if ref.startswith("json:"):
+            spec, why = inline_rule(ref)
+            E += [f"checks[{i}] ({kind}): {x}" for x in ([f"the inline rule is not usable JSON ({why})"] if spec is None else spec_problems(kind, spec))]
+    return E
+
+
+def spec_problems(kind: str, spec: Mapping[str, Any]) -> list[str]:
+    """Every field a check of this kind reads, with its type: a rule is an agent's text, and one of the wrong shape is named to its author
+    and never executed (P2C-03)."""
+    if not isinstance(spec, Mapping):
+        return ["a rule spec is an object"]
+    E = []
+    if spec.get("command") is not None and kind != "LAYERING":
+        argv = spec["command"]
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a and "\0" not in a for a in argv) \
+                or sum(map(len, argv)) > MAX_RULE:
+            E.append(f"{kind} needs command: [argv, ...], a list of non-empty texts")
     if kind == "LAYERING":
         layers = spec.get("layers")
         if not isinstance(layers, list) or not layers or not all(
-                isinstance(x, Mapping) and x.get("name") and isinstance(x.get("modules"), list) and x["modules"] for x in layers):
-            E.append("LAYERING needs layers [{name, modules: [prefix, ...]}]")
-        for f in spec.get("forbidden") or []:
-            if not (isinstance(f, Mapping) and f.get("from") and f.get("to")):
-                E.append("forbidden entries are {from, to}")
-        for g in spec.get("independent") or []:
-            if not isinstance(g, list) or len(g) < 2:
-                E.append("independent groups list at least two prefixes")
-    elif kind in ("CONTRACT_TEST", "MIGRATION_TEST"):
-        argv = spec.get("command")
-        if kind == "MIGRATION_TEST" or argv is not None:
-            if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
-                E.append(f"{kind} needs command: [argv, ...]")
-        if kind == "CONTRACT_TEST" and not spec.get("openapi") and argv is None:
+                isinstance(x, Mapping) and _text(x.get("name")) and _texts(x.get("modules")) for x in layers):
+            E.append("LAYERING needs layers [{name, modules: [prefix, ...]}]: name a text, modules a list of texts")
+        if not isinstance(spec.get("root", ""), str):
+            E.append("root is the path of the source folder as a text")
+        forbidden, groups = spec.get("forbidden") or [], spec.get("independent") or []
+        if not isinstance(forbidden, list) or not all(isinstance(f, Mapping) and _text(f.get("from")) and _text(f.get("to")) for f in forbidden):
+            E.append("forbidden entries are {from, to}, each the prefix of a module as a text")
+        if not isinstance(groups, list) or not all(_texts(g, 2) for g in groups):
+            E.append("independent groups list at least two prefixes, each a text")
+    elif kind == "CONTRACT_TEST":
+        if spec.get("openapi") is not None and not _text(spec["openapi"]):
+            E.append("openapi is the path of one file of the repository as a text")
+        if spec.get("openapi") is None and spec.get("command") is None:
             E.append("CONTRACT_TEST needs an openapi path, a command, or both")
+    elif kind == "MIGRATION_TEST":
+        if spec.get("command") is None:
+            E.append("MIGRATION_TEST needs command: [argv, ...]")
     elif kind == "FITNESS_FUNCTION":
-        if not spec.get("metric") or (spec.get("max") is None and spec.get("min") is None):
-            E.append("FITNESS_FUNCTION needs metric and max or min")
+        if not _text(spec.get("metric")) or (spec.get("max") is None and spec.get("min") is None):
+            E.append("FITNESS_FUNCTION needs metric (one name as a text) and max or min")
         for k in ("max", "min"):
             if spec.get(k) is not None and not _finite(spec[k]):
                 E.append(f"{k} must be a finite number")
@@ -272,8 +323,8 @@ _METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
 
 
 def openapi_operations(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
-    return {(m.upper(), p) for p, ops in (doc.get("paths") or {}).items() if isinstance(ops, Mapping)
-            for m in ops if m.lower() in _METHODS}
+    return {(str(m).upper(), p) for p, ops in (doc.get("paths") or {}).items() if isinstance(ops, Mapping)
+            for m in ops if str(m).lower() in _METHODS}
 
 
 def canonical_path(path: str) -> str:
@@ -395,4 +446,4 @@ def architecture_items(results: Iterable[Mapping[str, Any]], suite_gaps: Sequenc
 
 
 __all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "canonical_path", "check_contract_static", "check_layering",
-           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems", "unread_imports", "unread_source"]
+           "compile_checks", "import_graph", "inline_rule", "openapi_operations", "operation_of", "rule_problems", "run_check", "spec_problems", "suite_problems", "unread_imports", "unread_source"]

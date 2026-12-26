@@ -43,8 +43,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.arch.api import (cli_only_criteria, current_design_record, derive_coverage, derive_flow_compat, design_record_digest,
-                           register as capability_register)
+from asmh.arch.api import (adr_rule_problems, cli_only_criteria, current_design_record, derive_coverage, derive_flow_compat,
+                           design_record_digest, register as capability_register)
 from asmh.core.api import (RUNTIME_PHASE, Conflict, GuardContext, NotFound, PolicyDenied, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.policy.api import binds_digest, select_architecture
@@ -684,6 +684,8 @@ def submit_adr(engine, adr: Mapping[str, Any], *, project_id: str, actor: Mappin
         raise ValidationError(f"ADR violates K5: {errs[:3]}")
     if adr.get("project_id") != project_id:
         raise ValidationError("the ADR names another project")
+    if E := adr_rule_problems(adr.get("checks") or []):                 # P2C-03: only the author can put right the rule it wrote
+        raise ValidationError("; ".join(f"ADR rule {x}" for x in E))
     return engine.put_record(ADR, adr["id"], adr, project_id=project_id, actor=actor,
                              idempotency_key=idempotency_key, expected_version=expected_version)
 

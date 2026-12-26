@@ -28,13 +28,13 @@ GateService evaluates them with the merge request as the subject.
 from __future__ import annotations
 
 import ast
-import json
+import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.arch.api import (compile_adr_checks, adr_check_items, current_design_record, import_graph, quality_gate, rule_spec_problems,
+from asmh.arch.api import (compile_adr_checks, adr_check_items, current_design_record, import_graph, inline_rule, quality_gate, rule_spec_problems,
                            run_adr_check, adr_suite_problems, set_before_coding, unread_imports, unread_source)
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs
@@ -42,7 +42,7 @@ from asmh.repo.api import UNKNOWN_LANGUAGE, source_language
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, compilation_of, content_digest
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
-from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
+from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, ExecutorUnavailable, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
                              obligation_route, of_run, of_tree)
 
 RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
@@ -187,13 +187,11 @@ class GateControl:
             for c in a.get("checks") or []:
                 ref = str(c.get("ref"))
                 if ref.startswith("json:"):
-                    try:
-                        specs[ref] = json.loads(ref[5:])
-                        if not isinstance(specs[ref], dict):
-                            raise ValueError("not an object")
-                    except ValueError as e:
-                        specs.pop(ref, None)
-                        problems.append(f"{a['id']}: the inline rule is not JSON ({e})")
+                    spec, why = inline_rule(ref)
+                    if spec is None:
+                        problems.append(f"{a['id']}: the inline rule is not usable JSON ({why})")
+                    else:
+                        specs[ref] = spec
                     continue
                 r = view.projection(f"record:{RULE_SPEC}", derived("art", RULE_SPEC, project_id, ref))
                 if r is not None and r.data.get("project_id") == project_id and r.data.get("ref") == ref \
@@ -264,7 +262,7 @@ class GateControl:
             checks, gaps = compile_adr_checks(adrs, specs)
             files = {**files, **{f"{p}/(elsewhere)": "not in this tree" for p in outside(self.composed[project_id]["host"], tree, files)}}
             comp, (metrics, why), runner = self.cp._compilation(project_id), tree_counts(files), self._runner(project_id, root)
-            results = [run_adr_check(c, files=files, compilation=comp, runner=runner, metrics=metrics, unmeasured=why) for c in checks]
+            results = [self._result(c, files=files, compilation=comp, runner=runner, metrics=metrics, unmeasured=why) for c in checks]
             items = adr_check_items(results, sorted({*problems, *gaps, *adr_suite_problems(adrs, checks)}))
             for item, r in items.items():
                 self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": item}, commit=commit,
@@ -285,6 +283,18 @@ class GateControl:
         if out:
             out += self.evaluate(project_id, mr.id)
         return out
+
+    @staticmethod
+    def _result(c: Any, **inputs: Any) -> dict[str, Any]:
+        """One compiled check. What the rule or the candidate's files make it raise is this check's UNVERIFIABLE with the reason, recorded
+        once: the same rule on the same tree raises again in every round (P2C-03). Trouble of the machine is no result of a rule."""
+        try:
+            return run_adr_check(c, **inputs)
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError):
+            raise
+        except Exception as e:                    # noqa: BLE001 - named in the signed evidence, and never a pass
+            return {"check_id": c.check_id, "adr": dict(c.adr), "kind": c.kind, "level": c.level, "spec_digest": c.spec_digest,
+                    "verdict": "UNVERIFIABLE", "evidence": [f"{c.check_id} could not be decided: {type(e).__name__}: {str(e)[:200]}"]}
 
     # ------------------------------------------------------------------------------------------- quality targets
     def dated(self, targets: Sequence[Mapping[str, Any]], task_id: str) -> list[dict]:

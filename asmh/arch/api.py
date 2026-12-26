@@ -53,9 +53,10 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
 
 # Phase 2 (S2.2.2, S2.2.3): ADR rule checks and quality targets into the ARCHITECTURE and QUALITY gates
 from asmh.arch.adr_checks import (architecture_items as adr_check_items, compile_checks as compile_adr_checks,  # noqa: E402
-                                  import_graph, run_check as run_adr_check, spec_problems as rule_spec_problems,
+                                  import_graph, inline_rule, rule_problems as adr_rule_problems, run_check as run_adr_check,
+                                  spec_problems as rule_spec_problems,
                                   suite_problems as adr_suite_problems, unread_imports, unread_source)
 from asmh.arch.quality import quality_gate, set_before_coding  # noqa: E402
 
-__all__ += ["adr_check_items", "adr_suite_problems", "compile_adr_checks", "import_graph", "quality_gate", "set_before_coding",
+__all__ += ["adr_check_items", "adr_rule_problems", "adr_suite_problems", "inline_rule", "compile_adr_checks", "import_graph", "quality_gate", "set_before_coding",
             "rule_spec_problems", "run_adr_check", "unread_imports", "unread_source"]
