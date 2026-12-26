@@ -24,13 +24,13 @@ class Flooded(subprocess.CompletedProcess):
 
 
 def run(cmd: list[str], *, timeout: float, env: Mapping[str, str] | None = None, stdin: bytes | None = None,
-        limit: int | None = None) -> subprocess.CompletedProcess:
+        limit: int | None = None, cwd: str | os.PathLike | None = None) -> subprocess.CompletedProcess:
     """``subprocess.run(cmd, capture_output=True)`` that keeps at most ``limit`` bytes (standard output and error together). A command
     that writes more is killed: :class:`Flooded`, with what was read until then and the reason at the end of ``stderr``."""
     limit = MAX_OUTPUT if limit is None else limit
     end, size, todo = time.monotonic() + timeout, 0, memoryview(stdin or b"")
     with subprocess.Popen(cmd, stdin=subprocess.PIPE if todo else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env=None if env is None else dict(env)) as p, selectors.DefaultSelector() as sel:
+                          cwd=cwd, env=None if env is None else dict(env)) as p, selectors.DefaultSelector() as sel:
         out, err = bytearray(), bytearray()
         try:
             sel.register(p.stdout, selectors.EVENT_READ, out)
