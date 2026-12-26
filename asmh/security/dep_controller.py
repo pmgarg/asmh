@@ -9,8 +9,8 @@ One path, from a requested lockfile to installed files, with no fact, hash or de
    vulnerability fact unknown, so the decision is ASK, never ALLOW) and the first upload time. It downloads the chosen
    wheel into the controller's own wheelhouse and hashes the bytes. Binary wheels only (no install-time scripts).
 2. **The closure is checked, not trusted.** Each wheel's own Requires-Dist (environment markers evaluated for the
-   target interpreter) must be satisfied by exactly one locked member, and every locked member must be reachable from
-   the root. Anything else is refused.
+   target interpreter, and the extras it asks of a member followed) must be satisfied by exactly one locked member, and
+   every locked member must be reachable from the root. Anything else is refused.
 3. **Policy.** `dep.add` of the root artifact (name, exact version, registry sha256, registry) goes through the PEP.
    ALLOW proceeds. ASK proceeds only with a GRANTED approval for exactly that scope under the active bundle (the PEP's
    own FR-POL-08 path). Otherwise the PEP creates the request and the controller reports APPROVAL_REQUIRED.
@@ -45,8 +45,8 @@ from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
                                        _EXACT, _norm, bind_closure, install_admitted)
 from asmh.security.pep740 import verify_provenance
-from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, satisfies,  # noqa: F401
-                                  version_key)
+from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, requirement_extras,  # noqa: F401
+                                  satisfies, version_key)
 
 CONTROLLER_ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
 _SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -271,7 +271,7 @@ class DependencyController:
                     raise InstallRefused(f"{n} requires {text!r}, which is not in the locked closure")
                 if spec and not satisfies(by_name[dep].version, spec):
                     raise InstallRefused(f"{n} requires {text!r}; the lock has {dep} {by_name[dep].version}")
-                todo.append((dep, ()))
+                todo.append((dep, requirement_extras(text)))     # SEC-10: the extras asked of it need their packages too
         extra = sorted(set(by_name) - {n for n, _ in reached})
         if extra:
             raise InstallRefused(f"locked members {extra} are not required by the root (not part of its closure)")
