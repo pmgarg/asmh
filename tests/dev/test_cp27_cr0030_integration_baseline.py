@@ -272,6 +272,7 @@ def test_a_two_dependency_task_regresses_against_the_verified_merge_tree_is_rest
     assert att["data"]["subject"] == {"kind": "merge_request", "id": b2["merge_request"]} and not att["problems"]
     (t,) = att["data"]["tests"]["TO-ADD"]
     assert t["outcome"] == "PASS" and t["test_digest"].startswith("sha256:")  # AT-FR-VR-09: POSITIVE integration-verification-records-per-test-evidence
+    assert att["data"]["level_selection"]["levels"] and "security_relevant" in att["data"]["level_selection"]        # V-IC-02
     assert att["data"]["candidate"] == b2["integration"]["commit"] != b2["commit"]
     assert pl.host.tree_of(att["data"]["candidate"]) == pl.host.tree_of(b2["commit"]) == b2["tree"]
     st = pl.start_tree(pl.c)

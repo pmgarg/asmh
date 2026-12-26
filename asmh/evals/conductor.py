@@ -64,6 +64,8 @@ from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, P
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
 TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
+# E2E-08: the states whose recorded failure is the task's present one; a retry keeps the record of the attempt before it
+TASK_FAILED = frozenset({"FAILED_RETRYABLE", "FAILED_TERMINAL"})
 BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
 # cp22 Fe2e-03: ENVIRONMENT counts toward the infra limit (LLD C03.5) and D routes it to T10 INFRA_LIMIT
 INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE", "ENVIRONMENT"})
@@ -203,8 +205,8 @@ class Conductor:
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
     humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
     maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
-    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
-    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    when the plane composes it, with the plane's data-protection jobs (trial_maintenance). (A trial without them left a
+    run with no accepted result RUNNING forever: real-model run 9.) `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
     until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
@@ -228,7 +230,11 @@ class Conductor:
                  audit: Callable[[str], Mapping[str, Any]] | None = None,
                  outage_limit_s: float = INFRA_OUTAGE_S):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
-            jobs = cp.maintenance(project_id)
+            from asmh.evals.deployment import trial_maintenance
+            # SEC-07: every trial on a plane with data protection runs its backup, drill and retention jobs, not only a
+            # qualified one (a paid development run made no backup at all)
+            jobs = cp.maintenance(project_id) if getattr(cp, "data_protection", None) is None \
+                else trial_maintenance(cp, project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -711,7 +717,7 @@ class Conductor:
             return "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
-                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
+                t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
                 or self.lost_runs():
             # CP25-05: a run whose lease ran out and that nothing reclaimed (no reaper, or the reaper refused) is a
             # lost runtime: an infrastructure failure, never a stall of the product's work
@@ -744,6 +750,8 @@ class Conductor:
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
             out["refused constraint"] = req.constraint_needs                # SW3-05
+        if callable(getattr(req, "open_questions", None)):
+            out["question to the owner"] = req.open_questions               # RUN-05
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
@@ -902,8 +910,12 @@ class Conductor:
             key = f"{a['id']}:{a['binds_digest']}" + self._review_gate_key(a)
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
+            try:
+                d = self.human.decide(a)
+            except AsmhError as exc:     # not answered: this one is asked again next round, the others now
+                out.append(f"left open {a['id']}: its reviewer could not decide: {type(exc).__name__}: {exc}"[:2000])
+                continue
             self._answered.add(key)
-            d = self.human.decide(a)
             if d is None:
                 if getattr(self.human, "reask_open", False):
                     # checkpoint 19 review CP19-01/05: a port that reads the person's signed decision from a file
@@ -914,14 +926,26 @@ class Conductor:
                 continue
             if _requirement_review(a):
                 out.append(self._decide_requirement_review(a, d))
+                if out[-1].startswith("left open") and getattr(self.human, "reask_open", False):
+                    self._answered.discard(key)          # CORE-06: refused once is not answered
                 continue
-            if d.grant:
-                self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
-                                        acknowledged_assumptions=d.acknowledged_assumptions)
-                out.append(f"granted {a['id']} by {d.principal.get('id')}")
-            else:
-                self.cp.approvals.deny(a["id"], dict(d.principal))
-                out.append(f"denied {a['id']} by {d.principal.get('id')}")
+            try:
+                if d.grant:
+                    self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
+                                            acknowledged_assumptions=d.acknowledged_assumptions)
+                else:
+                    self.cp.approvals.deny(a["id"], dict(d.principal))
+            except AsmhError as exc:
+                # the guards refused this decision: the approval is still open and the others are still asked. A port that
+                # takes a person's answer is asked again (it puts to the person what its operator could not decide); before,
+                # the approval counted as answered, so nobody was ever asked and the trial stopped for good
+                if getattr(self.human, "reask_open", False):
+                    self._answered.discard(key)
+                failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
+                out.append(f"left open {a['id']}: the decision by {d.principal.get('id')} was refused: {exc}"
+                           f"{f' {failed}' if failed else ''}"[:2000])
+                continue
+            out.append(f"{'granted' if d.grant else 'denied'} {a['id']} by {d.principal.get('id')}")
         return out
 
     def _review_gate_key(self, a: Mapping[str, Any]) -> str:

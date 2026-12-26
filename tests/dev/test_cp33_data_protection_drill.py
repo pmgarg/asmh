@@ -35,6 +35,7 @@ def test_the_drill_proves_the_acceptance_tests_on_the_owners_paths_and_leaves_no
     opened.clear()
     out = X.run(identity_keys, config=dep.config, checkout=ROOT, status=dep.status)
     assert all(str(out[f"AT-NFR-PR-0{n}"]).startswith("PASS") for n in (1, 2, 3, 4)) and out["AT-NFR-PR-07"]["verdict"] == "PASS", out
+    assert out["evidence, artifacts and stored answers"] == {"verdict": "PASS", "files_in_backup": {"artifacts": 2, "evidence": 1}}
     assert out["live_files_unchanged"] == 3 and all(v["encrypted"] for v in out["volumes"].values())
     assert str(dep.key) not in opened                                        # the owner's custodian key is never read
     assert _files(dep) == before

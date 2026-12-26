@@ -181,7 +181,7 @@ def test_a_model_call_is_recorded_before_the_runtime_sees_the_last_byte_of_its_r
             assert chunk, raw
             raw += chunk
         assert raw.startswith(b"HTTP/1.1 413") and [x["status"] for x in calls] == [413]
-        assert calls[0]["error"] == "http_413"
+        assert calls[0]["error"] == "request_too_large"
         c.close()
     finally:
         stop.set()

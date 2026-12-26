@@ -158,12 +158,14 @@ class Evidence:
         self.producer, self.verifier, self.root = producer, verifier, root
         self.stores: dict = {}
         self.current: dict = {}
+        self.opener = None                 # a protected plane's own store (its data protection's evidence_store)
 
     def store(self, pid):
         """One store per project (B's project-scoped EvidenceStore, review A11)."""
         from asmh.thread.api import EvidenceStore
         if pid not in self.stores:
-            self.stores[pid] = EvidenceStore(self.root / f"{pid}.sqlite", self.verifier, project_id=pid)
+            self.stores[pid] = self.opener(pid, self.verifier) if self.opener else \
+                EvidenceStore(self.root / f"{pid}.sqlite", self.verifier, project_id=pid)
         return self.stores[pid]
 
     def revoked(self):
@@ -3864,12 +3866,17 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                 agents[0].launch_all(p.prj)
         rec = p.conductor.run()
         p.cp.anchor_due(force=True)                        # F-core-01: the orderly end's head signed (0: no anchor)
-    except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
+    except BaseException as exc:      # run 39: the caller's report reads the plane of a trial that crashed mid-loop, or
+        # was stopped by a signal (CORE-02: KeyboardInterrupt and SystemExit are no Exception)
         exc.trial_plane = (p, op)
         raise
     finally:
-        if runtime:
-            runtime.close()
+        try:
+            if getattr(p, "before_close", None) is not None:
+                p.before_close()
+        finally:
+            if runtime:
+                runtime.close()
     return p, rec, op, agents[0]
 
 
@@ -3896,7 +3903,7 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
                                                     + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
                                                     + [("TEST_REVIEW", "DENY")] * len(reviews))
-    assert len(reqs) == 7 and len(reviews) == 2
+    assert len(reqs) == 7 and len(reviews) == 3      # one protected test per critical criterion (E2E-04)
     assert all(d.checks.get("vacuity_verified", "").startswith("NOT_RUN") for d in op.log if d.kind == "TEST_REVIEW")
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
     specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]

@@ -36,3 +36,16 @@ def test_admin_bypass_and_force_push_not_enforced():
     p = {**FULL, "enforce_admins": {"enabled": False}, "allow_force_pushes": {"enabled": True}}
     r = crc.evaluate(p)
     assert r["enforce_admins"] == r["no_force_push"] == "NOT_ENFORCED"
+
+
+def test_a_required_check_is_matched_by_its_exact_name():
+    """P0EV-05: a shard or a push-run name never stands in for the check it starts like."""
+    ctx = FULL["required_status_checks"]["contexts"]
+
+    def state(contexts):
+        return crc.evaluate({**FULL, "required_status_checks": {"strict": True, "contexts": contexts}})["required_checks"]
+    assert state(ctx) == "ENFORCED"
+    assert state([c for c in ctx if c != "python"] + ["python-shard (0)", "python [push]"]) == "NOT_ENFORCED"
+    assert state([c for c in ctx if c != "contract-validator"]) == "NOT_ENFORCED"
+    for i in range(8):
+        assert state([c for c in ctx if c != f"contract-validator-full ({i})"]) == "NOT_ENFORCED"

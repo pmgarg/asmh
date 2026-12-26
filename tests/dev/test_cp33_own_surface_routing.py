@@ -112,3 +112,33 @@ def test_the_readiness_wait_that_is_set_aside_is_bounded_by_the_controller():
 def test_one_texts_exemption_does_not_reach_into_the_next():
     """Two texts of one criterion are read each on its own: the second one's need survives the first one's denial."""
     assert _admitted(statement="No other endpoints", then="the sum is stored in a database") == (None, "NEED_DEPENDENCY")
+
+
+# the verifier's variants on that fix: the exemption was still wider than the candidate's own surface
+WIDER = [
+    "The service has no other endpoints except /billing, which it reaches on port 9001",
+    "The service has no other endpoints except /billing, a path of another process",
+    "The service posts each sum to /billing and no other endpoints", "The service writes each sum to /billing and no other endpoints",
+    "The service gets the rate from /rates and no other endpoints", "The service hits /billing on port 9001 and no other endpoints",
+    "The service loads the rate from /rates, no other endpoints", "The service synchronizes with /billing and no other endpoints",
+    "The service mirrors /billing and no other endpoints", "The service has a copy of /billing on port 9001 and no other endpoints"]
+OWN_TOO = ["The API offers GET /add, GET /health and no other endpoints.", "No other endpoints; every other path gets HTTP 404.",
+           "It has no other endpoints than GET /add, and every other path gets HTTP 404.", "There are no other endpoints.",
+           "The calculator: no other endpoints.", "The service has no login and no other endpoints."]
+
+
+@pytest.mark.parametrize("text", WIDER)
+def test_a_clause_that_does_not_only_serve_is_no_denial_of_the_own_surface(text):
+    assert _admitted(statement=text) == _admitted(then=text) == _admitted(step=text) == (None, "NEED_DEPENDENCY")
+
+
+@pytest.mark.parametrize("text", OWN_TOO)
+def test_a_serving_clause_before_and_a_rule_about_the_own_paths_after(text):
+    assert _admitted(statement=text) == _admitted(then=text) == (C.BLACK_BOX_TEST, None)
+
+
+@pytest.mark.parametrize("text", [
+    "a client polls GET /health until it answers and the counter is 3", "a client polls GET /health until it responds 5 times in a row",
+    "a client polls GET /health until it answers twice"])
+def test_a_readiness_wait_with_anything_behind_it_is_an_open_poll(text):
+    assert _admitted(given=text) == _admitted(step=text) == (None, "NEED_CLARIFICATION")

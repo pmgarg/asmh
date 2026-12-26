@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,11 +49,12 @@ class ProbeReached(Exception):
 
 
 def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None, required=False, policy=None,  # noqa: F811
-           activation=None, run=RES, at_probe=None):
+           activation=None, run=RES, at_probe=None, acceptance=None):
     """One generation; returns (what happened in order, the report, the trial record)."""
     seen: list = []
     gateways_seen: list = []
     planes: list = []
+    moved: list = []
 
     def probe(rm, calls, **kw):
         seen.append(("probe", rm is real_model, len(calls)))
@@ -104,6 +106,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
         m.setattr(K, "protocol_probe", probe)
         m.setattr(K, "pre_call_checks", checks)
         m.setattr(D, "compose_data_protection", compose)
+        m.setattr(K, "protected_evidence", lambda ev, dp: moved.append(dp))      # the stand-in composes no stores
         m.setattr(ControlPlane, "start", start)
         m.setattr(PolicyBundleRegistry, "load", load)
         m.setattr(K.F.ScriptedAgents, "launch_all", launch)
@@ -112,8 +115,9 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
                       verifier=verifier, policy_bundle=policy, monkeypatch=m, environment=lambda v: env(), plane=plane,
                       carry_of=lambda p, a: _carry(p), source_review=lambda report: None,
                       requirement_review=lambda report, state: None, data_protection_required=required,
-                      policy_activation=activation)
+                      policy_activation=activation, acceptance=acceptance)
     report = json.loads((tmp_path / "r.json").read_text())
+    assert len(moved) == bool(report["data_protection"]["holds"])   # SEC-02: it holds, so the evidence goes to its stores
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
     return got.value, seen, report, TR.read_record(d)
 
@@ -145,6 +149,31 @@ def test_a_paid_generation_without_the_data_protection_file_is_refused_before_an
     assert any("OWNER" in p for p in report["data_protection"]["problems"]), report["data_protection"]
 
 
+def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualification(tmp_path, producer, verifier,  # noqa: F811
+                                                                                     monkeypatch, policy):  # noqa: F811
+    """V-IB-03: the wiring itself: without either line in the driver the parts still pass their own tests."""
+    from asmh.sched.api import OwnerOperations
+    from tests.dev import acceptance_run as AR
+    from tests.dev.test_cp33_independent_qa import write_zip
+    from asmh.evals.qa_review import load_suite
+    path = tmp_path / "suite.zip"
+    write_zip(path)
+    import hashlib
+    loaded = load_suite(path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    asked, planes = [], []
+    monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": False, "problems": ["x"]})
+    exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
+                                     policy=policy, at_probe=planes.append,
+                                     acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
+    assert isinstance(exc, ProbeReached), exc
+    assert report["verifier_qualification"] == {"in_force": False, "problems": ["x"]}          # stated before the first call
+    assert len(asked) == 1 and callable(asked[0].identity)
+    (plane,) = planes
+    ops = plane.cp.owner_operations
+    assert isinstance(ops, OwnerOperations) and ops.trust_of is K.owner_trust and ops.dir == tmp_path / "s" / "owner-operations"
+    assert "owner_operations" in plane.cp.maintenance(plane.prj).jobs
+
+
 def test_a_paid_generation_whose_protection_check_fails_is_refused_before_any_call(tmp_path, producer,  # noqa: F811
                                                                                      verifier, monkeypatch):  # noqa: F811
     problem = "temporary root (/srv/asmh/data/tmp): storage encryption not verified: not a dm-crypt mount"
@@ -166,6 +195,8 @@ def test_the_probe_is_the_first_call_and_comes_after_every_check(tmp_path, produ
     assert report["data_protection"]["holds"] is True and report["model_calls"] == 0
     assert report["pre_call_checks"] == {"recovery": "RECOVERED", "policy": seen[2][1], "problems": [],
                                          "reservation": {"run": RES, "usd": 2.0, "admitted": True}}
+    # EV2-05: the trial composes no model inventory gate, and its report says so instead of staying silent
+    assert report["model_inventory"]["in_force"] is False and "S1.17.3" in report["model_inventory"]["problems"][0]
 
 
 def _refused_before_the_probe(got, why):
@@ -306,3 +337,18 @@ def test_a_product_that_would_not_run_in_a_microvm_stops_the_trial_before_it_ope
     monkeypatch.setattr(V, "engine_for", lambda executor, images: HostEngine())
     with pytest.raises(AssertionError, match="CONTAINER_NOT_MICROVM"):
         K.require_product_vm(tmp_path, tmp_path / "rootfs.ext4")
+
+
+def test_a_protected_trial_keeps_its_evidence_in_the_planes_own_stores(tmp_path, producer, verifier):  # noqa: F811
+    """SEC-02: before, the trial's evidence lay in clear beside its state, where no backup looked."""
+    from tests.dev.test_integration_flow import Evidence
+    opened = []
+    dp = SimpleNamespace(evidence_store=lambda pid, v: opened.append((pid, v)) or "the plane's")
+    ev = Evidence(producer, verifier, tmp_path)
+    K.protected_evidence(ev, dp)
+    pid = new_id("prj")
+    assert ev.store(pid) == "the plane's" and opened == [(pid, verifier)] and not list(tmp_path.iterdir())
+    old = Evidence(producer, verifier, tmp_path)
+    old.store(pid)                                                                  # a trial begun the earlier way
+    with pytest.raises(PolicyDenied, match="unencrypted evidence"):
+        K.protected_evidence(Evidence(producer, verifier, tmp_path), dp)

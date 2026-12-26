@@ -714,6 +714,7 @@ class VerificationPlan:
     pythonpath: tuple[str, ...] = (".",)
     timeout_s: int = 300
     security_relevant: bool = False
+    security_reason: str = ""                   # why it is, or is not (VER-06, build_jobs.security_trigger); recorded
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
     service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
     service_port: int = 8080
@@ -787,6 +788,8 @@ class VerificationRun:
     gaps: tuple[str, ...]
     executor: Mapping
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+    security_relevant: bool = False
+    security_reason: str = ""
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
         """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
@@ -903,6 +906,19 @@ class _ReadOnlyJobs:
         return self._job("blackbox", workspace, *a, **kw)
 
 
+def drop_protected_copies(under: Path) -> int:
+    """V-SA-06 (NFR-PR-04): the clear copies of protected tests that a verification mounts are deleted when it ends; the tests stay
+    in the sealed protected store only. `under`: one verification's folder, or the work folder of verifications that have all ended
+    (a process that was killed left them). Returns how many folders were deleted."""
+    found = [p for d in (Path(under), *Path(under).glob("run-*")) for p in d.glob("prot-*") if p.is_dir() and not p.is_symlink()]
+    for p in found:
+        for x in (p, *p.iterdir()):
+            if not x.is_symlink():
+                x.chmod(0o700)
+        shutil.rmtree(p)
+    return len(found)
+
+
 def build_output(out: Path) -> dict[str, str]:
     """The digests of what a build wrote into its output folder (trust-zones candidate_build: "output is the build log
     and artifact digests, collected by the controller"); at most BUILD_OUTPUT_MAX entries plus a count."""
@@ -952,6 +968,17 @@ class VerifierService:
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
+        try:
+            return self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                                   verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                                   protected_handles=protected_handles, release_scope=release_scope)
+        finally:
+            drop_protected_copies(base)
+
+    def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
+                   candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
+                   test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
+                   release_scope: bool) -> VerificationRun:
         fc = freeze(repo, commit, base / "candidate")
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
@@ -978,7 +1005,7 @@ class VerifierService:
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:], facts={"build_output": build_output(out)}))
-        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        all_tests = [p for p in fc.files if p.endswith(".py") and Path(p).name != "conftest.py" and MU.is_test_file(p)]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
         if (1 in levels or release_scope) and build_ok:
@@ -1007,7 +1034,8 @@ class VerifierService:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
-        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome, plan.security_relevant,
+                               plan.security_reason)
 
     def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
         """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the

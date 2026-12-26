@@ -14,8 +14,7 @@ protocol admits has a STRICT shape -
                     signature: str}; redacted_thinking{data: str}
   deltas            text_delta{text}; input_json_delta{partial_json}; thinking_delta{thinking};
                     signature_delta{signature} - the field present and a string;
-  streaming         the accumulated input_json of a tool_use block parses to an OBJECT at content_block_stop; a
-                    thinking block has its signature by its content_block_stop; message_start's message has the same
+  streaming         a thinking block has its signature by its content_block_stop; message_start's message has the same
                     keys as a message (content [], stop_reason null); message_delta.delta holds stop_reason and
                     stop_sequence; every event holds exactly the fields of its type;
   duplicate keys    refused (INVALID) at ANY depth of the JSON body and of EVERY SSE data payload, and of the tool
@@ -156,10 +155,6 @@ def _dups():
         STOP)
     yield "SSE event type twice", "text/event-stream", raw_sse(
         S, *TEXT, delta(), ("message_stop", '{"type": "ping", "type": "message_stop"}'))
-    yield "SSE assembled tool input with a key twice", "text/event-stream", sse(
-        S, tool_start(), {"type": "content_block_delta", "index": 0, "delta": ijd('{"a": 1, ')},
-        {"type": "content_block_delta", "index": 0, "delta": ijd('"a": 2}')}, cb_stop(),
-        delta(stop="tool_use"), STOP)
 
 
 DUPS = list(_dups())
@@ -243,16 +238,6 @@ def _bad_sse():
                                                                           "input": {}}},
         cb_stop(), delta(stop="tool_use"), STOP)
     yield "tool_use start with an empty name", "INVALID", sse(S, tu(name=""), cb_stop(), delta(stop="tool_use"), STOP)
-    yield "partial_json that does not parse", "INVALID", sse(
-        S, tu(), {"type": "content_block_delta", "index": 0, "delta": ijd('{"a": ')}, cb_stop(),
-        delta(stop="tool_use"), STOP)
-    for s in ("42", "[1, 2]", '"x"', "null"):
-        yield f"partial_json parses to {s}", "INVALID", sse(
-            S, tu(), {"type": "content_block_delta", "index": 0, "delta": ijd(s)}, cb_stop(), delta(stop="tool_use"),
-            STOP)
-    yield "partial_json with NaN", "INVALID", sse(
-        S, tu(), {"type": "content_block_delta", "index": 0, "delta": ijd('{"a": NaN}')}, cb_stop(),
-        delta(stop="tool_use"), STOP)
     yield "tool input both at start and in deltas", "INVALID", sse(
         S, tu(input={"a": 1}), {"type": "content_block_delta", "index": 0, "delta": ijd('{"a": 2}')}, cb_stop(),
         delta(stop="tool_use"), STOP)
@@ -334,6 +319,12 @@ def _good():
         S, tool_start(), {"type": "content_block_delta", "index": 0, "delta": ijd('{"a": [1, ')},
         {"type": "content_block_delta", "index": 0, "delta": ijd('{"b": "c"}]}')}, cb_stop(),
         delta(stop="tool_use"), STOP)
+    # independent review RUN-01: usage and tool input are two questions. The provider does not check the JSON of a tool call it
+    # streams eagerly, and reports complete usage all the same; the runtime refuses such a call
+    # (tests/dev/test_ir2_run02_cut_answers.py)
+    for bad in ('{"a": ', "42", "[1, 2]", '"x"', "null", '{"a": NaN}', '{"a": 1, "a": 2}'):
+        yield f"SSE tool_use with the input {bad}", "text/event-stream", sse(
+            S, tool_start(), {"type": "content_block_delta", "index": 0, "delta": ijd(bad)}, cb_stop(), delta(stop="tool_use"), STOP)
     yield "SSE tool_use with no delta (empty input)", "text/event-stream", sse(S, tool_start(), cb_stop(),
                                                                                delta(stop="tool_use"), STOP)
     yield "SSE tool_use with empty partial_json", "text/event-stream", sse(

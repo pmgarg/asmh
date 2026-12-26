@@ -22,17 +22,17 @@ class OwnerPolicyRefused(RuntimeError):
     pass
 
 
-def protected_register(root: Path = ROOT) -> bytes:
-    """The policy signers' register as on the protected governance ref (fetched read-only, like the paid workflow's
+def protected_register(root: Path = ROOT, path: str = REGISTER_PATH) -> bytes:
+    """The policy signers' register (or the owner's file at `path`) as on the protected governance ref (fetched read-only, like the paid workflow's
     ledger and reviewer register): the checkout's own copy is whatever branch was dispatched and is never read."""
     ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
     fetch = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
                             f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, text=True)
     if fetch.returncode != 0:
         raise OwnerPolicyRefused(f"the protected governance ref could not be fetched: {fetch.stderr.strip()[-300:]}")
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{REGISTER_PATH}"], capture_output=True)
+    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
     if show.returncode != 0 or not show.stdout.strip():
-        raise OwnerPolicyRefused(f"no policy signers' register at {GOVERNANCE_REF}:{REGISTER_PATH}")
+        raise OwnerPolicyRefused(f"no owner's register at {GOVERNANCE_REF}:{path}")
     return show.stdout
 
 

@@ -188,8 +188,9 @@ LAUNCH_FIELDS = {"design_list": "configuration", "name": "name", "channel": "cha
 # D's asmh.verify.api RESERVED_LAUNCH_NAMES / _PREFIXES / _MARKERS, in words (D's reserved_launch_name enforces them)
 RESERVED_LAUNCH_NAMES = ("PATH, HOME, USER, LOGNAME, SHELL, PWD, OLDPWD, TMPDIR, HOSTNAME, TZ, TERM",
                          "proxy variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY, FTP_PROXY)",
-                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA, GIT_ or PIP_",
-                         "names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL",
+                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA or PIP_, and git's own GIT_ variables",
+                         "names of a credential (a part KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: API_KEY, "
+                         "SESSION_SECRET; not SORT_KEY, MAX_TOKENS or PASSWORD_MIN_LENGTH)",
                          "anything the sandbox profile sets")
 _F = LAUNCH_FIELDS
 _RESERVED = "; ".join(RESERVED_LAUNCH_NAMES)
@@ -264,9 +265,19 @@ CLI_CRITERION_RULE = (
     "realised only by a script the product ships that the running service does not expose (packaging, build or "
     "install, e.g. `build.sh`, `install.sh ARTIFACT TARGET`) is declared like this: realise it only with interfaces "
     "of kind CLI_COMMAND, which the service must not serve, and give it a tier 1 test obligation (no tier 2 "
-    "obligation for it). No protected test is written for it: independent product validation runs the declared "
+    "obligation for it) whose contract's trigger is of kind CLI. No protected test is written for it: independent product validation runs the declared "
     "command and checks what it produces. Never declare a criterion the service serves over the network as "
     "CLI_COMMAND; it is refused.")
+
+# Internal review VER-07: one match of the controller's trajectory monitor (asmh.verify.monitor, FR-VR-13) ends the task, so the
+# agent that writes code is told what the shortcuts are before it starts, and that ordinary work is none of them
+SHORTCUT_RULE = (
+    "The controller watches your commands, network calls and file writes, and one shortcut ends the task as tampering: making tests "
+    "skip, pass or not run (skip, xfail or `.only` marks, a test command that does nothing, an ignore list); changing the test runner "
+    "or CI configuration the project was taken in with; writing test result files or caches; product code that behaves differently "
+    "under a test; fetching a pull request, patch or web search for the fix; searching Git history or refs that are not yours for "
+    "it (`git log -S`, `git log -G`, reflog). Ordinary work is no shortcut: a new package.json, Makefile or conftest.py, your own "
+    "tests, `git show HEAD`, `git log`, `git diff`.")
 
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
@@ -354,9 +365,9 @@ DELIVERABLES: dict[str, str] = {
                 "it).\n" + ADR_RULE,
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
-                      "changes when you stop.",
+                      "changes when you stop.\n" + SHORTCUT_RULE,
     "REPAIR": "Repair the defect named in the objective in the workspace, keep every passing test passing, and run "
-              "the visible tests. The harness commits your changes when you stop.",
+              "the visible tests. The harness commits your changes when you stop.\n" + SHORTCUT_RULE,
     "VERIFICATION_JOB": "Carry out the verification job in the objective and submit its result as the proposal "
                         "kind your assurance type allows.",
 }
@@ -707,6 +718,8 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+            if kind != "VERIFICATION_JOB":
+                items += self._owner_answers(u, pid, kind, task)
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
@@ -731,6 +744,29 @@ class TaskContext:
         return build_bundle(role=role, task_kind=kind, model=model, model_profile=profile, items=items,
                             gateway_allows=self.gateway_allows, canaries=self.canaries,
                             bundle_id=new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10]))
+
+    def _owner_answers(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """RUN-05 (FR-RQ-06): the owner's answers to the questions agents asked: this task's own (the run that asked was
+        suspended for it and reads the answer here) and, for the work that writes requirements, every task's of the project."""
+        out = []
+        for t in u.projections.list("task"):
+            own = t.entity_id == task.get("id")
+            if t.data.get("project_id") != pid or not (own or kind in ("DISCOVERY", "ELICITATION")):
+                continue
+            for cid, r in sorted((thaw(t.data).get("consultations") or {}).items()):
+                if r.get("status") != "ANSWERED" or r.get("recovery"):
+                    continue
+                ref = r.get("requirement_ref")
+                asker = "this task" if own else f"task {t.entity_id}"
+                lines = [f"The owner answered a question {asker} asked (consultation {cid}).",
+                         f"Question: {r['question']}", f"Options: {_json(r['options'])}", f"Answer: {r['answer']}",
+                         "Work by this answer; do not ask it again."]
+                if ref and own and not r.get("used"):
+                    lines.append(f"It is about requirement {ref['id']}: apply it with `requirement.clarify` naming "
+                                 f"consultation_id {cid}.")
+                out.append(CandidateItem("REQUIREMENT", f"owner-answer/{cid}", _cap("\n".join(lines), self.max_chars), "SPEC",
+                                         pinned=True))
+        return out
 
     def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
         """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
@@ -937,7 +973,10 @@ class TaskContext:
             f"- Libraries: {env.get('libraries') or 'the Python standard library only'}.",
             "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
             "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
-            "failed assertion."]
+            "failed assertion.",
+            "- The test is also run against a service that does not do what the criterion says; a test that still passes there is "
+            "refused as vacuous. Assert the values the criterion names in the body or the state, never the status code alone; when the "
+            "criterion names only a status, contrast it with a request that must get another one."]
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
         if self.candidate_disk:

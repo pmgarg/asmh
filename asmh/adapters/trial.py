@@ -43,7 +43,7 @@ from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
-from asmh.adapters.runflow import (chain_started, record_context_strategy, record_model_provenance, record_run_context,
+from asmh.adapters.runflow import (ROUTE_RECORD, chain_started, record_context_strategy, record_model_provenance, record_run_context,
                                    routing_gate, run_checkpointer)
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
@@ -111,6 +111,13 @@ def context_model_port(model: Callable[[Mapping[str, Any]], Any], profiles: Any,
                                   "bundle is built (fail closed)")
         return routed, doc
     return model_of
+
+
+def _route_params(store: Any, request: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The parameters of the route this run was recorded to start on (routing_gate: before the start; none without a table)."""
+    with store.read() as u:
+        rec = u.projections.get(f"record:{ROUTE_RECORD}", request["run_id"])
+    return thaw(rec.data).get("params") or {} if rec is not None else {}
 
 
 def _delivered_reports():
@@ -382,6 +389,7 @@ class PiTrial:
         self.adapter.model_profile_of = lambda req: (
             profiles(req.get("model_profile")) if profiles is not None and req.get("model_profile") else
             None if profiles is not None else profile_document)
+        self.adapter.route_params_of = lambda req: _route_params(cp.store, req)     # RUN-04: the pinned route's effort
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=context_model_port(model, profiles, profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria

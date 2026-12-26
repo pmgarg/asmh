@@ -5,10 +5,24 @@
 // file holds no policy of its own: if the shim is unreachable the call fails, it never runs locally.
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
+import * as fs from "node:fs";
 import * as http from "node:http";
 
-function call(tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
-  const body = JSON.stringify({ tool, args });
+// LLD C12.3: a reminder goes in at the start of the next model turn, never into tool output (models ignore it there). Pi's
+// history does not hold it, so it is put back at the same place, after the tool results it followed, in every later
+// request: the conversation the provider sees only ever grows.
+// They are kept in a file too: Pi is started again on the same session when a completion is refused.
+const REMINDERS_FILE = process.env.ASMH_REMINDERS || "";
+const REMINDERS = new Map<string, string>(
+  REMINDERS_FILE && fs.existsSync(REMINDERS_FILE) ? JSON.parse(fs.readFileSync(REMINDERS_FILE, "utf8")) : []);
+
+function remember(id: string, text: string): void {
+  REMINDERS.set(id, text);
+  if (REMINDERS_FILE) fs.writeFileSync(REMINDERS_FILE, JSON.stringify([...REMINDERS]));
+}
+
+function call(id: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+  const body = JSON.stringify({ id, tool, args });
   return new Promise((resolve) => {
     const req = http.request(
       { socketPath: process.env.ASMH_TOOL_SOCK, path: "/tool", method: "POST",
@@ -18,7 +32,11 @@ function call(tool: string, args: Record<string, unknown>): Promise<{ text: stri
         res.setEncoding("utf8");
         res.on("data", (c) => (data += c));
         res.on("end", () => {
-          try { const r = JSON.parse(data); resolve({ text: String(r.text), isError: Boolean(r.isError) }); }
+          try {
+            const r = JSON.parse(data);
+            if (r.reminder) remember(id, String(r.reminder));
+            resolve({ text: String(r.text), isError: Boolean(r.isError) });
+          }
           catch { resolve({ text: "[asmh: invalid answer from the shim]", isError: true }); }
         });
       });
@@ -73,18 +91,38 @@ const PROPOSAL_TOOLS = KINDS.length === 0 ? [] : [
 // run 20: Pi's request builder caps max_tokens at min(model maxTokens, 32000); the run's pinned model profile decides
 // instead (ASMH_MAX_TOKENS = its max_output_tokens). The gateway's per-call reservation prices that worst case.
 const MAX_TOKENS = Number(process.env.ASMH_MAX_TOKENS || "0");
+// RUN-04: the pinned route's effort, for a model whose profile says it reasons by effort level. Its thinking is asked for with
+// a summary: Pi drops a thinking block with empty text when it sends the conversation again, and the model would start every
+// tool step without the reasoning before it. (Pi's own `reasoning` option sends a token budget, which these models refuse.)
+const REASONING = process.env.ASMH_ADAPTIVE_THINKING === "1";
+const EFFORT = process.env.ASMH_EFFORT || "";
+
+function withReminders(messages: any[]): any[] {
+  if (REMINDERS.size === 0) return messages;
+  return messages.map((m) => {
+    if (!m || m.role !== "user" || !Array.isArray(m.content)) return m;
+    const due = m.content.filter((b: any) => b && b.type === "tool_result" && REMINDERS.has(b.tool_use_id))
+                         .map((b: any) => ({ type: "text", text: REMINDERS.get(b.tool_use_id) }));
+    return due.length === 0 ? m : { ...m, content: [...m.content, ...due] };
+  });
+}
 
 export default function (pi: ExtensionAPI) {
-  if (MAX_TOKENS > 0) {
-    pi.on("before_provider_request", (event: any) =>
-      (event && event.payload && typeof event.payload === "object") ? { ...event.payload, max_tokens: MAX_TOKENS }
-                                                                    : undefined);
-  }
+  pi.on("before_provider_request", (event: any) => {
+    const p = event && event.payload;
+    if (!p || typeof p !== "object") return undefined;
+    const out: any = { ...p };
+    if (Array.isArray(p.messages)) out.messages = withReminders(p.messages);
+    if (MAX_TOKENS > 0) out.max_tokens = MAX_TOKENS;
+    if (REASONING) out.thinking = { type: "adaptive", display: "summarized" };
+    if (EFFORT) out.output_config = { ...(p.output_config || {}), effort: EFFORT };
+    return out;
+  });
   for (const t of [...TOOLS, ...PROPOSAL_TOOLS]) {
     pi.registerTool({
       name: t.name, label: t.name, description: t.description, parameters: t.parameters,
-      async execute(_id: string, params: Record<string, unknown>) {
-        const r = await call(t.name, params);
+      async execute(id: string, params: Record<string, unknown>) {
+        const r = await call(id, t.name, params);
         return { content: [{ type: "text", text: r.text }], details: {}, isError: r.isError };
       },
     });

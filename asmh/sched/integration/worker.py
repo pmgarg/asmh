@@ -205,7 +205,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;
         # without a controller the root declaration is flagged too (nothing could verify it: fail closed)
         checked = dependency_check_of is not None and dependency_check_of(d.get("project_id")) is not None
-        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE))
+        return sorted(p for p in changed if is_dependency_manifest(p, host.file_reader(cand)) and not (checked and p == DEPS_FILE))
 
     def requirements(task_id: str) -> list[dict]:
         d = data(task_id) or {}

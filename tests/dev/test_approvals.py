@@ -78,7 +78,7 @@ def owner_key():
         from asmh.security.api import generate_key_pair
         from tests.dev.policy_fixtures import ensure_tools
         ensure_tools()
-        _OWNER["key"] = generate_key_pair(Path(tempfile.mkdtemp(prefix="asmh-owner-")) / "k", "pw-owner")
+        _OWNER["key"] = generate_key_pair(Path(tempfile.mkdtemp(prefix="test-owner-")) / "k", "pw-owner")
     return _OWNER["key"]
 
 
@@ -222,6 +222,14 @@ def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
 
 
+def test_an_author_written_as_human_id_is_the_same_person(w):
+    """SEC-12: a trace writes a person as human:<id>; the approver is compared by the bare directory id."""
+    ap = approver_for("SPEC")
+    rid, _ = w.ask("SPEC", authors=[f"human:{ap}"])
+    with guard_fails("author"):
+        w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
+
+
 @pytest.mark.parametrize("kind", OPEN_KINDS)
 @pytest.mark.parametrize("who", [{"id": "builder-1", "kind": "agent_role"}, {"id": "builder-1", "kind": "human"},
                                  {"id": "asmh-integration-controller", "kind": "service"}])
@@ -270,11 +278,12 @@ def test_release_approvals_cannot_be_requested_while_releases_are_off(w, kind):
         w.ask(kind, subject=("release", "rel_2"), requested_by=SVC, reviewers=["rita"])
 
 
-def test_reviewer_rule_applies_to_release_records(w):
+@pytest.mark.parametrize("written", ["rita", "human:rita"])                             # SEC-12: a trace's writing of a person
+def test_reviewer_rule_applies_to_release_records(w, written):
     """The RELEASE reviewer rule of separation_of_duties, exercised on a record written directly (requests for
     RELEASE are refused at runtime until phase 4, but the guard must already hold)."""
     w.binds["release"]["rel_3"] = {}
-    rid, _ = w.ask("REVIEW", subject=("release", "rel_3"), requested_by=SVC, reviewers=["rita"])
+    rid, _ = w.ask("REVIEW", subject=("release", "rel_3"), requested_by=SVC, reviewers=[written])
     p = w.state("approval", rid)
     with w.store.transaction() as u:
         w.engine._write_entity(u, Command("approval", rid, "", p.version, SVC, "", PRJ), "approval", rid, "REQUESTED",

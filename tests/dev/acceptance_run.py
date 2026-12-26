@@ -94,6 +94,24 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
     return {"name": row["name"], "loaded": loaded, "signers": signers, "require_use": require_use}
 
 
+HELDOUT_RESULT = "heldout-result.json"                          # the owner's signed aggregate, beside the acceptance suites
+
+
+def verifier_qualification(executor: Any, *, approvals: bytes | None = None, trust: Any = None) -> dict:
+    """FR-VR-19 (EV2-08): is this run's verifier qualified on the owner's held-out suite? Asked at the start of every protected
+    trial and stated in its report with the reasons; never assumed. ``approvals`` and ``trust`` exist for tests: a run reads
+    both from the protected governance ref."""
+    from asmh.evals import heldout_approval as HA
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    if trust is None:
+        try:
+            raw, approvals = protected_file("governance/reviewers/register.json"), protected_file(HA.APPROVALS_GOVERNANCE_PATH)
+        except AcceptanceRefused as exc:
+            return {"in_force": False, "problems": [str(exc)]}
+        trust = ReviewerTrust(ReviewerRegister(json.loads(raw)["entries"])) if raw else None
+    return HA.qualification_report(private_dir() / HELDOUT_RESULT, approvals, executor, trust)
+
+
 def channel_of(acceptance: Mapping, review_dir: Path):
     from asmh.evals.qa_review import QaManifestChannel
     return QaManifestChannel(review_dir, acceptance["signers"], acceptance["loaded"], require_use=acceptance["require_use"])
@@ -129,10 +147,10 @@ _TREES = ("isolation", "isolation_detail", "model_provenance", "runs_unrecorded"
 _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security_approver"),
           "data_protection": ("holds", "mode"), "pre_call_checks": ("recovery", "policy", "reservation"),
           "identity": ("reservation", "project_id", "generation", "model_id"),
-          "accounting": ("ok", "provider", "synthetic", "budget_account_usd"),
+          "accounting": ("ok", "provider", "provider_runs", "synthetic", "earlier", "trial", "budget", "accepted_by_owner"),
           "acceptance": ("suite", "digest", "file_sha256", "checks", "qa", "manifest", "waiting", "verdict_packet"),
           "resumed_from": ("github_run", "ledger_run", "ended", "recovery", "charged_usd_before", "unaccounted_usd"),
-          "protocol_probe": ("ok", "usd")}
+          "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "model_inventory": ("in_force",)}
 
 
 def _plain(x: Any) -> Any:

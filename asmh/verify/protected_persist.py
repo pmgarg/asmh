@@ -18,6 +18,9 @@ Storage
   transaction: HMAC-SHA256 under ``seal_key`` when the composition gives one, else SHA-256. On load the log chain is
   verified and the seal recomputed; a tampered, truncated or reordered file is REFUSED (``PolicyDenied``), never reset.
   Without ``seal_key`` the seal detects corruption and naive edits; with it, an edit by anyone without the key.
+* on a plane with per-project encryption (``cipher``; SEC-03, NFR-PR-04) the content columns (a test's record, body and
+  author job, its dispute and its notes) are sealed under the project's key, bound to their test and column; ids, digests
+  and the access log stay in clear. A file with content in clear is refused then: it was written before or beside the plane.
 * a second writer is detected: the persisted log length must equal what this process last wrote (else ``Conflict``).
 """
 from __future__ import annotations
@@ -33,7 +36,7 @@ import threading
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from asmh.core.api import (Conflict, PolicyDenied, ValidationError, audit_store_access, canonical_json,
                            prepare_state_dir)
@@ -56,6 +59,19 @@ CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT N
 _PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
                    "current_requirement_version", "review_binding_problems", "semantic_review",
                    "qualification_evidence", "vacuity_verified"})
+
+
+def _json(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True).encode("utf-8")
+
+
+def unsealed_content(path: str | os.PathLike) -> int:
+    """How many content values of a protected test store file are stored in clear."""
+    from asmh.security.api import is_sealed_bytes
+    with closing(sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)) as c:
+        rows = [v for row in c.execute("SELECT record, body, authored_by FROM tests") for v in row]
+        rows += [v for t, col in (("disputes", "dispute"), ("notes", "notes")) for (v,) in c.execute(f"SELECT {col} FROM {t}")]
+    return sum(1 for v in rows if v is not None and not is_sealed_bytes(v))
 
 
 def store_path(root: str | os.PathLike, project_id: str) -> Path:
@@ -81,6 +97,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     :func:`persistent_protected_store`, which loads (and verifies) the persisted state."""
     path: Path | None = None
     seal_key: bytes | None = None
+    cipher: Any = None
     _persisted_log: int = 0
     _depth: int = field(default=0, repr=False)        # nested public calls flush once, at the outermost
     # A's cp21 drill: one object shared across threads (a worker and a proposal committer) must not interleave public
@@ -106,6 +123,21 @@ class PersistentProtectedTestStore(ProtectedTestStore):
             return "hmac-sha256:" + hmac.new(self.seal_key, data, hashlib.sha256).hexdigest()
         return "sha256:" + hashlib.sha256(data).hexdigest()
 
+    # ------------------------------------------------------------------ content columns
+    def _put(self, handle: str, column: str, data: bytes) -> Any:
+        """The stored form of a content column: sealed bytes under a cipher, else the value itself."""
+        if self.cipher is not None:
+            return self.cipher.seal(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, data)
+        return data if column == "body" else data.decode("utf-8")
+
+    def _get(self, handle: str, column: str, stored: Any) -> bytes:
+        if self.cipher is None:
+            return stored if isinstance(stored, bytes) else str(stored).encode("utf-8")
+        if not isinstance(stored, bytes):
+            raise PolicyDenied(f"protected store {self.path.name}: the {column} of {handle} is not sealed under its project's "
+                               "key; refused")
+        return self.cipher.open(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, stored)
+
     # ------------------------------------------------------------------ disk
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, isolation_level=None, timeout=10)
@@ -127,16 +159,16 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                                r.at, r.prev, r.hash))
                 for h, e in self._tests.items():
                     c.execute("INSERT OR REPLACE INTO tests VALUES (?,?,?,?,?,?,?)",
-                              (h, json.dumps(e.record, sort_keys=True), e.body, int(e.critical), e.reviewed_by,
-                               int(e.stale), None if e.authored_by is None else json.dumps(e.authored_by,
-                                                                                            sort_keys=True)))
+                              (h, self._put(h, "record", _json(e.record)), self._put(h, "body", e.body), int(e.critical),
+                               e.reviewed_by, int(e.stale),
+                               None if e.authored_by is None else self._put(h, "authored_by", _json(e.authored_by))))
                 c.executemany("INSERT OR REPLACE INTO req_versions VALUES (?,?)", list(self._req_versions.items()))
                 c.executemany("INSERT OR REPLACE INTO refs VALUES (?,?)", list(self._refs.items()))
                 c.executemany("INSERT OR REPLACE INTO disputes VALUES (?,?)",
-                              [(h, json.dumps(e.disputed, sort_keys=True)) for h, e in self._tests.items()
+                              [(h, self._put(h, "dispute", _json(e.disputed))) for h, e in self._tests.items()
                                if e.disputed is not None])
                 c.execute("DELETE FROM notes")
-                c.executemany("INSERT INTO notes VALUES (?,?)", [(h, json.dumps(e.notes, sort_keys=True))
+                c.executemany("INSERT INTO notes VALUES (?,?)", [(h, self._put(h, "notes", _json(e.notes)))
                                                                  for h, e in self._tests.items() if e.notes])
                 c.execute("INSERT OR REPLACE INTO meta VALUES ('seal', ?)", (self._seal(),))
                 c.execute("COMMIT")
@@ -170,10 +202,13 @@ class PersistentProtectedTestStore(ProtectedTestStore):
         if meta.get("format") != FORMAT or meta.get("project_id") != self.project_id:
             raise PolicyDenied(f"protected store {self.path.name} is not this project's ({meta.get('project_id')})")
         try:
-            self._tests = {h: _Entry(json.loads(rec), bytes(body), h, critical=bool(crit), reviewed_by=rev,
-                                     stale=bool(st), authored_by=None if auth is None else json.loads(auth),
-                                     disputed=json.loads(disputes[h]) if h in disputes else None,
-                                     notes=json.loads(notes[h]) if h in notes else {})
+            def load(h: str, column: str, stored: Any) -> Any:
+                return json.loads(self._get(h, column, stored))
+            self._tests = {h: _Entry(load(h, "record", rec), self._get(h, "body", body), h, critical=bool(crit),
+                                     reviewed_by=rev, stale=bool(st),
+                                     authored_by=None if auth is None else load(h, "authored_by", auth),
+                                     disputed=load(h, "dispute", disputes[h]) if h in disputes else None,
+                                     notes=load(h, "notes", notes[h]) if h in notes else {})
                            for h, rec, body, crit, rev, st, auth in tests}
             self._req_versions = {r: int(v) for r, v in versions}
             self._refs = dict(refs)
@@ -244,7 +279,7 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
                                operator_allowed: Callable[[str], bool] = lambda _pid: False,
                                reviewer_roles: frozenset[str] = DEFAULT_REVIEWER_ROLES,
                                sandbox_roots: Iterable[str | os.PathLike] = (),
-                               seal_key: bytes | None = None) -> PersistentProtectedTestStore:
+                               seal_key: bytes | None = None, cipher: Any = None) -> PersistentProtectedTestStore:
     """The project's tier-2 protected test store under the controller-only ``root``, loaded and verified (see the
     module docstring). Refused when the location is reachable by anyone but the controller, or the file was altered."""
     if not os.path.lexists(root):
@@ -257,11 +292,11 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
                            findings=bad)
     existed = path.exists()
     s = PersistentProtectedTestStore(project_id, clock, human_roles=human_roles, reviewer_roles=reviewer_roles,
-                                     operator_allowed=operator_allowed, path=path, seal_key=seal_key)
+                                     operator_allowed=operator_allowed, path=path, seal_key=seal_key, cipher=cipher)
     s._load()
     if not existed:
         os.chmod(path, 0o600)
     return s
 
 
-__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "store_path"]
+__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "store_path", "unsealed_content"]

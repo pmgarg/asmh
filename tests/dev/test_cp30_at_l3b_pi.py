@@ -13,6 +13,7 @@ import json
 import pytest
 
 from asmh.adapters.api import context_strategy_of
+from asmh.adapters.pi.runtime import PI_RETRY
 from asmh.core.api import ReadView
 from tests.dev.test_context_strategy_runs import _launch
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
@@ -47,7 +48,7 @@ def test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_t
         seen = agent.tool_results(impl)
         assert rec is not None and rec["strategy"] == strategy and \
             rec["pi_settings"] == {"compaction": {"enabled": compaction}} and \
-            json.loads(seen[0].split("\n[exit code")[0]) == {"compaction": {"enabled": compaction}}, (rec, seen[0])  # AT-FR-CX-02: POSITIVE configured-strategy-applied-and-recorded-on-the-run
+            json.loads(seen[0].split("\n[exit code")[0]) == {"compaction": {"enabled": compaction}, "retry": PI_RETRY}, (rec, seen[0])  # AT-FR-CX-02: POSITIVE configured-strategy-applied-and-recorded-on-the-run
         big = seen[1]
         assert "full output in .asmh/outputs/" in big and len(big) < 4000 and \
             big.count("asmh-offload-line") < 4000, big[:2000]  # AT-FR-CX-02: POSITIVE large-output-offloaded-to-a-file-by-path

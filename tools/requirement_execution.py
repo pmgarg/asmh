@@ -107,8 +107,9 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from functools import lru_cache
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Collection
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE_DIR = "candidates/integration/phase1-execution"
@@ -180,10 +181,12 @@ def is_output(path: str) -> bool:
 
 
 def dirty_paths(root: Path) -> list[str]:
-    out = git(root, "status", "--porcelain", "--untracked-files=all")
-    if out is None:
+    # V-IA-04: --no-renames names a moved file at both its places (its old name is what is missing), -z gives every name unquoted
+    r = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
+                       capture_output=True)
+    if r.returncode != 0:
         return ["<not a git work tree>"]
-    return [ln[3:].split(" -> ")[-1].strip('"') for ln in out.splitlines() if ln.strip()]
+    return [os.fsdecode(x)[3:] for x in r.stdout.split(b"\0") if x]
 
 
 def provenance(root: Path = ROOT) -> dict[str, str]:
@@ -447,13 +450,23 @@ def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> d
     return rec
 
 
+def _changed_paths(root: Path, commit: str, candidate: str) -> list[str] | None:
+    """Every path that differs between two commits, or None when git cannot tell (never "nothing changed"). P0EV-03: a
+    moved file counts under both names and names are read unquoted (-z)."""
+    r = subprocess.run(["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", commit, candidate],
+                       capture_output=True)
+    return None if r.returncode else [os.fsdecode(x) for x in r.stdout.split(b"\0") if x]
+
+
 def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
     """None when evidence produced at `commit` describes the candidate's code, else why not."""
     if commit == candidate:
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     other = [p for p in changed if not is_output(p)]
     if other:
         return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} file(s) "
@@ -475,13 +488,48 @@ _KVM_PY_PATH = re.compile(r"(?<![A-Za-z0-9_./-])((?:tests|tools)/[A-Za-z0-9_/.-]
 _KVM_MODULE = re.compile(r"(?:tests|tools)(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
-def _git_files(root: Path, rev: str) -> set[str]:
-    return set((git(root, "ls-tree", "-r", "--name-only", rev) or "").splitlines())
+def _git_blobs(root: Path, rev: str) -> dict[str, str]:
+    """{path: blob id} of the commit's files, names unquoted."""
+    r = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "-z", rev], capture_output=True)
+    rows = (os.fsdecode(x).partition("\t") for x in r.stdout.split(b"\0") if x) if r.returncode == 0 else ()
+    return {name: meta.split()[2] for meta, _, name in rows}
 
 
-def _module_files(mod: str, files: set[str]) -> list[str]:
+def _module_files(mod: str, files: Collection[str]) -> list[str]:
     base = mod.replace(".", "/")
     return [f for f in (base + ".py", base + "/__init__.py") if f in files]
+
+
+@lru_cache(maxsize=None)
+def _names_in(root: Path, blob: str, pkg: str) -> tuple[frozenset[str], frozenset[str]] | None:
+    """(modules, paths) under tests/ and tools/ that the Python source `blob`, a file of package `pkg`, imports or names; None
+    when it cannot be read or parsed. Kept by the blob's id, which is its content: the same file of another commit is not read
+    and parsed again (the checklist asks for the closure of every KVM record's commit)."""
+    import ast
+    src = git(root, "cat-file", "blob", blob)
+    try:
+        tree = ast.parse(src if src is not None else "\0")
+    except (SyntaxError, ValueError):
+        return None
+    mods: set[str] = set()
+    paths: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = pkg.split(".")
+                if node.level - 1 > len(parts):
+                    return None
+                stem = ".".join(parts[:len(parts) - (node.level - 1)])
+                base = f"{stem}.{node.module}" if node.module else stem
+            else:
+                base = node.module or ""
+            mods |= {base} | {f"{base}.{a.name}" for a in node.names}
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            mods |= set(_KVM_MODULE.findall(node.value))
+            paths |= set(_KVM_PY_PATH.findall(node.value))
+    return frozenset(m for m in mods if m.split(".")[0] in ("tests", "tools")), frozenset(paths)
 
 
 def kvm_closure(root: Path, rev: str, workflow: str) -> set[str] | None:
@@ -489,55 +537,42 @@ def kvm_closure(root: Path, rev: str, workflow: str) -> set[str] | None:
     names, every conftest.py and package __init__.py under tests/ and tools/, and transitively every tests.* / tools.*
     module they import (absolute or relative) or name as a module string or a tests/ or tools/ path. None when a
     file of the closure cannot be read or parsed (the caller then treats every changed file as relevant)."""
-    import ast
-    files = _git_files(root, rev)
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    got = _closure_at(root, commit, workflow) if commit else None
+    return None if got is None else set(got)
+
+
+@lru_cache(maxsize=None)
+def _closure_at(root: Path, commit: str, workflow: str) -> frozenset[str] | None:
+    """kvm_closure at an exact commit (its id, never a name that can move)."""
+    files = _git_blobs(root, commit)
     if not files:
         return None
+
+    def of_module(mod: str) -> set[str]:                     # a package's __init__ runs on import of its children
+        parts = mod.split(".")
+        return {f for i in range(1, len(parts) + 1) for f in _module_files(".".join(parts[:i]), files)}
     todo = {f for f in files if f.startswith(("tests/", "tools/")) and f.endswith(("/conftest.py", "/__init__.py"))}
-    for wf in [workflow] if workflow in files else []:
-        text = git(root, "show", f"{rev}:{wf}")
+    if workflow in files:
+        text = git(root, "cat-file", "blob", files[workflow])
         if text is None:
             return None
         todo |= {m for m in _KVM_PY_PATH.findall(text) if m in files}
         for m in _KVM_MODULE.findall(text):                  # `-p tests.dev.scenario_hits`, `python -m tools.x`
-            parts = m.split(".")
-            for i in range(1, len(parts) + 1):
-                todo |= set(_module_files(".".join(parts[:i]), files))
+            todo |= of_module(m)
     seen: set[str] = set()
     while todo:
         f = todo.pop()
         if f in seen:
             continue
         seen.add(f)
-        src = git(root, "show", f"{rev}:{f}")
-        try:
-            tree = ast.parse(src if src is not None else "\0", filename=f)
-        except (SyntaxError, ValueError):
+        names = _names_in(root, files[f], f.rsplit("/", 1)[0].replace("/", "."))
+        if names is None:
             return None
-        pkg = f.rsplit("/", 1)[0].replace("/", ".")
-        for node in ast.walk(tree):
-            mods: list[str] = []
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    parts = pkg.split(".")
-                    if node.level - 1 > len(parts):
-                        return None
-                    stem = ".".join(parts[:len(parts) - (node.level - 1)])
-                    base = f"{stem}.{node.module}" if node.module else stem
-                else:
-                    base = node.module or ""
-                mods = [base] + [f"{base}.{a.name}" for a in node.names]
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                mods = [m for m in _KVM_MODULE.findall(node.value)]
-                todo |= {m for m in _KVM_PY_PATH.findall(node.value) if m in files}
-            for m in mods:
-                if m.split(".")[0] in ("tests", "tools"):
-                    parts = m.split(".")
-                    for i in range(1, len(parts) + 1):        # a package's __init__ runs on import of its children
-                        todo |= set(_module_files(".".join(parts[:i]), files))
-    return seen
+        todo |= {p for p in names[1] if p in files}
+        for m in names[0]:
+            todo |= of_module(m)
+    return frozenset(seen)
 
 
 def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:
@@ -559,7 +594,9 @@ def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: 
         return None
     if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
         return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
-    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    changed = _changed_paths(root, commit, candidate)
+    if changed is None:
+        return f"stale: the files changed between {commit[:12]} and the candidate {candidate[:12]} cannot be read"
     if all(is_output(p) for p in changed):
         return None
     a, b = kvm_closure(root, commit, workflow), kvm_closure(root, candidate, workflow)

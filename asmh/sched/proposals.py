@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 from asmh.sched.leases import lease_of
@@ -142,6 +142,10 @@ class ProposalPipeline:
                        for e in self._envelope.iter_errors(env)})
         if errs:
             return None, ["schema: " + e for e in errs[:10]]
+        try:
+            check_proposal(thaw(p))                    # SR-00 (FR-CP-13): no field the control plane derives
+        except ValidationError as e:
+            return None, [str(x) for x in (e.extensions or {}).get("errors") or [e.detail]][:10]
         # 2. the run and its lease
         if getattr(run, "revoked", True):
             return None, ["run is not live: its authority is revoked"]

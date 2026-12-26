@@ -61,7 +61,7 @@ def synthetic_qa_register(use="QUALIFIED", entries=1):
     import tempfile
     from pathlib import Path
     from asmh.verify.api import register_entry
-    d = Path(tempfile.mkdtemp(prefix="asmh-qa-register-"))
+    d = Path(tempfile.mkdtemp(prefix="test-qa-register-"))
     head = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
     es = [register_entry("ssh-ed25519 " + base64.b64encode(head + os.urandom(32)).decode(), f"qa-person-{i}",
                          use=use, registered_by="olivia", now="2026-12-19T00:00:00Z") for i in range(entries)]

@@ -309,6 +309,9 @@ def main(argv: list[str]) -> int:
         return 0
     import requirement_checklist as RC
     rows = {r["requirement"]: r for r in RC.checklist("1")}
+    unknown = [rid for rid in a.requirement if rid not in rows]
+    if unknown:                                             # SW4-05: a name that means nothing is never "verified"
+        ap.error(f"not a phase 1 requirement: {', '.join(unknown)}")
     if a.cmd == "export":
         want = a.requirement or ([k for k, r in rows.items() if r["reached"] in ("BUILDER_VALIDATED",
                                                                               "INDEPENDENTLY_VERIFIED")] if a.all else [])
@@ -329,7 +332,8 @@ def main(argv: list[str]) -> int:
                   "verdict_problem": at["verdict_problem"]} for at in r["acceptance_tests"]]
            for rid, r in rows.items() if not a.requirement or rid in a.requirement}
     print(json.dumps(res, indent=1))
-    return 0 if all(x["independent_verdict"] for v in res.values() for x in v) else 1
+    # SW4-05: a requirement without an acceptance test is not verified, and nothing selected verifies nothing
+    return 0 if res and all(v and all(x["independent_verdict"] for x in v) for v in res.values()) else 1
 
 
 if __name__ == "__main__":

@@ -2297,7 +2297,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
             out.append(case)
             continue
         fac = criterion_facets(crit)
-        pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
+        pol = next((p for p in ("REFUSAL", "ERROR") if p in (fac.get("polarity") or ())), None)
         r = analyse(rec, t["body"].encode("utf-8"), ob, comp, criteria_texts=crits,
                     values=list(fac.get("then_values") or ()), polarity=pol)
         refused_by = sorted(k for k, c in r["checks"].items() if c.get("ok") is False)
@@ -2697,6 +2697,17 @@ def anchors_under(entries: list, signed_seq: int, store_id: str) -> dict | None:
             if a is not None and a.get("store_id") == store_id:
                 latest = dict(a)
     return latest
+
+
+def recorded_log_anchor(store_id: str) -> dict | None:
+    """The newest log anchor summary of ``store_id`` in this runner's archive inventory, signed by the owner or not yet; None when
+    there is none, and when the inventory cannot be read or does not verify (then nothing counts as recorded)."""
+    key, _why = _seal_key(create=False)
+    if key is None:
+        return None
+    with _inventory_lock():
+        inv = _read_inventory(key)
+    return anchors_under(list(inv["entries"]), len(inv["entries"]) - 1, store_id) if inv["status"] == "VALID" else None
 
 
 def checkpointed_log_anchor(root: Path, store_id: str, *, checkpoints: Any, trust: Any) -> tuple[dict | None, list]:

@@ -1,0 +1,176 @@
+"""SEC-12: what a server does with a client's length header, which address a checked connection uses, and which file names
+declare dependencies."""
+from __future__ import annotations
+
+import json
+import socket
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.adapters.pi import channel, model_channel
+from asmh.api.http import serve_in_thread
+from asmh.sched.integration.controller import is_dependency_manifest
+from asmh.security import gateway
+from asmh.security.dep_controller import merge_dependency_problems
+from asmh.security.dep_sources import GuardedFetcher, RegistrySource
+from asmh.security.egress import EgressPolicy, connect_any
+from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS
+
+
+def _ask(sock, head: str) -> bytes:
+    """The whole answer, the client keeping its side open (a server that waits for more never answers)."""
+    with sock as s:
+        s.settimeout(5)
+        s.sendall(f"POST /v1/x HTTP/1.1\r\nHost: x\r\n{head}\r\n".encode())
+        out = b""
+        while chunk := s.recv(65536):
+            out += chunk
+    return out
+
+
+BAD = ["Content-Length: -1\r\n", "Content-Length: ten\r\n", "Content-Length: 1_0\r\n",
+       "Content-Length: 2\r\nContent-Length: 3\r\n"]
+
+
+@pytest.mark.parametrize("head", [*BAD, "Transfer-Encoding: chunked\r\n"])
+def test_the_api_answers_a_bad_length_and_closes(head):
+    app = SimpleNamespace(handle=lambda *a, **k: pytest.fail("the request reached the API"))
+    srv, _ = serve_in_thread(app)
+    try:
+        out = _ask(socket.create_connection(srv.server_address), head)
+    finally:
+        srv.shutdown()
+    assert out.startswith(b"HTTP/1.1 400") and b"Length" in out
+
+
+@pytest.mark.parametrize("head", BAD)
+def test_the_agent_facing_servers_answer_a_bad_length(tmp_path, head):
+    def refuse(*a):
+        raise AssertionError("the request reached the handler")
+    srv, _ = channel.serve_json(tmp_path / "a.sock", refuse)
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(str(tmp_path / "a.sock"))
+    try:
+        assert b" 400 " in _ask(s, head).split(b"\r\n")[0]
+    finally:
+        srv.shutdown()
+    srv = model_channel.serve_model_channel(tmp_path / "m.sock", refuse)
+    srv = srv[0] if isinstance(srv, tuple) else srv
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(str(tmp_path / "m.sock"))
+    try:
+        assert b" 413 " in _ask(s, head).split(b"\r\n")[0]
+    finally:
+        srv.shutdown()
+
+
+@pytest.mark.parametrize("size", [b"-5", b"ffffffffffff"])
+def test_a_chunk_size_is_checked_before_it_is_read(size):
+    import io
+    with pytest.raises(ValueError):
+        model_channel._read_chunked(io.BytesIO(size + b"\r\nabc"))
+
+
+def test_every_checked_address_is_tried():
+    tried = []
+
+    def connect(a, p):
+        tried.append(a)
+        if ":" in a:
+            raise OSError("no IPv6 route")
+        return "connection"
+    assert connect_any(["2606:4700::1", "8.8.8.8"], 443, connect) == ("8.8.8.8", "connection") and len(tried) == 2
+    with pytest.raises(OSError, match="no IPv6"):
+        connect_any(["2606:4700::1"], 443, connect)
+    with pytest.raises(OSError):
+        connect_any([], 443, connect)
+
+
+def test_the_dependency_fetcher_reaches_a_host_whose_first_address_is_unreachable():
+    a, b = socket.socketpair()
+
+    def server():
+        b.recv(65536)
+        b.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    threading.Thread(target=server, daemon=True).start()
+
+    def connect(addr, port):
+        if ":" in addr:
+            raise OSError("no IPv6 route")
+        return a
+    f = GuardedFetcher(RegistrySource("pypi", "pypi.org", "https://pypi.org", ("files.pythonhosted.org:443",), "pep740"),
+                       resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"], connect=connect, tls=lambda s, h: s)
+    assert f.get("https://pypi.org/simple/x/", api=True)[:2] == (200, b"ok") and f.trail[-1]["address"] == "8.8.8.8"
+    b.close()
+
+
+@pytest.mark.parametrize("head", BAD)
+def test_the_model_gateway_answers_a_bad_length(monkeypatch, head):
+    gw = ModelGateway(GatewayConfig("api.anthropic.com", {}, 1.0, lambda: "k"), transport=lambda *a: pytest.fail("called"))
+    monkeypatch.setattr(gw, "handle", lambda *a, **k: pytest.fail("the request reached the gateway"))
+    srv = gw.serve("127.0.0.1", 0)
+    try:
+        assert b" 400 " in _ask(socket.create_connection(srv.server_address), head).split(b"\r\n")[0]
+    finally:
+        srv.shutdown()
+
+
+def test_the_provider_transport_reaches_a_provider_whose_first_address_is_unreachable(monkeypatch):
+    a, b = socket.socketpair()
+
+    def server():
+        b.recv(65536)
+        b.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: x\r\nContent-Length: 2\r\n\r\nok")
+    threading.Thread(target=server, daemon=True).start()
+    tried = []
+
+    def connect(address, timeout=None):
+        tried.append(address[0])
+        if ":" in address[0]:
+            raise OSError("no IPv6 route")
+        return a
+    monkeypatch.setattr(gateway, "socket", SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(gateway, "_CALL_TICKET", SimpleNamespace(get=lambda: "ticket"))
+    t = PinnedHTTPS("api.anthropic.com", 443, EgressPolicy(["api.anthropic.com:443"]),
+                    resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"],
+                    context=SimpleNamespace(wrap_socket=lambda s, server_hostname: s))
+    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["2606:4700::1", "8.8.8.8"]
+    b.close()
+
+
+@pytest.mark.parametrize("path", ["Requirements.txt", "dev-requirements.txt", "requirements-dev.txt", "requirements/dev.txt",
+                                  "a/REQUIREMENTS/base.in", "Package.json", "svc/cargo.toml", "PyProject.toml",
+                                  "Asmh.deps.json", "App.CSPROJ", "PIPFILE"])
+def test_a_dependency_manifest_is_known_in_any_case_and_form(tmp_path, path):
+    assert is_dependency_manifest(path)
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("left-pad==1\n")
+    assert any(path in p for p in merge_dependency_problems(tmp_path, None, subject={}))
+
+
+@pytest.mark.parametrize("path", ["docs/requirements.md", "src/requirements_parser.py", "txt/requirementstxt", "goal.model",
+                                  "docs/myrequirements.txt"])
+def test_ordinary_files_are_no_manifest(tmp_path, path):
+    assert not is_dependency_manifest(path)
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text(json.dumps({}))
+    assert merge_dependency_problems(tmp_path, None, subject={}) == []
+
+
+@pytest.mark.parametrize("path", ["docs/non-functional-requirements.txt", "layout-constraints.txt", "docs/requirements/overview.txt"])
+def test_prose_with_a_name_like_pips_is_no_manifest_and_what_pip_reads_is(tmp_path, path):
+    """V-SB-10: an ordinary document refused the merge."""
+    f = tmp_path / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    for prose in ("The page loads in 200 ms.\nRequests >= 100 per second are served.\n", "Layout: two columns, at most 80 characters\n",
+                  "requests==2.0\nand a sentence, at which pip stops\n", "", "# only a comment\n"):
+        f.write_text(prose)
+        assert merge_dependency_problems(tmp_path, None, subject={}) == [], prose
+    for pip in ("requests\n", "requests >= 2, <3 ; python_version > '3'\n# why\n", "-r base.txt\n", "left-pad==1 \\\n  --hash=sha256:aa\n",
+                "x @ https://e.org/x.whl\n", "./vendor/thing\n", "\ufeffflask[async]>=3\n", "requests (>=2)\n"):
+        f.write_text(pip)
+        assert merge_dependency_problems(tmp_path, None, subject={}), pip
+    assert is_dependency_manifest(path) and is_dependency_manifest(path, lambda p: None)            # not readable: refused
+    assert is_dependency_manifest("requirements.txt", lambda p: b"any words at all")

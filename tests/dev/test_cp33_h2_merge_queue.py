@@ -88,7 +88,7 @@ def test_sw2_05_an_input_that_raises_in_every_verification_is_bounded_and_ends_a
 
 
 # ------------------------------------------------------------------------------------------------------------ SW2-07
-def test_sw2_07_a_file_name_that_is_not_utf8_is_read_not_raised(tmp_path):
+def test_sw2_07_a_file_name_that_is_not_utf8_is_a_refusal_with_its_reason(tmp_path):
     host = init_bare(tmp_path / "h.git")
 
     def git(*a, stdin=None):
@@ -101,10 +101,9 @@ def test_sw2_07_a_file_name_that_is_not_utf8_is_read_not_raised(tmp_path):
                + b"d\xe9\0")
     base = git("commit-tree", empty, "-m", "base")
     head = git("commit-tree", tree, "-p", base, "-m", "names")
-    assert host.tree_paths(tree) == ["caf\\xe9.txt", "d\\xe9/asmh.deps.json"]
-    assert host.changed_paths(base, head) == host.tree_paths(tree)
-    from asmh.sched.integration.controller import is_dependency_manifest
-    assert [is_dependency_manifest(p) for p in host.tree_paths(tree)] == [False, True]      # still found where it hides
+    for read in (lambda: host.tree_paths(tree), lambda: host.changed_paths(base, head)):
+        with pytest.raises(ValidationError, match="not UTF-8"):     # the worker counts it as this request's wait (SW2-05)
+            read()
 
 
 # ------------------------------------------------------------------------------------------------- SW3-04 / CORE2-10

@@ -16,9 +16,11 @@ gateway (for example `ANTHROPIC_BASE_URL=http://<gateway>:<port>`); the gateway
   PINNED provider protocol (PROTOCOL: Anthropic Messages, anthropic-version 2023-06-01; checkpoint 24 CP23-03) in
   its strict shape (every message, block, delta and event field; no duplicate JSON key; the request's model:
   checkpoint 25 CP24-02) and every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other answer (incomplete, cut,
-  invalid, contradictory, out of order, an unknown event / block / stop reason / billable field, an error, an
-  unsupported format, a transport failure) books the full reservation, and appends one usage record per call (no
-  prompts, no headers, no secrets). A request for another protocol version is refused before anything is reserved.
+  invalid, contradictory, out of order, an unknown event / block / stop reason / billable field, an error inside a
+  stream, an unsupported format, a transport failure) books the full reservation, and appends one usage record per
+  call (no prompts, no headers, no secrets). Two outcomes are certain to have cost nothing and settle at zero (review
+  finding RUN-01, CR-0074): the provider REFUSED the request with its documented error object (provider_refusal: an
+  HTTP error status, no message, no usage) and a call that never left this host (NotSent). A request for another protocol version is refused before anything is reserved.
 
 Not implemented here (documented limits): request redaction and data-class routing (phase 1 C19.2), multiple
 providers.
@@ -42,12 +44,18 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.egress import EgressPolicy
+from asmh.core.api import PolicyDenied, ValidationError, body_length
+from asmh.security.egress import EgressPolicy, connect_any
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
 CACHE_WRITE_FACTOR = 1.25        # 5-minute cache write (the default TTL), times the input rate, on every model
 CACHE_WRITE_FACTOR_1H = 2.0      # 1-hour cache write, times the input rate, on every model
+# RUN-03: the options of a request whose worst case is bounded here. Any other top-level field is refused before anything
+# is reserved: it may change the price (speed, inference_geo), run work elsewhere (mcp_servers, container, fallbacks) or
+# bring content this gateway has not seen (thread, context_management).
+REQUEST_FIELDS = frozenset({"model", "max_tokens", "messages", "system", "tools", "tool_choice", "stream", "temperature",
+                            "top_p", "top_k", "stop_sequences", "metadata", "thinking", "output_config", "cache_control"})
+STANDARD_PRICE = {"speed": ("standard",), "inference_geo": ("global",), "service_tier": ("standard_only",)}  # the priced values
 OVERHEAD_TOKENS = 4096           # provider-added input (tool-use system prompt etc.) not present in the body
 
 
@@ -270,8 +278,12 @@ def check_request(cfg: GatewayConfig, path: str, body: bytes) -> tuple[str, int]
     for t in req.get("tools") or []:
         if not isinstance(t, dict) or t.get("type") not in (None, "custom"):
             raise PolicyDenied("server-side tools are not allowed through the benchmark gateway")
-    if "mcp_servers" in req or "container" in req:
-        raise PolicyDenied("remote MCP servers and containers are not allowed")
+    for k, v in req.items():
+        if k in STANDARD_PRICE:
+            if v is not None and v not in STANDARD_PRICE[k]:
+                raise PolicyDenied(f"request option {k} = {str(v)[:80]!r} is not priced here (only {STANDARD_PRICE[k][0]!r})")
+        elif k not in REQUEST_FIELDS:
+            raise PolicyDenied(f"request option {str(k)[:80]!r} cannot be cost-bounded (not an option this gateway knows)")
     for blk in _content_blocks(req):
         if blk.get("type") not in ("text", "tool_use", "tool_result", "thinking", "redacted_thinking"):
             raise PolicyDenied(f"content block type {blk.get('type')!r} cannot be cost-bounded")
@@ -367,15 +379,16 @@ def _content_blocks(req: dict):
 #    deliberately generous BOUND (natural text and code average about 4 bytes a token), never an estimate: it can
 #    only make an answer INVALID (booked at its maximum), never lower a charge.
 # Strict shapes (checkpoint 25 CP24-02; PROTOCOL.message_fields / block_fields / delta_fields / event_fields):
-#  * JSON is parsed strictly at every level - the body, EVERY stream event's data and the tool input a stream
-#    assembles: a key held twice in one object (json.loads would keep the last copy silently; another parser, the
+#  * JSON is parsed strictly at every level - the body and EVERY stream event's data: a key held twice in one object (json.loads would keep the last copy silently; another parser, the
 #    provider's included, may read the first) or a NaN/Infinity constant is INVALID; so is a request body holding a
 #    key twice (check_request: refused before anything is reserved or forwarded);
 #  * blocks: text{text: str}; tool_use{id: non-empty str, name: non-empty str, input: object}; thinking{thinking:
 #    str, signature: non-empty str}; redacted_thinking{data: non-empty str}. Streamed, a block's start carries the
 #    same fields, except that a thinking signature arrives by signature_delta and must be there by its
-#    content_block_stop; a tool_use start carries `input` {} and its input_json_delta fragments, joined, must parse
-#    (strictly) to an OBJECT at content_block_stop (input both at the start and in deltas is contradictory);
+#    content_block_stop; a tool_use start carries `input` {} and input_json_delta fragments (input both at the start
+#    and in deltas is contradictory). RUN-01: whether the joined fragments are valid JSON says nothing about the call's
+#    usage (with eager_input_streaming, which the runtime asks for, the provider does not check them, and an answer cut
+#    at max_tokens leaves them open): the runtime judges them and never runs such a call (asmh.adapters.pi.runtime);
 #  * deltas: text_delta{text}, input_json_delta{partial_json}, thinking_delta{thinking}, signature_delta{signature},
 #    the field present and a string; message_delta.delta holds stop_reason and stop_sequence; each event holds the
 #    fields of its type (event_fields); message_start's message holds every message key (content [], stop_reason
@@ -392,6 +405,13 @@ def _content_blocks(req: dict):
 # model_context_window_exceeded are the provider's documented terminal reasons; each ends a turn whose usage is
 # final. The repository itself produces or reads end_turn, tool_use and max_tokens (adapters/scripted_agent.py,
 # adapters/pi/channel.py). Any other value - invented, misspelled, or a newer one - is UNSUPPORTED.
+# Refused requests (RUN-01, CR-0074): an HTTP error status with the provider's documented error object, {"type": "error",
+# "error": {"type", "message", "details"}, "request_id"}, carries no message: nothing was generated, so its complete usage
+# is zero. Only the documented error types below, and nothing beside those fields (a `usage` there is an answer this table
+# does not know). `timeout_error` is not among them: the provider had begun the work. An error EVENT inside a stream is
+# another case (the message had started): it stays an ERROR, booked at the maximum.
+REFUSAL_TYPES = frozenset({"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error",
+                           "conflict_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error"})
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")   # the pinned cache-write TTL tiers
 COMPLETE, INCOMPLETE, INVALID, ERROR, UNSUPPORTED, TRANSPORT_ERROR = (
@@ -420,7 +440,7 @@ class ProviderProtocol:
 
 
 PROTOCOL = ProviderProtocol(
-    version="anthropic-messages/2023-06-01/asmh-p2-1",
+    version="anthropic-messages/2023-06-01/asmh-cp33-1",
     anthropic_version="2023-06-01",
     stream_events=frozenset({"message_start", "content_block_start", "content_block_delta", "content_block_stop",
                              "message_delta", "message_stop", "ping", "error"}),
@@ -456,6 +476,8 @@ SUPERSEDED_PROTOCOLS = types.MappingProxyType({
                                                "settled COMPLETE) and was not kept in the partial figures",
     "anthropic-messages/2023-06-01/asmh-cp26": "phase 2, run 51758007523: did not name the provider's current usage fields "
                                                "(inference_geo, speed, output_tokens_details), so no real answer was measured",
+    "anthropic-messages/2023-06-01/asmh-p2-1": "independent review RUN-01: booked a request the provider refused, and an answer "
+                                               "whose tool input is not valid JSON, at the maximum",
 })
 if PROTOCOL.version in SUPERSEDED_PROTOCOLS:
     raise RuntimeError("PROTOCOL: the pinned version is listed as superseded")
@@ -804,25 +826,19 @@ class _Open:
         self.index, self.kind = index, cb["type"]
         self.signed = bool(cb.get("signature"))       # thinking: a signature (normally by signature_delta)
         self.input = cb.get("input")                  # tool_use: the input at its start ({} when deltas follow)
-        self.json: list[str] = []                     # tool_use: the input_json_delta fragments
 
     def add(self, dt: str, value: str, where: str) -> int:
         if dt == "signature_delta":
             self.signed = self.signed or bool(value)
             return 0                                  # opaque, not generated text
-        if dt == "input_json_delta":
-            if self.input:
-                raise _Bad(INVALID, f"{where}: tool input arrives both in the block's start and in its deltas "
-                                    f"(contradictory frame)")
-            self.json.append(value)
+        if dt == "input_json_delta" and self.input:
+            raise _Bad(INVALID, f"{where}: tool input arrives both in the block's start and in its deltas "
+                                f"(contradictory frame)")
         return len(value.encode("utf-8"))
 
     def close(self, where: str) -> None:
         if self.kind == "thinking" and not self.signed:
             raise _Bad(INCOMPLETE, f"{where}: a thinking block closed without its signature")
-        if self.kind == "tool_use" and "".join(self.json):
-            if not isinstance(_loads("".join(self.json), f"{where}: the assembled tool input"), dict):
-                raise _Bad(INVALID, f"{where}: the assembled tool input is not a JSON object")
 
 
 def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
@@ -957,6 +973,23 @@ def check_protocol_headers(headers: Mapping[str, str]) -> None:
                                f"{PROTOCOL.anthropic_version} ({PROTOCOL.version})")
 
 
+def provider_refusal(status: Any, content_type: str, body: Any) -> str | None:
+    """The documented error type of a request the provider refused (REFUSAL_TYPES; the rules there), else None."""
+    if not isinstance(status, int) or not 400 <= status <= 599 or not isinstance(body, (bytes, bytearray)) \
+            or (content_type or "").split(";")[0].strip().lower() != "application/json":
+        return None
+    try:
+        doc = _loads(bytes(body), "the error answer")
+    except (_Bad, RecursionError):
+        return None
+    err = doc.get("error") if isinstance(doc, dict) else None
+    if not isinstance(err, dict) or doc.get("type") != "error" or set(doc) - {"type", "error", "request_id"} \
+            or set(err) - {"type", "message", "details"} or not isinstance(err.get("message"), str) \
+            or not (doc.get("request_id") is None or isinstance(doc["request_id"], str)):
+        return None
+    return err["type"] if isinstance(err.get("type"), str) and err["type"] in REFUSAL_TYPES else None
+
+
 def assess_usage(status: int, content_type: str, body: bytes, model: str | None = None, *,
                  asked_tiers: frozenset | None = None) -> UsageVerdict:
     """Checkpoint 23 CP22-01 / checkpoint 24 CP23-03 / checkpoint 25 CP24-02: whether a provider answer proves the
@@ -965,6 +998,10 @@ def assess_usage(status: int, content_type: str, body: bytes, model: str | None 
     tiers the request asked (request_ttl_tiers of the request; ModelGateway.handle always passes it): a non-zero
     split tier outside them is INVALID. Only a COMPLETE verdict may settle a call below its reserved maximum."""
     partial: dict[str, int] = {}
+    refused = provider_refusal(status, content_type, body)
+    if refused:
+        return UsageVerdict(COMPLETE, dict.fromkeys(USAGE_FIELDS, 0), partial,
+                            f"refused by the provider (HTTP {status} {refused}): no message, nothing generated")
     ctype = (content_type or "").split(";")[0].strip().lower()
     try:
         if not isinstance(body, (bytes, bytearray)):
@@ -1231,6 +1268,10 @@ def reaches_provider(transport, *, max_objects: int = 2000, max_depth: int = 8) 
     return ""
 
 
+class NotSent(ConnectionError):
+    """The provider connection could not be opened: not one byte of the request left this host, so it cost nothing."""
+
+
 class PinnedHTTPS:
     """Resolve, check every address against the deny floor, connect to a checked address, verify TLS for the name.
     Never follows redirects (http.client does not). Connects only while the call holds a reservation account's ticket
@@ -1245,7 +1286,10 @@ class PinnedHTTPS:
         self.context = context or ssl.create_default_context()
 
     def __call__(self, path, headers, body):
-        addrs = self.resolve(self.host, self.port)
+        try:
+            addrs = self.resolve(self.host, self.port)
+        except OSError as e:
+            raise NotSent(f"the provider's name could not be resolved: {type(e).__name__}") from e
         d = self.policy.decide_resolved(self.host, self.port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"upstream refused: {d.reason}")
@@ -1253,8 +1297,11 @@ class PinnedHTTPS:
             raise PolicyDenied("[AUTHORITY] the provider transport connects only for a call that holds a ticket of a "
                                "reservation's aggregate account (B's paid route); this call holds none")
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
-        raw = socket.create_connection((addrs[0], self.port), timeout=self.timeout)
-        conn.sock = self.context.wrap_socket(raw, server_hostname=self.host)
+        try:
+            raw = connect_any(addrs, self.port, lambda a, p: socket.create_connection((a, p), timeout=self.timeout))[1]
+            conn.sock = self.context.wrap_socket(raw, server_hostname=self.host)
+        except OSError as e:
+            raise NotSent(f"no TLS connection to the provider: {type(e).__name__}") from e
         try:
             conn.request("POST", path, body=body, headers=headers)
             r = conn.getresponse()
@@ -1335,17 +1382,20 @@ class ModelGateway:
             with (_ticket_bound(ticket) if ticket is not None else _no_network()):
                 status, ctype, rbody = self.transport(path, fwd, body)
         except Exception as e:                       # noqa: BLE001 - outcome unknown: keep the full reservation
-            charged = self.budget.settle(reserve, float("nan"))
-            problem = self._settle_authority(authority, ticket, charged, MAXIMUM)
-            self._log(UsageRecord(time.time(), path, model, 502, reserve, charged,
+            unsent = isinstance(e, NotSent)           # RUN-01: certain, nothing reached the provider
+            charged = self.budget.settle(reserve, 0.0 if unsent else float("nan"))
+            basis = MEASURED if unsent else MAXIMUM
+            problem = self._settle_authority(authority, ticket, charged, basis)
+            self._log(UsageRecord(time.time(), path, model, 502, reserve, charged, usage_reported=unsent,
                                   refused=f"upstream: {type(e).__name__}",
-                                  usage_status=TRANSPORT_ERROR, usage_problem=f"transport: {type(e).__name__}",
-                                  uncertain_usd=charged, basis=MAXIMUM, usage_protocol=PROTOCOL.version,
+                                  usage_status=COMPLETE if unsent else TRANSPORT_ERROR,
+                                  usage_problem=f"not sent: {e}" if unsent else f"transport: {type(e).__name__}",
+                                  uncertain_usd=charged, basis=basis, usage_protocol=PROTOCOL.version,
                                   settlement_problem=problem, price_table_digest=price_table_digest(model, price)),
                       sink)
-            return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
-                                                                  "message": type(e).__name__}}).encode()
-        # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
+            return 502, "application/json", json.dumps({"error": {
+                "type": "gateway_unreachable" if unsent else "gateway_upstream_error", "message": type(e).__name__}}).encode()
+        # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage (RUN-01: zero for a refused request); otherwise the maximum (or the valid
         # partial figures when they already show more: an overrun, recorded and closing the account), never less
         # CP24-02: the answer must name the priced model; cold review 26: its TTL split only tiers the request asked
         verdict = assess_usage(status, ctype, rbody, model, asked_tiers=request_ttl_tiers(body))
@@ -1392,7 +1442,11 @@ class ModelGateway:
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
-                n = int(self.headers.get("content-length") or 0)
+                try:
+                    n = body_length(self.headers)
+                except ValueError as e:
+                    self.send_error(400, str(e))
+                    return
                 if n > gw.cfg.max_request_bytes:
                     self.send_error(413)
                     return

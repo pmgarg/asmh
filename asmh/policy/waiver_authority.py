@@ -14,6 +14,12 @@ holds only when, at the moment of the decision:
 Both are re-checked on every W01, so an expired authorization or a withdrawn C14 store stops waivers immediately.
 The signer register is empty until the owner's key ceremony, so production composition cannot enable waivers today.
 Contract tests build their own register and records with test keys; there is no other switch.
+
+The owner's single operations (evidence revocation, project keys, legal holds, the log anchor's recovery) are not waivers and
+need no `owner` signer: like the owner's other signed records (CR-0029, CR-0053, CR-0070) they are signed with the owner's
+OWNER_APPROVER SSH-ED25519 key of governance/reviewers/register.json, as an `asmh-owner-operation/1` record
+(tools/reviewer_cli.py owner-operation). Which of the two an authorizer accepts is decided by the register it was composed
+with, never by the file: a reviewer register accepts only those records, a policy signers' register only the DSSE form.
 """
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 from asmh.policy.bundle import PolicyTrust
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, verify_envelope
 
@@ -109,16 +115,96 @@ PROJECT_KEY_CONTROL = "PROJECT_KEY_CONTROL"
 MAX_OPERATION_AUTHORIZATION = timedelta(hours=24)
 
 
-def _envelope_digest(envelope: Mapping[str, Any]) -> str:
+def envelope_digest(envelope: Mapping[str, Any]) -> str:
     from asmh.core.api import canonical_json
     return "sha256:" + hashlib.sha256(canonical_json(dict(envelope))).hexdigest()
 
 
-def _bound_operation(envelope: Mapping[str, Any], trust: PolicyTrust, capability: str, request: Mapping[str, Any],
+OPERATION_FORMAT = "asmh-owner-operation/1"
+OPERATION_SIGNER_ROLE = "OWNER_APPROVER"
+OPERATION_ALGORITHM = "SSH-ED25519"              # verified with the public register alone: a plane holds no key
+_OPERATION_FIELDS = frozenset({"format", "capability", "operation", "projects", "decided_by", "decision_ref", "nonce", "granted_at",
+                               "expires_at", "signer"})
+_BOUND_FIELDS = frozenset({"target", "plane", "prior", "head", "replaces"})
+
+
+def operation_claims(envelope: Any) -> dict[str, Any]:
+    """The operation a signed file names, in either form, NOT verified: only used to build the request it is checked
+    against."""
+    try:
+        if "body" in envelope:
+            return dict(envelope["body"])
+        return dict(json.loads(base64.b64decode(envelope["payload"], validate=True))["predicate"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValidationError(f"not an owner operation file ({type(e).__name__})") from None
+
+
+def operation_phrase(body: Mapping[str, Any]) -> str:
+    from asmh.core.api import record_digest
+    return f"{body['operation']} {body['projects'][0]} {record_digest(dict(body))[7:19]}"
+
+
+def sign_owner_operation(predicate: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict[str, Any]:
+    """The owner's signed record of one operation, after they typed the confirmation phrase shown with exactly what is
+    signed. `credential`: their OWNER_APPROVER SSH-ED25519 key (asmh.evals.reviewers.LoadedCredential)."""
+    if getattr(credential, "role", None) != OPERATION_SIGNER_ROLE or getattr(credential, "algorithm", None) != OPERATION_ALGORITHM:
+        raise PolicyDenied(f"an owner operation is signed with the owner's {OPERATION_SIGNER_ROLE} {OPERATION_ALGORITHM} key only")
+    body = {**predicate, "format": OPERATION_FORMAT, "decided_by": credential.identity,
+            "signer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
+    phrase = operation_phrase(body)
+    typed = confirm(f"{json.dumps(body, indent=1, sort_keys=True)}\nType exactly: {phrase}\n")
+    if (typed or "").strip() != phrase:
+        raise PolicyDenied("confirmation phrase not typed: nothing signed")
+    return {"body": body, "signature": credential.sign(body)}
+
+
+def _verified_record(record: Mapping[str, Any], trust: Any) -> tuple[OwnerAuthorization, dict[str, Any]]:
+    """An `asmh-owner-operation/1` record verified against the reviewer register: an ACTIVE OWNER_APPROVER SSH-ED25519 entry of
+    this identity and key id, no field beyond the known ones."""
+    if set(record) != {"body", "signature"} or not isinstance(record["body"], Mapping):
+        raise PolicyDenied(f"not a signed {OPERATION_FORMAT} record")
+    body = dict(record["body"])
+    who = body.get("signer")
+    if body.get("format") != OPERATION_FORMAT or not isinstance(who, Mapping) or set(who) != {"identity", "role", "key_id"}:
+        raise PolicyDenied(f"not a signed {OPERATION_FORMAT} record")
+    if not _OPERATION_FIELDS <= set(body) or not set(body) <= _OPERATION_FIELDS | _BOUND_FIELDS:
+        raise PolicyDenied("the owner operation holds other fields than an owner operation")
+    if who["role"] != OPERATION_SIGNER_ROLE:
+        raise PolicyDenied(f"an owner operation is signed by the owner's {OPERATION_SIGNER_ROLE} key only, not {who['role']!r}")
+    entry = trust.register.find(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]))
+    if entry is None:
+        raise PolicyDenied(f"signer {who['identity']!r} with key {who['key_id']!r} is not registered as {OPERATION_SIGNER_ROLE}")
+    if entry.get("algorithm") != OPERATION_ALGORITHM:
+        raise PolicyDenied(f"an owner operation is verified with an {OPERATION_ALGORITHM} key of the register only")
+    trust.verify(str(who["identity"]), OPERATION_SIGNER_ROLE, str(who["key_id"]), record["body"], record["signature"],
+                 "owner operation")                                         # ACTIVE now, and the signature
+    if body["decided_by"] != who["identity"]:
+        raise PolicyDenied("the authorization names a different decider than the key that signed it")
+    projects = body["projects"]
+    if not isinstance(projects, (list, tuple)) or not projects or not all(isinstance(x, str) and x for x in projects):
+        raise ValidationError("an owner operation lists the projects it covers")
+    if not body["decision_ref"]:
+        raise ValidationError("an owner operation references the owner decision")
+    granted, expires = _ts(body["granted_at"]), _ts(body["expires_at"])
+    if expires <= granted:
+        raise ValidationError("the owner operation expires before it is granted")
+    return OwnerAuthorization(str(body["capability"]), frozenset(projects), str(who["identity"]), str(body["decision_ref"]),
+                              granted, expires, str(who["key_id"])), body
+
+
+def _verified_operation(envelope: Mapping[str, Any], trust: Any) -> tuple[OwnerAuthorization, dict[str, Any]]:
+    if isinstance(trust, PolicyTrust):
+        return verify_owner_authorization(envelope, trust), operation_claims(envelope)
+    if not callable(getattr(trust, "verify", None)) or not callable(getattr(getattr(trust, "register", None), "find", None)):
+        raise PolicyDenied("no register of the owner's keys is composed: an owner operation cannot be verified")
+    return _verified_record(envelope, trust)
+
+
+def _bound_operation(envelope: Mapping[str, Any], trust: Any, capability: str, request: Mapping[str, Any],
                      now: datetime) -> tuple[OwnerAuthorization, dict[str, Any]]:
-    """The checks shared by the single-operation owner authorizations: an owner key, the capability, in force now,
-    at most MAX_OPERATION_AUTHORIZATION long, the exact operation, and a non-empty nonce."""
-    auth = verify_owner_authorization(envelope, trust)
+    """The checks shared by the single-operation owner authorizations: an owner key of the register given, the capability,
+    in force now, at most MAX_OPERATION_AUTHORIZATION long, the exact operation, and a non-empty nonce."""
+    auth, predicate = _verified_operation(envelope, trust)
     if auth.capability != capability or request.get("capability") != capability:
         raise PolicyDenied(f"the owner authorization is for {auth.capability}, not {capability}")
     if not (auth.granted_at <= now < auth.expires_at):
@@ -126,7 +212,6 @@ def _bound_operation(envelope: Mapping[str, Any], trust: PolicyTrust, capability
     if auth.expires_at - auth.granted_at > MAX_OPERATION_AUTHORIZATION:
         raise PolicyDenied(f"the owner's {capability} authorization is valid for longer than "
                            f"{MAX_OPERATION_AUTHORIZATION} (a single operation is authorized for a short window)")
-    predicate = (json.loads(base64.b64decode(envelope["payload"])).get("predicate") or {})
     if predicate.get("operation") != request.get("operation"):
         raise PolicyDenied(f"the owner authorized {predicate.get('operation')!r}, not {request.get('operation')!r}")
     nonce = predicate.get("nonce")
@@ -135,11 +220,11 @@ def _bound_operation(envelope: Mapping[str, Any], trust: PolicyTrust, capability
     return auth, predicate
 
 
-def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+def log_anchor_recovery_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
                                    ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
     """Independent review CP22-03: the verifier asmh.core LogAnchor.adopt / .restore call before they (re)establish a
-    signed event-log anchor inventory. It accepts only an OWNER AUTHORIZATION (as above: a human `owner` key of the
-    signer register) with capability LOG_ANCHOR_RECOVERY, in force now, whose `projects` list names the anchor's
+    signed event-log anchor inventory. It accepts only an OWNER AUTHORIZATION (as above: the owner's key of the
+    register given) with capability LOG_ANCHOR_RECOVERY, in force now, whose `projects` list names the anchor's
     store id and whose predicate names the exact `operation` ("adopt" / "restore"), a nonce, and the exact store `head`
     ({events, seq, hash}) the owner validated: an authorization for another store, operation or head (a log cut after
     the owner's review) is refused. Returns {decided_by, decision_ref, keyid} for the anchor's init record."""
@@ -162,16 +247,16 @@ def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], da
             raise PolicyDenied("the owner's restore authorization names other anchor/witness files than the ones "
                                "present (LogAnchor.recovery_binding): the inventory changed after the owner's review")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate.get("nonce"), "authorization": _envelope_digest(envelope)}
+                "nonce": predicate.get("nonce"), "authorization": envelope_digest(envelope)}
 
     return check
 
 
-def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+def project_key_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
                            ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
     """Checkpoint 23 fix (Fpolicy-01/02; LLD C19.4, NFR-PR-02/03/04): the verifier ControlPlane.revoke_project_key,
-    reinstate_project_key and shred_project call. It accepts only an OWNER AUTHORIZATION (a human `owner` key of the
-    signer register, as above) with capability PROJECT_KEY_CONTROL, in force now and at most 24 h long, whose
+    reinstate_project_key and shred_project call. It accepts only an OWNER AUTHORIZATION (the owner's key of the
+    register given, as above) with capability PROJECT_KEY_CONTROL, in force now and at most 24 h long, whose
     `projects` list names the project and whose predicate names the exact `operation` (revoke / reinstate / shred),
     the `plane` (the operations project that records key status), the `prior` key-status record the owner saw
     (ControlPlane.project_key_binding; None before any) and a `nonce`. The plane refuses a nonce or envelope it
@@ -198,7 +283,62 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
                 raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not "
                                    f"{request.get(k)!r} (the key status changed after the owner's decision)")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope),
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope),
                 "verified_at": now.timestamp()}
+
+    return check
+
+
+EVIDENCE_REVOCATION = "EVIDENCE_REVOCATION"
+# the single operations an owner authorizes one by one through the owner's file channel (asmh.sched.owner_operations)
+LEGAL_HOLD = "LEGAL_HOLD"
+USAGE_RESOLUTION = "USAGE_RESOLUTION"        # CR-0074: a model call booked at its maximum, accepted at that amount
+CONSULTATION = "CONSULTATION"                # RUN-05: the owner's answer to one question an agent asked (FR-RQ-06)
+# SEC-04: operations of the whole plane (its operations project records them), each about one project
+PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
+                                                   LEGAL_HOLD: ("place", "release")}
+OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), USAGE_RESOLUTION: ("accept",),
+                                                   CONSULTATION: ("answer",), **PLANE_OPERATIONS}
+
+
+def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
+                               ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """The verifier of one owner operation of OWNER_OPERATIONS. It accepts only an OWNER AUTHORIZATION (the owner's
+    key of the register given) with the request's capability and operation, in force now and at most 24 h long, whose
+    `projects` list is exactly the project and whose predicate names the exact `target` and a nonce. The caller refuses
+    a nonce or envelope it recorded before (single use). Returns {decided_by, decision_ref, keyid, nonce,
+    authorization (the envelope's digest)}."""
+    now_of = clock or (lambda: datetime.now(timezone.utc))
+
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        capability = str(request.get("capability"))
+        if capability == PROJECT_KEY_CONTROL:
+            raise ValidationError("a project key operation is verified by project_key_authorizer (plane, prior status)")
+        if request.get("operation") not in OWNER_OPERATIONS.get(capability, ()):
+            raise ValidationError(f"not an owner operation: {capability} {request.get('operation')!r}")
+        auth, predicate = _bound_operation(envelope, trust, capability, request, now_of())
+        if auth.projects != {request.get("project")}:
+            raise PolicyDenied(f"the owner's authorization covers {sorted(auth.projects)}, not exactly project "
+                               f"{request.get('project')!r}")
+        if not request.get("target") or predicate.get("target") != request.get("target"):
+            raise PolicyDenied(f"the owner's authorization names target {predicate.get('target')!r}, not "
+                               f"{request.get('target')!r}")
+        return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
+                "nonce": predicate["nonce"], "authorization": envelope_digest(envelope)}
+
+    return check
+
+
+def data_protection_authorizer(trust_of: Callable[[], PolicyTrust | None], *, clock: Callable[[], datetime] | None = None
+                               ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """SEC-04 (NFR-PR-03/04): the verifier a deployment composes for the owner's project key operations and legal holds
+    (ControlPlane.compose_data_protection owner_authorizer). `trust_of()` is the owner's reviewer register, read
+    again at every use, so a key revoked there stops counting at once; without it every operation is refused."""
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        trust = trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        make = project_key_authorizer if request.get("capability") == PROJECT_KEY_CONTROL else owner_operation_authorizer
+        return make(trust, clock=clock)(envelope, request)
 
     return check

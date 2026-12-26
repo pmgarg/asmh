@@ -15,8 +15,9 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
   with another literal is not one; a value that is only sent to the candidate counts for a path and an HTTP method (the
   request whose answer is asserted), never for an expected value. A path with a placeholder ("/notes/<id>") is matched by
   its fixed parts. Not checked (``ok`` None) when no values are supplied; A decides what that means.
-* ``negative_case`` - for a criterion whose polarity is a refusal, error or limit, the body asserts an error: a 4xx/5xx
-  status number compared in an assertion, ``pytest.raises``, or an ``HTTPError`` handled. Not applicable otherwise.
+* ``negative_case`` - for a criterion whose polarity is a refusal or error, the body asserts an error: the status the Then
+  names (``==`` or ``in``), any 4xx/5xx when it names none, ``pytest.raises``, a non-zero exit status or an error word. A
+  condition that only excludes something (``!= 500``) is not one. Not applicable otherwise: a bound ("at most 20") is a value.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
 Vacuity (condition 4; checkpoint 19 CP19-02): :func:`null_candidate_runs` runs the test through the controller's own
@@ -48,8 +49,8 @@ from typing import Any, Iterable, Mapping
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
 
-ANALYSIS_VERSION = "cr0024-test-analysis/5"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity; /5 E2E-01
-NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
+ANALYSIS_VERSION = "cr0024-test-analysis/6"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01
+NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: SW1-01
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
                    "empty_answer": (200, b""),
@@ -131,12 +132,17 @@ def _direct_assertions(fn: ast.AST) -> list[ast.AST]:
             if name == "raises" or (name.startswith("assert") and isinstance(x.func, ast.Attribute)):
                 out.append(x)
         elif isinstance(x, ast.If) and not _constant(x.test):
-            for y in ast.walk(x):
-                if (isinstance(y, ast.Call) and _call_name(y.func) == "fail") or (
-                        isinstance(y, ast.Raise) and y.exc is not None and "AssertionError" in ast.unparse(y.exc)):
-                    out.append(x.test)              # the checked condition is the assertion
-                    break
+            if any(_fails(y) for st in x.body for y in ast.walk(st)):       # it must not hold: ``assert not (...)``
+                out.append(ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=x.test), x.test))
+            elif any(_fails(y) for st in x.orelse for y in ast.walk(st)):
+                out.append(x.test)
     return out
+
+
+def _fails(y: ast.AST) -> bool:
+    return (isinstance(y, ast.Call) and _call_name(y.func) == "fail") or (
+        isinstance(y, ast.Raise) and y.exc is not None and "AssertionError" in ast.unparse(y.exc)) or (
+        isinstance(y, ast.Assert) and isinstance(y.test, ast.Constant) and not y.test.value)
 
 
 def _bind_value(e: ast.AST, outer: Mapping[str, Any]) -> Any:
@@ -304,51 +310,127 @@ def _int_consts(tree: ast.Module) -> dict[str, int]:
     return out
 
 
-def _error_check(a: ast.AST, consts: Mapping[str, Any]) -> bool:
-    """``consts``: module int constants and the constants bound to helper parameters (by name)."""
-    if isinstance(a, ast.Call) and _call_name(a.func) == "raises":
-        return True
-    for x in ast.walk(a):
-        if isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool) \
-                and 400 <= x.value <= 599:
-            return True                                      # an HTTP error status compared or listed
-        v = consts.get(x.id) if isinstance(x, ast.Name) else None
-        if any(isinstance(n, int) and not isinstance(n, bool) and 400 <= n <= 599
-               for n in (v if isinstance(v, tuple) else (v,))):
-            return True                                      # through a module constant or a bound parameter
-        if isinstance(x, ast.Attribute) and x.attr.isupper():
-            try:
-                from http import HTTPStatus
-                if HTTPStatus[x.attr] >= 400:
-                    return True                              # HTTPStatus.BAD_REQUEST and the like
-            except KeyError:
-                pass
-        if isinstance(x, ast.Compare):
-            sides = [x.left, *x.comparators]
-            if any(isinstance(o, (ast.In, ast.Eq)) for o in x.ops) and any(
-                    any(w in t.lower() for w in _ERROR_WORDS) for t in
-                    [n.value if isinstance(n, ast.Constant) else consts.get(n.id) if isinstance(n, ast.Name) else None
-                     for n in sides] if isinstance(t, str)):
-                return True                                  # an error message or code word asserted present
-            if any(isinstance(n, (ast.Name, ast.Attribute)) and (getattr(n, "attr", None) or getattr(n, "id", ""))
-                   in ("returncode", "exit_code", "exitcode") for n in sides) and \
-                    any(isinstance(o, (ast.NotEq, ast.Gt, ast.GtE)) for o in x.ops):
-                return True                                  # a CLI refusal: non-zero exit status
-    return False
+class _Cases(tuple):
+    """The values a name takes one after another (a parametrised argument, a loop over a table): each is a case of its own."""
 
 
-def _negative(tree: ast.Module) -> bool:
-    """Whether some test asserts an error or refusal: ``pytest.raises``/``fail``, an error status (4xx/5xx literal, a
-    module constant or an HTTPStatus member), a non-zero exit status, an error word asserted present (``in``/``==``),
-    or a handled ``HTTPError``/``CalledProcessError``; through same-module helpers too. A positive check such as
-    ``assert "error" not in body`` or ``status >= 200`` is not one."""
-    helpers, consts = _helpers(tree), _int_consts(tree)
-    for fn in _test_functions(tree):
-        if any(_error_check(a, {**consts, **b}) for a, b in _checks(fn, helpers)):
+def _alternatives(e: ast.AST, consts: Mapping[str, Any]) -> tuple[list, bool] | None:
+    """(the constants ``e`` can be, whether each is a case of its own), or None when only the run knows it."""
+    v = consts.get(e.id) if isinstance(e, ast.Name) else _bind_value(e, consts)
+    if v is None:
+        return None
+    return (list(v), isinstance(v, _Cases)) if isinstance(v, tuple) else ([v], False)
+
+
+def _error_status(v: Any, named: frozenset[str]) -> bool:
+    if isinstance(v, str) and re.fullmatch(r"\d{3}", v):
+        v = int(v)
+    if not isinstance(v, int) or isinstance(v, bool) or not 400 <= v <= 599:
+        return False
+    return not named or str(v) in named or f"{v // 100}xx" in named
+
+
+def _error_check(a: ast.AST, consts: Mapping[str, Any], named: frozenset[str] = frozenset(), holds: bool = True) -> bool:
+    """Whether the check ``a`` can only pass on an error or refusal (SW1-01). ``consts``: module int constants and the
+    constants bound to helper parameters (by name); ``named``: the statuses the criterion's Then names: then one of them must
+    be compared (``==``, ``in``), and nothing else stands for it; ``holds`` False: the condition must be false."""
+    go = lambda x, h=holds: _error_check(x, consts, named, h)                                      # noqa: E731
+    if isinstance(a, ast.Assert):
+        return go(a.test)
+    if isinstance(a, ast.UnaryOp) and isinstance(a.op, ast.Not):
+        return go(a.operand, not holds)
+    if isinstance(a, ast.BoolOp):                    # every part must hold: one is enough; one of the parts: each must be one
+        return (any if isinstance(a.op, ast.And) is holds else all)([go(v) for v in a.values])
+    if isinstance(a, ast.Call):
+        name = _call_name(a.func)
+        if name.startswith(("raises", "assertRaises")):
+            return not named and holds
+        op = {"assertEqual": ast.Eq, "assertEquals": ast.Eq, "assertIn": ast.In, "assertGreaterEqual": ast.GtE,
+              "assertGreater": ast.Gt, "assertNotEqual": ast.NotEq, "assertNotIn": ast.NotIn}.get(name)
+        if op is not None and len(a.args) >= 2:
+            return go(ast.Compare(left=a.args[0], ops=[op()], comparators=[a.args[1]]))
+        if name in ("assertTrue", "assertFalse") and a.args:
+            return go(a.args[0], holds is (name == "assertTrue"))
+        return False
+    if not isinstance(a, ast.Compare):
+        return False
+    sides = [a.left, *a.comparators]
+    return any(_error_compare(l, o, r, consts, named, holds) for l, o, r in zip(sides, a.ops, sides[1:])) if holds else \
+        len(a.ops) == 1 and _error_compare(sides[0], a.ops[0], sides[1], consts, named, holds)
+
+
+_FLIP = {ast.NotEq: ast.Eq, ast.NotIn: ast.In, ast.IsNot: ast.Is, ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE,
+         ast.GtE: ast.Lt, ast.Eq: ast.NotEq, ast.In: ast.NotIn, ast.Is: ast.IsNot}
+_SWAP = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE}
+
+
+def _error_compare(left: ast.AST, op: ast.AST, right: ast.AST, consts: Mapping[str, Any], named: frozenset[str],
+                   holds: bool) -> bool:
+    kind = type(op) if holds else _FLIP.get(type(op))
+    vals = _alternatives(right, consts)
+    observed = left
+    if vals is None or (kind is not ast.In and _alternatives(left, consts) is not None):
+        vals, observed, kind = _alternatives(left, consts), right, kind if kind is ast.In else _SWAP.get(kind, kind)
+    if vals is None:
+        return False
+    items, cases = vals
+    exits = (getattr(observed, "attr", None) or getattr(observed, "id", "")) in ("returncode", "exit_code", "exitcode")
+    whole = any if cases else all
+    if kind in (ast.Eq, ast.Is, ast.In):
+        if items and whole(_error_status(v, named) for v in items):
+            return True                              # an HTTP error status compared or listed
+        if named:
+            return False
+        if exits and items and whole(isinstance(v, int) and v != 0 for v in items):
             return True
-        for x in ast.walk(fn):
-            if isinstance(x, ast.ExceptHandler) and x.type is not None and \
-                    any(w in ast.unparse(x.type) for w in ("HTTPError", "CalledProcessError")):
+        hundreds = ast.unparse(observed).replace(" ", "").endswith("//100")
+        if hundreds and items and whole(v in (4, 5) for v in items):
+            return True                              # status // 100 == 4
+        return any(isinstance(v, str) and any(w in v.lower() for w in _ERROR_WORDS) for v in items)     # an error word present
+    if named:
+        return False
+    if kind in (ast.Gt, ast.GtE):
+        return all(isinstance(v, int) and not isinstance(v, bool) and (399 <= v <= 599 and (kind is ast.Gt or v >= 400)
+                                                                      or exits and v in ((0,) if kind is ast.Gt else (1,))) for v in items)
+    return kind is ast.NotEq and exits and items == [0]              # a CLI refusal: non-zero exit status
+
+
+def _cases_of(fn: ast.AST, consts: Mapping[str, Any]) -> dict[str, _Cases]:
+    """The constants each parametrised argument and loop variable of a test takes."""
+    out: dict[str, _Cases] = {}
+
+    def take(names: list[str], table: ast.AST) -> None:
+        rows = table.elts if isinstance(table, (ast.List, ast.Tuple, ast.Set)) else []
+        rows = [r.args[0] if isinstance(r, ast.Call) and _call_name(r.func) == "param" and len(names) == 1 and r.args else
+                ast.Tuple(elts=r.args) if isinstance(r, ast.Call) and _call_name(r.func) == "param" else r for r in rows]
+        for k, n in enumerate(names):
+            cells = rows if len(names) == 1 else [r.elts[k] for r in rows if isinstance(r, (ast.Tuple, ast.List)) and k < len(r.elts)]
+            vs = [v for v in (_bind_value(c, consts) for c in cells) if v is not None and not isinstance(v, tuple)]
+            if vs:
+                out[n] = _Cases(vs)
+    for d in getattr(fn, "decorator_list", ()):
+        if isinstance(d, ast.Call) and _call_name(d.func) == "parametrize" and len(d.args) >= 2:
+            n = d.args[0]
+            take([x.strip() for x in n.value.split(",")] if isinstance(n, ast.Constant) and isinstance(n.value, str) else
+                 [str(x.value) for x in getattr(n, "elts", ()) if isinstance(x, ast.Constant)], d.args[1])
+    for x in ast.walk(fn):
+        if isinstance(x, (ast.For, ast.AsyncFor)):
+            t = x.target
+            take([t.id] if isinstance(t, ast.Name) else [getattr(e, "id", "") for e in getattr(t, "elts", ())], x.iter)
+    return out
+
+
+def _negative(tree: ast.Module, named: Iterable[str] = ()) -> bool:
+    """Whether some test asserts an error or refusal (_error_check), through same-module helpers too, or lets the call only end
+    in a handled ``HTTPError``/``CalledProcessError`` (its success is a failure of the test). ``named``: see _error_check."""
+    helpers, consts, named = _helpers(tree), _int_consts(tree), frozenset(named)
+    for fn in _test_functions(tree):
+        own = {**consts, **_cases_of(fn, consts)}
+        if any(_error_check(a, {**own, **b}, named) for a, b in _checks(fn, helpers, own)):
+            return True
+        for x in ast.walk(fn) if not named else ():
+            if isinstance(x, ast.Try) and any(h.type is not None and any(w in ast.unparse(h.type) for w in ("HTTPError", "CalledProcessError"))
+                                              for h in x.handlers) and any(_fails(y) for st in [*x.body, *x.orelse] for y in ast.walk(st)):
                 return True
     return False
 
@@ -755,6 +837,14 @@ def _json_carried(v: Any, flow: _Flow) -> bool:
     return v is None or isinstance(v, bool) or _value_present(str(v), flow)     # ``assert b["ok"]`` states true
 
 
+def _names_text(t: str, texts: Iterable[str]) -> bool:
+    """``t`` stands in one of the texts as itself, not as a piece of a longer word or number: "5" is not in "8085", "Ann" not
+    in "Annex" (SW1-18). ``_`` separates words: "total" is in "grand_total"."""
+    left, right = ("(?<![A-Za-z0-9])" if t[:1].isalnum() else ""), ("(?![A-Za-z0-9])" if t[-1:].isalnum() else "")
+    rx = re.compile(left + re.escape(t) + right, re.IGNORECASE)
+    return any(rx.search(x) for x in texts)
+
+
 def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str] = ()) -> bool:
     """Whether an explicit criterion value reaches an assertion of the test: as a literal of what is compared with the
     answer (case-insensitive text, or an equal number: ``10_000`` and ``10000.0`` carry "10,000", 0.2 seconds "200 ms");
@@ -762,7 +852,7 @@ def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str]
     expectation (``extra``). A JSON body key by key."""
     import json as _json
     t = v.strip().strip("'\"")
-    if not t or t.lower() in extra.lower() and extra:
+    if not t or extra and (_names_text(t, [extra]) if not re.fullmatch(r"-?\d+(?:\.\d+)?", t) else float(t) in _numbers([extra])):
         return True
     if t.startswith("$") and t[1:] in {*settings, *(x for x in flow.observed | flow.sent if isinstance(x, str))}:
         return True
@@ -788,7 +878,7 @@ def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str]
         n = float(unit.group(1).replace(",", "").replace("_", ""))
         have = _numbers(flow.observed)
         return any(abs(n * f - h) < 1e-9 for f in _UNIT_FACTORS.get((unit.group(2) or "").lower(), (1,)) for h in have)
-    if any(t.lower() in x.lower() for x in texts):
+    if _names_text(t, texts):
         return True
     nums = _NUM.findall(t)
     return bool(nums) and all(float(x.replace(",", "").replace("_", "")) in _numbers(flow.observed) for x in nums)
@@ -834,9 +924,13 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}: assert each of them on the "
                             "candidate's answer (a comment or an unused literal does not count)" if miss else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
-        neg = _negative(tree)
+        from asmh.req.api import named_statuses
+        crit = dict(criteria_texts or {}).get(record.get("criterion"))
+        named = [n for n in named_statuses(crit.get("then") if isinstance(crit, Mapping) else "") if n[0] in "45"]
+        neg = _negative(tree, named)
         checks["negative_case"] = {"ok": neg, "detail": "" if neg else
-                                   f"criterion polarity {polarity}: no assertion of an error or refusal"}
+                                   f"criterion polarity {polarity}: no assertion of an error or refusal"
+                                   + (f" (the status {' or '.join(named)}, compared with == or in)" if named else "")}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)

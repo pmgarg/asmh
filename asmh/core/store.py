@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sqlite3
 import threading
 import time
@@ -136,7 +137,9 @@ class OutboxRepository(Protocol):
 
 class IdempotencyRepository(Protocol):
     def get(self, scope: str, key: str) -> IdempotencyRecord | None: ...
-    def put(self, scope: str, key: str, request_digest: str, response: Mapping[str, Any]) -> IdempotencyRecord: ...
+    # project_id: whose content the answer holds; required under per-project encryption unless id_only_scope(scope)
+    def put(self, scope: str, key: str, request_digest: str, response: Mapping[str, Any], *,
+            project_id: str | None = None) -> IdempotencyRecord: ...
 
 
 class UnitOfWork(Protocol):
@@ -159,6 +162,26 @@ def projection_aad(project_id: str, entity_type: str, entity_id: str, state: str
     carries another version and sequence number and does not open under the current row's)."""
     return {"store": "state", "kind": "projection", "project": project_id, "entity": [entity_type, entity_id],
             "state": state, "version": version, "last_seq": last_seq}
+
+
+def reply_aad(project_id: str, scope: str, key: str, request_digest: str) -> dict[str, Any]:
+    """SEC-03: the record identity a sealed stored answer (idempotency record) is bound to."""
+    return {"store": "state", "kind": "reply", "project": project_id, "scope": scope, "key": key,
+            "request": request_digest}
+
+
+def outbox_aad(project_id: str, event_id: str, effect: str, name: str) -> dict[str, Any]:
+    """SEC-03: the record identity a sealed outbox field (args, last_error) is bound to."""
+    return {"store": "state", "kind": "outbox", "project": project_id, "event": event_id, "effect": effect, "field": name}
+
+
+# SEC-03: the idempotency scopes whose stored answers hold ids, states, versions, digests and times only (the metadata the
+# hash chain keeps in clear too). Every other scope's answer is content and is sealed under its project's key.
+_ID_ONLY_SCOPE = re.compile(r"(?:transition|intent\.submit|asmh\.policy\.release|b2:[^:]+:permission:(?:un)?delivered)\Z")
+
+
+def id_only_scope(scope: str) -> bool:
+    return _ID_ONLY_SCOPE.match(scope) is not None
 
 
 def projections_digest(items: list[Projection]) -> str:
@@ -246,6 +269,9 @@ class StateStore(ABC):
         # sequence numbers, timestamps, data classes and project ids stay in clear. The port: seal_json(project, aad,
         # value) -> sealed, open_json(project, aad, sealed) -> value, readable(project) -> bool.
         self.content_cipher = None
+        # SEC-07: called after each commit (outside the store's lock) and before the store closes: event-log shipping
+        self.after_commit: list[Callable[[], None]] = []
+        self.before_close: list[Callable[[], None]] = []
         self._anchor_mark: str | None = None
 
     # checkpoint 23 fix wave 2 (Fpolicy-09): installing the cipher fixes the point from which every event and every
@@ -283,6 +309,10 @@ class StateStore(ABC):
     def enter_read_only(self, reason: str) -> None:
         """Fail closed: stop accepting writes (chain verification failure, disk full). Clearing needs a human restore."""
         self.read_only_reason = self.read_only_reason or reason
+
+    def now(self) -> datetime:
+        """The time an event written now would carry."""
+        return self._clock()
 
     def _check_writable(self) -> None:
         if self.read_only_reason:
@@ -596,7 +626,7 @@ class _MemIdem:
     def get(self, scope, key) -> IdempotencyRecord | None:
         return self._u._r().idem.get((scope, key))
 
-    def put(self, scope, key, request_digest, response) -> IdempotencyRecord:
+    def put(self, scope, key, request_digest, response, *, project_id=None) -> IdempotencyRecord:
         d = self._u._w()
         cur = d.idem.get((scope, key))
         rec = _idem_record(scope, key, request_digest, response, cur)
@@ -689,6 +719,15 @@ _LATER_INDEXES = (("events_subject", "CREATE INDEX IF NOT EXISTS events_subject 
 _EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", "subject_version", "actor",
                "causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id", "payload",
                "payload_digest", "prev_hash", "hash", "ts")
+
+
+# what a copy of the log elsewhere is made of (asmh.security.event_shipping): the tables' definition and their columns
+EVENT_COLUMNS = _EVENT_COLS
+OUTBOX_COLUMNS = ("event_id", "effect", "args", "args_digest", "attempts", "next_at", "state", "last_error")
+
+
+def state_store_ddl() -> str:
+    return _DDL
 
 
 def _text(value: Any) -> str:
@@ -953,9 +992,53 @@ class _SqlProjections:
         return projections_digest(self.list())
 
 
+def _sealed_project(text: str | None) -> str | None:
+    """The project whose key seals a stored outbox or idempotency value; None for a value in clear."""
+    v = json.loads(text) if text is not None and text.startswith("{") else None
+    return v["sealed"]["project"] if isinstance(v, dict) and _is_sealed_value(v.get("sealed")) else None
+
+
 class _SqlOutbox:
+    """SEC-03: under per-project encryption the args and the last error (it may quote content) are sealed under the project of
+    the event that recorded the item. An item of a project whose key is revoked or shredded is withheld, never dispatched."""
+
     def __init__(self, u: _SqliteUoW):
         self._u = u
+
+    def _project(self, event_id: str) -> str:
+        row = self._u._x("SELECT project_id FROM events WHERE id=?", (event_id,)).fetchone()
+        if row is None:
+            raise ValidationError(f"outbox item of {event_id}: no such event, so no project to seal it under (fail closed)")
+        return row[0]
+
+    def _seal(self, event_id: str, effect: str, name: str, value: Any) -> str:
+        pid = self._project(event_id)
+        return _text({"sealed": self._u._s.content_cipher.seal_json(pid, outbox_aad(pid, event_id, effect, name), value)})
+
+    def _open(self, row) -> OutboxItem:
+        cipher = self._u._s.content_cipher
+        if cipher is None:
+            return _row_outbox(row)
+        ord_, event_id, effect, args, digest, attempts, next_at, state, err = row
+        pid = _sealed_project(args)
+        if pid is None:
+            floor = self._u._s.protected_from()
+            ev = self._u._x("SELECT seq FROM events WHERE id=?", (event_id,)).fetchone()
+            if floor is not None and (ev is None or ev[0] >= floor):
+                raise PolicyDenied(f"outbox item {event_id}/{effect} is not sealed: "
+                                   + _downgrade_reason("outbox item", ev and ev[0], floor))
+        else:
+            if pid != self._project(event_id):
+                raise PolicyDenied(f"outbox item {event_id}/{effect} is sealed for another project than its event's: refused")
+            args = _text(cipher.open_json(pid, outbox_aad(pid, event_id, effect, "args"), json.loads(args)["sealed"]))
+        if _sealed_project(err) is not None:
+            err = cipher.open_json(pid, outbox_aad(pid, event_id, effect, "last_error"), json.loads(err)["sealed"])
+        return _row_outbox((ord_, event_id, effect, args, digest, attempts, next_at, state, err))
+
+    def _withheld(self, row) -> bool:
+        cipher = self._u._s.content_cipher
+        pid = _sealed_project(row[3]) if cipher is not None else None
+        return pid is not None and not cipher.readable(pid)
 
     def add(self, event_id, effect, args=None, *, next_at=None) -> OutboxItem:
         self._u._x("SELECT 1", write=True)
@@ -963,24 +1046,32 @@ class _SqlOutbox:
         cur = self.get(event_id, effect)
         if cur is not None:
             return _same_outbox(cur, digest)
+        text = _text(a) if self._u._s.content_cipher is None else self._seal(event_id, effect, "args", a)
         self._u._x("INSERT INTO outbox(event_id, effect, args, args_digest, attempts, next_at, state) "
-                   "VALUES (?,?,?,?,0,?,?)", (event_id, effect, _text(a), digest,
+                   "VALUES (?,?,?,?,0,?,?)", (event_id, effect, text, digest,
                                               _now_epoch(self._u._s) if next_at is None else float(next_at),
                                               OUTBOX_PENDING), write=True)
         return self.get(event_id, effect)
 
     def get(self, event_id, effect) -> OutboxItem | None:
         row = self._u._x(_OUTBOX_SELECT + " WHERE event_id=? AND effect=?", (event_id, effect)).fetchone()
-        return _row_outbox(row) if row else None
+        return self._open(row) if row else None
 
     def due(self, now, limit=100) -> list[OutboxItem]:
-        rows = self._u._x(_OUTBOX_SELECT + " WHERE state=? AND next_at<=? ORDER BY next_at, ord LIMIT ?",
-                          (OUTBOX_PENDING, float(now), int(limit))).fetchall()
-        return [_row_outbox(r) for r in rows]
+        out: list[OutboxItem] = []
+        rows = self._u._x(_OUTBOX_SELECT + " WHERE state=? AND next_at<=? ORDER BY next_at, ord",
+                          (OUTBOX_PENDING, float(now)))
+        while len(out) < int(limit) and (row := rows.fetchone()) is not None:
+            if not self._withheld(row):                  # a withheld item never takes the place of a readable one
+                out.append(self._open(row))
+        return out
 
     def _store(self, item: OutboxItem) -> OutboxItem:
+        err = item.last_error
+        if err is not None and self._u._s.content_cipher is not None:
+            err = self._seal(item.event_id, item.effect, "last_error", err)
         self._u._x("UPDATE outbox SET attempts=?, next_at=?, state=?, last_error=? WHERE event_id=? AND effect=?",
-                   (item.attempts, item.next_at, item.state, item.last_error, item.event_id, item.effect), write=True)
+                   (item.attempts, item.next_at, item.state, err, item.event_id, item.effect), write=True)
         return item
 
     def _cur(self, event_id, effect) -> OutboxItem:
@@ -1002,26 +1093,68 @@ class _SqlOutbox:
         sql, params = _OUTBOX_SELECT, ()
         if state is not None:
             sql, params = sql + " WHERE state=?", (state,)
-        return [_row_outbox(r) for r in self._u._x(sql + " ORDER BY ord", params).fetchall()]
+        return [self._open(r) for r in self._u._x(sql + " ORDER BY ord", params).fetchall() if not self._withheld(r)]
+
+    def drop_project(self, project_id: str) -> int:
+        """Delete every item of a crypto-shredded project: nothing of it may be performed or read any more."""
+        return self._u._x("DELETE FROM outbox WHERE event_id IN (SELECT id FROM events WHERE project_id=?)", (project_id,),
+                          write=True).rowcount
+
+    def unsealed(self) -> int:
+        """Items whose args or last error are stored in clear."""
+        return sum(1 for args, err in self._u._x("SELECT args, last_error FROM outbox").fetchall()
+                   if _sealed_project(args) is None or (err is not None and _sealed_project(err) is None))
 
 
 class _SqlIdem:
+    """SEC-03: under per-project encryption a stored answer that holds content (an API answer, a run endpoint's reply) is sealed
+    under its project's key, so it is withheld with a revoked key and unreadable once the project is shredded."""
+
     def __init__(self, u: _SqliteUoW):
         self._u = u
 
     def get(self, scope, key) -> IdempotencyRecord | None:
         row = self._u._x("SELECT scope, key, request_digest, response FROM idempotency WHERE scope=? AND key=?",
                          (scope, key)).fetchone()
-        return IdempotencyRecord(row[0], row[1], row[2], freeze(json.loads(row[3]))) if row else None
+        if row is None:
+            return None
+        cipher, response = self._u._s.content_cipher, json.loads(row[3])
+        if cipher is not None:
+            pid = _sealed_project(row[3])
+            if pid is not None:
+                response = cipher.open_json(pid, reply_aad(pid, row[0], row[1], row[2]), response["sealed"])
+            elif not id_only_scope(scope):
+                raise PolicyDenied(f"the stored answer {scope}/{key} is not sealed under its project's key: written before "
+                                   f"per-project encryption or forged; it is not answered")
+        return IdempotencyRecord(row[0], row[1], row[2], freeze(response))
 
-    def put(self, scope, key, request_digest, response) -> IdempotencyRecord:
+    def put(self, scope, key, request_digest, response, *, project_id=None) -> IdempotencyRecord:
         self._u._x("SELECT 1", write=True)
         cur = self.get(scope, key)
         rec = _idem_record(scope, key, request_digest, response, cur)
         if cur is None:
+            stored, cipher = rec.response, self._u._s.content_cipher
+            if cipher is not None and not id_only_scope(scope):
+                if not isinstance(project_id, str) or not project_id:
+                    raise ValidationError(f"a stored answer of {scope} names no project to seal it under (fail closed)")
+                stored = {"sealed": cipher.seal_json(project_id, reply_aad(project_id, scope, key, request_digest),
+                                                     thaw(rec.response))}
             self._u._x("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
-                       (scope, key, request_digest, _text(rec.response)), write=True)
+                       (scope, key, request_digest, _text(stored)), write=True)
         return rec
+
+    def drop_project(self, project_id: str) -> int:
+        """Delete every sealed answer of a crypto-shredded project."""
+        mine = [(s, k) for s, k, r in self._u._x("SELECT scope, key, response FROM idempotency").fetchall()
+                if _sealed_project(r) == project_id]
+        for s, k in mine:
+            self._u._x("DELETE FROM idempotency WHERE scope=? AND key=?", (s, k), write=True)
+        return len(mine)
+
+    def unsealed(self) -> int:
+        """Stored answers that hold content in clear."""
+        return sum(1 for s, r in self._u._x("SELECT scope, response FROM idempotency").fetchall()
+                   if not id_only_scope(s) and _sealed_project(r) is None)
 
 
 class _WalCheckpointer:
@@ -1304,6 +1437,8 @@ class SqliteStateStore(StateStore):
             finally:
                 uow._open = False
                 self._in_txn = False
+        for hook in self.after_commit:
+            hook()
 
     @contextmanager
     def read(self) -> Iterator[_SqliteUoW]:
@@ -1479,6 +1614,9 @@ class SqliteStateStore(StateStore):
                     self._ckpt_conn = None
 
     def close(self) -> None:
+        hooks, self.before_close = self.before_close, []
+        for hook in hooks:
+            hook()
         lock = self.__dict__.get("_ckpt_lock")
         if lock is not None:
             with lock:

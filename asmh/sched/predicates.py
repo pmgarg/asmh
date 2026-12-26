@@ -172,6 +172,11 @@ class ControlPredicates:
             why = resume_headroom(ctx.view, ctx.entity, {d: max(floor[d], need[d]) for d in floor})
             return (not why), "budget not raised: " + "; ".join(why)
         if reason in APPROVAL_REASONS:
+            asked = sorted(c for c, r in (thaw(ctx.entity.data).get("consultations") or {}).items() if r.get("blocking")
+                           and r.get("status") == "OPEN" and not r.get("recovery"))
+            if asked:                  # RUN-05: a grant alone says yes to nothing: the question needs one of its options
+                return False, (f"the owner has not answered the question {asked[0]} the run is suspended for (owner operation "
+                               "CONSULTATION / answer)")
             ok, why = self._approval(ctx, "ASK")
             return ok, why or "ASK approval not granted"
         who, why = _human_session(ctx, self.directory)
