@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import journeys as J
 from asmh.verify import microvm as MV
 from asmh.verify import product_runtime as PR
