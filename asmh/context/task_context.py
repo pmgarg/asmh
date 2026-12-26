@@ -188,8 +188,9 @@ LAUNCH_FIELDS = {"design_list": "configuration", "name": "name", "channel": "cha
 # D's asmh.verify.api RESERVED_LAUNCH_NAMES / _PREFIXES / _MARKERS, in words (D's reserved_launch_name enforces them)
 RESERVED_LAUNCH_NAMES = ("PATH, HOME, USER, LOGNAME, SHELL, PWD, OLDPWD, TMPDIR, HOSTNAME, TZ, TERM",
                          "proxy variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY, FTP_PROXY)",
-                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA, GIT_ or PIP_",
-                         "names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL",
+                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA or PIP_, and git's own GIT_ variables",
+                         "names of a credential (a part KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: API_KEY, "
+                         "SESSION_SECRET; not SORT_KEY, MAX_TOKENS or PASSWORD_MIN_LENGTH)",
                          "anything the sandbox profile sets")
 _F = LAUNCH_FIELDS
 _RESERVED = "; ".join(RESERVED_LAUNCH_NAMES)
