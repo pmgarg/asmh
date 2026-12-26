@@ -203,42 +203,49 @@ def from_provenance(pid: str, records: Iterable[Mapping[str, Any]], *, interface
     return _dedupe(out)
 
 
-def python_symbols(files: Mapping[str, str], version: str) -> list[dict[str, Any]]:
+def python_symbols(files: Mapping[str, str], version: str, unread: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Functions, methods and classes of Python files: id `path::qualname`; signature {params: [...], returns, types}
     with the `routes` a function handles, or {attributes: {name: annotation}} of a class. `version` "" gives each symbol
-    the digest of its own source text (its version changes only when it does)."""
+    the digest of its own source text (its version changes only when it does). A file that cannot be read has no symbols, so
+    nothing is implemented there: ``unread`` gets {path: why}."""
     out = []
     for path in sorted(files):
         if not path.endswith(".py"):
             continue
         try:
-            tree = ast.parse(files[path])
-        except SyntaxError:
-            continue
+            out += _file_symbols(path, files[path], version)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:      # no Python, a NUL, or nested deeper than Python follows
+            if unread is not None:
+                unread[path] = f"{type(e).__name__}: {e}"[:200].encode("utf-8", "backslashreplace").decode()
+    return out
 
-        prefixes, lines = SIG.router_prefixes(tree), files[path].splitlines()
 
-        def row(ch: Any, prefix: str, sig: dict[str, Any], **more: Any) -> dict[str, Any]:
-            start = min([ch.lineno, *(d.lineno for d in ch.decorator_list)])
-            end = getattr(ch, "end_lineno", ch.lineno)
-            return {"id": f"{path}::{prefix}{ch.name}", "name": ch.name, "qualname": f"{prefix}{ch.name}", "file": path,
-                    "signature": sig, "line": ch.lineno, "end_line": end,
-                    "version": version or record_digest({"source": lines[start - 1:end]}), **more}
+def _file_symbols(path: str, text: str, version: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    tree = ast.parse(text)
+    prefixes, lines = SIG.router_prefixes(tree), text.splitlines()
 
-        def visit(node: ast.AST, prefix: str) -> None:
-            for ch in ast.iter_child_nodes(node):
-                if isinstance(ch, ast.ClassDef):
-                    out.append(row(ch, prefix, {"attributes": SIG.class_attributes(ch)}))
-                    visit(ch, f"{prefix}{ch.name}.")
-                elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    a = ch.args
-                    params = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs if x.arg not in ("self", "cls")]
-                    types = {x.arg: ast.unparse(x.annotation) for x in a.posonlyargs + a.args + a.kwonlyargs
-                             if x.annotation is not None}
-                    sig = {"params": params, "returns": ast.unparse(ch.returns) if ch.returns else None, "types": types}
-                    out.append(row(ch, prefix, sig, routes=SIG.routes_of(ch, prefixes)))
-                    visit(ch, f"{prefix}{ch.name}.")
-        visit(tree, "")
+    def row(ch: Any, prefix: str, sig: dict[str, Any], **more: Any) -> dict[str, Any]:
+        start = min([ch.lineno, *(d.lineno for d in ch.decorator_list)])
+        end = getattr(ch, "end_lineno", ch.lineno)
+        return {"id": f"{path}::{prefix}{ch.name}", "name": ch.name, "qualname": f"{prefix}{ch.name}", "file": path,
+                "signature": sig, "line": ch.lineno, "end_line": end,
+                "version": version or record_digest({"source": lines[start - 1:end]}), **more}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, ast.ClassDef):
+                out.append(row(ch, prefix, {"attributes": SIG.class_attributes(ch)}))
+                visit(ch, f"{prefix}{ch.name}.")
+            elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                a = ch.args
+                params = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs if x.arg not in ("self", "cls")]
+                types = {x.arg: ast.unparse(x.annotation) for x in a.posonlyargs + a.args + a.kwonlyargs
+                         if x.annotation is not None}
+                sig = {"params": params, "returns": ast.unparse(ch.returns) if ch.returns else None, "types": types}
+                out.append(row(ch, prefix, sig, routes=SIG.routes_of(ch, prefixes)))
+                visit(ch, f"{prefix}{ch.name}.")
+    visit(tree, "")
     return out
 
 

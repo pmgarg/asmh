@@ -23,11 +23,13 @@ constraint set is never read for this one (its id is derived from all four), and
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.repo.api import git_text
 from asmh.req.api import (NOT_READ, CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
                           trajectory_events)
 from asmh.sched.phase2_reviews import review, standing
@@ -50,7 +52,7 @@ MAX_LINKED = 20_000                    # entries reached through links of one tr
 
 
 def tree_texts(root: Any) -> dict[str, str]:
-    """{path: text} of an exported tree (bytes that are not UTF-8 are replaced). A symbolic link is what the running product finds there:
+    """{path: text} of an exported tree (bytes that are not UTF-8 are replaced, in a name escaped as git's listing gives it). A symbolic link is what the running product finds there:
     the text of the file it leads to, or every file below the folder it leads to, under the link's own path. A link that leads nowhere, out of
     the tree or to nothing that can be read is not in the result (:func:`outside` names it)."""
     root = Path(root)
@@ -80,7 +82,7 @@ def tree_texts(root: Any) -> dict[str, str]:
             elif p.is_file():
                 into[name] = p.read_text(encoding="utf-8", errors="replace")
     below(root, "", (), out)
-    return dict(sorted((out if steps > MAX_LINKED else {**linked, **out}).items()))
+    return dict(sorted((git_text(os.fsencode(f)), t) for f, t in (out if steps > MAX_LINKED else {**linked, **out}).items()))
 
 
 def tree_entries(host: Any, tree: str) -> list[list[str]]:
