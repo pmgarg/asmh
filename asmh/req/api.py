@@ -11,6 +11,7 @@ from asmh.req.intake import (accepted_request_problem, answer_consultation, cons
                              discovery_submission, request_ref_for, request_ref_of)
 from asmh.req.linter import criterion_ids, lint_criteria, lint_criterion
 from asmh.req.constraints import (REFUSED_RECORD, SOURCE_ID as REFUSED_CONSTRAINT_SOURCE_ID, criterion_facets, named_statuses,
+                                   output_capacities,
                                    escalations as refused_constraint_escalations,
                                    open_findings as refused_constraint_findings, refused_constraints, rewrites_of,
                                    sent_back as constraints_sent_back,

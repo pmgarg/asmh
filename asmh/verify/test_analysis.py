@@ -18,7 +18,10 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
 * ``request`` - the explicit values of the request the When states (its query and its JSON body) are literals of the body.
 * ``negative_case`` - for a criterion whose polarity is a refusal or error, the body asserts an error: the status the Then
   names (``==`` or ``in``), any 4xx/5xx when it names none, ``pytest.raises``, a non-zero exit status or an error word. A
-  condition that only excludes something (``!= 500``) is not one. Not applicable otherwise: a bound ("at most 20") is a value.
+  condition that only excludes something (``!= 500``) is not one. Not applicable otherwise.
+* ``capacity`` - for a criterion that caps an output ("the list has at most 20 notes"; asmh/req/constraints.output_capacities), the
+  body creates what would exceed the cap (21 notes); the cap itself is a value of ``values``. It demands no refusal
+  (asmh/verify/test_capacity.py). Not applicable otherwise: a refused input has its ``negative_case``.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
 Vacuity (condition 4; checkpoint 19 CP19-02): :func:`null_candidate_runs` runs the test through the controller's own
@@ -49,10 +52,11 @@ from typing import Any, Iterable, Mapping
 
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
+from asmh.verify.test_capacity import not_exceeded
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/7"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04
-NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: SW1-01
+ANALYSIS_VERSION = "cr0024-test-analysis/8"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity
+NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
                    "empty_answer": (200, b""),
@@ -471,7 +475,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     crit = dict(criteria_texts or {}).get(record.get("criterion"))
     crit = crit if isinstance(crit, Mapping) else {}
     then = str(crit.get("then") or "")
-    from asmh.req.api import named_statuses
+    from asmh.req.api import named_statuses, output_capacities
     states = [n for n in named_statuses(then, " ".join(str(v) for v in crit.values())) if n[0] in "45"]
     ends = [e for e in _class_ends(states) if str(int(e) + 1) not in map(str, values or ())]      # "below 500" states 499
     flow = Flow(tree, helpers, negated=bool(_NEGATED.search(then)), bounded=bool(_BOUND.search(then)),
@@ -526,6 +530,10 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    + (f" (the status {' or '.join(states)}, compared with == or in)" if states else "")}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
+    caps = output_capacities(then, " ".join(str(v) for v in crit.values()))
+    under = not_exceeded(tree, caps)
+    checks["capacity"] = {"ok": not under if caps else None, "detail": "not applicable" if not caps else
+                          f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else ""}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]

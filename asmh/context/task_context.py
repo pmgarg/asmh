@@ -1041,6 +1041,9 @@ class TaskContext:
             "\"{{output:<name>}}\"}",
             f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
             "saw_candidate: false}; test.status = PROPOSED (or omit it)",
+            "   - a criterion that refuses something needs a request that is refused and an assert of that refusal; one that only caps "
+            "what the product gives out (\"at most 20 notes\") needs no refusal, but the test creates more than the cap (21 notes) "
+            "and asserts the cap on the answer",
             "3. You never see candidate code or other protected tests; write the test from the requirement, the "
             "obligation and the interface only."]
         return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
