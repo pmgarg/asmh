@@ -42,9 +42,10 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
+from asmh.verify import bounded
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
-from asmh.verify.product_vm import HostEngine, ran_on
+from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
 
@@ -53,6 +54,7 @@ PRODUCT_USER = "10001:10001"
 INSTALL_ROOT = "/tmp/product"
 LOG_FILE = "/tmp/product.log"
 PID_FILE = "/tmp/product.pid"
+INSTALL_TIMEOUT_S = 600
 HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m",
              "--user", PRODUCT_USER)
 BROWSER_IMAGE = "asmh-browser-adapter:dev"   # asmh/verify/images/browser (pinned Playwright + Chromium); build.sh builds it
@@ -140,13 +142,7 @@ def _stored(o: dict) -> dict:
 
 
 def file_digest(p: Path) -> str:
-    h = hashlib.sha256()
-    if p.is_dir():
-        for f in sorted(x for x in p.rglob("*") if x.is_file()):
-            h.update(f.relative_to(p).as_posix().encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
-    else:
-        h.update(p.read_bytes())
-    return "sha256:" + h.hexdigest()
+    return "sha256:" + bounded.sha256(p).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -204,11 +200,22 @@ with sync_playwright() as p:
 """
 
 
+def require_running(on, container: str) -> None:
+    """The controller's own container still runs a command: without it, silence says nothing about the product."""
+    try:
+        r = on.docker("exec", container, "true", timeout=60)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        raise ExecutorUnavailable(f"the controller's own container {container} does not run commands any more")
+
+
 class _GuestProcess:
     """One controller driver (``_HTTP`` or ``_SHOT``) kept running in its adapter container for the whole session: starting a
     process per request took most of a session's time. An answer that does not come within ``timeout`` or is not one JSON
-    object ends the process (so a late answer can never be read as the next request's) and is no observation; the next request starts
-    a new one."""
+    object (of at most ``bounded.MAX_OUTPUT`` bytes) ends the process (so a late answer can never be read as the next request's) and
+    is no observation; the next request starts a new one. The driver and its container are the controller's: a container that ended by
+    itself is no fault of the product."""
 
     def __init__(self, runtime, container: str, python: str, code: str):
         self.runtime, self.container, self._cmd, self._p = runtime, container, [python, "-I", "-c", code], None
@@ -228,13 +235,14 @@ class _GuestProcess:
         try:
             p.stdin.write(json.dumps(dict(request)).encode() + b"\n")
             p.stdin.flush()
-            got = json.loads(p.stdout.readline())
+            got = json.loads(p.stdout.readline(bounded.MAX_OUTPUT))
             if late.is_set() or not isinstance(got, dict):
                 raise ValueError("no answer")
             return got
         except (OSError, ValueError):
             self.close()
             self.runtime.require_alive()         # a lost microVM is no observation of the product
+            require_running(self.runtime, self.container)
             return None
         finally:
             t.cancel()
@@ -303,7 +311,16 @@ class ProductSandbox:
         self.close()
 
     def _docker(self, *args: str, timeout: int = 120, check: bool = False) -> subprocess.CompletedProcess:
-        r = self._run_on.docker(*args, timeout=timeout)
+        """``check``: the controller's own work, whose failure is never the candidate's. Everything else runs in or on the candidate's
+        containers: a command that does not end, while the engine runs the controller's containers, is the candidate's fault and
+        comes back as the failure it is (VM-01), so that the builder is told."""
+        try:
+            r = self._run_on.docker(*args, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if check:
+                raise ExecutorUnavailable(f"docker {args[0]} did not end within {timeout} s") from None
+            require_running(self._run_on, self._adapter)
+            r = subprocess.CompletedProcess(args, bounded.TIMED_OUT, b"", f"did not end within {timeout} s".encode())
         if check and r.returncode != 0:
             raise ExecutorUnavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-500:]}")
         return r
@@ -392,6 +409,7 @@ class ProductSandbox:
         try:
             return json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
+            require_running(self._run_on, self._adapter)
             return {"status": "DOWN", "error": "adapter produced no observation"}
 
     def _speaks_tcp(self) -> bool:
@@ -417,20 +435,25 @@ class ProductSandbox:
         bout = self._work / "build-out"
         bout.mkdir()
         bout.chmod(0o777)
+        limit, t0 = int(b.get("timeout_s", 300)), time.monotonic()
         r = self._docker("run", "--rm", "--network", "none", *HARDENING, *self._run_on.mount(src, "/ws", ro=True),
                     *self._run_on.mount(bout, "/out", ro=False), "-w", "/ws", "-e", "HOME=/tmp", "-e", "ASMH_BUILD_OUT=/out",
                     "-e", "PYTHONPYCACHEPREFIX=/out/pycache",
-                    self.image, "timeout", "-s", "KILL", str(int(b.get("timeout_s", 300))), *cmd, timeout=int(b.get("timeout_s", 300)) + 60)
+                    self.image, "timeout", "-s", "KILL", str(limit), *cmd, timeout=limit + 60)
+        late = _late(t0, limit, "the build command must end by itself")
         why = self._run_on.view_problems(src) + tree_view_problems(src, want) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
-        self._run_on.collect(bout)
+        try:
+            self._run_on.collect(bout)
+        except CandidateOutputTooLarge as e:
+            return {"status": "FAIL", "exit": r.returncode, "error": f"the build output cannot be kept: {e}"}
         art = bout / out
         # the artifact is a regular file INSIDE the output folder (a build-made symlink is never followed out of it)
-        inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout) and p != bout)
+        inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout))
         if r.returncode != 0 or not inside or not art.is_file():
             return {"status": "FAIL", "exit": r.returncode, "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]
-                    + ("" if inside else "\nthe artifact path leaves the build output folder through a symlink")}
+                    + late + ("" if inside else "\nthe artifact path leaves the build output folder through a symlink")}
         dist = self._work / "artifact"
         dist.mkdir()
         self.artifact_path = dist / art.name
@@ -466,12 +489,15 @@ class ProductSandbox:
                 m = mount(spec.files, "/svc", ro=True) if spec.files else []
                 self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=self._run_on.image(spec.image), command=spec.command)
         self._product = self._run_idle("product", mounts, alias="product")
-        r = self._docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
+        t0 = time.monotonic()
+        r = self._docker("exec", self._product, "timeout", "-s", "KILL", str(INSTALL_TIMEOUT_S), "sh", f"/src/{script}", arg, INSTALL_ROOT,
+                         timeout=INSTALL_TIMEOUT_S + 60)
         why = self._run_on.view_problems(src) + tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
-                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]
+                + ("" if r.returncode == 0 else _late(t0, INSTALL_TIMEOUT_S, "the install script must end; startup.command starts the product"))}
 
     def _cli(self, a) -> dict:
         """CR-0017 part 1: run a CLI command DECLARED in the manifest (interfaces.cli, by name; never argv from the step)
@@ -828,6 +854,11 @@ try:
 except Exception as e:
     print(json.dumps({"error": type(e).__name__}))
 """
+
+
+def _late(t0: float, limit: float, rule: str) -> str:
+    """What to add to the output of a command that ran since ``t0`` and reached its time limit ("": it did not)."""
+    return f"\nended after {int(limit)} s: {rule}" if time.monotonic() - t0 >= limit else ""
 
 
 def _dig(obj, path):
