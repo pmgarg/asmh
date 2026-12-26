@@ -159,7 +159,8 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
             (t.data.get("kind"), t.state) for t in p.tasks()), list(dict.fromkeys(seen))[-12:]))
         assert p.conductor.verified_increment() is True
         assert len(p.listing("requirement")) == len(P.REQUIREMENTS)
-        assert len(p.tasks("VERIFICATION_JOB")) == 6
+        # one protected test per criterion a request can show (E2E-04)
+        assert len(p.tasks("VERIFICATION_JOB")) == sum(1 for _t, _s, _c, cases, _p in P.REQUIREMENTS for c in cases if c.calls)
         (sv,) = p.listing("record:system_verification")
         assert sv.data["outcome"] == "PASS"
         (man,) = p.listing("record:runtime_manifest")
