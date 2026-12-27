@@ -5,7 +5,7 @@
 # never runs it and never sees a passphrase or a key. Read tools/setup_data_protection.md first.
 #
 #   sudo tools/setup_data_protection.sh setup  [options]   create (if absent), unlock and mount both volumes, make the
-#                                                           directories and the custodian key, write the config file
+#                                                           directories and the two keys, write the config file
 #   sudo tools/setup_data_protection.sh open   [options]   after a reboot: unlock and mount both volumes
 #   sudo tools/setup_data_protection.sh close  [options]   unmount and lock both volumes
 #   sudo tools/setup_data_protection.sh selftest [options] try dm-crypt end to end on a THROWAWAY 32M container in a
@@ -18,7 +18,7 @@
 #   --base DIR                 mount points DIR/data (volume 1) and DIR/custody (volume 2)   [/srv/asmh]
 #   --containers DIR           where the two LUKS2 container files live                     [/var/lib/asmh-volumes]
 #   --data-size SIZE           size of volume 1 (data, backups, drills, evidence, ...)      [20G]
-#   --custody-size SIZE        size of volume 2 (KMS custodian target and key)              [64M]
+#   --custody-size SIZE        size of volume 2 (KMS custodian target, two keys)             [64M]
 #   --user NAME                the OS user the runner service runs as                       [$SUDO_USER]
 #   --config PATH              the data-protection file      [~USER/.config/asmh/data-protection.json]
 #   --operations-project ID    prj_<ULID> of the operations project  [kept from an existing config, else new]
@@ -27,7 +27,7 @@
 #
 # Passphrases: cryptsetup itself asks for each volume's passphrase on the terminal (never echoed). There is no option
 # that takes a passphrase or a key, and an argument that looks like one is refused. Nothing here logs a passphrase.
-# Idempotent: an existing LUKS container, an open mapping, a mounted volume, a file system, the custodian key and the
+# Idempotent: an existing LUKS container, an open mapping, a mounted volume, a file system, the two keys and the
 # operations project are kept; an existing file that is NOT a LUKS container is never touched (the script stops).
 set -euo pipefail
 set +x                                     # never trace: no command line or variable is ever echoed by the shell
@@ -120,7 +120,8 @@ valid_project() { [[ "$1" =~ ^prj_[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]]; }
 DATA_MNT() { echo "$BASE/data"; }
 CUSTODY_MNT() { echo "$BASE/custody"; }
 DATA_DIRS=(data backups drills evidence artifacts logs tmp run-state)
-KEY_PATH() { echo "$(CUSTODY_MNT)/kms-custodian.key"; }
+# the custodian key seals the KMS copies here; the wrapping key wraps the project keys in the KMS file on the data volume
+KEY_NAMES=(kms-custodian.key kms-wrapping.key)
 
 run() {                                     # a privileged step: printed in dry-run, run otherwise
   if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] $*"; else "$@"; fi
@@ -237,32 +238,46 @@ make_dirs() {
   g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
   for d in "${DATA_DIRS[@]}"; do run install -d -m 0700 -o "$RUN_USER" -g "$g" "$(DATA_MNT)/$d"; done
   run install -d -m 0700 -o "$RUN_USER" -g "$g" "$(CUSTODY_MNT)/kms"
-  local key
-  key="$(KEY_PATH)"
-  if [ "$DRY_RUN" = 0 ] && [ -e "$key" ]; then
-    [ "$(stat -c %s "$key")" = "$KEY_BYTES" ] || die "$key exists but is not $KEY_BYTES bytes: never overwritten; check it"
-    say "custodian key $key exists (kept)"
-  else
-    # 32 random bytes from the kernel; written under umask 077 and never shown
-    run sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && mv -n '$key.new' '$key'"
-  fi
-  run chown "$RUN_USER:$g" "$key"
-  run chmod 0600 "$key"
+  local key name
+  for name in "${KEY_NAMES[@]}"; do
+    key="$(CUSTODY_MNT)/$name"
+    if [ "$DRY_RUN" = 0 ] && [ -e "$key" ]; then
+      [ "$(stat -c %s "$key")" = "$KEY_BYTES" ] || die "$key exists but is not $KEY_BYTES bytes: never overwritten; check it"
+      say "key $key exists (kept)"
+    elif [ "$DRY_RUN" = 0 ] && lost_key "$name"; then
+      die "$key is missing, and the deployment has used it: a new key would open nothing. Put it back from your recovery copy
+  (tools/restore.md, 'The custody volume is lost'), then run setup again"
+    else
+      # 32 random bytes from the kernel; written under umask 077 and never shown
+      run sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && mv -n '$key.new' '$key'"
+    fi
+    run chown "$RUN_USER:$g" "$key"
+    run chmod 0600 "$key"
+  done
+}
+
+lost_key() {                                # lost_key NAME: the config names this key and a KMS file is there, so it was in use
+  [ -r "$CONFIG" ] && grep -q "/$1\"" "$CONFIG" && [ -e "$(DATA_MNT)/data/kms.sqlite" ]
 }
 
 # ------------------------------------------------------------------------------------------- the config file
 config_json() {                             # config_json OPS_PROJECT -> the file's content on stdout (no secret in it)
   local m="$BASE"
   "$PYTHON" -c '
-import json, sys
-fmt, ops, data, custody = sys.argv[1:5]
-doc = {"format": fmt, "operations_project": ops,
+import json, os, sys
+fmt, ops, data, custody, old = sys.argv[1:6]
+try:                                          # what you added yourself stays, e.g. retention_days
+    kept = json.load(open(old, encoding="utf-8"))
+except (OSError, ValueError):
+    kept = {}
+doc = {**(kept if isinstance(kept, dict) else {}), "format": fmt, "operations_project": ops,
        "data_root": data + "/data", "backups_root": data + "/backups", "drills_root": data + "/drills",
        "evidence_root": data + "/evidence", "artifacts_root": data + "/artifacts", "logs_dir": data + "/logs",
        "temp_dir": data + "/tmp", "kms_custody_root": custody + "/kms",
-       "kms_custodian_key_file": custody + "/kms-custodian.key"}
+       "kms_custodian_key_file": custody + "/kms-custodian.key",
+       "kms_master_key_file": custody + "/kms-wrapping.key"}
 print(json.dumps(doc, indent=1, sort_keys=True))
-' "$FORMAT" "$1" "$m/data" "$m/custody"
+' "$FORMAT" "$1" "$m/data" "$m/custody" "$CONFIG"
 }
 
 existing_project() {                        # the operations project of an existing config file, if valid
@@ -325,9 +340,10 @@ verify() {
 import os, stat, sys
 cfg, repo = sys.argv[1], sys.argv[2]
 sys.path.insert(0, repo)
-from asmh.evals.deployment import KEY_FILE, PATH_KEYS, data_protection_config_problems
+from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, PATH_KEYS, data_protection_config_problems
 from asmh.security.data_protection import encryption_status
 
+KEYS = (KEY_FILE, MASTER_KEY_FILE)
 doc, problems = data_protection_config_problems(cfg, checkout=repo)
 st = os.stat(cfg)
 if st.st_mode & 0o077:
@@ -337,16 +353,16 @@ if st.st_uid != os.getuid():
                     "runner service user")
 devices = {}
 if doc:
-    for k in list(PATH_KEYS) + [KEY_FILE]:
+    for k in [*PATH_KEYS, *KEYS]:
         p = doc.get(k)
         if not isinstance(p, str):
             continue
-        if k != KEY_FILE and not os.path.isdir(p):
+        if k not in KEYS and not os.path.isdir(p):
             problems.append(f"{k} ({p}) is not a directory")
             continue
         if os.path.exists(p) and os.stat(p).st_uid != os.getuid():
             problems.append(f"{k} ({p}) does not belong to this user")
-        if k != KEY_FILE and os.path.isdir(p) and os.stat(p).st_mode & 0o077:
+        if k not in KEYS and os.path.isdir(p) and os.stat(p).st_mode & 0o077:
             problems.append(f"{k} ({p}) is open to group or others (0700)")
         e = encryption_status(p)
         devices[k] = e.get("device")
@@ -354,13 +370,19 @@ if doc:
             problems.append(f"{k} ({p}): not encrypted: {e['reason']}")
         else:
             print(f"ok  {k:24} {p}  [{e['mechanism']} on {e['device']} at {e['mount']}]")
-    data_devs = {devices.get(k) for k in ("data_root", "backups_root", "drills_root")} - {None}
-    for k in ("kms_custody_root", KEY_FILE):
+    data_devs = {devices.get(k) for k in PATH_KEYS if k != "kms_custody_root"} - {None}
+    for k in ("kms_custody_root", *KEYS):
         if devices.get(k) is not None and devices[k] in data_devs:
-            problems.append(f"{k} is on the same device ({devices[k]}) as the data, backups or drills: it must be on "
+            problems.append(f"{k} is on the same device ({devices[k]}) as the protected data: it must be on "
                             "the SEPARATE custody volume")
 for p in problems:
     print(f"FAIL {p}")
+if not problems:
+    from asmh.evals.key_recovery import DEMONSTRATION_FILE, ATTESTATION_FILE
+    for name in (DEMONSTRATION_FILE, ATTESTATION_FILE):
+        if not os.path.isfile(os.path.join(os.path.dirname(cfg), name)):
+            print(f"NEXT no {name} beside the config: a paid or qualified trial is refused until the recovery copy of the keys is "
+                  "made, tried and signed (tools/restore.md)")
 print("VERIFY " + ("PASS" if not problems else f"FAIL ({len(problems)} problem(s))"))
 sys.exit(0 if not problems else 1)
 PY
@@ -411,7 +433,8 @@ Next (as described in tools/setup_data_protection.md):
        ASMH_RUN_STATE_ROOT=$(DATA_MNT)/run-state
        TMPDIR=$(DATA_MNT)/tmp
   2. As $RUN_USER:  tools/setup_data_protection.sh verify --config $CONFIG
-  3. After every reboot of the runner (WSL2 included):  sudo tools/setup_data_protection.sh open --user $RUN_USER
+  3. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "The recovery copy of the keys"
+  4. After every reboot of the runner (WSL2 included):  sudo tools/setup_data_protection.sh open --user $RUN_USER
 EOF
 }
 

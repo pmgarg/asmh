@@ -138,3 +138,15 @@ def test_only_the_owner_and_never_a_registered_trial(w, monkeypatch):
     assert w.cp.budget_raises.needs(w.p.prj) == []
     with pytest.raises(PolicyDenied, match="preregistered"):
         w.cp.budget_raises.apply(w.p.prj, target, OWNER)
+
+
+def test_a_budget_stop_is_one_need_of_the_owner(w):
+    """V-SEE-03: the stopped task's escalation was named beside the raise, and approving it alone resumes nothing."""
+    from asmh.evals.conductor import Conductor
+    w.stop()
+    w.p.cp.triggers.advance(w.p.prj)
+    assert [a for a in w.p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+    c = Conductor.__new__(Conductor)
+    c.cp, c.project_id, c.human_dependencies = w.cp, w.p.prj, {}
+    needs = c.pending_human()
+    assert [n for n in needs if n.get("dependency") == "task budget to raise"] and not [n for n in needs if n.get("kind") == "ESCALATION"], needs

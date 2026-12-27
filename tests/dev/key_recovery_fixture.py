@@ -1,0 +1,42 @@
+"""The keys and the owner's key recovery of a synthetic deployment (SEC-09). `attest` writes the demonstration without having done
+it, for the tests of everything else; what a real one takes is in test_sec09_key_recovery.py."""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from asmh.evals import deployment as D
+from asmh.evals import key_recovery as KR
+
+EARLIER = datetime(2026, 12, 1, tzinfo=timezone.utc)         # before every clock of the tests
+
+
+def new_key(path: Path) -> Path:
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(os.urandom(D.CUSTODIAN_KEY_BYTES))
+    return path
+
+
+def sign(config: Path, ops: str, target: dict, *, at: datetime = EARLIER, key=None, decided_by="olivia-owner", **override) -> dict:
+    """The owner's attestation with the test owner key, beside `config`."""
+    from asmh.core.api import canonical_json
+    from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
+    from tests.dev.test_approvals import owner_key
+    pred = {"capability": "KEY_RECOVERY", "operation": "attest", "projects": [ops], "decided_by": decided_by, "decision_ref": "test",
+            "nonce": "n", "granted_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "expires_at": at.replace(hour=23).strftime("%Y-%m-%dT%H:%M:%SZ"), "target": target, **override}
+    env = sign_envelope(canonical_json({"_type": "https://in-toto.io/Statement/v1", "subject": [], "predicate": pred,
+                                        "predicateType": "urn:asmh:predicate:owner-authorization:v1"}),
+                        IN_TOTO_PAYLOAD_TYPE, [key or owner_key()])
+    (config.parent / KR.ATTESTATION_FILE).write_text(json.dumps(env))
+    return env
+
+
+def attest(config: Path, doc: dict) -> None:
+    demo = {"format": KR.DEMONSTRATION_FORMAT, "operations_project": doc[D.OPERATIONS_PROJECT], "keys": KR._fingerprints(doc),
+            "copy": "sha256:synthetic", "at": EARLIER.timestamp(), "events": 1}
+    (config.parent / KR.DEMONSTRATION_FILE).write_text(json.dumps(demo))
+    ops, target = KR.attestation_target(config.parent / KR.DEMONSTRATION_FILE, "synthetic")
+    sign(config, ops, target)

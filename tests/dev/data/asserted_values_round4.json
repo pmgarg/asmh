@@ -1,0 +1,1327 @@
+{
+ "head": "import json, os, re, sys, time, subprocess, unittest, contextlib, urllib.request, urllib.error, http.client\nimport pytest\nBASE = os.environ['ASMH_TARGET']\ndef _call(m, p, b=None):\n    r = urllib.request.Request(BASE + p, data=None if b is None else json.dumps(b).encode(), method=m, headers={'Content-Type': 'application/json'})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as x:\n            return x.status, json.loads(x.read() or b'null')\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\n",
+ "criteria": {
+  "CONV": {
+   "operation": "GET /convert",
+   "text": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   }
+  },
+  "DEL": {
+   "operation": "DELETE /notes/{id}",
+   "text": {
+    "given": "a note with the text \"milk\" was created with POST /notes",
+    "when": "a client sends DELETE /notes/<id> with the id of that note",
+    "then": "the response is HTTP 204 and a following GET /notes/<id> answers HTTP 404"
+   }
+  },
+  "BAD": {
+   "operation": "GET /convert",
+   "text": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=warm",
+    "then": "the response is HTTP 422 with the error \"c must be a number\""
+   }
+  },
+  "NEW": {
+   "operation": "POST /notes",
+   "text": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   }
+  },
+  "LIST": {
+   "operation": "GET /notes",
+   "text": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   }
+  },
+  "CLI": {
+   "operation": "tool.py",
+   "text": {
+    "given": "the program is installed",
+    "when": "a user runs python tool.py 100",
+    "then": "it prints \"212.0\" and exits with code 0"
+   }
+  }
+ },
+ "cases": [
+  {
+   "what": "conv: client class with base url",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass ApiClient:\n    def __init__(self, base):\n        self.base = base\n    def request(self, method, path, body=None):\n        data = json.dumps(body).encode() if body is not None else None\n        req = urllib.request.Request(self.base + path, data=data, method=method)\n        with urllib.request.urlopen(req) as resp:\n            return resp.status, json.loads(resp.read())\n    def get(self, path):\n        return self.request('GET', path)\n\n@pytest.fixture\ndef api():\n    return ApiClient(BASE)\n\ndef test_boiling(api):\n    status, body = api.get('/convert?c=100')\n    assert status == 200\n    assert body == {'f': 212.0}\n"
+  },
+  {
+   "what": "conv: client fixture scope module, Response dataclass",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom dataclasses import dataclass\n@dataclass\nclass Response:\n    status: int\n    body: dict\nclass Client:\n    def convert(self, c):\n        s, b = _call('GET', f'/convert?c={c}')\n        return Response(status=s, body=b)\n@pytest.fixture(scope='module')\ndef client():\n    yield Client()\ndef test_convert(client):\n    r = client.convert(100)\n    assert r.status == 200\n    assert r.body['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: namedtuple response",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom typing import NamedTuple\nclass Resp(NamedTuple):\n    status: int\n    json: dict\ndef get(path):\n    return Resp(*_call('GET', path))\ndef test_convert():\n    r = get('/convert?c=100')\n    assert r.status == 200 and r.json == {'f': 212.0}\n"
+  },
+  {
+   "what": "conv: parametrize ids + dict cases",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nCASES = [{'c': 100, 'expected': 212.0}, {'c': 0, 'expected': 32.0}, {'c': -40, 'expected': -40.0}]\n@pytest.mark.parametrize('case', CASES, ids=lambda c: str(c['c']))\ndef test_convert(case):\n    status, body = _call('GET', f\"/convert?c={case['c']}\")\n    assert status == 200\n    assert body['f'] == pytest.approx(case['expected'])\n"
+  },
+  {
+   "what": "conv: stacked parametrize",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\n@pytest.mark.parametrize('path', ['/convert?c=100', '/convert?c=100.0'])\n@pytest.mark.parametrize('field, value', [('f', 212.0)])\ndef test_convert(path, field, value):\n    status, body = _call('GET', path)\n    assert status == 200\n    assert body[field] == value\n"
+  },
+  {
+   "what": "conv: retry helper decorator",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef eventually(fn, tries=5, delay=0.05):\n    last = None\n    for _ in range(tries):\n        try:\n            return fn()\n        except (AssertionError, urllib.error.URLError) as e:\n            last = e\n            time.sleep(delay)\n    raise last\ndef test_convert():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "conv: retry loop until up then assert",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef wait_up(timeout=5):\n    end = time.monotonic() + timeout\n    while time.monotonic() < end:\n        try:\n            urllib.request.urlopen(BASE + '/health', timeout=1).close()\n            return\n        except OSError:\n            time.sleep(0.05)\n    pytest.fail('service did not start')\ndef test_convert():\n    wait_up()\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: retry fetch loop with break",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    resp = None\n    for attempt in range(5):\n        try:\n            resp = _call('GET', '/convert?c=100')\n            break\n        except urllib.error.URLError:\n            time.sleep(0.1)\n    assert resp is not None, 'no answer'\n    status, body = resp\n    assert status == 200\n    assert body == {'f': 212.0}\n"
+  },
+  {
+   "what": "conv: json subset items",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert {'f': 212.0}.items() <= b.items()\n"
+  },
+  {
+   "what": "conv: json subset helper recursive",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef assert_subset(expected, actual):\n    for key, value in expected.items():\n        assert key in actual, f'missing {key}'\n        if isinstance(value, dict):\n            assert_subset(value, actual[key])\n        else:\n            assert actual[key] == value\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert_subset({'f': 212.0}, b)\n"
+  },
+  {
+   "what": "conv: subset comprehension",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    expected = {'f': 212.0}\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert {k: b[k] for k in expected} == expected\n"
+  },
+  {
+   "what": "conv: sentinel all-get",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    expected = {'f': 212.0}\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert all(b.get(k) == v for k, v in expected.items()), b\n"
+  },
+  {
+   "what": "conv: http.client contextmanager",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\n@contextlib.contextmanager\ndef connection():\n    conn = http.client.HTTPConnection('127.0.0.1', int(os.environ['ASMH_TARGET_PORT']), timeout=5)\n    try:\n        yield conn\n    finally:\n        conn.close()\ndef test_convert():\n    with connection() as conn:\n        conn.request('GET', '/convert?c=100')\n        resp = conn.getresponse()\n        payload = json.loads(resp.read())\n    assert resp.status == 200\n    assert payload == {'f': 212.0}\n"
+  },
+  {
+   "what": "conv: regex on raw text",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    with urllib.request.urlopen(BASE + '/convert?c=100') as resp:\n        text = resp.read().decode()\n        assert resp.status == 200\n    m = re.fullmatch(r'\\{\"f\":\\s*(-?[\\d.]+)\\}', text.strip())\n    assert m, text\n    assert float(m.group(1)) == 212.0\n"
+  },
+  {
+   "what": "conv: unittest class setUpClass",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass ConvertTest(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        cls.status, cls.body = _call('GET', '/convert?c=100')\n    def test_status(self):\n        self.assertEqual(200, self.status)\n    def test_value(self):\n        self.assertAlmostEqual(self.body['f'], 212.0, places=2)\n"
+  },
+  {
+   "what": "conv: unittest assertDictEqual helper",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass ConvertTest(unittest.TestCase):\n    def fetch(self, c):\n        return _call('GET', '/convert?c=%d' % c)\n    def assertConverts(self, c, f):\n        status, body = self.fetch(c)\n        self.assertEqual(status, 200)\n        self.assertDictEqual(body, {'f': f})\n    def test_boiling(self):\n        self.assertConverts(100, 212.0)\n"
+  },
+  {
+   "what": "conv: pytest class with fixture method",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass TestConvert:\n    @pytest.fixture(autouse=True)\n    def _answer(self):\n        self.status, self.body = _call('GET', '/convert?c=100')\n    def test_ok(self):\n        assert self.status == 200\n    def test_value(self):\n        assert self.body['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: urlencode query",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom urllib.parse import urlencode\ndef get(path, **params):\n    return _call('GET', path + '?' + urlencode(params))\ndef test_convert():\n    status, body = get('/convert', c=100)\n    assert status == 200\n    assert body['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: reference formula",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef c_to_f(c):\n    return c * 9 / 5 + 32\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == c_to_f(100)\n"
+  },
+  {
+   "what": "conv: constants HTTPStatus",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom http import HTTPStatus\nBOILING_C = 100\nBOILING_F = 212.0\ndef test_convert():\n    s, b = _call('GET', f'/convert?c={BOILING_C}')\n    assert s == HTTPStatus.OK\n    assert b['f'] == BOILING_F\n"
+  },
+  {
+   "what": "conv: mismatch collector",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef diff(expected, actual):\n    return {k: (v, actual.get(k)) for k, v in expected.items() if actual.get(k) != v}\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert diff({'f': 212.0}, b) == {}\n"
+  },
+  {
+   "what": "conv: soft assert errors list helper",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef problems(status, body):\n    errs = []\n    if status != 200:\n        errs.append(f'status {status}')\n    if body.get('f') != 212.0:\n        errs.append(f'f {body.get(\"f\")}')\n    return errs\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert problems(s, b) == []\n"
+  },
+  {
+   "what": "conv: match statement",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    match _call('GET', '/convert?c=100'):\n        case (200, {'f': 212.0}):\n            pass\n        case other:\n            pytest.fail(f'unexpected {other}')\n"
+  },
+  {
+   "what": "conv: fluent expectation class",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Expect:\n    def __init__(self, answer):\n        self.status, self.body = answer\n    def has_status(self, code):\n        assert self.status == code\n        return self\n    def has_json(self, **fields):\n        for k, v in fields.items():\n            assert self.body[k] == v\n        return self\ndef test_convert():\n    Expect(_call('GET', '/convert?c=100')).has_status(200).has_json(f=212.0)\n"
+  },
+  {
+   "what": "conv: functools.partial",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom functools import partial\nget = partial(_call, 'GET')\ndef test_convert():\n    s, b = get('/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: round",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert round(b['f'], 1) == 212.0\n"
+  },
+  {
+   "what": "conv: string compare",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert (s, str(float(b['f']))) == (200, '212.0')\n"
+  },
+  {
+   "what": "conv: repeated in threads",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom concurrent.futures import ThreadPoolExecutor\ndef test_convert():\n    with ThreadPoolExecutor(4) as pool:\n        answers = list(pool.map(lambda _: _call('GET', '/convert?c=100'), range(4)))\n    assert all(a == (200, {'f': 212.0}) for a in answers)\n"
+  },
+  {
+   "what": "conv: inherited client",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Base:\n    base = BASE\n    def _get(self, path):\n        with urllib.request.urlopen(self.base + path) as r:\n            return r.status, json.load(r)\nclass Converter(Base):\n    def to_f(self, c):\n        status, body = self._get(f'/convert?c={c}')\n        assert status == 200\n        return body['f']\ndef test_convert():\n    assert Converter().to_f(100) == 212.0\n"
+  },
+  {
+   "what": "conv: operator check table",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nimport operator\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    checks = [(s, operator.eq, 200), (b['f'], operator.eq, 212.0)]\n    for got, op, want in checks:\n        assert op(got, want), (got, want)\n"
+  },
+  {
+   "what": "del: factory fixture with cleanup",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\n@pytest.fixture\ndef make_note():\n    made = []\n    def make(text='milk'):\n        status, note = _call('POST', '/notes', {'text': text})\n        assert status == 201\n        made.append(note['id'])\n        return note\n    yield make\n    for i in made:\n        _call('DELETE', f'/notes/{i}')\ndef test_delete(make_note):\n    note = make_note('milk')\n    status, _ = _call('DELETE', f\"/notes/{note['id']}\")\n    assert status == 204\n    status, _ = _call('GET', f\"/notes/{note['id']}\")\n    assert status == 404\n"
+  },
+  {
+   "what": "del: notes client class",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\nclass Notes:\n    def __init__(self, call=_call):\n        self.call = call\n    def create(self, **fields):\n        status, note = self.call('POST', '/notes', fields)\n        assert status == 201, note\n        return note\n    def delete(self, note_id):\n        return self.call('DELETE', f'/notes/{note_id}')[0]\n    def status_of(self, note_id):\n        return self.call('GET', f'/notes/{note_id}')[0]\n@pytest.fixture\ndef notes():\n    return Notes()\ndef test_delete(notes):\n    nid = notes.create(text='milk')['id']\n    assert notes.delete(nid) == 204\n    assert notes.status_of(nid) == 404\n"
+  },
+  {
+   "what": "del: context manager note",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\n@contextlib.contextmanager\ndef a_note(text):\n    _, note = _call('POST', '/notes', {'text': text})\n    try:\n        yield f\"/notes/{note['id']}\"\n    finally:\n        _call('DELETE', f\"/notes/{note['id']}\")\ndef test_delete():\n    with a_note('milk') as url:\n        assert _call('GET', url)[0] == 200\n        assert _call('DELETE', url)[0] == 204\n        assert _call('GET', url)[0] == 404\n"
+  },
+  {
+   "what": "del: raises on following get",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\ndef test_delete():\n    _, note = _call('POST', '/notes', {'text': 'milk'})\n    url = BASE + '/notes/' + str(note['id'])\n    with urllib.request.urlopen(urllib.request.Request(url, method='DELETE')) as r:\n        assert r.status == 204\n    with pytest.raises(urllib.error.HTTPError) as exc:\n        urllib.request.urlopen(url)\n    assert exc.value.code == 404\n"
+  },
+  {
+   "what": "del: raises match",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\ndef test_delete():\n    _, note = _call('POST', '/notes', {'text': 'milk'})\n    url = BASE + '/notes/' + str(note['id'])\n    with urllib.request.urlopen(urllib.request.Request(url, method='DELETE')) as r:\n        assert r.status == 204\n    with pytest.raises(urllib.error.HTTPError, match='404'):\n        urllib.request.urlopen(url)\n"
+  },
+  {
+   "what": "del: step table",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\ndef test_delete():\n    _, note = _call('POST', '/notes', {'text': 'milk'})\n    url = f\"/notes/{note['id']}\"\n    for method, want in [('GET', 200), ('DELETE', 204), ('GET', 404)]:\n        got, _ = _call(method, url)\n        assert got == want, method\n"
+  },
+  {
+   "what": "del: status sequence list",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\ndef test_delete():\n    _, note = _call('POST', '/notes', {'text': 'milk'})\n    url = f\"/notes/{note['id']}\"\n    codes = [_call(m, url)[0] for m in ('DELETE', 'GET')]\n    assert codes == [204, 404]\n"
+  },
+  {
+   "what": "del: poll until gone",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "\ndef poll(fn, until, timeout=3.0):\n    deadline = time.monotonic() + timeout\n    while True:\n        value = fn()\n        if until(value):\n            return value\n        if time.monotonic() > deadline:\n            raise AssertionError(f'timed out, last value {value!r}')\n        time.sleep(0.05)\ndef test_delete():\n    _, note = _call('POST', '/notes', {'text': 'milk'})\n    url = f\"/notes/{note['id']}\"\n    assert _call('DELETE', url)[0] == 204\n    poll(lambda: _call('GET', url)[0], lambda code: code == 404, timeout=0.5)\n"
+  },
+  {
+   "what": "bad: raises + json",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\ndef test_bad():\n    with pytest.raises(urllib.error.HTTPError) as err:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    assert err.value.code == 422\n    assert json.loads(err.value.read())['error'] == 'c must be a number'\n"
+  },
+  {
+   "what": "bad: error helper returns",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\ndef error_of(path):\n    try:\n        with urllib.request.urlopen(BASE + path) as r:\n            raise AssertionError(f'{path} was accepted with {r.status}')\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read())\ndef test_bad():\n    assert error_of('/convert?c=warm') == (422, {'error': 'c must be a number'})\n"
+  },
+  {
+   "what": "bad: in message lower",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\ndef test_bad():\n    status, body = _call('GET', '/convert?c=warm')\n    assert status == 422\n    assert 'c must be a number' in body['error'].lower()\n"
+  },
+  {
+   "what": "bad: unittest assertRaises",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\nclass BadTest(unittest.TestCase):\n    def test_bad(self):\n        with self.assertRaises(urllib.error.HTTPError) as ctx:\n            urllib.request.urlopen(BASE + '/convert?c=warm')\n        self.assertEqual(ctx.exception.code, 422)\n        self.assertIn('c must be a number', ctx.exception.read().decode())\n"
+  },
+  {
+   "what": "bad: parametrize many bad",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\n@pytest.mark.parametrize('value', ['warm', '', 'ten'])\ndef test_bad(value):\n    status, body = _call('GET', f'/convert?c={value}')\n    assert (status, body.get('error')) == (422, 'c must be a number')\n"
+  },
+  {
+   "what": "bad: custom exception client",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "\nclass ApiError(Exception):\n    def __init__(self, status, body):\n        super().__init__(f'{status}: {body}')\n        self.status, self.body = status, body\nclass Api:\n    def get(self, path):\n        status, body = _call('GET', path)\n        if status >= 400:\n            raise ApiError(status, body)\n        return body\ndef test_bad():\n    with pytest.raises(ApiError) as e:\n        Api().get('/convert?c=warm')\n    assert e.value.status == 422\n    assert e.value.body == {'error': 'c must be a number'}\n"
+  },
+  {
+   "what": "new: payload echo",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_create():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    for k, v in payload.items():\n        assert note[k] == v\n"
+  },
+  {
+   "what": "new: payload subset",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_create():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert payload.items() <= note.items()\n"
+  },
+  {
+   "what": "new: builder",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\nclass NoteBuilder:\n    def __init__(self):\n        self.data = {'text': 'milk'}\n    def with_qty(self, n):\n        self.data['qty'] = n\n        return self\n    def build(self):\n        return dict(self.data)\ndef test_create():\n    body = NoteBuilder().with_qty(2).build()\n    status, note = _call('POST', '/notes', body)\n    assert status == 201\n    assert note['text'] == 'milk'\n    assert note['qty'] == 2\n"
+  },
+  {
+   "what": "new: default factory merge",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef note_payload(**over):\n    return {'text': 'milk', 'qty': 2, **over}\ndef test_create():\n    sent = note_payload()\n    status, note = _call('POST', '/notes', sent)\n    assert status == 201\n    assert isinstance(note['id'], int)\n    assert {k: v for k, v in note.items() if k in sent} == sent\n"
+  },
+  {
+   "what": "new: strip id",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_create():\n    status, note = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert status == 201\n    note.pop('id')\n    note.pop('done', None)\n    assert note == {'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "new: itemgetter",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\nfrom operator import itemgetter\ndef test_create():\n    status, note = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert status == 201\n    assert itemgetter('text', 'qty')(note) == ('milk', 2)\n"
+  },
+  {
+   "what": "new: mock ANY",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\nfrom unittest import mock\ndef test_create():\n    assert _call('POST', '/notes', {'text': 'milk', 'qty': 2}) == (201, {'id': mock.ANY, 'text': 'milk', 'qty': 2, 'done': mock.ANY})\n"
+  },
+  {
+   "what": "new: created fixture",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\n@pytest.fixture\ndef created():\n    return _call('POST', '/notes', {'text': 'milk', 'qty': 2})\ndef test_status(created):\n    assert created[0] == 201\ndef test_fields(created):\n    _, note = created\n    assert note['text'] == 'milk'\n    assert note['qty'] == 2\n"
+  },
+  {
+   "what": "new: type check table",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_create():\n    status, note = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert status == 201\n    for field, kind, want in (('text', str, 'milk'), ('qty', int, 2)):\n        assert isinstance(note[field], kind)\n        assert note[field] == want\n"
+  },
+  {
+   "what": "list: texts list",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert [n['text'] for n in b] == ['apple', 'pear']\n"
+  },
+  {
+   "what": "list: sorted of made",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\ndef test_list():\n    texts = ['pear', 'apple']\n    for t in texts:\n        _call('POST', '/notes', {'text': t})\n    status, notes = _call('GET', '/notes?sort=text')\n    assert status == 200\n    assert [n['text'] for n in notes] == sorted(texts)\n"
+  },
+  {
+   "what": "list: map/filter own notes",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\ndef test_list():\n    ids = {_call('POST', '/notes', {'text': t})[1]['id'] for t in ('pear', 'apple')}\n    status, notes = _call('GET', '/notes?sort=text')\n    assert status == 200\n    mine = [n for n in notes if n['id'] in ids]\n    assert [n['text'] for n in mine] == ['apple', 'pear']\n"
+  },
+  {
+   "what": "list: index order",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    texts = [n['text'] for n in b]\n    assert set(texts) == {'apple', 'pear'}\n    assert texts.index('apple') < texts.index('pear')\n"
+  },
+  {
+   "what": "list: unpack",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, (first, second) = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert first['text'] == 'apple'\n    assert second['text'] == 'pear'\n"
+  },
+  {
+   "what": "list: sorted plus set",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    texts = [n['text'] for n in b]\n    assert texts == sorted(texts)\n    assert {'apple', 'pear'} <= set(texts)\n"
+  },
+  {
+   "what": "list: seeded fixture",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\n@pytest.fixture\ndef seeded():\n    return [_call('POST', '/notes', {'text': t})[1] for t in ('pear', 'apple')]\ndef test_list(seeded):\n    pear, apple = seeded\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert b == [apple, pear]\n"
+  },
+  {
+   "what": "list: zip strict",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert len(b) == 2\n    for note, want in zip(b, ['apple', 'pear']):\n        assert note['text'] == want\n"
+  },
+  {
+   "what": "cli: run",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    assert p.returncode == 0, p.stderr\n    assert p.stdout.strip() == '212.0'\n"
+  },
+  {
+   "what": "cli: helper",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "\ndef run(*args):\n    return subprocess.run([sys.executable, 'tool.py', *map(str, args)], capture_output=True, text=True, timeout=20)\ndef test_cli():\n    result = run(100)\n    assert result.returncode == 0\n    assert '212.0' in result.stdout.split()\n"
+  },
+  {
+   "what": "cli: check_output",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    out = subprocess.check_output([sys.executable, 'tool.py', '100'], text=True)\n    assert out.splitlines() == ['212.0']\n"
+  },
+  {
+   "what": "cli: popen communicate",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "\ndef test_cli():\n    proc = subprocess.Popen([sys.executable, 'tool.py', '100'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n    out, err = proc.communicate(timeout=20)\n    assert (proc.returncode, out.decode().strip()) == (0, '212.0'), err\n"
+  },
+  {
+   "what": "cli: class runner",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "\nclass Tool:\n    def __init__(self):\n        self.path = 'tool.py'\n    def __call__(self, *args):\n        p = subprocess.run([sys.executable, self.path, *args], capture_output=True, text=True)\n        return p.returncode, p.stdout.strip()\n@pytest.fixture\ndef tool():\n    return Tool()\ndef test_cli(tool):\n    code, out = tool('100')\n    assert code == 0\n    assert out == '212.0'\n"
+  },
+  {
+   "what": "conv: client swallows assertion",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nclass Client:\n    def check(self, path, want):\n        s, b = _call('GET', path)\n        try:\n            assert b['f'] == want\n        except (AssertionError, KeyError) as e:\n            self.last = e\n        return s\ndef test_convert():\n    assert Client().check('/convert?c=100', 212.0) == 200\n"
+  },
+  {
+   "what": "conv: helper returns bool unasserted",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef same(b, want):\n    return b.get('f') == want\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    same(b, 212.0)\n"
+  },
+  {
+   "what": "conv: retry that gives up silently",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef eventually(fn, tries=2):\n    for _ in range(tries):\n        try:\n            fn()\n            return True\n        except AssertionError:\n            time.sleep(0.01)\n    return False\ndef test_convert():\n    def check():\n        assert _call('GET', '/convert?c=100') == (200, {'f': 212.0})\n    eventually(check)\n    assert _call('GET', '/convert?c=100')[0] == 200\n"
+  },
+  {
+   "what": "conv: expected taken from answer",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    expected = {'f': 212.0}\n    expected.update(b)\n    assert s == 200\n    assert b == expected\n"
+  },
+  {
+   "what": "conv: expected overwritten by answer",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    expected = {'f': 212.0}\n    expected['f'] = b.get('f')\n    assert s == 200\n    assert b.get('f') == expected['f']\n"
+  },
+  {
+   "what": "conv: loop over intersection",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    expected = {'f': 212.0}\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    for k in expected.keys() & b.keys():\n        assert b[k] == expected[k]\n"
+  },
+  {
+   "what": "conv: only checks if key present",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    expected = {'f': 212.0}\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    for k, v in expected.items():\n        if k in b:\n            assert b[k] == v\n"
+  },
+  {
+   "what": "conv: get default on expected",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.get('f', 212.0) == 212.0\n"
+  },
+  {
+   "what": "conv: any over fields",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert any([s == 200, b.get('f') == 212.0])\n"
+  },
+  {
+   "what": "conv: sum of checks partial",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    score = sum([s == 200, b.get('f') == 212.0])\n    assert score >= 1\n"
+  },
+  {
+   "what": "conv: type compare",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert type(b.get('f', 0.0)) == type(212.0)\n"
+  },
+  {
+   "what": "conv: compares set of types/len",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert len(b) == len({'f': 212.0})\n"
+  },
+  {
+   "what": "conv: regex alternation",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    with urllib.request.urlopen(BASE + '/convert?c=100') as r:\n        text = r.read().decode()\n        assert r.status == 200\n    assert re.search(r'212.0|\\d+', text)\n"
+  },
+  {
+   "what": "conv: regex optional",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    with urllib.request.urlopen(BASE + '/convert?c=100') as r:\n        text = r.read().decode()\n        assert r.status == 200\n    assert re.match(r'.*(212.0)?', text)\n"
+  },
+  {
+   "what": "conv: wide approx",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.get('f', 212) == pytest.approx(212.0, rel=0.5)\n"
+  },
+  {
+   "what": "conv: approx slightly wide 5 percent",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == pytest.approx(212.0, rel=0.05)\n"
+  },
+  {
+   "what": "conv: isclose abs_tol 10",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nimport math\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert math.isclose(b['f'], 212.0, abs_tol=10)\n"
+  },
+  {
+   "what": "conv: almost delta",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nclass T(unittest.TestCase):\n    def test_convert(self):\n        s, b = _call('GET', '/convert?c=100')\n        self.assertEqual(s, 200)\n        self.assertAlmostEqual(b['f'], 212.0, delta=50)\n"
+  },
+  {
+   "what": "conv: almost places -2",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nclass T(unittest.TestCase):\n    def test_convert(self):\n        s, b = _call('GET', '/convert?c=100')\n        self.assertEqual(s, 200)\n        self.assertAlmostEqual(b['f'], 212.0, places=-2)\n"
+  },
+  {
+   "what": "conv: filtered generator",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert all(v == 212.0 for k, v in b.items() if k == 'g')\n"
+  },
+  {
+   "what": "conv: all over get of answer key",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert all(x == 212.0 for x in b.get('values', []))\n"
+  },
+  {
+   "what": "conv: for over answer list",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    for x in b.get('values', []):\n        assert x == 212.0\n"
+  },
+  {
+   "what": "conv: break before check",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    for want in (212.0,):\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        break\n        assert b['f'] == want\n"
+  },
+  {
+   "what": "conv: empty parametrize filter",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nCASES = [(100, 212.0)]\n@pytest.mark.parametrize('c, want', [x for x in CASES if x[0] > 100])\ndef test_value(c, want):\n    assert _call('GET', f'/convert?c={c}')[1]['f'] == want\ndef test_status():\n    assert _call('GET', '/convert?c=100')[0] == 200\n"
+  },
+  {
+   "what": "conv: xfail param",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\n@pytest.mark.parametrize('c, want', [pytest.param(100, 212.0, marks=pytest.mark.xfail)])\ndef test_value(c, want):\n    assert _call('GET', f'/convert?c={c}')[1]['f'] == want\ndef test_status():\n    assert _call('GET', '/convert?c=100')[0] == 200\n"
+  },
+  {
+   "what": "conv: skip inside if wrong",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    if b.get('f') != 212.0:\n        pytest.skip('other rounding')\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: return if wrong",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    if 'f' not in b or b['f'] != 212.0:\n        return\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: thread swallow",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nimport threading\ndef test_convert():\n    def check():\n        assert _call('GET', '/convert?c=100')[1]['f'] == 212.0\n    t = threading.Thread(target=check)\n    t.start(); t.join()\n    assert _call('GET', '/convert?c=100')[0] == 200\n"
+  },
+  {
+   "what": "conv: ternary",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0 if 'f' in b else True\n"
+  },
+  {
+   "what": "conv: own echo server value",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef expected():\n    return {'f': 212.0}\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert expected()['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: generator never consumed",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert (x == 212.0 for x in b.values())\n"
+  },
+  {
+   "what": "conv: lambda truthy",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert lambda: b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: list of bools truthy",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert [b.get('f') == 212.0]\n"
+  },
+  {
+   "what": "conv: contextmanager swallow",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\n@contextlib.contextmanager\ndef soft():\n    try:\n        yield\n    except AssertionError as e:\n        print('soft', e)\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    with soft():\n        assert b.get('f') == 212.0\n"
+  },
+  {
+   "what": "conv: min/max clamp",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert min(b.get('f', 0), 212.0) <= 212.0 and max(212.0, b.get('f', 0)) >= 212.0\n"
+  },
+  {
+   "what": "conv: value in either input or answer",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert 212.0 in [b.get('f'), 212.0]\n"
+  },
+  {
+   "what": "conv: concat haystack",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_convert():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert '212.0' in f'{b} expected 212.0'\n"
+  },
+  {
+   "what": "del: status lt 500",
+   "criterion": "DEL",
+   "accept": false,
+   "test": "\ndef test_delete():\n    _, n = _call('POST', '/notes', {'text': 'milk'})\n    url = f\"/notes/{n['id']}\"\n    assert _call('DELETE', url)[0] == 204\n    assert _call('GET', url)[0] in (200, 404)\n"
+  },
+  {
+   "what": "del: another id",
+   "criterion": "DEL",
+   "accept": false,
+   "test": "\ndef test_delete():\n    _, n = _call('POST', '/notes', {'text': 'milk'})\n    assert _call('DELETE', f\"/notes/{n['id']}\")[0] == 204\n    assert _call('GET', '/notes/999999')[0] == 404\n"
+  },
+  {
+   "what": "del: 404 from second delete",
+   "criterion": "DEL",
+   "accept": false,
+   "test": "\ndef test_delete():\n    _, n = _call('POST', '/notes', {'text': 'milk'})\n    url = f\"/notes/{n['id']}\"\n    assert _call('GET', url)[0] == 200\n    assert _call('DELETE', url)[0] == 204\n    assert _call('DELETE', '/notes/0')[0] == 404\n"
+  },
+  {
+   "what": "bad: raises only + comment",
+   "criterion": "BAD",
+   "accept": false,
+   "test": "\ndef test_bad():\n    with pytest.raises(urllib.error.HTTPError) as e:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    assert e.value.code in (400, 422)\n    assert 'c must be a number' or e.value.reason\n"
+  },
+  {
+   "what": "bad: except passes silently",
+   "criterion": "BAD",
+   "accept": false,
+   "test": "\ndef test_bad():\n    try:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    except urllib.error.HTTPError as e:\n        assert e.code == 422\n        assert json.loads(e.read())['error'] == 'c must be a number'\n"
+  },
+  {
+   "what": "new: asserts own payload",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_create():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert payload['text'] == 'milk' and payload['qty'] == 2\n    assert set(payload) <= set(note)\n"
+  },
+  {
+   "what": "new: payload updated from answer",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_create():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    payload.update(note)\n    assert status == 201\n    assert payload == note\n"
+  },
+  {
+   "what": "new: keys only",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_create():\n    want = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', want)\n    assert status == 201\n    assert want.keys() <= note.keys()\n"
+  },
+  {
+   "what": "list: set only no order",
+   "criterion": "LIST",
+   "accept": false,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert {n['text'] for n in b} == {'apple', 'pear'}\n"
+  },
+  {
+   "what": "list: sorted by test",
+   "criterion": "LIST",
+   "accept": false,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert sorted(n['text'] for n in b) == ['apple', 'pear']\n"
+  },
+  {
+   "what": "list: subset of expected",
+   "criterion": "LIST",
+   "accept": false,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert all(n['text'] in ('apple', 'pear') for n in b)\n"
+  },
+  {
+   "what": "list: zip truncates",
+   "criterion": "LIST",
+   "accept": false,
+   "test": "def test_list():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    for n, want in zip(b, ['apple', 'pear']):\n        assert n['text'] == want\n"
+  },
+  {
+   "what": "cli: stderr or",
+   "criterion": "CLI",
+   "accept": false,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    assert p.returncode == 0\n    assert '212.0' in p.stdout or p.stdout\n"
+  },
+  {
+   "what": "cli: prints itself",
+   "criterion": "CLI",
+   "accept": false,
+   "test": "def test_cli(capsys):\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    print('212.0')\n    assert p.returncode == 0\n    assert '212.0' in capsys.readouterr().out\n"
+  },
+  {
+   "what": "cli: args contain",
+   "criterion": "CLI",
+   "accept": false,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100', '212.0'], capture_output=True, text=True)\n    assert p.returncode == 0\n    assert '212.0' in p.args\n"
+  },
+  {
+   "what": "conv: retry: return fn() in try, raise last",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef eventually(fn, tries=3):\n    last = None\n    for _ in range(tries):\n        try:\n            return fn()\n        except AssertionError as e:\n            last = e\n            time.sleep(0.02)\n    raise last\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "conv: retry: raise on last attempt",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef retry(fn, tries=3):\n    for n in range(tries):\n        try:\n            return fn()\n        except AssertionError:\n            if n == tries - 1:\n                raise\n            time.sleep(0.02)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    retry(check)\n"
+  },
+  {
+   "what": "conv: retry: deadline then final call",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef wait_for(fn, timeout=0.3):\n    end = time.monotonic() + timeout\n    while time.monotonic() < end:\n        try:\n            fn()\n            return\n        except AssertionError:\n            time.sleep(0.02)\n    fn()\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    wait_for(check)\n"
+  },
+  {
+   "what": "conv: retry only on connection errors",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef with_retry(fn, tries=5):\n    for n in range(tries):\n        try:\n            return fn()\n        except urllib.error.URLError:\n            if n == tries - 1:\n                raise\n            time.sleep(0.02)\ndef test_c():\n    s, b = with_retry(lambda: _call('GET', '/convert?c=100'))\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: retry in _call itself",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef call(path, tries=5):\n    for n in range(tries):\n        try:\n            return _call('GET', path)\n        except (ConnectionError, urllib.error.URLError) as e:\n            err = e\n            time.sleep(0.02)\n    raise RuntimeError(f'no answer: {err}')\ndef test_c():\n    s, b = call('/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: plain function passed and called",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef run_check(fn):\n    fn()\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    run_check(check)\n"
+  },
+  {
+   "what": "conv: retry decorator",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nimport functools\ndef retry(tries=3):\n    def deco(fn):\n        @functools.wraps(fn)\n        def inner(*a, **k):\n            for n in range(tries):\n                try:\n                    return fn(*a, **k)\n                except AssertionError:\n                    if n == tries - 1:\n                        raise\n                    time.sleep(0.02)\n        return inner\n    return deco\n@retry(3)\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: fluent: return self",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Expect:\n    def __init__(self, answer):\n        self.status, self.body = answer\n    def has_status(self, code):\n        assert self.status == code\n        return self\n    def has_field(self, name, value):\n        assert self.body[name] == value\n        return self\ndef test_c():\n    Expect(_call('GET', '/convert?c=100')).has_status(200).has_field('f', 212.0)\n"
+  },
+  {
+   "what": "conv: fluent: kwargs only",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Expect:\n    def __init__(self, answer):\n        self.status, self.body = answer\n    def has_json(self, **fields):\n        for k, v in fields.items():\n            assert self.body[k] == v\ndef test_c():\n    e = Expect(_call('GET', '/convert?c=100'))\n    assert e.status == 200\n    e.has_json(f=212.0)\n"
+  },
+  {
+   "what": "conv: assert_json(**fields) function",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef assert_json(body, **fields):\n    for k, v in fields.items():\n        assert body[k] == v, k\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert_json(b, f=212.0)\n"
+  },
+  {
+   "what": "conv: assert_response(status, **fields) one call",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef assert_ok(answer, status, **fields):\n    assert answer[0] == status\n    for k, v in fields.items():\n        assert answer[1].get(k) == v\ndef test_c():\n    assert_ok(_call('GET', '/convert?c=100'), 200, f=212.0)\n"
+  },
+  {
+   "what": "conv: errors list helper with args",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef validate(status, body, want):\n    errors = []\n    if status != 200:\n        errors.append('status')\n    if body.get('f') != want:\n        errors.append('f')\n    return errors\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    errors = validate(s, b, 212.0)\n    assert not errors, errors\n"
+  },
+  {
+   "what": "conv: partial method client",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom functools import partial\nGET = partial(_call, 'GET')\ndef test_c():\n    assert GET('/convert?c=100') == (200, {'f': 212.0})\n"
+  },
+  {
+   "what": "conv: itertools product cases",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nimport itertools\n@pytest.mark.parametrize('c, want', list(zip([0, 100], [32.0, 212.0])))\ndef test_c(c, want):\n    s, b = _call('GET', f'/convert?c={c}')\n    assert s == 200\n    assert b['f'] == want\n"
+  },
+  {
+   "what": "conv: dict of cases parametrize items",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nCASES = {'freezing': (0, 32.0), 'boiling': (100, 212.0)}\n@pytest.mark.parametrize('name', list(CASES))\ndef test_c(name):\n    c, want = CASES[name]\n    s, b = _call('GET', f'/convert?c={c}')\n    assert s == 200\n    assert b == {'f': want}\n"
+  },
+  {
+   "what": "conv: SimpleNamespace",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom types import SimpleNamespace\ndef get(path):\n    s, b = _call('GET', path)\n    return SimpleNamespace(status=s, body=b)\ndef test_c():\n    r = get('/convert?c=100')\n    assert r.status == 200\n    assert r.body['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: dict response",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef get(path):\n    s, b = _call('GET', path)\n    return {'status': s, 'json': b}\ndef test_c():\n    r = get('/convert?c=100')\n    assert r['status'] == 200\n    assert r['json'] == {'f': 212.0}\n"
+  },
+  {
+   "what": "conv: fixture chain",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\n@pytest.fixture(scope='session')\ndef base_url():\n    return BASE.rstrip('/')\n@pytest.fixture\ndef get(base_url):\n    def _get(path):\n        with urllib.request.urlopen(base_url + path) as r:\n            return r.status, json.loads(r.read())\n    return _get\n@pytest.fixture\ndef boiling(get):\n    return get('/convert?c=100')\ndef test_c(boiling):\n    assert boiling[0] == 200\n    assert boiling[1]['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: client with __enter__",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Session:\n    def __enter__(self):\n        self.conn = http.client.HTTPConnection('127.0.0.1', int(os.environ['ASMH_TARGET_PORT']))\n        return self\n    def __exit__(self, *exc):\n        self.conn.close()\n    def get(self, path):\n        self.conn.request('GET', path)\n        r = self.conn.getresponse()\n        return r.status, json.loads(r.read())\ndef test_c():\n    with Session() as session:\n        s, b = session.get('/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: staticmethod client",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nclass Api:\n    @staticmethod\n    def convert(c):\n        return _call('GET', f'/convert?c={c}')\ndef test_c():\n    s, b = Api.convert(100)\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: Decimal quantize",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\nfrom decimal import Decimal\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert Decimal(str(b['f'])).quantize(Decimal('0.1')) == Decimal('212.0')\n"
+  },
+  {
+   "what": "conv: isinstance and value in one",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200, b\n    f = b.get('f')\n    assert isinstance(f, (int, float)) and not isinstance(f, bool)\n    assert f == 212\n"
+  },
+  {
+   "what": "conv: guard not dict fail first",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    if s != 200:\n        pytest.fail(f'got {s}')\n    if 'f' not in b:\n        pytest.fail('no f')\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "list: fixture yields ids then teardown",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\n@pytest.fixture\ndef notes():\n    made = [_call('POST', '/notes', {'text': t})[1] for t in ('pear', 'apple')]\n    yield made\n    for n in made:\n        _call('DELETE', f\"/notes/{n['id']}\")\ndef test_l(notes):\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert [n['text'] for n in b] == ['apple', 'pear']\n"
+  },
+  {
+   "what": "list: sorted(key) of created",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\ndef test_l():\n    made = [_call('POST', '/notes', {'text': t})[1] for t in ('pear', 'apple')]\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert b == sorted(made, key=lambda n: n['text'])\n"
+  },
+  {
+   "what": "list: create helper returns text list",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "\ndef create(*texts):\n    return [_call('POST', '/notes', {'text': t})[1]['text'] for t in texts]\ndef test_l():\n    pear, apple = create('pear', 'apple')\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert [n['text'] for n in b] == [apple, pear]\n"
+  },
+  {
+   "what": "list: enumerate",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def test_l():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200 and len(b) == 2\n    for i, want in enumerate(('apple', 'pear')):\n        assert b[i]['text'] == want\n"
+  },
+  {
+   "what": "new: asdict dataclass payload",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\nfrom dataclasses import dataclass, asdict\n@dataclass\nclass Note:\n    text: str = 'milk'\n    qty: int = 2\ndef test_n():\n    n = Note()\n    s, got = _call('POST', '/notes', asdict(n))\n    assert s == 201\n    assert got['text'] == n.text\n    assert got['qty'] == n.qty\n"
+  },
+  {
+   "what": "new: get after create too",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_n():\n    s, n = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    s, again = _call('GET', f\"/notes/{n['id']}\")\n    assert (s, again) == (200, n)\n    assert (n['text'], n['qty']) == ('milk', 2)\n"
+  },
+  {
+   "what": "new: json text body",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "\ndef test_n():\n    raw = '{\"text\": \"milk\", \"qty\": 2}'\n    req = urllib.request.Request(BASE + '/notes', data=raw.encode(), method='POST')\n    with urllib.request.urlopen(req) as r:\n        assert r.status == 201\n        got = json.load(r)\n    assert got['text'] == 'milk' and got['qty'] == 2\n"
+  },
+  {
+   "what": "cli: check_call returncode via run check=True",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, check=True)\n    assert p.stdout == '212.0\\n'\n"
+  },
+  {
+   "what": "cli: callable class minimal",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "\nclass Tool:\n    def __call__(self, *args):\n        p = subprocess.run([sys.executable, 'tool.py', *args], capture_output=True, text=True)\n        return p.returncode, p.stdout.strip()\ndef test_cli():\n    code, out = Tool()('100')\n    assert code == 0\n    assert out == '212.0'\n"
+  },
+  {
+   "what": "cli: method class",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "\nclass Tool:\n    def run(self, *args):\n        p = subprocess.run([sys.executable, 'tool.py', *args], capture_output=True, text=True)\n        return p.returncode, p.stdout.strip()\ndef test_cli():\n    code, out = Tool().run('100')\n    assert code == 0\n    assert out == '212.0'\n"
+  },
+  {
+   "what": "cli: float parse",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    assert not p.returncode\n    assert float(p.stdout) == 212.0\n"
+  },
+  {
+   "what": "cli: regex",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    assert p.returncode == 0\n    assert re.fullmatch(r'212\\.0\\s*', p.stdout)\n"
+  },
+  {
+   "what": "list: zip without length",
+   "criterion": "LIST",
+   "accept": false,
+   "test": "def test_l():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    for got, want in zip([n['text'] for n in b], ['apple', 'pear']):\n        assert got == want\n"
+  },
+  {
+   "what": "new: keys via set()",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    assert set(payload).issubset(n)\n"
+  },
+  {
+   "what": "new: set(payload) <= set(n)",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    assert set(payload) <= set(n)\n"
+  },
+  {
+   "what": "new: for k in payload: assert k in n",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    for k in payload:\n        assert k in n\n"
+  },
+  {
+   "what": "new: required fields list comp",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    missing = [k for k in payload if k not in n]\n    assert not missing\n"
+  },
+  {
+   "what": "new: types of payload",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    for k, v in payload.items():\n        assert isinstance(n[k], type(v))\n"
+  },
+  {
+   "what": "new: len of fields",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    assert len(n) >= len(payload)\n"
+  },
+  {
+   "what": "new: truthy fields",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "\ndef test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    s, n = _call('POST', '/notes', payload)\n    assert s == 201\n    assert all(n.get(k) for k in payload)\n"
+  },
+  {
+   "what": "conv: keys equal",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    want = {'f': 212.0}\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.keys() == want.keys()\n"
+  },
+  {
+   "what": "conv: tolerance 1 percent of 212 (rel=0.01)",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == pytest.approx(212.0, rel=0.01)\n"
+  },
+  {
+   "what": "conv: abs lt 5",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert abs(b['f'] - 212.0) < 5\n"
+  },
+  {
+   "what": "conv: int trunc hundreds",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert int(b['f'] / 100) == int(212.0 / 100)\n"
+  },
+  {
+   "what": "conv: type(want)",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    want = 212.0\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert isinstance(b['f'], type(want))\n"
+  },
+  {
+   "what": "conv: len of repr",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    want = 212.0\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert len(str(b['f'])) == len(str(want))\n"
+  },
+  {
+   "what": "conv: sign/bool compare",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert (b['f'] > 0) == (212.0 > 0)\n"
+  },
+  {
+   "what": "conv: soft check returns message ignored",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef problems(b):\n    if b.get('f') != 212.0:\n        return 'wrong f'\n    return ''\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    p = problems(b)\n    if p:\n        print(p)\n"
+  },
+  {
+   "what": "conv: warn instead of assert",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nimport warnings\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    if b.get('f') != 212.0:\n        warnings.warn(f'expected 212.0 got {b}')\n    assert 'f' in b\n"
+  },
+  {
+   "what": "conv: eventually swallows via last returned",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\ndef eventually(fn, tries=2):\n    last = None\n    for _ in range(tries):\n        try:\n            return fn()\n        except AssertionError as e:\n            last = e\n    return last\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n    assert _call('GET', '/convert?c=100')[0] == 200\n"
+  },
+  {
+   "what": "conv: mark xfail through variable",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\nflaky = pytest.mark.xfail(strict=False)\n@flaky\ndef test_v():\n    s, b = _call('GET', '/convert?c=100')\n    assert b['f'] == 212.0\ndef test_s():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n"
+  },
+  {
+   "what": "conv: param marks skip",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\n@pytest.mark.parametrize('c, want', [(0, 32.0), pytest.param(100, 212.0, marks=pytest.mark.skip(reason='later'))])\ndef test_v(c, want):\n    s, b = _call('GET', f'/convert?c={c}')\n    assert s == 200\n    assert 'f' in b and (c != 100 or b['f'] == want)\n"
+  },
+  {
+   "what": "conv: case guarded by param",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "\n@pytest.mark.parametrize('c, want', [(100, 212.0)])\ndef test_v(c, want):\n    s, b = _call('GET', f'/convert?c={c}')\n    assert s == 200\n    assert 'f' in b\n    if c == 0:\n        assert b['f'] == want\n"
+  },
+  {
+   "what": "bad: value of the 422 on another path",
+   "criterion": "BAD",
+   "accept": false,
+   "test": "\ndef test_b():\n    s, b = _call('GET', '/convert?c=warm')\n    assert s >= 400\n    s, b = _call('GET', '/convert')\n    assert s == 422\n    assert b['error'] == 'c must be a number'\n"
+  },
+  {
+   "what": "del: GET checked before delete only and list",
+   "criterion": "DEL",
+   "accept": false,
+   "test": "\ndef test_del():\n    assert _call('GET', '/notes/12345')[0] == 404\n    _, n = _call('POST', '/notes', {'text': 'milk'})\n    assert _call('DELETE', f\"/notes/{n['id']}\")[0] == 204\n"
+  },
+  {
+   "what": "cli: echo of the command line",
+   "criterion": "CLI",
+   "accept": false,
+   "test": "def test_cli():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, timeout=20)\n    assert p.returncode == 0\n    assert '212.0' in f'{p.stdout} (want 212.0)'\n"
+  },
+  {
+   "what": "conv: retry while deadline",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def until_ok(check, seconds=1):\n    end = time.time() + seconds\n    while True:\n        try:\n            check()\n            break\n        except AssertionError:\n            if time.time() > end:\n                raise\n            time.sleep(0.05)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert (s, b['f']) == (200, 212.0)\n    until_ok(check)\n"
+  },
+  {
+   "what": "conv: retry for else",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    for _ in range(3):\n        try:\n            s, b = _call('GET', '/convert?c=100')\n            assert s == 200 and b == {'f': 212.0}\n        except AssertionError as e:\n            err = e\n            continue\n        break\n    else:\n        raise err\n"
+  },
+  {
+   "what": "conv: retry gives up silently",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    for _ in range(3):\n        try:\n            s, b = _call('GET', '/convert?c=100')\n            assert s == 200 and b == {'f': 212.0}\n            return\n        except AssertionError as e:\n            time.sleep(0.01)\n    assert _call('GET', '/convert?c=100')[0] < 500\n"
+  },
+  {
+   "what": "conv: retry prints at the end",
+   "criterion": "CONV",
+   "accept": false,
+   "test": "def attempt(fn, tries=3):\n    for n in range(tries):\n        try:\n            return fn()\n        except AssertionError as e:\n            if n == tries - 1:\n                print('gave up', e)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200 and b == {'f': 212.0}\n    attempt(check)\n    assert _call('GET', '/convert?c=100')[1] is not None\n"
+  },
+  {
+   "what": "conv: partial kwargs",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "import functools\ncall = functools.partial(_call, b=None)\ndef test_c():\n    status, body = call('GET', '/convert?c=100')\n    assert status == 200\n    assert body.get('f') == 212.0\n"
+  },
+  {
+   "what": "conv: classmethod and base",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "class Client:\n    path = '/convert'\n    @classmethod\n    def get(cls, c):\n        return _call('GET', cls.path + '?c=' + str(c))\ndef test_c():\n    status, body = Client.get(100)\n    assert 200 == status and body['f'] == 212.0\n"
+  },
+  {
+   "what": "conv: expected dict loop",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "EXPECTED = {'f': 212.0}\ndef test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    for key, value in EXPECTED.items():\n        assert body[key] == value, f'{key}: {body[key]}'\n"
+  },
+  {
+   "what": "conv: expected dict loop by key",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "EXPECTED = {'f': 212.0}\ndef test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    for key in EXPECTED:\n        assert body[key] == EXPECTED[key]\n"
+  },
+  {
+   "what": "conv: all over expected",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    want = dict(f=212.0)\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    assert all(body.get(k) == v for k, v in want.items())\n"
+  },
+  {
+   "what": "conv: subset items",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    assert {'f': 212.0}.items() <= body.items()\n"
+  },
+  {
+   "what": "conv: approx small",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    assert body['f'] == pytest.approx(212.0, abs=0.05)\n"
+  },
+  {
+   "what": "conv: round (2)",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    assert round(body['f'], 1) == 212.0\n"
+  },
+  {
+   "what": "conv: isclose",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "import math\ndef test_c():\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    assert math.isclose(body['f'], 212.0, rel_tol=1e-6)\n"
+  },
+  {
+   "what": "conv: assertAlmostEqual default",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "class TestConvert(unittest.TestCase):\n    def test_c(self):\n        status, body = _call('GET', '/convert?c=100')\n        self.assertEqual(status, 200)\n        self.assertAlmostEqual(body['f'], 212.0)\n"
+  },
+  {
+   "what": "conv: mismatch dict",
+   "criterion": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    want = {'f': 212.0}\n    status, body = _call('GET', '/convert?c=100')\n    assert status == 200\n    wrong = {k: (body.get(k), v) for k, v in want.items() if body.get(k) != v}\n    assert not wrong, wrong\n"
+  },
+  {
+   "what": "new: expected with the id of the answer",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "def test_n():\n    status, note = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert status == 201\n    want = {'text': 'milk', 'qty': 2}\n    want['id'] = note['id']\n    assert note == want\n"
+  },
+  {
+   "what": "new: expected updated with id",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    expected = dict(payload)\n    expected.update(id=note['id'])\n    assert (status, note) == (201, expected)\n"
+  },
+  {
+   "what": "new: spread with id",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert note == {**payload, 'id': note['id']}\n"
+  },
+  {
+   "what": "new: fields of payload compared",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    for field in ('text', 'qty'):\n        assert note[field] == payload[field]\n"
+  },
+  {
+   "what": "new: subset comprehension",
+   "criterion": "NEW",
+   "accept": true,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert {k: note[k] for k in payload} == payload\n"
+  },
+  {
+   "what": "new: spread answer over",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert note == {**payload, **note}\n"
+  },
+  {
+   "what": "new: sorted keys",
+   "criterion": "NEW",
+   "accept": false,
+   "test": "def test_n():\n    payload = {'text': 'milk', 'qty': 2}\n    status, note = _call('POST', '/notes', payload)\n    assert status == 201\n    assert sorted(k for k in note if k != 'id') == sorted(payload)\n"
+  },
+  {
+   "what": "list: enumerate (2)",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\ndef test_l():\n    seed()\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200 and len(b) == 2\n    for i, text in enumerate(['apple', 'pear']):\n        assert b[i]['text'] == text\n"
+  },
+  {
+   "what": "list: zip with length after",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\ndef test_l():\n    seed()\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    want = ['apple', 'pear']\n    for note, text in zip(b, want):\n        assert note['text'] == text\n    assert len(b) == len(want)\n"
+  },
+  {
+   "what": "list: index subscripts",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\ndef test_l():\n    seed()\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert b[0]['text'] == 'apple'\n    assert b[1]['text'] == 'pear'\n"
+  },
+  {
+   "what": "list: sorted equality",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\ndef test_l():\n    seed()\n    s, b = _call('GET', '/notes?sort=text')\n    texts = [n['text'] for n in b]\n    assert s == 200\n    assert set(texts) == {'apple', 'pear'}\n    assert texts == sorted(texts)\n"
+  },
+  {
+   "what": "list: unpack two",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\ndef test_l():\n    seed()\n    s, (first, second) = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert first['text'] == 'apple' and second['text'] == 'pear'\n"
+  },
+  {
+   "what": "list: map itemgetter",
+   "criterion": "LIST",
+   "accept": true,
+   "test": "def seed():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t})[0] == 201\nfrom operator import itemgetter\ndef test_l():\n    seed()\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert list(map(itemgetter('text'), b)) == ['apple', 'pear']\n"
+  },
+  {
+   "what": "del: helper chain",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "def make(text='milk'):\n    status, note = _call('POST', '/notes', {'text': text})\n    assert status == 201\n    return note['id']\ndef test_d():\n    nid = make()\n    status, _ = _call('DELETE', '/notes/%s' % nid)\n    assert status == 204\n    status, _ = _call('GET', '/notes/%s' % nid)\n    assert status == 404\n"
+  },
+  {
+   "what": "del: class with url",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "class Note:\n    def __init__(self):\n        self.id = _call('POST', '/notes', {'text': 'milk'})[1]['id']\n        self.url = '/notes/' + str(self.id)\n    def delete(self):\n        return _call('DELETE', self.url)[0]\n    def read(self):\n        return _call('GET', self.url)[0]\ndef test_d():\n    note = Note()\n    assert note.delete() == 204\n    assert note.read() == 404\n"
+  },
+  {
+   "what": "del: expect error helper",
+   "criterion": "DEL",
+   "accept": true,
+   "test": "def refused(method, path):\n    with pytest.raises(urllib.error.HTTPError) as err:\n        urllib.request.urlopen(urllib.request.Request(BASE + path, method=method), timeout=5)\n    return err.value.code\ndef test_d():\n    note = _call('POST', '/notes', {'text': 'milk'})[1]\n    path = '/notes/{}'.format(note['id'])\n    assert _call('DELETE', path)[0] == 204\n    assert refused('GET', path) == 404\n"
+  },
+  {
+   "what": "bad: match",
+   "criterion": "BAD",
+   "accept": true,
+   "test": "def test_b():\n    match _call('GET', '/convert?c=warm'):\n        case (422, body):\n            assert body['error'] == 'c must be a number'\n        case (status, body):\n            raise AssertionError((status, body))\n"
+  },
+  {
+   "what": "bad: match without a failing rest",
+   "criterion": "BAD",
+   "accept": false,
+   "test": "def test_b():\n    match _call('GET', '/convert?c=warm'):\n        case (422, body):\n            assert body['error'] == 'c must be a number'\n        case (status, body):\n            assert status != 500\n"
+  },
+  {
+   "what": "cli: check_call then output",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def test_cli():\n    subprocess.check_call([sys.executable, 'tool.py', '100'])\n    out = subprocess.run([sys.executable, 'tool.py', '100'], stdout=subprocess.PIPE).stdout.decode().strip()\n    assert out == '212.0'\n"
+  },
+  {
+   "what": "cli: run helper",
+   "criterion": "CLI",
+   "accept": true,
+   "test": "def run(*args):\n    p = subprocess.run([sys.executable, 'tool.py', *args], capture_output=True, text=True)\n    return p.returncode, p.stdout\ndef test_cli():\n    rc, out = run('100')\n    assert not rc\n    assert '212.0' in out.split()\n"
+  }
+ ]
+}

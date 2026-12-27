@@ -8,12 +8,13 @@ The builder wrote the script and never runs it, never sees a passphrase and neve
 | Volume | Container file (LUKS2, file-backed) | Mounted at | Holds |
 |---|---|---|---|
 | 1 `asmh-data` | `/var/lib/asmh-volumes/asmh-data.luks` (20G) | `/srv/asmh/data` | data, backups, drills, evidence, artifacts, logs, tmp, run-state |
-| 2 `asmh-custody` | `/var/lib/asmh-volumes/asmh-custody.luks` (64M) | `/srv/asmh/custody` | `kms/` (the KMS custodian target) and `kms-custodian.key` (32 random bytes, 0600) |
+| 2 `asmh-custody` | `/var/lib/asmh-volumes/asmh-custody.luks` (64M) | `/srv/asmh/custody` | `kms/` (the KMS custodian target) and two keys (32 random bytes each, 0600): `kms-custodian.key` seals the KMS copies, `kms-wrapping.key` wraps the project keys in the KMS file on volume 1 |
 
 It also writes the data-protection file `~RUNNER/.config/asmh/data-protection.json` (0600, owned by the runner user,
 outside the checkout), in the format `asmh-data-protection-deployment/1` that `asmh/evals/deployment.py` reads
 (`data_protection_config_problems`): `operations_project`, `data_root`, `backups_root`, `drills_root`, `evidence_root`,
-`artifacts_root`, `logs_dir`, `temp_dir`, `kms_custody_root`, `kms_custodian_key_file`. Every directory is 0700 and
+`artifacts_root`, `logs_dir`, `temp_dir`, `kms_custody_root`, `kms_custodian_key_file`,
+`kms_master_key_file`. What you add yourself, such as `retention_days`, stays when `setup` runs again. Every directory is 0700 and
 owned by the runner user. The custody volume is a separate dm-crypt device, as the plane requires for the KMS key
 backup (`ControlPlane.compose_data_protection` refuses a custodian target inside the data, backups or drills).
 
@@ -22,7 +23,11 @@ backup (`ControlPlane.compose_data_protection` refuses a custodian target inside
 `cryptsetup` itself asks for each passphrase on the terminal (not echoed). The script has no option that takes a
 passphrase or a key and refuses any argument that looks like one; it refuses to run `setup` or `open` without an
 interactive terminal. Use two **different** passphrases and keep them in your password manager, the custody one
-separately: losing it loses the KMS key backup; losing both loses every backup.
+separately. Without the custody volume no content opens any more, also not from a backup: the wrapping key is only there and in
+your recovery copy. So make the recovery copy right after the setup (`tools/restore.md`, "The recovery copy of the keys").
+
+A deployment that was set up before 27 December 2026 has no `kms-wrapping.key`. Run `setup` once more: it keeps the volumes and the
+custodian key, makes the missing key and adds it to the file. The next trial wraps the existing project keys with it.
 
 ## Steps
 

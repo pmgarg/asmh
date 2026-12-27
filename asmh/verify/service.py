@@ -47,11 +47,13 @@ from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, 
 from asmh.schemas import k5
 from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
+from asmh.verify.redaction_marks import require_no_mark_for_a_value
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
+from asmh.verify.test_values import tests_of
 from asmh.verify.policy import in_domain, policy_threshold
 from asmh.core.api import workdirs
 
@@ -591,19 +593,12 @@ class DockerExecutor:
 
 # ------------------------------------------------------------------ result parsing (C13.5)
 def declared_tests(source: str) -> int:
-    """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
+    """Test functions a pytest file declares (of the module, of Test* and of unittest.TestCase classes), counted as data, never run."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return 0
-    n = 0
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            n += 1
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            n += sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")
-                     for b in node.body)
-    return n
+    return len(tests_of(tree))
 
 
 def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | None:
@@ -613,14 +608,7 @@ def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | 
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return None
-    ids = set()
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            ids.add((module, node.name))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            ids |= {(f"{module}.{node.name}", b.name) for b in node.body
-                    if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")}
-    return frozenset(ids)
+    return frozenset((module if cls is None else f"{module}.{cls.name}", f.name) for f, cls in tests_of(tree))
 
 
 RESULT_STATES = frozenset({"PASS", "FAIL", "ERROR", "SKIPPED"})
@@ -1047,6 +1035,7 @@ class VerifierService:
         refused = None
         try:
             fc = freeze(repo, commit, base / "candidate")
+            require_no_mark_for_a_value(repo, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()

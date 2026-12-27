@@ -267,8 +267,11 @@ def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Calla
             for _, d in sorted(((s, thaw(d)) for s, d in members), key=lambda x: x[1]["id"])]
 
 
-def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None) -> str:
-    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest})
+def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None, proposals: Sequence[Mapping[str, Any]] = ()) -> str:
+    """``proposals``: the withdrawals proposed for members as they are now (asmh/req/withdrawal.py), so a decision answers them."""
+    from asmh.req.withdrawal import bound
+    more = {"withdrawal_proposals": bound(proposals)} if proposals else {}
+    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest, **more})
 
 
 def verdict_of(v: Any) -> Any:

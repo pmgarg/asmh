@@ -48,3 +48,22 @@ def test_a_long_text_is_read_quickly():
     t0 = time.monotonic()
     C._other_program("the member saves a card and the user takes the old card from the board " * 400)
     assert time.monotonic() - t0 < 5
+
+
+# V-SAA-04 (round 4)
+@pytest.mark.parametrize("statement", [
+    "The system stores a new booking in the booking system", "The application registers the visitor in the visitor system",
+    "The service creates an account in the member portal", "The shop saves the order in the order system", "Users submit ideas to the company's idea board",
+    "The system creates a table reservation in the booking system", "The settings are loaded from the file system"])
+def test_a_system_named_after_what_it_keeps_is_the_product(statement):
+    assert _route(statement) is None
+
+
+@pytest.mark.parametrize("statement", [
+    "The page shows the temperature read from the state weather service", "The page shows the temperature fetched from the state weather service",
+    "The page shows prices taken from the supplier portal", "The page shows prices loaded from the central price server",
+    "The shop saves the order in the supplier's order system", "The shop sends the order to the order system", "The shop saves the order in another order system",
+    "The shop saves the order in the supplier order system", "The app opens a ticket in the support system", "The service books each sum in the ledger program",
+    "The service writes the invoice in the tax portal", "The shop saves the order in the order system and sends the sum to the billing system"])
+def test_a_program_that_gives_or_takes_over_is_still_a_need(statement):
+    assert _route(statement) == "NEED_DEPENDENCY"

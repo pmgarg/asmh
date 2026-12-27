@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 
 from asmh.core.api import InMemoryStateStore, NotFound, new_id
+from asmh.policy.api import Directory
 from asmh.sched.api import OwnerOperations
 from tests.dev import test_integration_flow as IF
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
@@ -22,7 +23,8 @@ from tests.dev.test_gates_composed import gate_evidence
 
 class Ops:
     def __init__(self, ev, tmp):
-        self.p = IF.Platform(InMemoryStateStore(), evidence=ev)
+        self.p = IF.Platform(InMemoryStateStore(), evidence=ev, directory=Directory(
+            {**IF.DIRECTORY.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}}))
         IF.to_requirements(self.p)
         self.prj, self.ev, self.cp = self.p.prj, ev, self.p.cp
         self.trust = owner_register()
@@ -284,3 +286,42 @@ def test_a_plane_with_its_own_time_holds_the_owner_to_real_time(ops):
     assert "refused" in ops.step()[0] and eid not in ops.revoked()
     ops.sign(eid, "real-time.json", at=real)
     assert "applied" in ops.step()[0] and eid in ops.revoked()
+
+
+def test_the_owner_assesses_the_risks_and_accepts_one_by_signed_files(ops, monkeypatch):
+    """Decision 6 (EV2-04, FR-POL-13): the production path. Nobody else's file counts, and the round is told what is missing."""
+    import datetime as D
+
+    import tools.reviewer_cli as T
+    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: D.datetime.now(D.timezone.utc))
+    R, risks = "2099-01-01T00:00:00Z", ops.cp.risk_register(ops.prj)
+    f = ops.dir / "questions.json"
+    ops.step()
+    assert not f.exists()                                                  # no approved requirement yet: nothing to assess
+    with ops.cp.store.transaction() as u:
+        from asmh.core.store import Projection, freeze
+        u.projections.put(Projection("requirement", new_id("req"), "APPROVED", 1, freeze({"project_id": ops.prj, "version": 1}), 1))
+    ops.step()
+    need = json.loads(f.read_text())["risks"]
+    assert "nobody assessed" in need["unassessed"] and need["to_accept"] == [] and need["registered"] == []
+    risk = {"risk_key": "R-1", "title": "tokens leak", "source": "THREAT_MODEL", "owner": {"id": "olivia-owner", "kind": "human"}, "likelihood": "LOW",
+            "impact": "HIGH", "treatment": "ACCEPT", "controls": [], "evidence": [], "residual": "HIGH", "review_date": R}
+    doc = {"scope": "the service", "requirements": need["requirements"], "outcome": "RISKS_IDENTIFIED", "owner": risk["owner"], "review_date": R,
+           "risks": [risk]}
+    (ops.dir.parent / "a.json").write_text(json.dumps(doc))
+
+    def sign(name, op, *targets):
+        args = ["owner-operation", "--project", ops.prj, "--capability", "RISK_ASSESSMENT", "--operation", op, "--ref", "d", "--credential-file",
+                str(owner_key()[2]), "--hours", "1", "--out", str(ops.dir / name), *(x for t in targets for x in ("--target", t))]
+        assert T.main(args, confirm=lambda s: s.split("Type exactly: ")[1]) == 0
+        return [x for x in ops.step() if name in x][0]
+    assert "refused" in sign("1.json", "record", "assessment={}", "reason=r")
+    assert "applied" in sign("2.json", "record", f"assessment=@{ops.dir.parent / 'a.json'}", "reason=first look")
+    need = json.loads(f.read_text())["risks"]
+    assert need["unassessed"] == "" and [x["risk"] for x in need["to_accept"]] == ["R-1"] and risks.gate_item()["status"] == "FAIL"
+    assert "refused" in sign("3.json", "accept", "risk=R-1", "digest=sha256:" + "0" * 64, "reason=r")
+    assert "applied" in sign("4.json", "accept", "risk=R-1", f"digest={need['to_accept'][0]['digest']}", "reason=small")
+    assert risks.gate_item()["status"] == "PASS" and "risks" not in json.loads(f.read_text())
+    assert "applied" in sign("5.json", "accept", "risk=R-1", f"digest={need['to_accept'][0]['digest']}", "reason=small")           # again: nothing new
+    with ops.cp.store.read() as u:
+        assert [p.state for p in u.projections.list("approval") if p.data.get("kind") == "RISK_ACCEPTANCE"] == ["GRANTED"]

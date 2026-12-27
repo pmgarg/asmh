@@ -19,7 +19,8 @@ dispatched checkout's copy is never the trust anchor. ``production_verification_
 plane with it, and refuses while the register has no ACTIVE entry of the required use.
 
 Owner-provided pieces (never created here): the dm-crypt volume(s) holding every path of the data-protection file;
-the KMS custodian key file (32 random bytes, mode 0600, outside the checkout, on another volume than the data); the
+the KMS custodian key file and the KMS wrapping key file (each 32 random bytes, mode 0600, outside the checkout, on another
+encrypted volume than the data), their recovery copy, its demonstrated use and the attestation of it (asmh.evals.key_recovery); the
 custodian target directory on a volume separate from the data, backups and drills; the QA signer register entry (the
 QA person's OpenSSH Ed25519 public key, use QUALIFIED, added by the owner through the key ceremony).
 
@@ -27,7 +28,7 @@ Fail closed. A QUALIFIED composition (``qualified=True``) raises PolicyDenied na
 a DEVELOPMENT composition returns the same problems in its status (and logs them as a warning), so a development run
 records the gap explicitly in its report and continues on synthetic or public data only.
 
-Trust anchors: the data-protection file and the custodian key are the deployment's (runner service user, outside the
+Trust anchors: the data-protection file and the two key files are the deployment's (runner service user, outside the
 checkout); the encryption check reads the kernel's mount table and the dm device tree (never a flag); the QA register
 is the protected governance ref's copy. Probes (tests/dev/test_at_production_root.py): ABSENT (no file, no key, no
 register), EMPTY (an empty register, an empty key file), OLDER COPY / ALTERNATE PATH (a register or key inside the
@@ -63,7 +64,7 @@ PATH_KEYS: Mapping[str, str] = {
     "kms_custody_root": "the KMS custodian target, on a dm-crypt volume SEPARATE from data, backups and drills",
 }
 KEY_FILE = "kms_custodian_key_file"
-MASTER_KEY_FILE = "kms_master_key_file"          # optional until the owner decides (SEC-09)
+MASTER_KEY_FILE = "kms_master_key_file"          # wraps the project keys in the KMS file (SEC-09, owner decision 10)
 OPERATIONS_PROJECT = "operations_project"
 RETENTION = "retention_days"
 # the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
@@ -104,7 +105,8 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
     and the owner's action that provides it."""
     if not config_path or not str(config_path).strip():
         return None, [f"OWNER: no data-protection deployment file (${DATA_PROTECTION_ENV}, format "
-                      f"{DATA_PROTECTION_FORMAT}: {OPERATIONS_PROJECT}, {', '.join(PATH_KEYS)}, {KEY_FILE})"]
+                      f"{DATA_PROTECTION_FORMAT}: {OPERATIONS_PROJECT}, {', '.join(PATH_KEYS)}, {KEY_FILE}, "
+                      f"{MASTER_KEY_FILE})"]
     p = Path(config_path).expanduser()
     if _inside(p, checkout):
         return None, [f"${DATA_PROTECTION_ENV} names a file inside the dispatched checkout ({p}): the deployment's "
@@ -127,8 +129,7 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
     out += _key_file_problems(doc.get(KEY_FILE), checkout)
-    if doc.get(MASTER_KEY_FILE) is not None:
-        out += _key_file_problems(doc[MASTER_KEY_FILE], checkout, MASTER_KEY_FILE)
+    out += _key_file_problems(doc.get(MASTER_KEY_FILE), checkout, MASTER_KEY_FILE)
     out += [f"{name} lies inside {k}: it must not be copied with what it protects" for name in (KEY_FILE, MASTER_KEY_FILE)
             for k in PATH_KEYS if isinstance(doc.get(name), str) and isinstance(doc.get(k), str) and _inside(Path(doc[name]), doc[k])]
     out += _retention(doc.get(RETENTION))[1]
@@ -155,16 +156,15 @@ def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
     return out, bad
 
 
-def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes | None]:
-    """(the custodian key, the KMS master key or None) of a data-protection file without problems."""
-    master = doc.get(MASTER_KEY_FILE)
-    return Path(doc[KEY_FILE]).read_bytes(), None if master is None else Path(master).read_bytes()
+def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
+    """(the custodian key, the KMS wrapping key) of a data-protection file without problems."""
+    return Path(doc[KEY_FILE]).read_bytes(), Path(doc[MASTER_KEY_FILE]).read_bytes()
 
 
 def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE) -> list[str]:
     if not isinstance(path, str) or not os.path.isabs(path):
-        return [f"OWNER: {name}: the key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, "
-                "outside the checkout, on another volume than the data)"]
+        return [f"OWNER: {name}: the key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, outside the checkout, on another "
+                "volume than the data; `tools/setup_data_protection.sh setup` makes it)"]
     p = Path(path)
     if _inside(p, checkout):
         return [f"{name} ({path}) lies inside the dispatched checkout: never a key"]
@@ -219,7 +219,10 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             retention_days=retention_days if retention_days is not None else _retention(doc.get(RETENTION))[0],
             **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
-        problems = list(cp.data_protection_problems())
+        from asmh.evals import key_recovery
+        problems = [*cp.data_protection_problems(),
+                    *key_recovery.problems(config_path, doc, trust_of=owner_trust_of, now=(owner_clock or cp.clock.dt)(),
+                                           encryption_status=encryption_status)]
     status.problems = list(problems)
     if problems:
         if qualified:
