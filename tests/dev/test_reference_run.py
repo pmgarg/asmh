@@ -88,6 +88,19 @@ def test_a_test_without_an_end_is_run_once():
     assert len(calls) == 1 and [b["status"] for b in found] == [R.OPEN, R.OPEN] and "does not end" in found[0]["detail"]
 
 
+@pytest.mark.parametrize("outcome", ["UNAVAILABLE: SERVICE_NOT_READY", "UNAVAILABLE: UNPARSEABLE_OUTPUT", "UNVERIFIABLE", "", None])
+def test_a_run_without_a_result_is_no_proof_of_the_bound(outcome):
+    """Only a test that ran on the server without the bound and failed there has seen it."""
+    source = HEAD + MORE % (21, "len(rows) == 20")
+    real = against(source)
+
+    def run(name, config):
+        return real(name, config) if config["without"] is None else (outcome, set(), "")
+    found, _ran = R.reference_runs(output_capacities(LIST, ""), ast.parse(source), run)
+    assert [b["status"] for b in found] == [R.OPEN] and "gave no result" in found[0]["detail"]
+    assert answer(source) == R.SEES                                                # the same test with its real runs
+
+
 def test_the_servers_run_alone_with_the_standard_library():
     """In the sandbox there is no asmh: the source is one file, and the bound is what C says."""
     code: dict = {"__name__": "reference"}

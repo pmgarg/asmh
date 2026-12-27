@@ -171,10 +171,45 @@ def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE])
 
 
+def keys_of_the_signer(zoned: Mapping[str, Any], *, lost: bool = False) -> dict[str, tuple[str, bytes]]:
+    """V-TBB-01: name -> (path, content) of the two key files that root's own deployment file names, each the signer's user's alone. Root takes
+    a key from nowhere else: the data-protection file is the runner's, and a key that it names could be one that the runner knows.
+    `lost`: files that are gone, or are the runner's again after `recover-keys`, are left out; else they are refused."""
+    import pwd
+    files, out = zoned["signer"].get("key_files"), {}
+    if not isinstance(files, dict) or set(files) != {KEY_FILE, MASTER_KEY_FILE}:
+        if lost:
+            return {}
+        raise PolicyDenied("OWNER: the two wrapping keys are not the signer's yet: tools/setup_zones.md, section 4, then this command again")
+    signer = pwd.getpwnam(zoned["signer"]["user"]).pw_uid
+    for name, path in files.items():
+        why, content = "", b""
+        try:
+            with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid not in (signer, zoned["runner_uid"]):
+                    raise PolicyDenied(f"OWNER: {path} is not a file of the signer's user alone: look at it (tools/setup_zones.md, section 4)")
+                if st.st_uid != signer:
+                    why = "is the runner's"
+                elif len(content := f.read(CUSTODIAN_KEY_BYTES + 1)) != CUSTODIAN_KEY_BYTES:
+                    raise PolicyDenied(f"OWNER: {path} is not a key of {CUSTODIAN_KEY_BYTES} bytes: put it back with recover-keys (tools/restore.md)")
+        except FileNotFoundError:
+            why = "is gone"
+        except OSError as e:
+            raise PolicyDenied(f"OWNER: {path} cannot be read ({type(e).__name__}): look at it (tools/setup_zones.md, section 4)") from None
+        if not why:
+            out[name] = (path, content)
+        elif not lost:
+            raise PolicyDenied(f"OWNER: {path} {why}: tools/restore.md, \"The custody volume is lost\", and tools/setup_zones.md, section 4")
+    return out
+
+
 def leave_root(config: str | os.PathLike | None, first: Callable[[], Any] = lambda: None) -> Any:
     """For the owner's commands, which `sudo` runs because the two key files are the signer's: from a tree that is root's alone, read these
-    two, do `first` (what needs root: the files of the three services), then be the user of the data-protection file for good. The answer is `first`'s. Everything else, the stores, the backups, the drive and what is written, is touched as that user:
-    root would follow a link that a program of that user put there, or give it a file it may not have. The kernel lets no other
+    two (:func:`keys_of_the_signer`; what the data-protection file says of them must agree), do `first` (what needs root: the files of the
+    three services), then be the user of the data-protection file for good. The answer is `first`'s. Everything else, the stores, the
+    backups, the drive and what is written, is touched as that user: root would follow a link that a program of that user put there, or give
+    it a file it may not have. The kernel lets no other
     process of that user look into this one (not dumpable since the change of user), which the keys in its memory need.
     Nothing to do for a process that is not root, and for a deployment that is root's own."""
     if os.geteuid() != 0 or not config:
@@ -182,7 +217,9 @@ def leave_root(config: str | os.PathLike | None, first: Callable[[], Any] = lamb
     import ctypes
     import pwd
 
+    from asmh.evals import service_backup
     from asmh.security.api import refuse_foreign_code_as_root
+    zoned = service_backup.zones()
     try:
         with open(Path(config).expanduser(), "rb") as f:
             uid, doc = os.fstat(f.fileno()).st_uid, json.loads(f.read())
@@ -191,13 +228,16 @@ def leave_root(config: str | os.PathLike | None, first: Callable[[], Any] = lamb
         raise PolicyDenied(f"the data-protection file {config} cannot be read, or its user is not known: {e}") from None
     if not isinstance(doc, dict):
         raise PolicyDenied(f"the data-protection file {config} is not one: a JSON object is expected")
+    if zoned is not None and uid != zoned["runner_uid"]:
+        raise PolicyDenied(f"the data-protection file {config} is not a file of the runner's user, for whom the services were set up")
     if uid == 0:
         return first()
     refuse_foreign_code_as_root()
-    for name in (KEY_FILE, MASTER_KEY_FILE):
-        path = doc.get(name)
-        if isinstance(path, str) and os.path.isabs(path) and not _key_file_problems(path, None, name, key_files="held"):
-            _held[path] = Path(path).read_bytes()
+    for name, (path, content) in (keys_of_the_signer(zoned, lost=True) if zoned is not None else {}).items():
+        if doc.get(name) != path:
+            raise PolicyDenied(f"OWNER: {config} names {doc.get(name)!r} as {name}, but the signer's key is {path}. A program of the runner's "
+                               "user may have changed it: look at the file and put that path back")
+        _held[path] = content
     out = first()
     os.initgroups(user.pw_name, user.pw_gid)
     os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)

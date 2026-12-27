@@ -72,6 +72,16 @@ def test_a_test_a_useless_command_passes_is_vacuous():
     assert T.null_library_runs(json.dumps(T.CLI_EXAMPLE).encode())["status"] == "OK"
 
 
+def test_an_answer_that_no_check_can_read_is_no_failure_that_the_test_has_shown(monkeypatch):
+    judge = T.judge
+    monkeypatch.setattr(T, "judge", lambda *a: ("UNVERIFIABLE", "UNPARSEABLE_OUTPUT", "no number"))
+    got = T.null_library_runs(json.dumps(T.CLI_EXAMPLE).encode())
+    assert got["status"] == "UNAVAILABLE" and set(got["runs"].values()) == {"UNVERIFIABLE"} and "cannot read" in got["detail"]
+    told = iter([True])
+    monkeypatch.setattr(T, "judge", lambda *a: judge(*a) if next(told, False) else ("UNVERIFIABLE", None, ""))
+    assert T.null_library_runs(json.dumps(T.CLI_EXAMPLE).encode())["status"] == "OK"                            # it failed on one of them
+
+
 def _design(**over):
     cmd = {**copy.deepcopy(CMD), **over}
     ob = {"id": "TO-1", "tier": 2, "level": "INTEGRATION", "criteria": ["R.AC1"], "interfaces": ["IF-T"], "contract": {

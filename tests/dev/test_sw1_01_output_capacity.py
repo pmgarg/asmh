@@ -106,6 +106,7 @@ LINES, CUT, OFF = "the output has at most 20 lines", "the title is cut to 80 cha
 @pytest.mark.parametrize("then,args,stdin,expected,status", [
     (LINES, [], "x\n" * 21, Z20, "SEES"), (LINES, ["x"] * 25, "", Z20, "SEES"), (LINES, [], "x\n" * 21, Z30, "OPEN"), (LINES, [], "x\n" * 21, "ok\n", "OPEN"),
     (LINES, [], "x\n" * 20, Z20, "BLIND"), (LINES, ["a", "b"], "", Z20, "BLIND"), (LINES, [], "", Z20, "OPEN"), (LINES, ["--rows", "25"], "", Z20, "SEES"),
+    (LINES, ["a" + ",a" * 20], "", Z20, "SEES"), (LINES, ["[" + "\"a\"," * 21 + "\"a\"]"], "", Z20, "SEES"), (LINES, ["a,b,c"], "", Z20, "BLIND"),
     ("fewer than 21 entries are shown", [], "x\n" * 21, Z20, "SEES"), ("fewer than 21 entries are shown", [], "x\n" * 20, Z20, "BLIND"),
     (CUT, ["y" * 81], "", Y80, "SEES"), (CUT, ["y" * 81], "", "y" * 81 + "\n", "OPEN"), (CUT, ["y" * 80], "", Y80, "BLIND"),
     (OFF, [], "600", "50\n", "SEES"), (OFF, [], "600", "60\n", "OPEN"), (OFF, [], "40", "40\n", "BLIND"),

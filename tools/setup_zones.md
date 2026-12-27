@@ -253,6 +253,9 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   one project every file with its id in `stores`, `ledger`, `log` and `qa`; do not delete them. Then install and start again and give the suite
   and the QA answers again (section 5). **What cannot be given again:** protected tests that a trial's agents wrote, what they printed, and the record of
   what was signed. So no trial that has begun can be finished or accepted after that; new trials can. The state and the evidence of earlier trials stay.
+* **"This trial does not go on; nothing was spent":** a service was put back from a backup that is older than the trial's last work, or another
+  program used the trial's project or reservation. The trial's evidence could not be accepted at its end. Put a newer backup back if there is one;
+  otherwise begin a new trial under a new reservation. This is asked when a run starts, so end a running trial before you put a service back.
 * **"The broker's books are gone", "cannot be counted" or "do not name" a reservation:** the broker opens no session, because it would count what was spent as nothing.
   `restore-services` puts the books back and asks what was spent since. Without a backup write it by hand, one entry for each reservation in
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.

@@ -59,7 +59,7 @@ from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
 from asmh.verify.testhost_tests import analyse_checks, bounds_seen, is_testhost, null_library_runs
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/18"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01
+ANALYSIS_VERSION = "cr0024-test-analysis/19"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -1179,7 +1179,7 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
             except (ExecutorUnavailable, OSError) as e:
                 runs[name] = f"UNAVAILABLE: {type(e).__name__}"
                 continue
-            runs[name] = o
+            runs[name] = o = _ran(o, _c)
             if o == "PASS":
                 passed.append(name)
         if caps and black and not passed and not any(str(v).startswith("UNAVAILABLE") for v in runs.values()):
@@ -1195,7 +1195,7 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
                                         int(timeout_s), **({"launch_env": dict(launch_env)} if launch_env else {}))
                 o, _c, _d = _suite_outcome(res, declared_tests(src), expected=expected)
                 stops = re.findall(r"test_null\.py:(\d+): (\w+)", res.junit or "")
-                return "TIMEOUT" if _c == "TIMEOUT" else o, set(re.findall(rf"{nonce} ([A-Z]+)", res.log_tail)), "line {} ({})".format(*stops[-1]) if stops else ""
+                return "TIMEOUT" if _c == "TIMEOUT" else _ran(o, _c), set(re.findall(rf"{nonce} ([A-Z]+)", res.log_tail)), "line {} ({})".format(*stops[-1]) if stops else ""
             try:
                 bounds = _bounds(caps, ast.parse(src), against)
             except (ExecutorUnavailable, OSError) as e:
@@ -1210,7 +1210,13 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
             **bounds,
             "detail": "; ".join(b["detail"] for b in bounds.get("bounds", ()) if b["status"] == BLIND) or
                       f"the test PASSES against null candidates {passed}: it passes regardless of the candidate's "
-                      "behaviour" if passed else f"null runs {unavailable} could not be executed" if unavailable else ""}
+                      "behaviour" if passed else f"null runs {unavailable} gave no result" if unavailable else ""}
+
+
+def _ran(outcome: str, code: str | None) -> str:
+    """PASS and FAIL are what a test says of a candidate of the controller. Anything else (its server never came up, a report that does
+    not bind, a disk nobody could look at) says nothing: UNAVAILABLE, never the failure that a test must show there."""
+    return outcome if outcome in ("PASS", "FAIL") and code != "SERVICE_NOT_READY" else f"UNAVAILABLE: {code or outcome}"
 
 
 def _with_bounds(result: dict, caps: list[dict], body: bytes) -> dict:

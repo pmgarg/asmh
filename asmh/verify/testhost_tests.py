@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.verify import oracles as O
@@ -369,11 +370,14 @@ def null_library_runs(body: bytes) -> dict:
         return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
     what = "commands" if "command" in spec else "libraries"
     runs = {n: judge(spec, act, _fast_enough)[0] for n, act in (null_commands(spec) if "command" in spec else NULL_LIBRARIES).items()}
-    runs["always_one_answer"] = "PASS" if any(judge(spec, act, _fast_enough)[0] == "PASS" for act in _always_one_answer(spec)) else "FAIL"
+    one = [judge(spec, act, _fast_enough)[0] for act in _always_one_answer(spec)]
+    runs["always_one_answer"] = next((v for v in ("PASS", "FAIL") if v in one), "UNVERIFIABLE")
     passed = [n for n, v in runs.items() if v == "PASS"]
-    return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
-            "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour"
-            if passed else ""}
+    # an answer that an oracle cannot read (no number where one is compared) shows no failure; a test that fails nowhere has shown none
+    status = "VACUOUS" if passed else "OK" if "FAIL" in runs.values() else "UNAVAILABLE"
+    return {"version": ANALYSIS_VERSION, "status": status, "passed_on": passed, "runs": runs,
+            "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour" if passed else
+            f"the test fails against none of the null {what}: its checks cannot read their answers" if status == "UNAVAILABLE" else ""}
 
 
 def _leaves(v: Any) -> Iterable[Any]:
@@ -483,8 +487,8 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
 
 
 def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
-    """Every amount in ``values``: of things (items of one list, lines or words of one text), of characters (one line, one text), and the
-    numbers themselves."""
+    """Every amount in ``values``: of things (items of one list, lines, words or parts between equal signs of one text, "a,b,c"), of
+    characters (one line, one text), and the numbers themselves."""
     out: dict[str, list[float]] = {"THINGS": [], "SIZE": [], "AMOUNT": []}
     todo = list(values)
     while todo:
@@ -496,7 +500,8 @@ def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
             todo += v
         elif isinstance(v, str):
             lines = v.splitlines()
-            out["THINGS"] += [len(lines), len(v.split())]
+            signs = Counter(x for x in v if not x.isalnum() and not x.isspace())
+            out["THINGS"] += [len(lines), len(v.split()), *(n + 1 for n in signs.values())]
             out["SIZE"] += [len(v), *map(len, lines)]
             out["AMOUNT"] += [float(x) for x in re.findall(r"(?<![\w.])\d{1,15}(?:\.\d{1,9})?(?![\w.])", v)]
         elif isinstance(v, (int, float)) and not isinstance(v, bool):
@@ -506,7 +511,8 @@ def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
 
 def _reach(sent: list[list[Any]], kind: str) -> float:
     """The most that a product could make of what one check sends (one entry per call): the counts of all calls together, the sum or the
-    product of its numbers, for a bound on characters also their number. Only a bound beyond all of these is certainly never reached."""
+    product of its numbers, for a bound on characters also their number. A bound beyond all of these is taken as never reached; the letters
+    of a word are not counted as things."""
     each = [_amounts(x) for x in sent]
     numbers = [abs(n) for a in each for n in a["AMOUNT"]]
     return max(len(sent), sum(numbers), math.prod(n for n in numbers if n > 1) if numbers else 0,
