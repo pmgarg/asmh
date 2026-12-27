@@ -1156,9 +1156,12 @@ def anchor_rollback_problems(local: Mapping[str, Any] | None, checkpointed: Mapp
     if lg > cg:
         return [f"ANCHOR_UNARCHIVED: the trial store's log anchor is at generation {lg}, after generation {cg} under the "
                 "owner's signed archive checkpoint: a generation ran whose archive was not written or not checkpointed "
-                "(CR-0070 clause 4: it cannot be resumed)"]
+                "(CR-0070 clause 4: it cannot be resumed; a killed one: CR-0094, asmh.evals.late_recovery)"]
     if lg == cg and local.get("digest") != checkpointed.get("digest"):
         return [f"ANCHOR_DIVERGED: generation {lg} of the trial store's log anchor differs from the one under the "
                 "owner's signed archive checkpoint"]
+    if checkpointed.get("store_head") and local.get("store_head") != checkpointed["store_head"]:
+        return [f"ANCHOR_LATE_CHANGED: the store's last event is {local.get('store_head')}, not {checkpointed['store_head']} of the owner's "
+                "signed late statement (CR-0094)"]
     return []
 

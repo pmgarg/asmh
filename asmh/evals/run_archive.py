@@ -207,10 +207,11 @@ INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
 INVENTORY_GENESIS_OPS = ("genesis", "rekey")
 INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire",
                                          "adopt", "retire_key", "migrate_root", "migrate",       # CP22-04: these four
-                                         "anchor")       # CR-0072: a log anchor of a run whose content is not archived
+                                         "anchor",       # CR-0072: a log anchor of a run whose content is not archived
+                                         "late_anchor")  # CR-0094: ... of a killed generation, signed by the owner
 # CP22-04: the owner-operation entries of the chain; each written from CP23 carries the owner-signed authorization
 # (asmh.evals.replay_gate, OWNER_APPROVER of the governance register) that the gate re-verifies
-OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey")
+OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey", "late_anchor")
 ROOT_UNKNOWN = "ROOT_UNKNOWN"                       # CP22-04: an archive root the runner's inventory never named
 NO_HISTORY = "NO_HISTORY"                           # CP22-04: an owner-signed first bootstrap, nothing committed since
 HISTORY = "HISTORY"
@@ -1295,7 +1296,7 @@ def _known_roots(entries: Iterable[Mapping]) -> list[str]:
 
 def _has_history(entries: Iterable[Mapping]) -> bool:
     """Anything was ever committed or retired (NO_HISTORY: only a first bootstrap / adoption since)."""
-    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate", "anchor")
+    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate", "anchor", "late_anchor")
                or (e.get("op") == "rekey" and (e.get("previous") or e.get("lost_committed_archives")
                                                or e.get("retired_archives")))
                or (e.get("op") == "baseline_root" and e.get("replaces_lost_inventory")) for e in entries)
@@ -1304,7 +1305,9 @@ def _has_history(entries: Iterable[Mapping]) -> bool:
 # cp23 F-EVALS-01: the owner operation each inventory entry that carries an authorization records
 AUTHORIZED_OP_OF_ENTRY = {"genesis": "first_bootstrap", "adopt": "adopt_inventory", "baseline_root": "record_inventory",
                           "retire": "retire_archive", "retire_key": "retire_key", "rekey": "retire_key",
-                          "migrate_root": "migrate_root"}
+                          "migrate_root": "migrate_root", "late_anchor": "late_anchor"}
+LATE_FIELDS = ("run", "reservation", "lost_reservation", "trial_generation", "log_anchor", "store_head", "last_recorded_anchor",
+               "charged_usd", "lost_allowance_usd", "store_counted_usd", "reason")
 
 
 def _inventory_digest_at(key: bytes, entries: list[Mapping], i: int) -> str | None:
@@ -1364,6 +1367,9 @@ def entry_authorization_problems(entries: list[Mapping], i: int, trust: Any, key
     if op == "retire":
         if (b.get("run"), b.get("digest")) != (e.get("run"), e.get("digest")):
             probs.append("the signed retirement names another archive or digest")
+    elif op == "late_anchor":
+        if any(b.get(k) != e.get(k) for k in LATE_FIELDS):
+            probs.append("the signed late statement says something else than this entry")
     elif op == "retire_key":
         if sorted(b.get("archives") or ()) != sorted(e.get("archives") or ()) or b.get("new_key"):
             probs.append("the signed key retirement names other archives")
@@ -1803,6 +1809,28 @@ def write_log_anchor_entry(root: Path | str, run: str, log_anchor: Mapping) -> i
                                  "repairs one): " + "; ".join(inv.get("problems") or [inv["status"]]))
         inv = _append(key, inv, {"op": "anchor", "root": _root_id(root), "run": run, "key_id": _key_id(key),
                                  "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)", **entry})
+        _write_head(root, key, inv["head"])
+        return int(inv["head"]["seq"])
+
+
+def write_late_anchor(root: Path, said: Mapping, *, authorization: Any, trust: Any) -> int:
+    """CR-0094 clause 5: the ``late_anchor`` entry of a killed generation, exactly as the owner signed it
+    (asmh.evals.late_recovery). It is marked LATE and is no archive: nothing of the generation was kept as evidence."""
+    if set(said) != set(LATE_FIELDS):
+        raise ValueError(f"a late statement holds {LATE_FIELDS}")
+    said = json.loads(_canonical({**said, **_log_anchor_entry(said["log_anchor"])}))
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise SealKeyError(why)
+    root = Path(root)
+    with _inventory_lock(create=True):
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        auth = _authorize(owner_op_request("late_anchor", root, **said), authorization, trust)
+        inv = _append(key, st["_inv"], {"op": "late_anchor", "root": st["root"], "key_id": _key_id(key), "by": "owner",
+                                        "content": "LATE, NOT_ARCHIVED: the generation was killed before its archive (CR-0094)",
+                                        **said, "authorization": auth})
         _write_head(root, key, inv["head"])
         return int(inv["head"]["seq"])
 
@@ -2696,6 +2724,10 @@ def anchors_under(entries: list, signed_seq: int, store_id: str) -> dict | None:
             # CR-0072: an encrypted store's run is never archived (Fcold-05); its anchor is one inventory entry
             if e["log_anchor"].get("store_id") == store_id:
                 latest = dict(e["log_anchor"])
+        elif op == "late_anchor" and isinstance(e.get("log_anchor"), Mapping):
+            # CR-0094: what the owner signed for a killed generation holds for the store as it was stated, to its last event
+            if e["log_anchor"].get("store_id") == store_id:
+                latest = {**e["log_anchor"], "store_head": dict(e.get("store_head") or {})}
         elif op == "commit":
             a = prepared.get((e.get("run"), e.get("digest")))
             if a is not None and a.get("store_id") == store_id:
