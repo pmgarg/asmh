@@ -35,7 +35,7 @@ def test_the_brokers_prices_are_the_trials_own():
 
 def test_the_document_is_what_the_services_read(tmp_path):
     path = tmp_path / "zones.json"
-    path.write_text(json.dumps(S.document(1000, Path("/srv/asmh/custody"), total_usd=20.0, max_run_usd=5.0)))
+    path.write_text(json.dumps(S.document(1000, Path("/srv/asmh/custody"), total_usd=20.0, max_run_usd=5.0, owners=[])))
     doc = zones.deployment(path)
     from tests.dev.zone_services import deployment
     fake = zones.deployment(deployment(tmp_path / "x"))
@@ -62,6 +62,29 @@ def test_the_pinned_packages_are_the_locks():
     for name, (version, hashes) in listed.items():
         files = [*lock[name].get("wheels", ()), *([lock[name]["sdist"]] if "sdist" in lock[name] else [])]
         assert version == lock[name]["version"] and hashes and hashes <= {f["hash"] for f in files}, name
+
+
+def test_the_broker_gets_the_owners_of_the_governance_branch_only(tmp_path):
+    def git(*a):
+        subprocess.run(["git", "-C", tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+    git("init", "-q")
+    with pytest.raises(S.Refused, match="fetch origin"):
+        S.owners(tmp_path)
+    where = tmp_path / S.REGISTER
+    where.parent.mkdir(parents=True)
+
+    def governed(*entries):
+        where.write_text(json.dumps({"entries": entries}))
+        git("add", "-A")
+        git("commit", "-qm", "x")
+        git("update-ref", S.GOVERNANCE_REF, "HEAD")
+    mine = {"role": "OWNER_APPROVER", "status": "ACTIVE", "identity": "o"}
+    governed({**mine, "status": "REVOKED"}, {**mine, "role": "INDEPENDENT_VERIFIER"})
+    with pytest.raises(S.Refused, match="no owner with a key in use"):
+        S.owners(tmp_path)
+    governed(mine, {**mine, "role": "INDEPENDENT_VERIFIER"})
+    where.write_text(json.dumps({"entries": [{**mine, "identity": "of the checkout"}]}))
+    assert S.owners(tmp_path) == [mine]
 
 
 def test_a_dry_run_shows_every_step_and_changes_nothing():
@@ -104,6 +127,37 @@ def test_the_key_goes_into_a_new_file_of_the_broker_alone(tmp_path):
 
 def test_the_builds_give_their_files_to_the_user_of_a_rootless_daemon():
     """Shown for real on Dec 27 2026: Docker 29.10 without root, same ext4 bytes, owned by the invoking user."""
-    for f in ("tools/build_trial_rootfs.sh", "asmh/verify/images/product-vm/build.sh"):
-        text = (ROOT / f).read_text()
+    builds = [f for top in ("tools", "asmh", "evals") for f in (ROOT / top).rglob("*.sh") if "HOST_UID" in f.read_text()]
+    assert {f.relative_to(ROOT).as_posix() for f in builds} >= {
+        "tools/build_trial_rootfs.sh", "tools/build_runner_image.sh", "asmh/verify/images/product-vm/build.sh", "asmh/verify/images/browser/build.sh"}
+    for f in builds:
+        text = f.read_text()
         assert "*name=rootless*) owner=0" in text and text.count("chown") == text.count('chown "$HOST_UID"') + text.count('chown -R "$HOST_UID"')
+
+
+@pytest.mark.parametrize(("said", "code", "root"), [("[name=seccomp,profile=builtin]", 0, 0), ("[name=seccomp name=rootless]", 0, "own"),
+                                                    ("[]", 1, None), ("", 0, None)])
+def test_the_verifier_asks_the_engine_who_a_containers_root_is(tmp_path, monkeypatch, said, code, root):
+    from asmh.verify import service as SVC
+    tool = tmp_path / "docker"
+    tool.write_text(f"#!/bin/sh\n[ \"$1\" = info ] || exit 9\necho '{said}'\nexit {code}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    if root is None:
+        with pytest.raises(SVC.ExecutorUnavailable):
+            SVC.container_root({"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    else:
+        assert SVC.container_root({"PATH": f"{tmp_path}:/usr/bin:/bin"}) == (os.getuid() if root == "own" else root)
+
+
+def test_only_the_containers_root_writes_a_report_that_counts(tmp_path):
+    """The candidate side is another uid in both kinds of engine, so its report never counts."""
+    from asmh.verify.service import _trusted_report
+    (tmp_path / "res").mkdir(mode=0o755)
+    report, me = tmp_path / "res" / "junit.xml", os.getuid()
+    report.write_text("<testsuite/>")
+    report.chmod(0o644)
+    assert _trusted_report(tmp_path, me) == "<testsuite/>"
+    assert _trusted_report(tmp_path, me + 1) is None and _trusted_report(tmp_path, me + 10001) is None
+    report.chmod(0o666)
+    assert _trusted_report(tmp_path, me) is None

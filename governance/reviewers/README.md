@@ -15,12 +15,12 @@ Roles (separate credentials, never the same identity):
 | OWNER_APPROVER | the owner's benchmark decisions: protocol approvals (`asmh-protocol-review/2`) and audit-disagreement resolutions (`asmh-audit-resolution/1`) | `verify_protocol_review` / `run_authorised`, `audit_clearance` (checkpoint 12 review E07, E04) |
 
 Separation enforced by `ReviewerRegister`: an identity may not hold RELEVANCE_REVIEWER and HELDOUT_TASK_AUTHOR, nor
-INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE or OWNER_APPROVER, nor OWNER_APPROVER together with
-EVALUATION_SERVICE (names are compared: that two names are two people rests on the owner); the builder identities listed in `BUILDER_IDENTITIES`
+INDEPENDENT_VERIFIER together with HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE or OWNER_APPROVER (decision H of 2026-12-27; names are
+compared without regard to capitals); the builder identities listed in `BUILDER_IDENTITIES`
 are refused for every role (a register name check, not proof of who holds a key: that rests on the owner provisioning keys on the separate account).
 
 The technical review author (ChatGPT) is named in each record as `review_author`; the signer is the owner-controlled
-credential. A held-out task author cannot attest relevance of its own package.
+credential. Two key names do not show that two people reviewed: the independent review is the named author's, not the key's. A held-out task author cannot attest relevance of its own package.
 
 Owner procedure, on the separate evaluation account (the builder never runs these):
 

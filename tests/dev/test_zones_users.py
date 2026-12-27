@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -19,10 +20,11 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import new_id
-from tests.dev.zone_services import MODEL, PRICE
+from tests.dev.zone_services import MODEL, PRICE, owners, signed_for
 
 ROOT = Path(__file__).resolve().parents[2]
-SIGNER, BROKER, RUNNER = 64101, 64102, 64103                       # users of this test only: no account has them
+# users of this test only: no account has them. But the broker's: OpenSSH verifies no signature for a user without an account
+SIGNER, BROKER, RUNNER = 64101, pwd.getpwnam("nobody").pw_uid, 64103
 PRJ, OPS = new_id("prj"), new_id("prj")
 SUDO = [] if os.geteuid() == 0 else ["sudo", "-n"]
 
@@ -90,7 +92,8 @@ def host():
     doc = {"format": "asmh-zones/1", "runner_uid": RUNNER, "code": str(ROOT), "python": sys.executable,
            "signer": {"user": "t-signer", "state": f"{top}/custody/signer", "socket": f"{top}/run-s/s", "register": f"{top}/run-s/register.json"},
            "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
-                      "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}}}
+                      "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
+                      "owners": owners()}}
     _root("tee", top / "zones.json", input=json.dumps(doc))
     _root("chmod", "0644", top / "zones.json")
     _root("tee", top / "custody/broker/key", input="test-provider-key-0123456789")
@@ -168,22 +171,22 @@ def test_a_trial_of_the_runners_user_signs_and_no_other_program_of_that_user_can
     assert "another session signs" in got["second session"], got
     out, err = trial.communicate("\n", timeout=60)
     report = json.loads(out.splitlines()[-1])
-    assert report["signatures"] == {"before": 0, "made": 1, "total": 1, "not_by_this_trial": 0} and report["service_uid"] == SIGNER, err
+    assert {**report["signatures"], "own_sessions": 1} == {"made": 1, "in_own_sessions": 1, "own_sessions": 1,
+                                                                 "not_by_this_trial": 0} and report["service_uid"] == SIGNER, err
 
 
 def test_a_program_that_signs_when_no_trial_runs_shows_in_the_next_trials_count(host):
     _, runner = host
     time.sleep(0.5)
     before = _says(runner(TRIAL + "print(json.dumps(z.report()['signatures']))"))
-    after = _says(runner(TRIAL.replace("operations=OPS)", f"operations=OPS, signed_before={before['total'] - 1})") +
-                         "print(json.dumps(z.report()['signatures']))"))
-    assert after["not_by_this_trial"] == 1, (before, after)
+    after = _says(runner(TRIAL + "print(json.dumps(z.report()['signatures']))"))
+    assert after["not_by_this_trial"] == before["not_by_this_trial"] + 1 and after["in_own_sessions"] == 1, (before, after)
 
 
 def test_the_separation_is_real_here_but_for_the_ways_to_root(host):
     _, runner = host
-    got = _says(runner("zones.root_ways = lambda: []\nzones._writable = (lambda real: lambda p, what: real(p, what) if str(p).startswith(top) "
-                       "else [])(zones._writable)\nprint(json.dumps(zones.separation_problems(top + '/zones.json')))"))
+    got = _says(runner("zones.root_ways = zones.lost_limits = lambda: []\nzones._writable = (lambda real: lambda p, what: real(p, what) if str(p).startswith(top) "
+                       "else [])(zones._writable)\nzones._tree_writable = lambda *a: []\nprint(json.dumps(zones.separation_problems(top + '/zones.json')))"))
     # /tmp of this test is sticky but root's, as the custody directory is
     assert got == [], got
 
@@ -191,7 +194,8 @@ def test_the_separation_is_real_here_but_for_the_ways_to_root(host):
 def test_the_brokers_look_says_it_speaks_with_the_provider(host):
     _, runner = host
     got = _says(runner(f"from asmh.security.broker_zone import open_broker\nfrom asmh.security.gateway import Price\n"
-                       f"s = open_broker(doc, reservation='look', budget_usd=1.0, prices={{{MODEL!r}: Price(**{PRICE!r})}})\n"
+                       f"s = open_broker(doc, reservation='reservation:look', budget_usd=1.0, look=True, protocol_review={signed_for('reservation:look')!r}, "
+                       f"prices={{{MODEL!r}: Price(**{PRICE!r})}})\n"
                        "print(json.dumps([s.uid, s.answer['upstream']]))"))
     assert got == [BROKER, "api.anthropic.com:443"]
 

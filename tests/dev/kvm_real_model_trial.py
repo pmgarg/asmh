@@ -44,6 +44,7 @@ from pathlib import Path
 import pickle
 import signal
 import threading
+from dataclasses import replace
 
 from asmh.core.api import SqliteStateStore, new_id, thaw
 from asmh.evals import trial_resume as TR
@@ -149,10 +150,12 @@ def model_prices() -> dict:
     return {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]} if MODEL_ID in CACHE_READ else {}))}
 
 
-def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: list, limits_budget: float | None = None) -> dict:
+def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: list, limits_budget: float | None = None,
+                *, protocol=None) -> dict:
     """`budget`: this process's gateway cap. `limits_budget` (CP20-05): the ORIGINAL trial budget the project's and
     tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch.
-    `key_file` None: this process has no provider key; the calls go through the broker service, which has it (NFR-SE-03)."""
+    `key_file` None: this process has no provider key; the calls go through the broker service, which has it (NFR-SE-03)
+    and opens a session only for the owner's signed `protocol` (tests/dev/owner_protocol.OwnerProtocol) of this reservation."""
     from asmh.security.api import Budget
     from asmh.security.gateway import GatewayConfig
     from asmh.security.model_routes import ModelRoute
@@ -180,9 +183,9 @@ def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: li
     # together never spend more than the allowance the continuation reservation covers
     broker = None
     if key_file is None:
-        from tests.dev.protected_composition import Broker
+        from tests.dev.protected_composition import SESSIONS, Broker
         broker = Broker(reservation=base_reservation(ledger_run), budget_usd=budget if limits_budget is None else limits_budget,
-                        prices=route.gateway.prices)
+                        prices=route.gateway.prices, protocol_review=getattr(protocol, "record", None), sessions=run_state(ledger_run) / SESSIONS)
     return {"broker": broker, "transports": {route.name: broker.transport} if broker else {}, "route": route, "ledger": ledger,
             "ledger_run": ledger_run, "tap": tap, "process_budget": Budget(budget),
             "ledger_path": Path(ledger_path), "reservation_purpose": RESERVATION_TRIAL,
@@ -914,19 +917,22 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
     from tests.dev.owner_policy import owner_signed_policy
     owner_trust, owner_bundle, activation = owner_signed_policy()
-    from tests.dev.owner_protocol import owner_signed_protocol
-    protocol = owner_signed_protocol(base_reservation(ledger_run))       # EV2-09: signed for exactly this run, or it does not open
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
+    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), budget, "tests/dev/kvm_real_model_trial.py" if acceptance is None
+                                             else "tests/dev/kvm_real_e07_trial.py", MODEL_ID))
     require_protected_runner()
     require_product_vm(artefacts, rootfs)
     prechecks = None
     if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
         from asmh.verify.api import verification_executor
         PC.require_qualified_verifier(verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=True))
-        prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=budget, prices=model_prices())
+        prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=budget, prices=model_prices(),
+                                           protocol=protocol)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
-                "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
+                "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget, protocol=protocol)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
                          producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
@@ -1183,8 +1189,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         from tests.dev import protected_composition as PC
         if acceptance is not None:
             project = meta["project_id"] or new_id("prj")
-            zone = PC.SignerZone(project=project, operations=PC.operations_project(),
-                                 signed_before=int((meta.get("carried") or {}).get("signatures") or 0))
+            zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS)
             producer, verifier, report["evidence_signing"] = zone.producer, zone.verifier, zone.report()
         else:
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
@@ -1273,7 +1278,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         try:
             _spend_report(report, gateways)
         except Exception as exc:              # unknown spend counts as the whole allowance, never as nothing
-            report.update(spend_report_error=f"{type(exc).__name__}: {str(exc)[:300]}", charged_upper_usd=allowance)
+            report.update(spend_report_error=f"{type(exc).__name__}: {str(exc)[:300]}", charged_upper_usd=allowance,
+                          charged_uncertain_usd=allowance)
         try:
             _stop_serving(report, served)
             kept_store = p.store if p is not None else store
@@ -1282,7 +1288,6 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 if p is not None and getattr(kept_store, "content_cipher", None) is None:
                     _content_archive(report, p, anchor, settle_s=0.0 if stop.signals else 120.0)
         finally:
-            _zones_report(report, zone)
             _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
                             carry_of=carry_of, port=port, anchor=anchor if witnessed else None)
             if p is not None:
@@ -1314,10 +1319,10 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
 
 def _zones_report(report: dict, zone, broker=None) -> None:
-    """What signer and broker say of this generation, by their own counts. Asked before the state for a resume is kept and again when
-    everything is over: a signature in between would be missing from what the next generation counts from."""
+    """What signer and broker say of this trial, over all its generations and by their own counts, asked when everything is over."""
+    from tests.dev.trial_accounting import provider_total
     for key, ask in (("evidence_signing", zone and zone.report),
-                     ("broker", broker and (lambda: broker.report(float(report.get("charged_usd") or 0.0))))):
+                     ("broker", broker and (lambda: broker.report(provider_total(report, report.get("earlier_generations")))))):
         if ask:
             try:
                 report[key] = ask()
@@ -1332,8 +1337,8 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
     by an owner of the governance register (SW4-07); the durable recovery ran in this process and accepted the store against its signed log anchor
     and separate witness (FR-CP-05; a resume's owner-checkpointed witness, CR-0070, was verified before the store was opened);
     the policy in force is the activated, signed bundle (FR-POL-03/04; the owner's digest when the driver names one); the
-    ledger's reservation admits this generation's allowance under the TRIAL purpose; the owner's signed protocol review covers that
-    reservation and its key is still in the register (`protocol`, `owners`; EV2-09). Returns what held, for the report.
+    ledger's reservation admits this generation's allowance under the TRIAL purpose; the owner's signed protocol review covers this run
+    with the whole trial's budget and the active policy, and its key is still in the register (`protocol`, `owners`; EV2-09, CR-0098). Returns what held, for the report.
     ``required`` (a paid generation, or the protected free run): any problem refuses the generation, with no provider call."""
     from asmh.core.api import PolicyDenied
     problems: list[str] = []
@@ -1359,8 +1364,10 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
         out["reservation"] = {"run": rm["ledger_run"], "usd": report["budget_usd"], "admitted": bool(v.ok)}
         if not v.ok:
             problems.append(f"the reservation does not admit this generation: {v.reason}")
-        problems += protocol.problems(base_reservation(rm["ledger_run"]), owners) if protocol is not None else [
-            "no evaluation protocol signed by the owner for this run"]
+        if protocol is None:
+            problems.append("no evaluation protocol signed by the owner for this run")
+    if protocol is not None:
+        problems += protocol.problems(owners, run=replace(protocol.run, budget_usd=report["trial_budget_usd"]), policy_digest=digest)
     out["problems"] = problems
     if required and problems:
         raise PolicyDenied("a paid generation needs its recovery, policy and reservation in order; no provider call was made: "
@@ -1457,6 +1464,7 @@ def _spend_report(report: dict, gateways: list) -> None:
     # run 42 (49908080832): the trial ended NO_PROGRESS while a DESIGN model call was still in flight; a gateway
     # call is recorded only when it settles, so the reservations still open are reported as the upper bound
     # N2-02: the gateways of one generation share one Budget: count each Budget's open reservations once
+    from asmh.security.gateway import TRANSPORT_ERROR
     budgets = {id(b): b for b in (getattr(getattr(g, "gateway", g), "budget", None) for g in gateways)
                if b is not None}
     inflight = sum(float(getattr(b, "reserved", 0.0) or 0.0) for b in budgets.values())
@@ -1464,7 +1472,9 @@ def _spend_report(report: dict, gateways: list) -> None:
     report.update(inflight_calls=[{"running_s": round(now - c["started"]), "max_tokens": c["max_tokens"],
                                    "path": c["path"]} for c in list(INFLIGHT.values())])
     report.update(inflight_reserved_usd=round(inflight, 6),
-                  charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6))
+                  charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6),
+                  # of that, booked at the highest price because nobody knows here how the call ended
+                  charged_uncertain_usd=round(sum(r.charged_usd for r in recs if r.usage_status == TRANSPORT_ERROR) + inflight, 6))
     # cold review 1 C1-09: the reservation's ONE aggregate account as the runner registry holds it (calls, settled,
     # in flight, and any overrun that closed it, for the owner's reconciliation)
     try:
@@ -1607,8 +1617,7 @@ def _end_generation(report: dict, *, state: Path, reservation: str, store, p, ag
                 report["store_spend"] = f"NOT READ: {str(exc)[:300]}"
         carried = {"source_review_dir": str(port.review_dir)} if port is not None and \
             getattr(port, "review_dir", None) is not None else None
-        carried = {**(carried or {}), "signatures": ((report.get("evidence_signing") or {}).get("signatures") or {}).get("total"),
-                   "provider": provider_total(report, report.get("earlier_generations"))}
+        carried = {**(carried or {}), "provider": provider_total(report, report.get("earlier_generations"))}
         fin = TR.finalize(state, reservation=reservation, outcome=report.get("outcome"),
                           charged_usd=float(report.get("charged_upper_usd") or 0.0), project_id=project,
                           carry_bytes=None if carry is None else pickle.dumps(carry), carried=carried,
