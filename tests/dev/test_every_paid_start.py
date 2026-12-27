@@ -2,13 +2,13 @@
 (FR-CT-02, FR-IN-05, owner decisions 4, 12 and 21, CR-0098; avoid list kind 16). The list is found, not remembered: every place that names
 a provider, its key or its SDK, uses what opens a model gateway (OPENERS, under whatever name it is imported) or starts the Claude command
 line is either a start in PAID_STARTS or stands in NOT_A_START with its reason (V-YDD-04, V-XCC-07). All files that Git tracks are read,
-Python by its syntax, anything else as text. Left out are: texts and records (TEXTS), the design's own tools and the retained candidates
-(RECORDS), which nothing here runs, and in test files the names of a provider and of the openers, which stand there with made-up keys and
+Python by its syntax, anything else as text. Left out are: texts and records (TEXTS), the design's own tools, the retained candidates and the
+governance records (RECORDS), and in test files the names of a provider and of the openers, which stand there with made-up keys and
 answers; an SDK or the command line is found in a test file too.
 
 What it does not show: that a check refuses (its own tests do), that a start obeys the refusal, or a condition that a check stands under
 (`_drive` asks for the qualified verifier and the protected checks only of a run with an acceptance suite). Not found: a driver that puts a
-name together from pieces, reaches an opener by getattr or importlib, starts `claude` without -p or --print from a script, goes through a
+name together from variables, reaches an opener by getattr or importlib, starts `claude` without -p or --print from a script, goes through a
 program or proxy of another name or another provider than the two of tools/pipeline_baseline.py; a test that calls the provider itself by
 its address; and a file that Git does not track."""
 from __future__ import annotations
@@ -25,11 +25,11 @@ PROVIDER = ("api.anthropic.com", "anthropic-api-key", "openrouter.ai", "openrout
             "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "OPENROUTER_API_KEY")
 SDK_TEXT = ("@anthropic-ai/", "anthropics/claude-code", "anthropics/anthropic-sdk")
 SDK_MODULES = {"anthropic", "claude_agent_sdk", "claude_code_sdk", "openrouter"}
-COMMAND = re.compile(r"""(?m)(?:^|[\s;&|(/'"`])claude\s(?:[^\n;|&]*\s)?(?:-p|--print)\b""")
+COMMAND = re.compile(r"""(?m)(?:^|[\s;&|(/'"`])claude["']?\s(?:[^\n;|&]*\s)?(?:-p|--print)\b""")
 OPENERS = {"ModelGateway", "RoutedGateway", "GatewayConfig", "benchmark_gateway", "_real_model", "DEFAULT_KEY_FILE", "gateway_upstream",
            "UPSTREAMS", "PinnedHTTPS", "open_broker"}
 TEXTS = (".md", ".txt", ".json", ".jsonl", ".log", ".pdf", ".csv", ".map", ".lock", ".whl", ".html", ".tla", ".diff")
-RECORDS = ("design/", "candidates/", "governance/", "implementation/")
+RECORDS = ("design/", "candidates/", "governance/")
 
 # (file, function): (the checks in any order, the call that opens the paid part)
 PAID_STARTS = {
@@ -118,8 +118,10 @@ def _names_it(n: ast.AST, opened: set[str], test_file: bool) -> bool:
     if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
         text = n.value if isinstance(n.value, str) else n.value.decode(errors="replace")
         return any(w in text for w in (SDK_TEXT if test_file else SDK_TEXT + PROVIDER)) or COMMAND.search(text) is not None
-    if isinstance(n, (ast.List, ast.Tuple)):
-        words = [str(e.value) if isinstance(e, ast.Constant) else "-" for e in n.elts]          # "-": only the running program knows it
+    if isinstance(n, ast.JoinedStr):
+        return COMMAND.search("".join(str(e.value) if isinstance(e, ast.Constant) else "x" for e in n.values)) is not None
+    if isinstance(n, (ast.List, ast.Tuple)) or isinstance(n, ast.Call) and len(n.args) > 1 and not isinstance(n.args[1], (ast.List, ast.Tuple)):
+        words = [str(e.value) if isinstance(e, ast.Constant) else "-" for e in (n.args if isinstance(n, ast.Call) else n.elts)]          # "-": only the running program knows it
         at = next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "claude"), None)
         return at is not None and (len(words) == 1 or any(w.startswith("-") for w in words[at + 1:]))      # else a list of names
     if isinstance(n, ast.Import) and any(a.name.split(".")[0] in SDK_MODULES for a in n.names) \
@@ -137,7 +139,7 @@ def python_places(source: str, test_file: bool = False) -> set[str]:
 
 
 def starts_in_text(text: str) -> bool:
-    return any(w in text for w in PROVIDER + SDK_TEXT) or COMMAND.search(text) is not None
+    return any(w in text for w in PROVIDER + SDK_TEXT) or COMMAND.search(re.sub(r"\\\n\s*", " ", text)) is not None
 
 
 def tracked() -> list[Path]:
@@ -209,6 +211,7 @@ def test_a_new_paid_driver_is_found_in_every_ordinary_form(driver):
     "from anthropic import Anthropic", "import anthropic", "import anthropic.types as t", "from claude_agent_sdk import query",
     "def go():\n    subprocess.run('claude -p hi', shell=True)", "def go():\n    subprocess.run(['sh', '-c', 'cd x && claude --model m -p hi'])",
     "def go():\n    subprocess.run(['timeout', '60', 'claude', '-p', 'hi'])", "def go(a):\n    subprocess.run(['claude', *a])",
+    "async def go():\n    await asyncio.create_subprocess_exec('claude', '-p', 'hi')", "def go(m):\n    os.system(f'claude --model {m} -p hi')",
     "def go():\n    subprocess.run(['npx', '@anthropic-ai/claude-code', '-p', 'hi'])"])
 def test_the_sdk_and_the_command_line_are_found_in_a_test_file_too(driver):
     assert python_places(driver, test_file=True), driver
@@ -229,7 +232,8 @@ def test_every_tracked_file_that_can_hold_code_is_looked_at():
 
 @pytest.mark.parametrize("text,found", [
     ("curl https://api.anthropic.com/v1/messages", True), ("cat ~/.config/asmh/anthropic-api-key", True), ("x=1; claude -p 'hi'", True),
-    ("claude --model x -p 'hi'", True), ("timeout 60 claude --print hi", True), ("npx @anthropic-ai/claude-code", True),
+    ("claude --model x -p 'hi'", True), ("timeout 60 claude --print hi", True),
+    ("claude --model m \\\n  -p 'hi'", True), ('"$HOME/bin/claude" -p hi', True), ("npx @anthropic-ai/claude-code", True),
     ("uses: anthropics/claude-code-action@v1", True), ("import Anthropic from '@anthropic-ai/sdk'", True), ("env: ANTHROPIC_API_KEY", True),
     ("curl https://openrouter.ai/api", True), ("git checkout claude/cp33-exit", False), ("git log claude/x -p", False)])
 def test_a_script_or_workflow_that_calls_the_provider_is_found(text, found):

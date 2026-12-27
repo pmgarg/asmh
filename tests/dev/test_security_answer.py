@@ -22,7 +22,7 @@ def _req(statement="Notes are listed.", then="the notes are shown", **kw):
 
 @pytest.mark.parametrize("req, parent, relevant, fixed", [
     (_req(), None, False, False), (_req("A user logs in."), None, True, False), (_req("Der Nutzer meldet sich an."), None, False, False),
-    (_req(then="HTTP 403"), None, True, True), (_req(data_class="SECRET"), None, True, True), (_req(data_class="CUSTOMER_DATA"), None, True, True),
+    (_req(then="HTTP 403"), None, True, True), (_req(then="HTTP 200 for the owner and HTTP 403 for anybody else"), None, True, True), (_req(data_class="SECRET"), None, True, True), (_req(data_class="CUSTOMER_DATA"), None, True, True),
     (_req(data_class="SPEC"), None, False, False), (_req(quality_characteristic="Security"), None, True, True),
     (_req(), {"quality_characteristic": "confidentiality"}, True, True), ({}, None, False, False)])
 def test_what_the_rule_proposes(req, parent, relevant, fixed):

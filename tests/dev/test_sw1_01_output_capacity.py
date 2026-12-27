@@ -3,8 +3,7 @@ not invent a rejection response, but the boundary and conditions that would othe
 negative testing for genuine refusal requirements.").
 
 What the check trusts: the Then of the APPROVED criterion (from the store), which says whether a bound caps an output or a
-request is refused, and the parsed body of the stored test. The test's author writes only the body: an absent amount, one that
-only stands in the expectation, and an amount of something else (a timeout, a wait loop) all fail."""
+request is refused. Whether the test sees the bound is decided by running it (tests/dev/test_reference_run.py)."""
 import sys
 import time
 from pathlib import Path
@@ -73,65 +72,14 @@ def _checks(tail, then="HTTP 200 and the list has at most 20 notes", polarity=No
     return TA.analyse(rec, body, A._ob(), A.COMP, polarity=polarity, values=list(values), criteria_texts=texts)["checks"]
 
 
-@pytest.mark.parametrize("setup", [
-    "    for i in range(21):\n        call('POST', '/expenses', {'title': str(i)})\n",
-    "    fill(25)\n", "    fill(n=LIMIT + 1)\n", "    fill(10)\n    fill(11)\n",
-    "    for a in range(5):\n        for b in range(5):\n            call('POST', '/expenses', {'title': f'{a}{b}'})\n",
-    "    made = [call('POST', '/expenses', {'title': str(i)}) for i in range(25)]\n    assert len(made) == 25\n",
-    "    assert all(call('POST', '/expenses', {'title': str(i)})[0] == 201 for i in range(25))\n",
-    "    i = 0\n    while i <= 20:\n        call('POST', '/expenses', {'title': str(i)})\n        i += 1\n",
-    "    call('POST', '/expenses/import', [{'title': 'x'}] * 25)\n",
-    "    call('POST', '/expenses/import', {'csv': 'title\\n' * 25})\n",
-    "    for i in range(25):\n        call('POST', '/expenses', {'title': str(i)})\n        time.sleep(0.01)\n"])
-def test_a_test_that_creates_more_than_the_capacity_is_never_sent_back(setup):
-    c = _checks("def test_a():\n" + setup + LIST)
-    assert c["capacity"]["ok"] is True and c["values"]["ok"] is True, c
-    assert "Certain is only" in c["capacity"]["detail"]                          # not the one plain form (V-ZD-01): a question for the review
-    assert c["negative_case"]["ok"] is None
-
-
-def test_the_amount_may_be_a_parameter_or_a_fixture():
-    assert _checks("@pytest.mark.parametrize('n', [20, 21])\ndef test_a(n):\n    fill(n)\n" + LIST)["capacity"]["ok"] is True
-    assert _checks("@pytest.fixture\ndef notes():\n    fill(30)\n\n\ndef test_a(notes):\n" + LIST)["capacity"]["ok"] is True
-    assert _checks("@pytest.mark.parametrize('n', [5, 20])\ndef test_a(n):\n    fill(n)\n" + LIST)["capacity"]["detail"]
-
-
-@pytest.mark.parametrize("setup", [
-    "",                                                                          # nothing is created
-    "    call('POST', '/expenses', {'title': 'a'})\n",                           # one note
-    "    fill(20)\n",                                                            # the boundary alone: nothing exceeds it
-    "    fill(LIMIT)\n", "    fill(LIMIT - 1)\n",
-    "    # 25 notes exist\n    expected = 25\n",                                 # only said
-    "    for _ in range(50):\n        call('GET', '/expenses')\n",               # only reads
-    "    ids = [r['id'] for r in call('GET', '/expenses')[1]]\n    assert ids == list(range(25))\n"])
-def test_a_test_that_never_exceeds_the_capacity_is_sent_back_with_what_to_add(setup):
-    c = _checks("def test_a():\n" + setup + LIST)["capacity"]
-    assert c["ok"] is False and "21 or more" in c["detail"] and "no refusal is asked for" in c["detail"]
-
-
-def test_the_plain_form_passes_without_any_refusal():
-    c = _checks("def test_a():\n    for i in range(LIMIT + 1):\n        assert call('POST', '/expenses', {'title': str(i)})[0] == 201\n" + LIST)
-    assert c["capacity"] == {"ok": True, "detail": ""} and c["values"]["ok"] is True and c["negative_case"]["ok"] is None
-
-
 def test_the_boundary_is_still_demanded_on_the_answer():
     c = _checks("def test_a():\n    fill(25)\n    status, rows = call('GET', '/expenses')\n    assert status == 200\n    assert rows\n")
-    assert c["capacity"]["ok"] is True and c["values"]["ok"] is False
+    assert c["values"]["ok"] is False
 
 
-@pytest.mark.parametrize("then,values,good,bad", [
-    ("the title is cut to 80 characters", ["80"], "call('POST', '/expenses', {'title': 'x' * 81})", "call('POST', '/expenses', {'title': 'x' * 80})"),
-    ("the discount is at most 50 EUR", ["50"], "call('POST', '/expenses', {'total': 600})", "call('POST', '/expenses', {'total': 40})"),
-    ("the discount is at most 50 EUR", ["50"], "call('POST', '/quote?total=600')", "call('POST', '/quote?total=40')"),
-    ("the discount is at most 50 EUR", ["50"], "[call('POST', f'/quote?total={t}') for t in (40, 600)][0]",
-     "[call('POST', f'/quote?total={t}') for t in (10, 20)][0]"),
-    ("the total is at most 100", ["100"], "call('POST', '/expenses', {'price': 40, 'quantity': 3})", "call('POST', '/expenses', {'price': 9, 'quantity': 3})"),
-    ("the price is below 100", ["100"], "call('POST', '/expenses', {'price': '100'})", "call('POST', '/expenses', {'price': '99'})")])
-def test_a_text_and_an_amount_have_to_exceed_the_bound_too(then, values, good, bad):
-    tail = "def test_a():\n    status, got = %s\n    assert status == 201\n"
-    assert _checks(tail % good, then, values=values)["capacity"]["ok"] is True
-    c = _checks(tail % bad, then, values=values)["capacity"]
-    assert c["ok"] is False or "Certain is only" in c["detail"]
+def test_a_test_of_the_bound_needs_no_refusal():
+    c = _checks("def test_a():\n    fill(25)\n" + LIST)
+    assert c["values"]["ok"] is True and c["negative_case"]["ok"] is None and c["capacity"]["ok"] is None   # tests/dev/test_reference_run.py
 
 
 def test_a_refused_input_keeps_its_negative_case_and_has_no_capacity():
@@ -147,5 +95,5 @@ def test_a_refused_input_keeps_its_negative_case_and_has_no_capacity():
 def test_a_long_body_is_read_in_a_short_time():
     tail = "def test_a():\n" + "".join(f"    call('POST', '/expenses', {{'title': 'n{i}', 'price': {i}}})\n" for i in range(1500)) + LIST
     start = time.monotonic()
-    assert _checks(tail)["capacity"]["ok"] is True
+    assert _checks(tail)["capacity"]["ok"] is None
     assert time.monotonic() - start < 20
