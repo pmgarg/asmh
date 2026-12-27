@@ -227,23 +227,36 @@ def test_a_renewal_that_is_cut_off_goes_on_with_the_same_new_keys(custody, monke
 
 
 @needs_root
-def test_old_keys_put_back_after_a_cut_off_renewal_are_never_replaced_unasked(custody):
-    """V-OBB-04: nobody can see which of the two pairs what is stored is under; the way on renews to the end."""
+@pytest.mark.parametrize("again", [False, True], ids=["", "cut off a second time"])
+def test_a_renewal_goes_on_after_the_old_keys_were_put_back(custody, again):
+    """V-OBB-04: nobody can see which of the two pairs what is stored is under, so the new files take no place before the renewal ran to its end."""
     custody.runners()
     old = custody.keys()
     with pytest.raises(S.Refused, match="cut off"):
         custody.take(Steps(dies=True))
+    staged = [(custody.dir / (f + ".next")).read_bytes() for f in S.WRAPPING_KEYS.values()]
     for f in S.WRAPPING_KEYS.values():                                                        # what recover-keys leaves: the old keys, the signer's
         os.chown(custody.dir / f, custody.signer, custody.signer)
-    files, do = {p.name: p.read_bytes() for p in custody.dir.iterdir()}, Steps()
-    with pytest.raises(S.Refused, match="Do not remove a file. Run `sudo chown runner "):
-        custody.take(do)
-    assert do.ran == [] and custody.keys() == old and {p.name: p.read_bytes() for p in custody.dir.iterdir()} == files and custody.named() is None
-    for f in S.WRAPPING_KEYS.values():
-        os.chown(custody.dir / f, custody.runner, custody.runner)
+    if again:
+        with pytest.raises(S.Refused, match="cut off"):
+            custody.take(Steps(dies=True))
+        assert custody.keys() == old and custody.named() is None
+    do = Steps()
     custody.take(do)
     _the_signers(custody)
-    assert len(do.ran) == 1 and custody.keys() == [files[f + ".next"] for f in S.WRAPPING_KEYS.values()]
+    assert len(do.ran) == 1 and do.ran[0][-3] == "renew-keys" and custody.keys() == staged
+
+
+@needs_root
+@pytest.mark.parametrize("how", ["a link", "a second name", "another's"])
+def test_a_key_is_handed_back_only_when_it_is_the_file_that_was_looked_at(custody, how):
+    f, other = custody.dir / "k", custody.root / "other"
+    other.write_bytes(b"x" * 32)
+    os.chown(other, custody.signer if how != "another's" else 0, 0)
+    {"a link": lambda: f.symlink_to(other), "a second name": lambda: os.link(other, f), "another's": lambda: os.rename(other, f)}[how]()
+    with pytest.raises((S.Refused, OSError)):
+        S._hand_back(f, custody.signer, pwd.getpwuid(65534))
+    assert (f if how == "another's" else other).stat().st_uid == (0 if how == "another's" else custody.signer)
 
 
 @needs_root
