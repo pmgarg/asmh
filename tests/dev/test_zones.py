@@ -270,8 +270,9 @@ def test_only_the_sessions_own_certificate_calls_and_only_with_a_ticket(broker):
 
 def test_the_owners_limits_hold_against_the_caller(broker):
     path, service, provider = broker
+    other = {"prices": {"claude-other": G.Price(2.0, 10.0)}, "protocol_review": Z.signed_for(RES, model="claude-other")}
     for kw, why in (({"budget_usd": 5.01}, "above the owner's limit"), ({"budget_usd": float("inf")}, "positive amount"),
-                    ({"prices": {Z.MODEL: G.Price(0.01, 0.01)}}, "another price"), ({"prices": {"claude-other": G.Price(2.0, 10.0)}}, "another price"),
+                    ({"prices": {Z.MODEL: G.Price(0.01, 0.01)}}, "another price"), (other, "another price"),
                     ({"prices": {}}, "names its reservation"), ({"reservation": "a b"}, "names its reservation")):
         with pytest.raises((PolicyDenied, ValidationError), match=why):
             _open(path, **kw)
@@ -523,6 +524,18 @@ def test_the_broker_opens_no_session_without_the_owners_protocol_for_it(broker, 
         with pytest.raises(PolicyDenied, match=why):
             _open(path, look=look, **kw)
     assert service._session is None and not service.book._rows
+
+
+def test_the_broker_holds_the_owners_budget_and_model_of_the_run(broker):
+    """CR-0098: the parts of the approved run that this service can know; a look has no model to call."""
+    path, service, _ = broker
+    with pytest.raises(PolicyDenied, match="at most USD 0.5, not for USD"):
+        _open(path, protocol_review=Z.signed_for(RES, usd=0.5))
+    other = Z.signed_for(RES, model="claude-other")
+    with pytest.raises(PolicyDenied, match="for the model claude-other, not for"):
+        _open(path, protocol_review=other)
+    assert service._session is None and not service.book._rows
+    _open(path, look=True, protocol_review=other).close()
 
 
 # ----------------------------------------------------------------------------------------------- is the separation real here?

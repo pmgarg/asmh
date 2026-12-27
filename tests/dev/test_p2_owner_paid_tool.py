@@ -12,7 +12,7 @@ from tests.dev import owner_paid_tool as T
 from tests.dev.owner_policy import ROOT
 from tests.dev.owner_protocol import OwnerProtocolRefused
 from tests.dev.owner_signing import owner_key
-from tests.dev.test_owner_protocol import CLI, RUN, protocol_record, register
+from tests.dev.test_owner_protocol import CLI, RUN, candidate, paid, protocol_record, register  # noqa: F401 (candidate: autouse)
 
 
 def tool(name):
@@ -36,13 +36,14 @@ def admission(tmp_path, name="pi_smoke", run=RUN, change=None) -> bytes:
 
 
 def ask(name="pi_smoke", run=RUN, **kw):
-    given = {"protocol": json.dumps(protocol_record()).encode(), "register": register(), **kw}
+    signed = paid(usd=1.0, program="pi_smoke")
+    given = {"protocol": json.dumps(protocol_record(scope=(signed,))).encode(), "register": register(), "budget_usd": 0.5, "model": signed.model, **kw}
     return T.require_owner(name, run, **given)
 
 
 def test_both_signatures_for_this_run_let_it_start(tmp_path):
     got = ask(admission=admission(tmp_path))
-    assert got["protocol_review"]["scope"] == [RUN] and got["data_admission"]["dataset"]["digest"] == T.data_digest("pi_smoke")
+    assert [e["reservation"] for e in got["protocol_review"]["scope"]] == [RUN] and got["data_admission"]["dataset"]["digest"] == T.data_digest("pi_smoke")
 
 
 @pytest.mark.parametrize("what", ["other tool", "other run", "changed", "unsigned", "no json", "protocol for another run", "no protocol"])
@@ -67,7 +68,7 @@ def test_a_file_that_changed_since_is_not_what_the_owner_admitted(tmp_path, monk
 
 def test_without_records_on_the_protected_ref_nothing_starts(tmp_path):
     with pytest.raises(OwnerProtocolRefused):
-        T.require_owner("pi_smoke", "reservation:never-made")
+        T.require_owner("pi_smoke", "reservation:never-made", budget_usd=0.5, model="m")
 
 
 def test_each_dispatched_tool_asks_before_it_reads_the_provider_key(tmp_path, monkeypatch, capsys, replay_gate_stand_in):

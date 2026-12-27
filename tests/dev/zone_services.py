@@ -23,10 +23,10 @@ def owners() -> list[dict]:
     return [owner_key()[0]]
 
 
-def signed_for(*reservations: str, **kw: Any) -> dict:
-    """The test owner's signed review of the packaged evaluation protocol for these reservations."""
-    from tests.dev.test_owner_protocol import protocol_record
-    return protocol_record(scope=reservations, **kw)
+def signed_for(*reservations: str, usd: float = 100.0, model: str = MODEL, **kw: Any) -> dict:
+    """The test owner's signed review of the packaged evaluation protocol for these reservations; `usd`: above the broker's own limits."""
+    from tests.dev.test_owner_protocol import paid, protocol_record
+    return protocol_record(scope=[paid(r, usd, model=model) for r in reservations], **kw)
 
 
 def deployment(root: Path, **broker: Any) -> Path:

@@ -36,3 +36,38 @@ def test_rows_of_another_owner_do_not_starve_our_own(store, foreign):
     assert d.drain() == 20 and done == ids
     with store.read() as u:
         assert len(u.outbox.items("PENDING")) == foreign                       # left for the process that owns them, never dropped
+
+
+def test_two_events_with_one_payload_both_count_and_one_event_delivered_again_counts_once(store):
+    """The owner's condition on CR-0076 (2026-12-27): what an event is, is its id, never what it carries."""
+    eng, prj, mine = TransitionEngine(store, guards={}, effects={}), new_id("prj"), "verification.enqueue"
+    task, args = new_id("tsk"), {"note": "same payload"}
+
+    def deliver(key):
+        eng.create("task", task if key == "k1" else new_id("tsk"), project_id=prj, actor=E.SVC, idempotency_key=key,
+                   data=E.k5_task(kind="IMPLEMENTATION"))
+        with store.read() as u:
+            return u.events.since(0)[-1].id
+    first = deliver("k1")
+    assert deliver("k1") == first                                          # the same command again: no second event
+    second = deliver("k2")
+    assert second != first
+    for event in (first, second):
+        for _ in range(2):                                                 # recorded twice: one row
+            with store.transaction() as u:
+                u.outbox.add(event, mine, args)
+    seen = []
+
+    def handler(item):
+        seen.append(item.event_id)
+        if len(seen) == 1:
+            raise RuntimeError("the answer was lost")
+    now = [10.0**10]
+    d = OutboxDispatcher(store, clock=lambda: now[0])
+    d.register(mine, d.k2.effect_registry[mine]["owner"], handler)
+    d.dispatch_once()
+    now[0] += 1000
+    d.drain()
+    assert seen == [first, second, first] and d.dispatch_once().done == 0    # delivered again under its own id, which its handler goes by
+    with store.read() as u:
+        assert {(r.event_id, r.state) for r in u.outbox.items()} == {(first, "DONE"), (second, "DONE")}

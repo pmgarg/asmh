@@ -27,7 +27,7 @@ from tests.dev import protected_composition as PC
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
-from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, policy  # noqa: F401 (fixture)
+from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
 PRJ, OPS = new_id("prj"), new_id("prj")
@@ -243,7 +243,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)
     monkeypatch.setattr(owner_policy, "owner_signed_policy", lambda: (None, None, {}))
-    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda reservation: None)      # tests/dev/test_owner_protocol.py
+    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda run: None)      # tests/dev/test_owner_protocol.py
     monkeypatch.setattr(V, "verification_executor", lambda **kw: object())
     for name in ("_governance_register", "require_protected_runner", "require_product_vm"):
         monkeypatch.setattr(K, name, lambda *a: None)
@@ -325,7 +325,7 @@ def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
 
     from tests.dev import kvm_real_protected_e05 as E
     text = inspect.getsource(E.test_one_protected_free_trial_in_microvms)
-    assert text.index("owner_signed_protocol(K.base_reservation(ledger_run))") < text.index("K.drive_trial(")
+    assert text.index("owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), budget,") < text.index("K.drive_trial(")
     assert "protocol=protocol" in text and "data_protection_required=True" in text          # the second: owner_only admission
 
 

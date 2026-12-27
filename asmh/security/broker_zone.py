@@ -165,7 +165,7 @@ class BrokerService:
                 not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool:
             raise ValidationError("a session names its reservation, budget_usd and prices, and brings the owner's protocol_review")
         reservation, budget = request["reservation"], _usd(request["budget_usd"], "budget_usd")
-        self._signed_for(reservation, request["protocol_review"])
+        self._signed_for(reservation, request["protocol_review"], budget_usd=budget, models=None if request["look"] else list(request["prices"]))
         if budget > self.max_run:
             raise PolicyDenied(f"a budget of USD {budget} is above the owner's limit of one trial (USD {self.max_run})")
         for model, digest in request["prices"].items():
@@ -208,10 +208,11 @@ class BrokerService:
         with self._renewing:
             self._tls.load_cert_chain(*map(str, self.ca.issue("broker-server", server_host=self.host)))
 
-    def _signed_for(self, reservation: str, record: Any) -> None:
-        """Owner decision 4 here too: no session without an owner's own signature of the evaluation protocol for this reservation. The keys
-        are those of the owner's last setup; what the governance ref says today is asked by the caller."""
-        problems = self._review_problems(record, reservation, self.owners)
+    def _signed_for(self, reservation: str, record: Any, **run: Any) -> None:
+        """Owner decision 4 here too: no session without an owner's own signature of the evaluation protocol for this reservation, its
+        budget and its model. The keys are those of the owner's last setup; what the governance ref says today, and the candidate, the policy
+        and the program that the approval names too, are asked by the caller."""
+        problems = self._review_problems(record, self.owners, reservation=reservation, **run)
         if problems:
             raise PolicyDenied(f"OWNER: the broker opens no session for {reservation} without the owner's signed review of the evaluation "
                                "protocol: " + "; ".join(problems))
