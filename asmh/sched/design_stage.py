@@ -911,17 +911,22 @@ def record_design_refusal(engine, project_id: str, refusal_id: str, compilation:
 def said_then_withdrawn(view, project_id: str, compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
     """V-RCA-02: the effects and events that a refused version of this design said and this one does not say, each with what its
     obligation says now, as effect or event, and the other obligations that say the same words. A fact for the reviewer, never a judgement:
-    a better wording of the same effect is listed too."""
+    a better wording of the same effect is listed too. V-YAD-03: read from the refused versions and from the recorded one that this design
+    replaces, with what that one lists itself."""
     now, there = _said(compilation), {str(o.get("id")) for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
     out: dict[tuple, dict[str, Any]] = {}
-    for p in _refusals(view, project_id):
-        for e in thaw(p.data).get("said") or ():
+    before, sources = current_design_record(view, project_id), [thaw(p.data).get("said") or () for p in _refusals(view, project_id)]
+    if before is not None:
+        sources += [[{k: r[k] for k in ("obligation", "field", "said")} for r in thaw(before.data).get("said_then_withdrawn") or ()],
+                    _said(compilation_of(before)[0] or {})]
+    for said in sources:
+        for e in said:
             same = [n for n in now if n["obligation"] == e["obligation"]] if e["obligation"] in there else now
             if not any(_word(n) == _word(e) for n in same):
                 others = sorted({n["obligation"] for n in now if _word(n) == _word(e)})
-                out[(e["obligation"], e["field"], _word(e))] = {
+                out.setdefault((e["obligation"], e["field"], _word(e)), {
                     **e, "now": [n["said"] for n in same] if e["obligation"] in there else "the design has no such obligation any more",
-                    **({"said_by": others} if others else {})}
+                    **({"said_by": others} if others else {})})
     return list(out.values())
 
 
@@ -935,14 +940,15 @@ GAP_LAPSED = ("EXPIRED", "REVOKED", "STALE", "SUPERSEDED", "CANCELLED")
 
 
 def _round(gap: Mapping[str, Any]) -> str:
-    """The part of an idempotency key that tells the asks of one gap apart: how often it was opened again."""
-    return f":again-{gap['again']}" if gap.get("again") else ""
+    """The part of an idempotency key that tells the asks of one gap apart: how often it was opened again. V-YAD-01: a record of d34497ac
+    counted its noes instead, and the answers it has used hold those keys."""
+    return f":again-{gap['again']}" if gap.get("again") else f":after-{len(gap['noes'])}" if gap.get("noes") else ""
 
 
 def _no_opens(gap: Mapping[str, Any]) -> str:
     """V-WAC-01: the kind of the one task that the owner's no to this gap opens. The design is written again when better words can close
     the gap, or when a requirements task after an earlier no has left it there: the requirement is right, so the design is not."""
-    return "DESIGN" if gap.get("only_unsaid") or any(n.get("opened") == "REVISION_TASK" for n in gap.get("noes") or ()) else "ELICITATION"
+    return "DESIGN" if gap.get("only_unsaid") or any(n.get("opened", "REVISION_TASK") == "REVISION_TASK" for n in gap.get("noes") or ()) else "ELICITATION"
 
 
 def _author_at_work(view, project_id: str) -> bool:
@@ -963,11 +969,12 @@ def _noes_before(view, project_id: str, gaps: list[str], unsaid: list[dict[str, 
     said = lambda words, gaps: {*map(_word, words), *(str(g).split(":", 1)[-1] for g in gaps)}          # an obligation may have another id now
     open_now = said(unsaid, gaps)
     before = [p for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}") if p.data.get("project_id") == project_id
-              and p.data.get("decision") == "DENIED" and open_now & said(p.data.get("unsaid") or (), p.data.get("gaps") or ())]
+              and (p.data.get("decision") == "DENIED" or p.data.get("noes") and p.data.get("decision") != "GRANTED") and open_now & said(p.data.get("unsaid") or (), p.data.get("gaps") or ())]
     if not before:
         return {}
     last = thaw(max(before, key=lambda p: p.last_seq).data)
-    return {"noes": [*last.get("noes", ()), {"approval": last.get("approval"), "opened": last.get("disposition")}]}
+    return {"noes": [*last.get("noes", ()), *([{"approval": last.get("approval"), "opened": last.get("disposition")}]
+                                              if last.get("decision") == "DENIED" else ())]}
 
 
 def capability_gap_wait_key(gid: str) -> str:
@@ -1238,7 +1245,7 @@ class DesignStageController:
                 if gaps and (seen is None or not any(seen.data.get(k) for k in ("approval", "asks", "disposition"))
                              and (self.waits is not None or self.escalate is not None)):
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
-                                 "version": design.version, "gaps": gaps, "unsaid": unsaid, "only_unsaid": _only_unsaid(gaps, unsaid), **_noes_before(view, project_id, gaps, unsaid), "status": "ESCALATED",
+                                 "version": design.version, "gaps": gaps, "unsaid": unsaid, "only_unsaid": _only_unsaid(gaps, unsaid), "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
             undelivered = self._undelivered_design(view, project_id, design) if pstate == "DESIGN" else None
             checks_due = False
@@ -1449,6 +1456,10 @@ class DesignStageController:
         before): one ESCALATION bound to the wait's escalation digest (never the project's changing binds), asked
         again when it lapses (``held``/``reask_lapsed``), the owner's decision consumed once (the wait DISPOSED). Without WaitBounds, the bare escalation port (asked
         again on a lapse up to MAX_GAP_ASKS, then UNDECIDED and listed: _gap_dispositions)."""
+        from asmh.core.api import ReadView
+        with self.engine.store.read() as u:                              # V-YAD-02: now, when a no to the replaced design is on record
+            if u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
+                body = {**body, **_noes_before(ReadView(u), project_id, body["gaps"], body["unsaid"])}
         try:
             self.engine.put_record(CAPABILITY_GAP_RECORD, gid, dict(body), project_id=project_id,
                                    actor=self.requested_by, idempotency_key=f"capgap:{gid}", expected_version=0)
@@ -1525,7 +1536,7 @@ class DesignStageController:
                     again.append((p, None))
                 elif p.data.get("digest") == current and p.data.get("disposition") in ("REVISION_TASK", "DESIGN_TASK"):
                     mine = [t for t in view.projections("task") if t.data.get("project_id") == project_id and any(
-                        isinstance(r, Mapping) and r.get("record") == p.entity_id and r.get("answer") == p.data.get("approval") for r in t.data.get("reason") or ())]
+                        isinstance(r, Mapping) and r.get("record") == p.entity_id and r.get("answer", p.data.get("approval")) == p.data.get("approval") for r in t.data.get("reason") or ())]
                     if mine and (last := max(mine, key=lambda t: t.last_seq)).state != "FAILED_TERMINAL":
                         again.append((p, last.entity_id))
         for p in used if self.waits is not None else ():                 # V-WAC-03: a stop came before the answer was marked as used

@@ -1618,7 +1618,8 @@ class TaskContext:
                               "neither a criterion nor the owner's words ask for:", *(f"- obligation {e.get('obligation')}, {e.get('field')}: {e.get('said')!r}" for e in d.get("unsaid") or ()),
                               "Why each one cannot be verified as it is written, and the words to use:", *(f"- {w}" for w in list(d.get("gaps") or ())[:20])])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/open-effects/{str(r.get('digest'))[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
-            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))), of="this design")
+            for answer in dict.fromkeys([*(n.get("approval") for n in list(d.get("noes") or ())[-2:]), d.get("approval")]):       # and the noes before
+                out += self._denial_notes(u.projections.get("approval", str(answer)), of="this design")
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
