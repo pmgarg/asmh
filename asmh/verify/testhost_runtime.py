@@ -61,10 +61,10 @@ PARAM_TYPES = {
     "vector<double>": "std::vector<double>", "vector<int64>": "std::vector<std::int64_t>", "vector<string>": "std::vector<std::string>",
 }
 STANDARDS = ("c++17", "c++20", "c++23")
-_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$")
-_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-_HEADER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*(/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*$")
-_LIB = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_+.-]{0,63}$")
+_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*\Z")
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+_HEADER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*(/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*\Z")
+_LIB = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_+.-]{0,63}\Z")
 INT64 = (-(2 ** 63), 2 ** 63 - 1)
 HOST_TIMEOUT_S = 600
 MAX_OBJECTS = 32

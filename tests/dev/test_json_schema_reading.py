@@ -87,8 +87,8 @@ def test_the_names_of_an_object_are_read_the_same_way():
 def test_every_other_validator_of_the_code_is_made_by_the_same_constructor():
     """The reference comparator keeps the library's reading: it is compared with the frozen kernel case by case."""
     made = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "asmh").rglob("*.py"))
-            if re.search(r"Draft202012Validator\((?!\s*\))", p.read_text())]
-    assert made == ["asmh/sched/schema_compat.py"]
+            if re.search(r"(?:Draft202012|\b_)Validator\((?!\s*\))", p.read_text())]
+    assert made == ["asmh/arch/compat.py", "asmh/schemas/registry.py"]          # the comparator, and the constructor itself
 
 
 def test_no_check_of_a_digest_or_id_ends_at_a_newline():
