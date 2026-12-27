@@ -27,6 +27,8 @@ from typing import Any, Sequence
 
 MAX_FRAME = 16 << 20          # one request or answer
 MAX_OUTPUT = 1 << 20          # bytes kept of each output stream of a command
+MAX_KEPT = 2 << 30                               # what a session's files may claim on a development sandbox; a VM's drive has its own size
+MAX_READ = 4 << 20            # bytes of a file that is read whole
 
 
 class IsolationRefused(Exception):
@@ -124,7 +126,10 @@ class WorkspaceFiles:
         finally:
             os.close(dfd)
         with os.fdopen(fd, "rb") as f:
-            return f.read().decode("utf-8", "replace")
+            data = f.read(MAX_READ + 1)                       # never the size on disk: a sparse file states any
+        if len(data) > MAX_READ:
+            raise ValueError(f"{path} is larger than {MAX_READ} bytes: read a part of it with a command")
+        return data.decode("utf-8", "replace")
 
     def write(self, path: str, content: str) -> None:
         self._write(path, content.encode("utf-8"), create_dirs=True, replace_links=False)

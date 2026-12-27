@@ -19,6 +19,7 @@ from asmh.core.api import PolicyDenied
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
 from tests.dev import test_p2_real_trial_people as P
+from tests.dev.owner_protocol import PaidRun
 from tests.dev.test_p2_protected_resume import _data_protection
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
@@ -88,12 +89,14 @@ def _why(report: dict) -> str:
     return json.dumps(out, indent=1, default=str)
 
 
+DRILL = "tests/dev/cp21_trial_drive_drill.py"
+
+
 def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, Path, Path]:
     """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
     if out := os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW"):      # signed before the run, as the owner does for a paid one
-        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", "--scope", P.BASE, "--scope", f"{P.BASE}-baseline",
-                           "--out", out], confirm=_person("", [])[1]) == 0
+        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", *(x for r in (P.BASE, f"{P.BASE}-baseline") for x in ("--scope", str(PaidRun(r, 5, DRILL)))), "--out", out], confirm=_person("", [])[1]) == 0
     state, reviews, rounds, err = root / "s", root / "reviews" / "run-1", [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
     over = threading.Event()

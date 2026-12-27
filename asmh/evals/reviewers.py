@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, key_counts, record_digest, utc_of
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, key_counts, one_person, record_digest, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -174,9 +174,9 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
 def _check_identity(identity: str, role: str) -> None:
     if not isinstance(identity, str) or not identity.strip() or len(identity) > 128:
         raise ValidationError("identity must be a non-empty string of at most 128 characters")
-    if identity.lower() in BUILDER_IDENTITIES:
+    if one_person(identity) in BUILDER_IDENTITIES:
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
-    if role == OWNER_APPROVER and identity.lower() in ("asmh-eval-operator", "asmh-evaluation-service"):
+    if role == OWNER_APPROVER and one_person(identity) in ("asmh-eval-operator", "asmh-evaluation-service"):
         raise PolicyDenied("the owner approver is a human, never the evaluation operator or service")
     if role not in ROLES:
         raise ValidationError(f"role must be one of {ROLES}")
@@ -345,11 +345,11 @@ class ReviewerRegister:
             seen[kid] = e["role"]
             self.entries.append(e)
         for role in ROLES:
-            active = [e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"]
+            active = [one_person(e["identity"]) for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"]
             if len(active) != len(set(active)):
                 raise ValidationError(f"an identity has two ACTIVE {role} keys; revoke the old one first")
         def holders(role):
-            return {e["identity"].strip().casefold() for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
+            return {one_person(e["identity"]) for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
             (holders(OWNER_APPROVER) & (holders(EVALUATION_SERVICE) | holders(INDEPENDENT_VERIFIER)))
@@ -486,7 +486,7 @@ def prepare_record(registry: Mapping[str, Any], task_id: str, *, verdict: str, r
     """Unsigned review record bound to the task's current digest and exact admitted test inventory."""
     if verdict not in VERDICTS:
         raise ValidationError(f"verdict must be one of {VERDICTS}")
-    if not review_author or review_author.lower() in BUILDER_IDENTITIES:
+    if not review_author or one_person(review_author) in BUILDER_IDENTITIES:
         raise PolicyDenied("the technical review author must be named and must not be the builder")
     if not review_ref:
         raise ValidationError("review_ref (digest or location of the review text) is required")

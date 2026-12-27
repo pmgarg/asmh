@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, one_person, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, REPLACEMENT_REQUEST_FORMAT, VERDICT_FORMAT, QaSignerRegister, ReplacementApprovalNeeded,
                              manifest_obligations, parse_public_key, project_attestation_body, replaced_obligations,
@@ -499,7 +499,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
         why = request_problems(request)
     except (KeyError, TypeError, AttributeError, StopIteration) as e:
         why = [f"the request is malformed ({type(e).__name__})"]
-    if not why and request["author"]["identity"] == identity:
+    if not why and one_person(request["author"]["identity"]) == one_person(identity):
         why = [f"{identity} wrote the replacement: its author never approves it"]
     if why:
         raise PolicyDenied("not to be approved: " + "; ".join(why))

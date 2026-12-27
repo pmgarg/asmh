@@ -160,9 +160,9 @@ __all__ += ["RESEARCH_EXPERIMENT_PROFILE", "ResearchEgress", "experiment_plan_ch
 
 from asmh.security.outside_code import candidate_outside_code, new_outside_code  # noqa: E402  (review 4 D-8, FR-RL-01)
 __all__ += ["candidate_outside_code", "new_outside_code"]
-from asmh.security.drive_tree import dump_tree, listing as drive_listing  # noqa: F401,E402
+from asmh.security.drive_tree import dump_tree, listing as drive_listing, size_problem as drive_size_problem  # noqa: F401,E402
 
-__all__ += ["drive_listing", "dump_tree"]
+__all__ += ["drive_listing", "drive_size_problem", "dump_tree"]
 # SEC-09: the owner's recovery copy of the wrapping keys
 from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
 

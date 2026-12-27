@@ -50,7 +50,7 @@ def test_a_session_runs_wholly_inside_its_own_microvm_and_is_graded(policy_trust
         shutil.rmtree(vms, ignore_errors=True)
 
 
-@pytest.mark.parametrize("command", [PKILL % "TERM", "kill -9 -1"])
+@pytest.mark.parametrize("command", [PKILL % "TERM", "kill -9 -1", "kill -STOP $PPID; sleep 1"])
 def test_a_command_that_ends_the_tool_program_ends_the_microvm_in_order_and_its_product_is_graded(policy_trust, policy_keys, tmp_path, command):
     """P0D-01, in the real microVM: the guest's first process is root's and survives, writes the exit code and unmounts the workspace."""
     assert os.access("/dev/kvm", os.R_OK | os.W_OK), "this test needs KVM"
