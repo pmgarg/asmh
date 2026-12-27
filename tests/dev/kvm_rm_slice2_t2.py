@@ -25,6 +25,7 @@ from tests.dev import kvm_real_model_trial as K            # first: checks the p
 from asmh.core.api import workdirs
 from tests.dev import slice2_pair as P
 from tests.dev.kvm_rm_research_slice import baseline_controls, baseline_owner, baseline_run
+from tests.dev.paid_gateway import provider_key
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
@@ -51,8 +52,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
-    key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
-    assert key.is_file(), "the model key lives only on the self-hosted runner"
+    key = provider_key()                                           # None: the broker service has it
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
@@ -82,3 +82,4 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
     if archive is not None:
         assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
+        assert P.S.broker_problems(rep["baseline"]) == []

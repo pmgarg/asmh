@@ -30,6 +30,7 @@ from tests.dev import kvm_real_model_trial as K            # first: checks the p
 from asmh.core.api import workdirs
 from tests.dev import owner_admission
 from tests.dev import research_slice as S
+from tests.dev.paid_gateway import key_places, provider_key
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
@@ -39,24 +40,25 @@ def baseline_run(ledger_run: str) -> str:
     return f"{K.TR.continuation_of(ledger_run)[0]}-baseline"
 
 
-def baseline_controls(*, budget: float, ledger_run: str, key: Path, runtime, image: str):
+def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runtime, image: str):
     """Baseline(controls=...): the provider's route on the baseline's own reservation, and one sandbox per session made by
-    `runtime(recorder)` from `image`."""
+    `runtime(recorder)` from `image`. `key` None: through the broker service, once
+    the full run has given its session back."""
     from asmh.evals import protected_roots
     from asmh.evals.arm_isolation import MicrovmSessionIsolation
     from asmh.evals.arm_runner import ModelConfiguration
     from asmh.security.api import IsolationRecorder, RunRequirements
 
     def controls(root: Path, cp) -> dict:
-        real = K._real_model(budget, baseline_run(ledger_run), key, [])
+        real = K._real_model(budget, baseline_run(ledger_run), key, [], later=True)
         roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
                                                                for p in protected_roots.PURPOSES]}
         for r in roots["roots"]:
             Path(r["path"]).mkdir(parents=True)
         return dict(routes=(real["route"],), ledger=real["ledger"], ledger_run=real["ledger_run"], ledger_path=real["ledger_path"],
-                    transports={}, requirements=RunRequirements(frozenset({"SOURCE_CODE"})),
+                    transports=real["transports"], requirements=RunRequirements(frozenset({"SOURCE_CODE"})),
                     isolation=MicrovmSessionIsolation(runtime(IsolationRecorder(cp.engine)), image, root / "iso"),
-                    protected_roots=roots, secret_paths=(str(key.parent),),
+                    protected_roots=roots, secret_paths=key_places(key),
                     model=ModelConfiguration(K.MODEL_ID, 32000, "profile:research-slice"))
     return controls
 
@@ -79,8 +81,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
-    key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
-    assert key.is_file(), "the model key lives only on the self-hosted runner"
+    key = provider_key()                                           # None: the broker service has it
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
@@ -109,3 +110,4 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
     if archive is not None:                                         # an unfinished slice is a pause; a finished one says what it lacks
         assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
+        assert S.broker_problems(rep["baseline"]) == []

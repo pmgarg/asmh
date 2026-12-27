@@ -43,6 +43,7 @@ from tests.dev import kvm_real_model_trial as K
 from tests.dev import owner_admission
 from tests.dev import test_integration_flow as F
 from tests.dev.k5_fixtures import admit_synthetic, k5_project
+from tests.dev.paid_gateway import LaterBroker
 
 ORG, DOC = "Python Software Foundation", "https://docs.python.org/3.12/library/http.server.html"
 QUESTION = "Which server class of the Python standard library answers each request in its own thread?"
@@ -252,14 +253,34 @@ class Baseline:
                         {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
                         product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
-        return ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
+        out = ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
                                             protocol=PROTOCOL if self.owner is None else self.owner.protocol.protocol,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
+        for _name, broker in self._brokers():               # kept with the paid result, never a reason to lose it: broker_problems reads it
+            try:
+                books = broker.report(float(out["spend"]["model_usd"]))
+            except Exception as e:  # noqa: BLE001 - the answer is missing, and that is what the result says
+                books = {"agrees": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+            out = {**out, "broker": books}
+        return out
+
+    def _brokers(self) -> list[tuple[str, LaterBroker]]:
+        """The baseline's own sessions with the broker service: none where this account has the provider's key, or a script answers."""
+        controls = getattr(self, "controls", None)
+        return [(name, t) for name, t in controls.transports.items() if isinstance(t, LaterBroker)] if controls else []
 
     def close(self) -> None:
+        for _name, broker in self._brokers():
+            broker.close()
         if getattr(self, "reg", None) is not None:
             self.reg.close()
         self.store.close()
+
+
+def broker_problems(arm: Mapping[str, Any]) -> list[str]:
+    """A paid baseline whose calls the broker service counted otherwise (nothing sent through it, or no broker: nothing to compare)."""
+    books = arm.get("broker")
+    return [f"the broker's books and the baseline's do not agree: {books}"] if books and not books["agrees"] else []
 
 
 # ------------------------------------------------------------------------------------------------ the paired run

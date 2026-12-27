@@ -312,6 +312,7 @@ def test_a_run_with_a_model_needs_a_budget_and_stops_at_it(tmp_path, base_regist
     """The paid entry point with a scripted provider ($0): refused without budget or reservation; a call that no longer fits ends the run,
     what was observed is kept and scored, and the case it broke off is no pass."""
     from tests.dev import design_eval_model as DM
+    from tests.dev.paid_gateway import gateway
     from tests.dev.provider_shapes import message_json
     ok = {"ASMH_MODEL_BUDGET_USD": "0.02", "ASMH_LEDGER_RUN": "r", "ASMH_MODEL_LEDGER": str(tmp_path / "none.json")}
     for bad in ({}, *({**ok, "ASMH_MODEL_BUDGET_USD": x} for x in ("", "0", "-1", "nan", "inf", "11", "much")), {**ok, "ASMH_LEDGER_RUN": ""},
@@ -329,8 +330,8 @@ def test_a_run_with_a_model_needs_a_budget_and_stops_at_it(tmp_path, base_regist
     (tmp_path / "key").write_text("not-a-key")
     up = Provider()
     with pytest.raises(PolicyDenied, match="LEDGER"):                                     # the provider itself: no ledger, nothing is sent
-        DM.Completion(DM.paid_run(ok), tmp_path / "key")("hello")
-    complete = DM.Completion(DM.paid_run(ok), tmp_path / "key", up)
+        DM.Completion(gateway("r", 0.02, ledger=tmp_path / "none.json", classes=DM.CLASSES, key=tmp_path / "key"))("hello")
+    complete = DM.Completion(gateway("r", 0.02, ledger=tmp_path / "none.json", classes=DM.CLASSES, key=tmp_path / "key", transport=up))
     with pytest.raises(RuntimeError, match="budget"):
         DM.evaluate(complete, tmp_path / "out", tmp_path / "w", base_registry, "derived-export,pdf-policy")
     report = json.loads((tmp_path / "out/report.json").read_text())
