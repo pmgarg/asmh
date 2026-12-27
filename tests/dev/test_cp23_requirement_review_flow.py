@@ -173,7 +173,8 @@ def test_composed_trial_reaches_spec_only_through_a_complete_review():
     granted; the record is labelled DEVELOPMENT (never qualified evidence)."""
     store = InMemoryStateStore()
     p, rec, op, _ = trial(store)
-    assert not rec.errors and rec.final_state == "DESIGN", (rec.outcome, rec.final_state, rec.errors)
+    end = "RESEARCH" if p.cp.deployed_phase == 2 else "DESIGN"          # past SPEC; without an evidence store phase 2's research never ends
+    assert not rec.errors and rec.final_state == end, (rec.outcome, rec.final_state, rec.errors)
     reqs = p.listing("requirement")
     (rv,) = reviews(p)
     d = thaw(rv.data)

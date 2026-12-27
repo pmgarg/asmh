@@ -486,6 +486,45 @@ def test_an_experiment_larger_than_the_project_can_pay_is_never_leased(plane):
     assert exp.state == "READY" and not records(f, "experiment_budget")
 
 
+def _experiment_run(f, tid):
+    run, tok = f.start(tid)
+    f.p.eng.put_record("sandbox", run, {"run_id": run, "status": "ACTIVE", "profile": R.EXPERIMENT_PROFILE}, project_id=f.prj,
+                       actor={"id": "asmh-sandbox-manager", "kind": "service"}, idempotency_key=f"sb-{run}")
+    return run, tok
+
+
+@pytest.mark.parametrize("replayed", [True, False])
+def test_an_experiment_lost_after_its_report_is_not_paid_four_times(plane, replayed):
+    """V-UBB-01: the second run was refused ("already has a live spike report") and could not end, up to the last attempt. Replayed already, the
+    report ends the task. Not replayed, the files it needs were lost with the run's result: the second run's report takes its place."""
+    numbers = {"rel_tol": 0.1, "metrics": [{"name": "p95_ms", "option": "postgres", "value": 32.5}]}
+    ready = [replayed]
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET, replayer=lambda pid, rep: numbers if ready[0] else None))
+    level2(f)
+    f.step()
+    f.step()
+    (exp,) = experiment(f)
+    tid = exp.entity_id
+    run, tok = _experiment_run(f, tid)
+    hand_in = lambda: f.propose(tid, run, tok, "spike_report.submit", {"report": f.by_run(run, spike_report(f))})  # noqa: E731
+    assert hand_in()["status"] == "ACCEPTED"
+    f.p.clock.advance(hours=1)
+    f.p.leases.reap()
+    f.step()
+    if replayed:
+        assert f.state(tid) == "CANCELLED" and len(records(f, "experiment_budget")) == 1
+        return
+    run, tok = _experiment_run(f, tid)
+    assert hand_in()["status"] == "ACCEPTED"
+    again = f.propose(tid, run, tok, "spike_report.submit", {"report": {**f.by_run(run, spike_report(f)), "hypothesis": "another"}})
+    assert again["status"] == "REJECTED" and "already has a live spike report" in str(again)      # only a lost run's report gives way
+    ready[0] = True
+    assert f.finish(tid, run, tok) == "SUCCEEDED"
+    f.step()
+    assert sorted(r.data["status"] for r in records(f, "spike_report")) == ["REPLAYED_CONSISTENT", "REPLAY_FAILED"]
+    assert len(records(f, "experiment_budget")) == 2
+
+
 def budget(f):
     from asmh.core.api import budget_account
     with f.p.store.read() as u:

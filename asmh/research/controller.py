@@ -688,6 +688,11 @@ class ResearchController:
         for sid in c["spikes"]:
             r = self._get(SPIKE, sid)
             if r is not None and r.data["report"].get("subtask_id") == rep["subtask_id"] and r.data.get("status") != "REPLAY_FAILED":
+                if r.data.get("status") == "CLAIMED" and self._run_lost(r.data["report"]):
+                    # V-UBB-01: the files a replay needs come with the run's result, and that run ended without one
+                    self.replay_spike(project_id=project_id, spike_id=sid, idempotency_key=f"replay:lost:{sid}",
+                                      replay={"by": dict(CONTROLLER), "rel_tol": self.spike_rel_tol_max, "metrics": []})
+                    continue
                 raise ValidationError(f"SR-16: subtask {rep['subtask_id']} already has a live spike report")
         exp = S.experiment_digest(rep)
         for r in self._list(SPIKE, project_id):
@@ -702,6 +707,12 @@ class ResearchController:
         c["spikes"] = list(c["spikes"]) + [sid]
         self._put_control(project_id, task_id, c, f"spike:{idempotency_key}")
         return rec
+
+    def _run_lost(self, report: Mapping) -> bool:
+        run_id = str(((report.get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        with self.engine.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+        return r is not None and r.state in ("EXPIRED", "FAILED", "CANCELLED")
 
     def replay_spike(self, *, project_id: str, spike_id: str, replay: Mapping, idempotency_key: str) -> str:
         """The verification controller's replay result (C09.9, SR-16). The tolerance is policy; the replay may only
