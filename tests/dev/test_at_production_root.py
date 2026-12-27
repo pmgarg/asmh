@@ -36,7 +36,7 @@ from tests.dev.test_integration_flow import DIRECTORY, SVC, Clock, evidence, sto
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import p  # noqa: F401 (fixture)
 from tests.dev.k5_fixtures import k5_project
-from tests.dev.key_recovery_fixture import attest, new_key
+from tests.dev.key_recovery_fixture import attest, key_service, new_key
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -93,7 +93,17 @@ class Deployment:
 def compose(cp, config, **kw):
     """The production root with the owner's (test) signer register, as a deployment passes it (SEC-04)."""
     from tests.dev.test_approvals import owner_trust
-    return D.compose_data_protection(cp, config, **{"owner_trust_of": owner_trust, **kw})
+    if "keys" not in kw and D.data_protection_config_problems(config, checkout=kw.get("checkout"))[1] == []:
+        doc = json.loads(Path(config).read_text())
+        try:
+            kw["keys"] = key_service(doc, kw.get("encryption_status"))        # the keys lie with their service, as on a protected host
+        except PolicyDenied:                                                  # one key twice: the root's own words count
+            pass
+    return D.compose_data_protection(cp, config, **{"owner_trust_of": owner_trust, "recovery_checks": NOT_HERE, **kw})
+
+
+# this process is root and its clock is any: it "cannot read" the key files, and the synthetic backup is never too old
+NOT_HERE = {"key_readable": lambda _path: False, "max_age_s": 1e12}
 
 
 @pytest.fixture

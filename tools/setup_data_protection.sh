@@ -232,6 +232,17 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
   else run chown "$RUN_USER:$g" "$mnt"; run chmod 0700 "$mnt"; fi
 }
 
+own_passphrase() {                          # who can open the data must not be able to open its keys (owner choice A, condition 1)
+  local data="$CONTAINERS/$DATA_NAME.luks" custody="$CONTAINERS/$CUSTODY_NAME.luks"
+  say "each volume has a passphrase of its own: type the DATA volume's passphrase"
+  run cryptsetup open --test-passphrase --tries 1 --type luks2 "$data" || refuse "that is not the data volume's passphrase; run setup again"
+  say "type the same passphrase once more; it must NOT open the custody volume ('No key available' is right here)"
+  if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] cryptsetup open --test-passphrase --tries 1 --type luks2 $custody   (must fail)"
+  elif cryptsetup open --test-passphrase --tries 1 --type luks2 "$custody"; then
+    refuse "the data volume's passphrase opens the custody volume too: give it another one (sudo cryptsetup luksChangeKey $custody)"
+  fi
+}
+
 close_volume() {                            # close_volume NAME MOUNTPOINT
   local name="$1" mnt="$2"
   if [ "$DRY_RUN" = 1 ] || mountpoint -q "$mnt"; then run umount "$mnt"; fi
@@ -246,9 +257,11 @@ make_dirs() {
   local key name
   for name in "${KEY_NAMES[@]}"; do
     key="$(CUSTODY_MNT)/$name"
+    local kept=0
     if [ "$DRY_RUN" = 0 ] && [ -e "$key" ]; then
       [ "$(stat -c %s "$key")" = "$KEY_BYTES" ] || die "$key exists but is not $KEY_BYTES bytes: never overwritten; check it"
       say "key $key exists (kept)"
+      kept=1
     elif [ "$DRY_RUN" = 0 ] && lost_key "$name"; then
       die "$key is missing, and the deployment has used it: a new key would open nothing. Put it back from your recovery copy
   (tools/restore.md, 'The custody volume is lost'), then run setup again"
@@ -256,7 +269,8 @@ make_dirs() {
       # 32 random bytes from the kernel; written under umask 077 and never shown
       run sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && mv -n '$key.new' '$key'"
     fi
-    run chown "$RUN_USER:$g" "$key"
+    # a key that is there stays its owner's: the signer's user once tools/setup_zones.md gave it the keys, never the runner's again
+    [ "$kept" = 1 ] || run chown "$RUN_USER:$g" "$key"
     run chmod 0600 "$key"
   done
 }
@@ -349,7 +363,10 @@ from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, PATH_KEYS, data_pro
 from asmh.security.data_protection import encryption_status
 
 KEYS = (KEY_FILE, MASTER_KEY_FILE)
-doc, problems = data_protection_config_problems(cfg, checkout=repo)
+doc, problems = data_protection_config_problems(cfg, checkout=repo, key_files="away")
+theirs = {n for n in KEYS if doc and isinstance(doc.get(n), str) and os.path.exists(doc[n]) and os.stat(doc[n]).st_uid != os.getuid()}
+if not theirs:                              # before tools/setup_zones.md the runner holds the keys itself
+    doc, problems = data_protection_config_problems(cfg, checkout=repo)
 st = os.stat(cfg)
 if st.st_mode & 0o077:
     problems.append(f"config {cfg} is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600")
@@ -365,7 +382,7 @@ if doc:
         if k not in KEYS and not os.path.isdir(p):
             problems.append(f"{k} ({p}) is not a directory")
             continue
-        if os.path.exists(p) and os.stat(p).st_uid != os.getuid():
+        if os.path.exists(p) and os.stat(p).st_uid != os.getuid() and k not in theirs:
             problems.append(f"{k} ({p}) does not belong to this user")
         if k not in KEYS and os.path.isdir(p) and os.stat(p).st_mode & 0o077:
             problems.append(f"{k} ({p}) is open to group or others (0700)")
@@ -459,6 +476,7 @@ main() {
       create_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$CUSTODY_SIZE"
       open_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$(DATA_MNT)"
       open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)"
+      own_passphrase
       make_dirs
       write_config
       next_steps ;;

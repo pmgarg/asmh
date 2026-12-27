@@ -268,6 +268,9 @@ def test_a_missing_key_is_refused_and_recovered_only_from_the_custodian(world):
     from the custodian backup (recorded)."""
     w = world
     kms = w.dp.kms
+    w.dp.backups.shipper.ship()                                  # the event shipping takes a custodian copy at any moment: now, and it is lost
+    for name in w.dp.custody.backups():
+        (w.dp.custody.root / name).unlink()
     with kms._lock:
         kms._c.execute("DELETE FROM dek WHERE record=?", ("scope:" + w.a + ":" + w.dp.cipher.day_scope("PROJECT_MEMORY"),))
     with pytest.raises(PolicyDenied, match="is lost: recover the KMS from its custodian copy"):
@@ -372,7 +375,7 @@ def test_the_drill_fails_when_restored_state_content_does_not_open(world):
     import json as _json
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from asmh.core.api import canonical_json
-    from asmh.security.privacy import CUSTODY_AAD
+    from asmh.security.wrapping import CUSTODY_AAD
     nonce = os.urandom(12)
     w.dp.custody.root.joinpath(name).write_bytes(nonce + AESGCM(CUSTODIAN_KEY).encrypt(
         nonce, canonical_json(_json.loads(canonical_json(body))), CUSTODY_AAD))
