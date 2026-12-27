@@ -639,7 +639,7 @@
    "then": "HTTP 200 and the list has at most 20 notes",
    "head": 0,
    "test": "import threading\ndef test_a():\n    ts=[threading.Thread(target=call,args=('POST','/notes',{'t':i})) for i in range(25)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
-   "answer": "SEES"
+   "answer": "OPEN"
   },
   {
    "what": "r11 PUT uuid",
