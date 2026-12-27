@@ -41,11 +41,30 @@ def key_counts(entry: Mapping[str, Any], now: datetime | None = None) -> bool:
 
 
 def one_person(identity: Any) -> str:
-    """An identity as it is compared wherever two people must be different, or a name must not be used: "Olivia", "olivia " and
-    "human:olivia" are one person, and so are "Neha Security" and "NehaSecurity". Every such comparison goes through this function
-    or :func:`named_in`. Two names that differ are no proof of two people: a register that states the person says that."""
-    text = unicodedata.normalize("NFKC", str(identity)).casefold()
-    return "".join(c for c in text if not c.isspace() and unicodedata.category(c) not in ("Cc", "Cf")).removeprefix("human:")
+    """The identity as it is compared between roles: "Olivia ", "olivia", "OLI VIA", "human:olivia" (a trace's writing) and one with
+    characters nobody sees are one person. Every such comparison goes through this function or :func:`named_in`. "" when nothing that can be seen is left: nobody."""
+    seen = "".join(c for c in unicodedata.normalize("NFKC", str(identity)) if not _unseen(c))
+    return unicodedata.normalize("NFKC", seen.casefold()).removeprefix("human:")
+
+
+def _unseen(c: str) -> bool:
+    return unicodedata.category(c)[0] in "CZ" or c in "\t\n\r" or any(a <= c <= b for a, b in _FILLERS)
+
+
+# letters and marks that show nothing (Unicode's Default_Ignorable_Code_Point outside the categories C and Z), and the empty Braille cell
+_FILLERS = (("\u034f", "\u034f"), ("\u115f", "\u1160"), ("\u17b4", "\u17b5"), ("\u180b", "\u180f"), ("\u2800", "\u2800"), ("\u3164", "\u3164"),
+            ("\ufe00", "\ufe0f"), ("\uffa0", "\uffa0"), ("\U000e0100", "\U000e01ef"))
+_WRITTEN_TOGETHER = {"HIRAGANA", "KATAKANA", "CJK", "HANGUL", "BOPOMOFO", "KATAKANA-HIRAGANA"}
+
+
+def check_name(value: Any, what: str) -> None:
+    """The name of a person or an identity in a register, one that people can tell from another: text with something to see, in the letters
+    of one script. "Olivia" with a Cyrillic o is refused, not taken for a second person (V-ZA-06)."""
+    if not isinstance(value, str) or not one_person(value):
+        raise ValidationError(f"{what} is a name, not {value!r}")
+    scripts = {unicodedata.name(c, "?").split()[0] for c in one_person(value) if unicodedata.category(c) in ("Ll", "Lo")}
+    if len(scripts) > 1 and not scripts <= _WRITTEN_TOGETHER:
+        raise ValidationError(f"{what} {value!r} mixes the letters of {sorted(scripts)}")
 
 
 def named_in(identity: Any, people: Iterable[Any]) -> bool:
@@ -54,4 +73,4 @@ def named_in(identity: Any, people: Iterable[Any]) -> bool:
     return bool(who) and who in {one_person(p) for p in people if p is not None}
 
 
-__all__ = ["check_expiry", "expired", "key_counts", "named_in", "one_person", "utc_of"]
+__all__ = ["check_expiry", "check_name", "expired", "key_counts", "named_in", "one_person", "utc_of"]

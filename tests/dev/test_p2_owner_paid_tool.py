@@ -5,14 +5,15 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+from types import SimpleNamespace as NS
 
 import pytest
 
 from tests.dev import owner_paid_tool as T
 from tests.dev.owner_policy import ROOT
-from tests.dev.owner_protocol import OwnerProtocolRefused
+from tests.dev.owner_protocol import OwnerProtocolRefused, PaidRun
 from tests.dev.owner_signing import owner_key
-from tests.dev.test_owner_protocol import CLI, RUN, candidate, paid, protocol_record, register  # noqa: F401 (candidate: autouse)
+from tests.dev.test_owner_protocol import CLI, MODEL, RUN, candidate, protocol_record, register  # noqa: F401 (candidate: autouse)
 
 
 def tool(name):
@@ -35,8 +36,7 @@ def admission(tmp_path, name="pi_smoke", run=RUN, change=None) -> bytes:
     return json.dumps(doc).encode()
 
 
-def ask(name="pi_smoke", run=RUN, **kw):
-    signed = paid(usd=1.0, program="pi_smoke")
+def ask(name="pi_smoke", run=RUN, signed=PaidRun(RUN, 1.0, "pi_smoke", MODEL), **kw):
     given = {"protocol": json.dumps(protocol_record(scope=(signed,))).encode(), "register": register(), "budget_usd": 0.5, "model": signed.model, **kw}
     return T.require_owner(name, run, **given)
 
@@ -57,6 +57,29 @@ def test_anything_else_is_refused(tmp_path, what):
         kw["protocol"] = json.dumps(protocol_record(scope=("reservation:other",))).encode() if "another" in what else b"null"
     with pytest.raises(OwnerProtocolRefused):
         ask(**kw)
+
+
+@pytest.mark.parametrize("change,ok", [
+    ({}, True), ({"tasks": ["md-table-injection", "rate-limiter"]}, True), ({"cmd": "calibrate"}, False), ({"tasks": ["rate-limiter"]}, False), ({"trials": 3}, False),
+    ({"upstream": "openrouter"}, False), ({"price": [0.5, 2.6]}, False), ({"long_price": [1.0, 5.0, 100000]}, False)])
+def test_the_owner_signs_what_the_command_line_of_the_baseline_chose(tmp_path, change, ok):
+    """V-ZA-04: one signature covered every task list, number of trials and provider."""
+    pb = tool("pipeline_baseline")
+    a = NS(cmd="run", tasks=["rate-limiter", "md-table-injection"], trials=2, upstream="anthropic", price=[0.5, 2.5], long_price=None)
+    signed = PaidRun(RUN, 1.0, "pipeline_baseline", MODEL, pb.owner_settings(a))
+    assert str(signed).endswith(",mode=run,tasks=md-table-injection+rate-limiter,trials=2,upstream=anthropic,price=0.5/2.5")
+    kw = {"signed": signed, "admission": admission(tmp_path, "pipeline_baseline"), "settings": pb.owner_settings(NS(**{**vars(a), **change}))}
+    if ok:
+        assert ask("pipeline_baseline", **kw)
+    else:
+        with pytest.raises(OwnerProtocolRefused, match="another execution"):
+            ask("pipeline_baseline", **kw)
+
+
+def test_a_tool_that_does_not_say_what_it_is_about_to_do_is_refused():
+    for name, settings in (("pipeline_baseline", None), ("pipeline_baseline", {"mode": "run"}), ("pi_smoke", {"mode": "run"})):
+        with pytest.raises(OwnerProtocolRefused, match="of what it is about to do"):
+            T.require_owner(name, RUN, budget_usd=0.5, model="m", settings=settings)
 
 
 def test_a_file_that_changed_since_is_not_what_the_owner_admitted(tmp_path, monkeypatch):
@@ -92,5 +115,6 @@ def test_each_dispatched_tool_asks_before_it_reads_the_provider_key(tmp_path, mo
             pb.main([cmd, "--tasks", "rate-limiter", "--model", "m", "--budget-usd", "1", "--price", "0.5", "2.5", "--artefacts", "/x", "--rootfs", "/x",
                      "--out", str(tmp_path / "o2")])
     with pytest.raises(SystemExit, match="no owner-signed review for r:bench"):
-        pb.VmExecutor(tmp_path, tmp_path, tmp_path / "o3", "m", pb.Price(1.0, 5.0), "anthropic", tmp_path, reservation="r:bench", ledger_path=ledger)
+        pb.VmExecutor(tmp_path, tmp_path, tmp_path / "o3", "m", pb.Price(1.0, 5.0), "anthropic", tmp_path, reservation="r:bench", ledger_path=ledger,
+                      signed=dict.fromkeys(T.SETTINGS["pipeline_baseline"], "x"))
     assert not any((tmp_path / o).exists() for o in ("o", "o2", "o3"))

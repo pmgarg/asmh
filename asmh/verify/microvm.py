@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, workdirs
-from asmh.security.api import NoFolder, drive_listing, drive_move, drive_size_problem, dump_tree, plan_vm
+from asmh.security.api import NoFolder, drive_listing, drive_size_problem, dump_tree, plan_vm
 from asmh.core.api import bounded
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
@@ -129,7 +129,7 @@ def collect_build(job: Path, out: Path, scratch: Path, *, finished: bool = True)
             return f"the build output holds {problem}"
         dump_tree(job, folder, scratch)
         for p in scratch.iterdir():
-            drive_move(p, out / p.name)
+            shutil.move(p, out / p.name)
     except NoFolder as e:                                    # the build's own doing (V-YC-03)
         return str(e)
     except (ValidationError, OSError) as e:

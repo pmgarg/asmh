@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, documents, key_counts, named_in, one_person, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, key_counts, named_in, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -112,15 +112,16 @@ class QaSignerRegister:
         for e in entries:
             e = dict(e)
             ident = e.get("identity")
-            if not isinstance(ident, str) or not ident.strip() or one_person(ident) in NOT_QA:
+            check_name(ident, f"QA signer entry {e.get('key_id')}: identity")
+            if one_person(ident) in NOT_QA:
                 raise ValidationError(f"QA signer identity {ident!r} is not a human QA identity")
             if e.get("role") != ROLE or e.get("algorithm") != SSH_ED25519 or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: role QA, algorithm SSH-ED25519, ACTIVE|REVOKED")
             check_expiry(e)
             if e.get("use") not in USES:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: use is required, one of {USES} (no default)")
-            if "person" in e and not person_of(e):
-                raise ValidationError(f"QA signer entry {e.get('key_id')}: person is the name of the human who holds the key")
+            if "person" in e:                              # the name of the human who holds the key
+                check_name(e["person"], f"QA signer entry {e.get('key_id')}: person")
             key, kid = parse_public_key(e.get("public_key", ""))
             if e.get("key_id") != kid or e["public_key"] != key:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: key id is not the fingerprint of its key")

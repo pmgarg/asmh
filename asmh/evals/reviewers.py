@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, documents, expired, key_counts, named_in, one_person, record_digest, utc_of
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, expired, key_counts, named_in, one_person, record_digest, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -172,8 +172,9 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
 
 
 def _check_identity(identity: str, role: str) -> None:
-    if not isinstance(identity, str) or not one_person(identity) or len(identity) > 128:
-        raise ValidationError("identity must be a non-empty string of at most 128 characters")
+    check_name(identity, "identity")
+    if len(identity) > 128:
+        raise ValidationError("identity must be a string of at most 128 characters")
     if named_in(identity, BUILDER_IDENTITIES):
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
     if role == OWNER_APPROVER and named_in(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
@@ -332,6 +333,8 @@ class ReviewerRegister:
         for e in entries:
             e = dict(e)
             _check_identity(e.get("identity"), e.get("role"))
+            if "person" in e:                                  # the human who holds the key, by the owner's statement (CR-0091)
+                check_name(e["person"], f"register entry {e.get('key_id')}: person")
             if e.get("algorithm") not in ALGORITHMS or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"register entry {e.get('key_id')}: unknown algorithm or status")
             check_expiry(e)

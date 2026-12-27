@@ -284,12 +284,12 @@ def require_replay_gate(reservation: str | None = None) -> dict:
         raise SystemExit(str(exc)) from None
 
 
-def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str) -> dict:
+def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str, settings: dict | None = None) -> dict:
     """V-VA-04 (owner decisions 4 and 21): a paid step runs only under the owner's own signatures of the evaluation protocol and of the data
     it sends, both for exactly this run (tests/dev/owner_paid_tool.py). SystemExit otherwise: nothing is spent."""
     from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
     try:
-        return require_owner(tool, reservation, budget_usd=budget_usd, model=model)
+        return require_owner(tool, reservation, budget_usd=budget_usd, model=model, settings=settings)
     except OwnerProtocolRefused as exc:
         raise SystemExit(f"refused: {exc}; nothing was spent") from None
 
@@ -523,13 +523,13 @@ def take_tree(image: Path, src: str, dest: Path) -> bool:
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        dump_tree(image, src, dest)
+        was = dump_tree(image, src, dest)
     except NoFolder:
         return False
     def open_up(p: Path) -> None:
         mode = p.lstat().st_mode
         if not stat.S_ISLNK(mode):
-            mine = stat.S_IMODE(mode)
+            mine = was.get(b"" if p == dest else os.fsencode(p.relative_to(dest)), stat.S_IMODE(mode))
             p.chmod(mine | (mine & 0o500) >> 3 | (mine & 0o500) >> 6 | (0o700 if stat.S_ISDIR(mode) else 0o600))
     open_up(dest)
     for at, folders, files in os.walk(dest):                 # topdown: a folder is opened before it is walked
