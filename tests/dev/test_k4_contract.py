@@ -113,9 +113,10 @@ def test_the_evidence_and_the_trace_of_a_requirement_are_read_and_validated(desk
     assert d("trace", "query", p.prj, "--query", "from=CRITERION:none", ok=False)["status"] == 404
     assert d("trace", "query", p.prj, "--query", "direction=upstream", ok=False)["status"] == 400
     assert d("trace", "query", p.prj, "--query", f"from=CRITERION:{crit}", "--query", "direction=up", ok=False)["status"] == 400
-    # the independent report (story S2.5.2, phase 2) is refused with its reason, never a half-filled report
+    # the independent report (S2.5.2, composed from phase 2): none was made here, which is said, never a half-filled report. One that
+    # was made is read over the same route in test_p2_lane_b_composed
     late = d("trace", "validation", p.prj, ok=False)
-    assert late["status"] == 503 and "S2.5.2" in late["detail"]
+    assert late["status"] == 404 and "no integrated, verified product tree" in late["detail"], late
 
 
 def test_what_an_approval_is_about_is_read_as_the_artifact_it_binds(desk):
