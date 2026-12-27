@@ -215,6 +215,9 @@ def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_val
         def human_needs(self, project):
             return []
 
+        def waiting_replacements(self, project):
+            return []
+
         def close_ticket(self, project, target, principal):
             seen.append((project, dict(target), dict(principal)))
             return {"ticket": target["ticket"], "closed_by": target["session"]}
@@ -242,6 +245,9 @@ def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypat
     class Products:
         def human_needs(self, project):
             return waits
+
+        def waiting_replacements(self, project):
+            return []
 
         def close_ticket(self, project, target, principal):
             waits.clear()
