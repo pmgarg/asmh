@@ -457,7 +457,7 @@ def test_the_documented_unit_can_delete():
     assert "fetch_policy_tools.py" in text and "delete the old directories, the old `data_root` with its `kms.sqlite` before all others" in text
 
 
-def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tmp_path, monkeypatch, capsys, lifecycle_signer):  # noqa: F811
+def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tmp_path, monkeypatch, lifecycle_signer):  # noqa: F811
     """Owner decision 12 of 2026-12-27: the proofs come from the signer under its own user, for every project of the deployment."""
     import tempfile
 
@@ -470,17 +470,17 @@ def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tm
     t = _signed_trial(tmp_path, lifecycle_signer)
     monkeypatch.setattr(T.SM, "deployment_problems", lambda *a, **kw: [])
     a = SimpleNamespace(signer=None, signer_zone=None, state_root=str(t.state.parent), config=str(t.dep.config))
-    with T._signer(a) as s:
-        assert s is None                                                            # no service on this host: as before
+    with T._signer(a) as (s, bad):
+        assert s is None and bad == []                                              # no service on this host: as before
     with tempfile.TemporaryDirectory(prefix="dj-") as d:                            # short: Unix sockets
         path = Z.deployment(Path(d))
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
-        with T._signer(a) as s:
-            assert s is None and "does not run" in capsys.readouterr().err          # said; the job goes on, and deletes nothing
+        with T._signer(a) as (s, bad):
+            assert s is None and "does not run" in bad[0]                           # said, and the job fails with it; the job goes on, and deletes nothing
         service = Z.start_signer(path)
         try:
-            with T._signer(a) as s:
-                assert s.identity == LIFECYCLE and service._live
+            with T._signer(a) as (s, bad):
+                assert bad == [] and s.identity == LIFECYCLE and service._live
                 assert t.run(now=t.later, signer=s)[t.state.name]["data_lifecycle"] == "RAN"
             until = time.monotonic() + 10
             while service._live and time.monotonic() < until:
