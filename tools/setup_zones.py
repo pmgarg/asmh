@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""Owner's setup of the signer and the broker as services under users of their own (HLD section 8; owner decision 12 of 2026-12-27).
+"""Owner's setup of the signer, the broker and the verification controller as services under users of their own (HLD section 8; owner
+decisions 12 and I of 2026-12-27).
 Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid computer; the builder never runs it and never sees the key.
 
-  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner USER --total-usd N [--max-run-usd N] [--custody DIR] [--dry-run]
-      users asmh-signer and asmh-broker, their directories on the custody volume, a Python of their own, /etc/asmh/zones.json, two
-      systemd units. Safe to repeat; run it again after every change of the checkout. Keys, books and logs are kept.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner USER --total-usd N [--max-run-usd N] [--custody DIR] [--data DIR]
+                                                            [--containers-only] [--dry-run]
+      users asmh-signer, asmh-broker and asmh-verification-controller, their directories on the encrypted volumes, a Python of their own,
+      /etc/asmh/zones.json, the systemd units; the controller's own Docker without root rights, and in it, built by the controller's user
+      from this commit, the images and root file systems that candidates run in. Safe to repeat; run it again after every change of the
+      checkout. Keys, books, logs and stores are kept. --containers-only: no microVMs, for a computer without /dev/kvm; a protected trial
+      refuses that.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py key [--dry-run]
       asks for the provider's key on the terminal (not shown) and stores it for the broker alone.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start | stop [--dry-run]
-      start after each boot, once the custody volume is open; stop before it is closed.
+      start after each boot, once the encrypted volumes are open; stop before they are closed.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
+      whether the services run, whether the controller's Docker is its own, without root rights and keeps its limits, and, asked as the
+      runner's user, whether the separation is real. Changes nothing.
 
 --dry-run prints each step and changes nothing (no root needed)."""
 from __future__ import annotations
@@ -20,6 +28,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -28,10 +37,38 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1]
 BASE = Path("/opt/asmh-zones")
 ETC, UNITS, LIB, RUN = Path("/etc/asmh"), Path("/etc/systemd/system"), Path("/var/lib/asmh-signer"), Path("/run")
-SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker"}
+SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker", "controller": "asmh-verification-controller"}
+CONTROLLER = SERVICES["controller"]
+STAMP = BASE / "installed-commit"
+# The controller's Docker: a unit of the controller's own user manager, because only there the kernel's control groups are the user's to
+# hand on, and without them a container's limits do not hold. The file is root's. Its socket lies in /run/user/UID, open to that user alone.
+ENGINE, USER_UNITS = "asmh-verification-docker.service", Path("/etc/systemd/user")
+ENGINE_UNIT = """[Unit]
+Description=ASMH verification controller's Docker, without root rights
+ConditionUser={user}
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/dockerd-rootless.sh --data-root {state}/docker
+Delegate=yes
+KillMode=mixed
+TimeoutStartSec=120
+TasksMax=infinity
+LimitNOFILE=524288
+Restart=on-failure
+RestartSec=5
+"""
+ENGINE_PROGRAMS = ("dockerd-rootless.sh", "rootlesskit", "newuidmap", "newgidmap", "slirp4netns", "ip", "iptables", "docker")
+VM_PROGRAMS = ("mkfs.ext4", "debugfs", "e2fsck")
+IMAGE_SOURCES = ("evals", "asmh/verify/images", "asmh/security/probes", "tools")
+SUBIDS = 65536
+FREE_GB = 12                             # what the controller's images need on the data volume at the first install (5 GB without microVMs)
 PRICE_FILE = "tests/dev/kvm_real_model_trial.py"
 PRICE_NAMES = ("input_per_mtok", "output_per_mtok", "long_input_per_mtok", "long_output_per_mtok", "long_above_tokens")
 GOVERNANCE_REF, REGISTER = "refs/remotes/origin/governance/phase1-controls", "governance/reviewers/register.json"
+QA_REGISTER = "governance/reviewers/qa-signers.json"
 KEY = re.compile(r"^[!-~]{20,300}$")
 
 UNIT = """[Unit]
@@ -47,15 +84,12 @@ RuntimeDirectoryMode=0755
 StateDirectory={user}
 StateDirectoryMode=0755
 ReadWritePaths={state}
-UMask=0077
 Restart=on-failure
 RestartSec=5
 LimitCORE=0
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=yes
-PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
@@ -65,9 +99,18 @@ CapabilityBoundingSet=
 {extra}
 """
 MODULES = {"signer": "asmh.security.signer_deploy sessions --trust-policy {src}/governance/policies/asmh-trust-policy-v3.json",
-           "broker": "asmh.security.broker_zone serve"}
-# the signer speaks with this host only; the broker's own deny floor (asmh/security/gateway.py PinnedHTTPS) limits it to the provider
-EXTRA = {"signer": "IPAddressDeny=any\nIPAddressAllow=localhost", "broker": ""}
+           "broker": "asmh.security.broker_zone serve",
+           "controller": "asmh.verify.controller_service"}
+ALONE = "UMask=0077\nProtectHome=yes\nPrivateDevices=yes"
+# signer and controller speak with this host only; the broker's own deny floor (asmh/security/gateway.py PinnedHTTPS) limits it to the provider
+LOCAL = "IPAddressDeny=any\nIPAddressAllow=localhost"
+EXTRA = {"signer": f"{ALONE}\n{LOCAL}", "broker": ALONE,
+         # /run/user holds its Docker's socket, so not ProtectHome. What it writes a container's user must read; the state directory above
+         # it is closed. TMPDIR: its Docker must see the same files, and PrivateTmp is this unit's alone
+         "controller": f"UMask=0022\nInaccessiblePaths=-/home -/root\nEnvironment=TMPDIR={{state}}/tmp\n{LOCAL}\n{{devices}}"}
+DEVICES = {False: "PrivateDevices=yes",
+           True: "DevicePolicy=closed\nDeviceAllow=/dev/kvm rw\nSupplementaryGroups=kvm\n"
+                 "Environment=ASMH_PRODUCT_VM_ROOTFS={state}/vm/product-vm-rootfs.ext4"}
 
 
 class Refused(Exception):
@@ -84,31 +127,47 @@ def prices(source: Path = SOURCE) -> dict:
             for m, p in found["PRICES"].items()}
 
 
-def owners(source: Path = SOURCE) -> list[dict]:
-    """The owners whose signed protocol opens a broker session: public keys only, from the protected governance branch as GitHub gave it to
-    this clone (never from the checkout of a trial's commit)."""
-    said = subprocess.run(["git", "-C", source, "show", f"{GOVERNANCE_REF}:{REGISTER}"], capture_output=True)
+def governed(file: str, source: Path = SOURCE) -> str:
+    """A file of the protected governance branch as GitHub gave it to this clone (never of the checkout of a trial's commit)."""
+    said = subprocess.run(["git", "-C", source, "show", f"{GOVERNANCE_REF}:{file}"], capture_output=True, text=True)
     if said.returncode != 0:
-        raise Refused(f"this clone has no {GOVERNANCE_REF}: sudo git -C {source} fetch origin")
-    found = [e for e in json.loads(said.stdout)["entries"] if e.get("role") == "OWNER_APPROVER"]
+        raise Refused(f"this clone has no {file} of {GOVERNANCE_REF}: sudo git -C {source} fetch origin")
+    return said.stdout
+
+
+def owners(source: Path = SOURCE) -> list[dict]:
+    """The owners whose signed protocol opens a broker session: public keys only."""
+    found = [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") == "OWNER_APPROVER"]
     if not [e for e in found if e.get("status") == "ACTIVE"]:
         raise Refused("the reviewer register of the governance branch names no owner with a key in use")
     return found
 
 
-def document(runner_uid: int, custody: Path, *, total_usd: float, max_run_usd: float, owners: list[dict]) -> dict:
-    s, b = custody / SERVICES["signer"], custody / SERVICES["broker"]
+def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], microvm: bool = True) -> dict:
+    s, b, c = custody / SERVICES["signer"], custody / SERVICES["broker"], data / CONTROLLER
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
             "signer": {"user": SERVICES["signer"], "state": str(s), "socket": str(RUN / "asmh-signer/sessions.sock"),
                        "register": str(LIB / "register.json")},
+            # on the data volume: it holds images, candidates and evidence, and the custody volume is small
+            "controller": {"user": CONTROLLER, "state": str(c), "socket": str(RUN / CONTROLLER / "sessions.sock"),
+                           "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
+                           "qa_signers": str(ETC / "qa-signers.json")},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners}}
 
 
 def unit(service: str, doc: dict) -> str:
-    return UNIT.format(service=service, user=SERVICES[service], state=doc[service]["state"], python=doc["python"], tools=BASE / "bin",
-                       module=MODULES[service].format(src=SOURCE), extra=EXTRA[service])
+    state = doc[service]["state"]
+    extra = EXTRA[service].format(state=state, devices=DEVICES[doc["controller"]["artefacts"] is not None].format(state=state))
+    return UNIT.format(service=service, user=SERVICES[service], state=state, python=doc["python"], tools=BASE / "bin",
+                       module=MODULES[service].format(src=SOURCE), extra=extra)
+
+
+def free_ids(text: str) -> int:
+    """The first of SUBIDS subordinate ids that no line of /etc/subuid or /etc/subgid gives to anybody."""
+    ends = [int(first) + int(count) for _, first, count in (line.split(":") for line in text.split() if line.count(":") == 2)]
+    return max([100000, *ends])
 
 
 def foreign_paths(root: Path) -> list[str]:
@@ -126,7 +185,10 @@ class Steps:
         self.dry = dry
 
     def run(self, *argv: str, **kw) -> None:
-        print(("[dry-run] " if self.dry else "+ ") + " ".join(map(str, argv)), flush=True)
+        shown = list(map(str, argv))
+        if "-i" in shown and CONTROLLER in shown:                    # as_controller's environment, the same every time
+            shown = [f"as {CONTROLLER}:", *shown[len(as_controller(".")):]]
+        print(("[dry-run] " if self.dry else "+ ") + " ".join(shown), flush=True)
         if not self.dry:
             subprocess.run([str(a) for a in argv], check=True, **kw)
 
@@ -139,8 +201,51 @@ class Steps:
             tmp.replace(path)
 
 
+def controller_uid() -> int | str:
+    try:
+        return pwd.getpwnam(CONTROLLER).pw_uid
+    except KeyError:                                                 # a dry run before the first install
+        return "UID"
+
+
+def as_controller(state: str | Path) -> list[str]:
+    """How a program is started as the controller's user, with nothing of the caller's environment. Its Docker is found by the context that
+    :func:`engine` writes into its home, as the service itself finds it."""
+    uid = controller_uid()
+    return ["runuser", "-u", CONTROLLER, "--", "env", "-i", "-C", str(state), "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={state}",
+            f"TMPDIR={state}/tmp", f"XDG_RUNTIME_DIR=/run/user/{uid}", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"]
+
+
+def start_engine(doc: dict, do: Steps) -> None:
+    me = as_controller(doc["controller"]["state"])
+    do.run("systemctl", "restart", f"user@{controller_uid()}.service")
+    do.run(*me, "systemctl", "--user", "restart", ENGINE)
+
+
+def build_images(doc: dict, do: Steps) -> None:
+    """What candidates run in, built by the controller's user in its own Docker from the installed commit: never by the runner's user, and
+    never taken from the runner's Docker."""
+    state, me, tar = Path(doc["controller"]["state"]), as_controller(doc["controller"]["state"]), BASE / "images.tar"
+    src, vm = state / "images", state / "vm"
+    do.run(*me, "sh", "-euc", "docker context inspect rootless > /dev/null 2>&1 || "
+                              "docker context create rootless --docker host=unix://$XDG_RUNTIME_DIR/docker.sock; docker context use rootless")
+    do.run("git", "-C", SOURCE, "archive", "--format=tar", "-o", tar, "HEAD", *IMAGE_SOURCES)
+    do.run("chmod", "0644", tar)
+    do.run(*me, "rm", "-rf", src)
+    do.run(*me, "mkdir", src)
+    do.run(*me, "tar", "-xf", tar, "-C", src)
+    do.run(*me, "bash", src / "tools/build_runner_image.sh")
+    do.run(*me, "bash", src / "asmh/verify/images/browser/build.sh")
+    if doc["controller"]["artefacts"] is not None:
+        do.run(*me, doc["python"], "-B", SOURCE / "tools/bench_env.py", "fetch", vm)
+        do.run(*me, "bash", src / "tools/build_trial_rootfs.sh", vm)
+        do.run(*me, "bash", src / "asmh/verify/images/product-vm/build.sh", vm)
+    do.run(*me, "rm", "-rf", src)
+    do.run("rm", "-f", tar)
+
+
 def install(a: argparse.Namespace, do: Steps) -> None:
-    custody = Path(a.custody)
+    custody, data, microvm = Path(a.custody), Path(a.data), not a.containers_only
     if not 0 < a.max_run_usd <= a.total_usd:
         raise Refused("--max-run-usd is above 0 and not above --total-usd")
     try:
@@ -157,24 +262,36 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         changed = subprocess.run(["git", "-C", SOURCE, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
         if changed:
             raise Refused(f"the checkout differs from its commit: {changed.splitlines()[0]}")
-        if not os.path.ismount(custody):
-            raise Refused(f"{custody} is not mounted: tools/setup_data_protection.sh open")
-        subprocess.run(["git", "-C", SOURCE, "log", "-1", "--format=commit %H"], check=True)
-    for user in SERVICES.values():
+        for volume in (custody, data):
+            if not os.path.ismount(volume):
+                raise Refused(f"{volume} is not mounted: tools/setup_data_protection.sh open")
+        if not (data / CONTROLLER / "docker").exists() and shutil.disk_usage(data).free < FREE_GB << 30:
+            raise Refused(f"{data} has less than {FREE_GB} GB free, which the images of the verification controller need")
+        missing = [x for x in (*ENGINE_PROGRAMS, *(VM_PROGRAMS if microvm else ())) if shutil.which(x, path="/usr/sbin:/usr/bin:/sbin:/bin") is None]
+        if missing:
+            raise Refused(f"not installed: {', '.join(missing)} (tools/setup_zones.md, step 1)")
+        if microvm and not os.path.exists("/dev/kvm"):
+            raise Refused("no /dev/kvm: candidates of a protected trial run in microVMs. --containers-only installs without them, for development")
+        print(f"commit {head()}", flush=True)
+    for service, user in SERVICES.items():
         try:
             pwd.getpwnam(user)
         except KeyError:
-            do.run("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
+            home = ("--home-dir", data / CONTROLLER) if service == "controller" else ()
+            do.run("useradd", "--system", "--user-group", "--no-create-home", *home, "--shell", "/usr/sbin/nologin", user)
     try:
-        signers = owners()
+        signers, qa = owners(), governed(QA_REGISTER)
     except Refused as e:
         if not do.dry:
             raise
-        signers = []
+        signers, qa = [], ""
         print(f"[dry-run] {e}", flush=True)
     for e in signers:
-        print(f"{'[dry-run] ' if do.dry else ''}owner whose signature opens a broker session: {e['identity']} {e['key_id']} {e['status']}", flush=True)
-    doc = document(runner, custody, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers)
+        dry = "[dry-run] " if do.dry else ""
+        print(f"{dry}owner whose signature opens a broker session: {e['identity']} {e['key_id']} {e['status']}", flush=True)
+    doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, microvm=microvm)
+    if not do.dry and pwd.getpwnam(CONTROLLER).pw_dir != doc["controller"]["state"]:
+        do.run("usermod", "--home", doc["controller"]["state"], CONTROLLER)
     venv = BASE / "venv"
     if do.dry or not (venv / "bin/python").exists():
         do.run(a.python, "-m", "venv", "--copies", venv)
@@ -183,19 +300,96 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     do.write(venv / "lib/python3.12/site-packages/asmh-zones.pth", f"{SOURCE}\n")
     do.run("env", f"ASMH_TOOL_CACHE={BASE / 'bin'}", venv / "bin/python", "-B", SOURCE / "tools/fetch_policy_tools.py")
     do.run("chmod", "-R", "u=rwX,go=rX", BASE / "venv", BASE / "bin")
-    # as tools/setup_data_protection.sh leaves it: root's and sticky, so the runner's user cannot move a service's directory away
-    do.run("chown", f"root:{pwd.getpwnam(a.runner).pw_gid}", custody)
-    do.run("chmod", "1771", custody)
+    # as tools/setup_data_protection.sh leaves them: root's and sticky, so the runner's user cannot move a service's directory away
+    for volume in (custody, data):
+        do.run("chown", f"root:{pwd.getpwnam(a.runner).pw_gid}", volume)
+        do.run("chmod", "1771", volume)
     for service, user in SERVICES.items():
         state = Path(doc[service]["state"])
         if not do.dry and os.path.lexists(state) and os.lstat(state).st_uid != pwd.getpwnam(user).pw_uid:
             raise Refused(f"{state} exists and is not {user}'s: look at it, then move it away")
-        do.run("install", "-d", "-m", "0700", "-o", user, "-g", user, doc[service]["state"])
+        do.run("install", "-d", "-m", "0700", "-o", user, "-g", user, state, *([state / "tmp"] if service == "controller" else []))
+    for file, option in (("/etc/subuid", "--add-subuids"), ("/etc/subgid", "--add-subgids")):
+        text = Path(file).read_text(encoding="utf-8") if os.path.exists(file) else ""
+        if not any(line.startswith(f"{CONTROLLER}:") for line in text.splitlines()):
+            first = free_ids(text)
+            do.run("usermod", option, f"{first}-{first + SUBIDS - 1}", CONTROLLER)
     do.run("install", "-d", "-m", "0755", ETC)
+    # whose signature on a QA manifest counts for the controller, which reads the file anew each time: root's, as the owners above are
+    do.write(ETC / "qa-signers.json", qa)
     do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
+    if do.dry or (UNITS / f"{CONTROLLER}.service").exists():
+        do.run("systemctl", "stop", f"{CONTROLLER}.service")         # its Docker starts anew and its images change
     for service, user in SERVICES.items():
         do.write(UNITS / f"{user}.service", unit(service, doc))
+    do.run("install", "-d", "-m", "0755", USER_UNITS)
+    do.write(USER_UNITS / ENGINE, ENGINE_UNIT.format(user=CONTROLLER, state=doc["controller"]["state"]))
     do.run("systemctl", "daemon-reload")
+    do.run("loginctl", "enable-linger", CONTROLLER)
+    start_engine(doc, do)
+    build_images(doc, do)
+    do.write(STAMP, ("COMMIT" if do.dry else head()) + "\n")
+
+
+def head() -> str:
+    return subprocess.run(["git", "-C", SOURCE, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def installed() -> dict:
+    """The deployment as installed, refused when the checkout has moved on since: the services would run new code on old images."""
+    try:
+        was = STAMP.read_text(encoding="utf-8").strip()
+        doc = json.loads((ETC / "zones.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Refused(f"nothing is installed, or not to its end ({type(e).__name__}: {e}): install first") from None
+    if was != head():
+        raise Refused(f"{was[:12]} is installed and the checkout is at {head()[:12]}: install it first")
+    return doc
+
+
+def engine_problems(said: str, state: str) -> list[str]:
+    """What the controller's Docker says of itself (ENGINE_ASKED), against what candidates need."""
+    options, root, *limits = said.strip().split("|")
+    out = [] if "name=rootless" in options else ["the controller's Docker runs with root rights"]
+    if root != f"{state}/docker":
+        out.append(f"the controller's Docker keeps its images at {root}, not in its own state: another daemon answers")
+    lost = [n for n, on in zip(("memory", "processes", "processor time"), limits) if on != "true"]
+    if len(limits) != 3 or lost:
+        out.append(f"the controller's Docker does not keep a container's limits of {', '.join(lost) or '?'} (tools/setup_zones.md, control groups)")
+    return out
+
+
+ENGINE_ASKED = "{{.SecurityOptions}}|{{.DockerRootDir}}|{{.MemoryLimit}}|{{.PidsLimit}}|{{.CPUCfsQuota}}"
+LOOK = """import json
+from asmh.security import api as S
+from asmh.verify.api import VerificationService
+s = S.ServiceSession("controller", {"project": None, "harness_version": "check"}, doc=S.deployment(S.DEPLOYMENT))
+got = VerificationService(S.CallClient(s), "").executor.identity()
+s.close()
+print(json.dumps({"candidates run": got["isolation"]}))
+"""
+
+
+def check(do: Steps) -> int:
+    """Asks and changes nothing. The runner's questions are asked as the runner's user, because root could do everything."""
+    doc = installed()
+    state, runner = doc["controller"]["state"], pwd.getpwuid(doc["runner_uid"])
+    problems = [f"{u}.service does not run" for u in SERVICES.values()
+                if subprocess.run(["systemctl", "is-active", "--quiet", f"{u}.service"]).returncode != 0]
+    said = subprocess.run([*as_controller(state), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
+    problems += engine_problems(said.stdout, state) if said.returncode == 0 else \
+        [f"the controller's Docker does not answer: {said.stderr.strip()[-300:]}"]
+    groups = subprocess.run(["id", "-nG", CONTROLLER], capture_output=True, text=True).stdout.split()
+    if groups != [CONTROLLER]:
+        problems.append(f"{CONTROLLER} is in the groups {' '.join(groups)}: its own is enough")
+    for p in problems:
+        print(f"PROBLEM {p}")
+    ask = ["runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
+           doc["python"], "-I", "-B"]
+    codes = [subprocess.run([*ask, *what]).returncode for what in (["-c", LOOK], ["-m", "asmh.security.zones"])]
+    ok = not problems and not any(codes)
+    print("CHECK " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
 
 
 def set_key(do: Steps) -> None:
@@ -235,7 +429,7 @@ def store_key(path: Path, value: str, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "start", "stop"):
+    for name in ("install", "key", "start", "stop", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
         if name == "install":
@@ -243,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--total-usd", type=float, required=True, help="the most the broker ever spends since its first install, over all trials")
             p.add_argument("--max-run-usd", type=float, default=5.0, help="the highest budget of one trial")
             p.add_argument("--custody", default="/srv/asmh/custody")
+            p.add_argument("--data", default="/srv/asmh/data", help="the encrypted volume that takes the verification controller's directory")
+            p.add_argument("--containers-only", action="store_true", help="candidates run in containers, not in microVMs: development only")
             p.add_argument("--python", default="/usr/bin/python3.12")
     a = ap.parse_args(argv)
     do = Steps(a.dry_run)
@@ -253,8 +449,17 @@ def main(argv: list[str] | None = None) -> int:
             install(a, do)
         elif a.cmd == "key":
             set_key(do)
+        elif a.cmd == "check":
+            return check(do)
+        elif a.cmd == "start":
+            if not do.dry:
+                start_engine(installed(), do)
+            else:
+                start_engine({"controller": {"state": f"/srv/asmh/data/{CONTROLLER}"}}, do)
+            do.run("systemctl", "restart", *(f"{u}.service" for u in SERVICES.values()))
         else:
-            do.run("systemctl", "restart" if a.cmd == "start" else "stop", *(f"{u}.service" for u in SERVICES.values()))
+            do.run("systemctl", "stop", *(f"{u}.service" for u in reversed(SERVICES.values())))
+            do.run("systemctl", "stop", f"user@{controller_uid()}.service")      # its Docker, which keeps the data volume busy
     except (Refused, subprocess.CalledProcessError, OSError) as e:
         print(f"setup_zones: REFUSED: {e}", file=sys.stderr)
         return 1

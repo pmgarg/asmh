@@ -43,6 +43,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 import signal
 import subprocess
 import sys
@@ -147,35 +148,39 @@ class SignerDeployment:
 
 
 class _SessionSigning(ProjectSigningService):
-    """`held`: the session of the trial that a project belongs to now, if any; nobody else signs for that project meanwhile."""
+    """`held`: the session that signs as an identity for a project now, if any; nobody else does meanwhile."""
 
     def __init__(self, *a: Any, held: Any, **kw: Any):
         super().__init__(*a, **kw)
         self._held = held
 
     def sign_for(self, principal: Principal, payload: bytes, payload_type: str, project_id: str) -> dict[str, Any]:
-        if self._held(project_id) not in (None, principal.session):
+        if self._held((project_id, principal.identity)) not in (None, principal.session):
             self._record(principal.identity, "REFUSED", "held_by_a_trial", payload_type, payload, None, project_id, principal.session)
-            raise PolicyDenied(f"a trial's session signs for {project_id} now: nobody else does until it ends")
+            raise PolicyDenied(f"another session signs as {principal.identity} for {project_id} now: nobody else does until it ends")
         return super().sign_for(principal, payload, payload_type, project_id)
 
 
 class SignerSessions:
-    """The signer zone for sessions of one permitted user: {"project": P or null, "lifecycle": [projects]}. A session is for the lifecycle
-    manager's records of the named projects (deletion proofs) and, for a trial, the verification controller's evidence of one project,
-    which no second session holds at the same time; while it does, nobody else has anything signed for that project, whoever opened a
-    session first (V-XA-04). Every signature is logged with its project and session, and a session's `status` gives the project's
+    """The signer zone for sessions of two permitted users, which the kernel names: {"project": P or null, "lifecycle": [projects]}.
+
+    * The runner's user (`uid`) is the lifecycle manager for the named projects (deletion proofs), a trial also for its own project P.
+    * The verification controller's user (`controller_uid`) is the controller for its project P, and nothing else ("lifecycle" empty). The
+      runner's user gets no certificate of the controller, whatever it asks (HLD section 8; owner decision I of 2026-12-27).
+
+    A project has one session of each kind at a time; while it is open nobody else has anything signed for that project as the same
+    identity, whoever opened a session first (V-XA-04). Every signature is logged with its project and session, and a session's `status` gives the project's
     signatures by session and key since the first one. A trial knows the sessions that were its own, so it sees every signature it did not
     ask for, over all its generations, and an answer that got lost or a service that was started again changes nothing (V-XA-02, 03)."""
 
-    def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, uid: int, socket_path: Path, register: Path,
+    def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, uid: int, controller_uid: int, socket_path: Path, register: Path,
                  extra_code: Mapping[str, Path] | None = None, host: str = "127.0.0.1"):
         from asmh.security.zones import SessionDesk, code_facts, own_state
         self.state, self.register, self.host, self._extra = own_state(state), Path(register), host, dict(extra_code or {})
         self.keyring = keyring(self.state)
         self.keyring.publish(self.register)
         self._lock, self._renewing, self._log_path = threading.Lock(), threading.Lock(), self.state / "signature-log.jsonl"
-        self._held: dict[str, str] = {}                              # project -> the session of its trial
+        self._held: dict[tuple[str, str], str] = {}                  # (project, identity) -> the session that signs for it
         self._live: dict[str, str] = {}                              # fingerprint of a client certificate -> its session
         self._signed: dict[str, dict[str, dict[str, int]]] = {}      # project -> session -> "identity@keyid" -> signatures
         self._read_log()
@@ -184,7 +189,8 @@ class SignerSessions:
         self.ca = SignerCa(_private_dir(self.state / "ca"))
         cert, key = self.ca.issue("signer-server", server_host=host)
         self.tls = SignerTlsServer(service, host, 0, ca_pem=self.ca.ca_pem, cert=cert, key=key, live=self._live.get)
-        self.desk = SessionDesk(socket_path, uid=uid, open_=self._open)
+        self._uid, self._controller_uid = uid, controller_uid
+        self.desk = SessionDesk(socket_path, uids=(uid, controller_uid), open_=self._open)
 
     def _count(self, entry: Mapping[str, Any]) -> None:
         if entry["result"] == "SIGNED":
@@ -222,20 +228,23 @@ class SignerSessions:
                     raise
             self._count(doc)
 
-    def _open(self, request: dict, pid: int) -> tuple[dict, Any, Any]:
+    def _open(self, request: dict, pid: int, uid: int) -> tuple[dict, Any, Any]:
         project, lifecycle = request.get("project"), request.get("lifecycle")
-        if set(request) != {"project", "lifecycle"} or not isinstance(lifecycle, list) or not lifecycle or \
+        if set(request) != {"project", "lifecycle"} or not isinstance(lifecycle, list) or not (lifecycle or project) or \
                 not all(isinstance(p, str) for p in [*lifecycle, project or ""]):
             raise ValidationError("a session names its project (or none) and the projects of the lifecycle manager's records")
-        scopes = {LIFECYCLE: lifecycle, **({CONTROLLER: [project]} if project is not None else {})}
-        for who, projects in scopes.items():
-            project_principal(who, projects)
+        who = LIFECYCLE if lifecycle else CONTROLLER
+        if uid != (self._uid if lifecycle else self._controller_uid):
+            raise PolicyDenied(f"user {uid} does not sign as {who}")
+        scopes, holds = {who: lifecycle or [project]}, (project, who)
+        for name, projects in scopes.items():
+            project_principal(name, [*projects, *([project] if project is not None else [])])
         session = os.urandom(12).hex()
         with self._lock:
-            if project in self._held:
+            if holds in self._held:
                 raise PolicyDenied(f"another session signs for {project} now")
             if project is not None:
-                self._held[project] = session
+                self._held[holds] = session
         prints: dict[str, str] = {}
 
         def end() -> None:
@@ -243,15 +252,15 @@ class SignerSessions:
                 for mark in prints:
                     self._live.pop(mark, None)
                 if project is not None:
-                    self._held.pop(project, None)
+                    self._held.pop(holds, None)
         try:
             with self._renewing:                                     # the server's certificate ends after 7 days (V-XA-01)
                 self.tls.renew(*map(str, self.ca.issue("signer-server", server_host=self.host)))
             clients = {}
-            for who, projects in scopes.items():
+            for name, projects in scopes.items():
                 for p in projects:
-                    self.keyring.ensure(p, who)                      # refused after a revocation or a retirement (CP17-04)
-                clients[who], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=who, projects=projects)
+                    self.keyring.ensure(p, name)                     # refused after a revocation or a retirement (CP17-04)
+                clients[name], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=name, projects=projects)
                 prints[mark] = session
             with self._lock:
                 self._live.update(prints)
@@ -364,7 +373,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         doc = zones.deployment(a.deployment or zones.DEPLOYMENT)
         mine, policy = doc["signer"], a.trust_policy.resolve()
         return _serve_until_stopped(SignerSessions(
-            Path(mine["state"]), json.loads(policy.read_text()), uid=doc["runner_uid"], socket_path=Path(mine["socket"]),
+            Path(mine["state"]), json.loads(policy.read_text()), uid=doc["runner_uid"],
+            controller_uid=pwd.getpwnam(doc["controller"]["user"]).pw_uid, socket_path=Path(mine["socket"]),
             register=Path(mine["register"]), extra_code={policy.relative_to(zones.SOURCE).as_posix(): policy}))
     if a.cmd == "rotate":
         print(json.dumps(keyring(a.state).rotate(a.project, a.identity), sort_keys=True))

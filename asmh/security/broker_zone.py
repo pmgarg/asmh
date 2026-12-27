@@ -154,13 +154,13 @@ class BrokerService:
         self.ca = SignerCa(self.state / "ca", clients=[self.identity])
         self.http = self._serve_https()
         self._code = code_facts()                                    # of what was loaded, not of what lies there later (V-XA-09)
-        self.desk = SessionDesk(entry["socket"], uid=uid, open_=self._open)
+        self.desk = SessionDesk(entry["socket"], uids=(uid,), open_=self._open)
 
     def _log(self, **entry: Any) -> None:
         with open(self.state / "calls.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"at": time.time(), **entry}, sort_keys=True) + "\n")
 
-    def _open(self, request: dict, pid: int) -> tuple[dict, Any, Any]:
+    def _open(self, request: dict, pid: int, _uid: int) -> tuple[dict, Any, Any]:
         if set(request) != {"reservation", "budget_usd", "prices", "protocol_review", "look"} or not isinstance(request["prices"], dict) or \
                 not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool:
             raise ValidationError("a session names its reservation, budget_usd and prices, and brings the owner's protocol_review")
