@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from asmh.api.api import build_api
+from asmh.api.api import ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
 from asmh.core.api import (ACCOUNTING_HOLD, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
@@ -78,7 +78,7 @@ from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
-                                    approved_criterion_texts, artifact_binds, compilation_of)
+                                    approved_criterion_texts, artifact_binds, artifact_types, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
@@ -101,7 +101,7 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
-from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
+from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              obligation_set_problem,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -2309,6 +2309,39 @@ class ControlPlane:
             with self.store.read() as u:
                 return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
         return TraceGraph(self.engine, current)
+
+    def evidence_record(self, project_id: str, evidence_id: str) -> dict[str, Any]:
+        """K4 GET evidence/{id}: the project's signed record, verified again on this read (a tampered row is refused)."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            raise Unavailable("no evidence store composed for this project (fail closed)")
+        return thaw(store.get(evidence_id))
+
+    def trace_query(self, project_id: str, query: Mapping[str, str]) -> dict[str, Any]:
+        """K4 GET trace (FR-DT-01; `from` = TYPE:id of a node, `direction` = upstream or downstream along the links): the
+        nodes reached and the links between them, each with its status now. Without `from`: every link of the project."""
+        graph, start = self.trace_graph(project_id), query.get("from")
+        direction = query.get("direction")
+        if direction not in (None, "upstream", "downstream"):
+            raise ValidationError("direction is upstream or downstream")
+        links = graph.links(project_id, statuses=("VALIDATED", "PROPOSED", "STALE", "REJECTED"))
+        if start is None:
+            if direction is not None:
+                raise ValidationError("a direction needs the node it starts from (from=TYPE:id)")
+        else:
+            ntype, _, nid = start.partition(":")
+            ends = {Node.of(lk[e]) for lk in links for e in ("from", "to")}
+            at = {n for n in ends if (n.type, n.id) == (ntype, nid)}
+            if not at:
+                raise NotFound(f"no trace link of this project names the node {start} (from=TYPE:id, e.g. REQUIREMENT:req_...)")
+            walk = [getattr(graph, d) for d in ("upstream", "downstream") if direction in (None, d)]
+            reached = at.union(*(w(project_id, n) for w in walk for n in at))
+            links = [lk for lk in links if Node.of(lk["from"]) in reached and Node.of(lk["to"]) in reached]
+        nodes = {Node.of(lk[e]) for lk in links for e in ("from", "to")} | (at if start else set())
+        return {"project_id": project_id, "from": start, "direction": direction,
+                "nodes": [{"type": n.type, "id": n.id, "version": n.version}
+                          for n in sorted(nodes, key=lambda n: (n.type, n.id, n.version))],
+                "links": [{**lk, "status": graph.status(lk)} for lk in links]}
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -4730,6 +4763,8 @@ class ControlPlane:
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision, "intents": self.resolve_intent,
+                                "evidence": self.evidence_record, "trace": self.trace_query,
+                                "artifact_types": artifact_types(ArtifactType),
                                 "threat_models": self.threat_model_desk(), **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:

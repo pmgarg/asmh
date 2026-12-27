@@ -215,7 +215,7 @@ def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatc
     assert _post(app, path.replace(p.prj, F.new_id("prj")), "t-olivia", says).status in (403, 404)
     assert _post(app, path, "t-olivia", {"observed": "MAYBE"}).status == 400
     r = _post(app, path, "t-olivia", says)                                   # before the grant: kept, the ask is named
-    assert r.status == 202 and r.body["id"] == ask.entity_id and r.body["state"] == "REQUESTED"
+    assert r.status == 200 and r.body["id"] == ask.entity_id and r.body["state"] == "REQUESTED"
     assert p.state("side_effect_intent", iid) == "MISMATCH"
 
     def pending():
@@ -224,7 +224,7 @@ def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatc
     p.grant(ask.entity_id)
     assert pending() == ["INTENT_MISMATCH"]                                  # granted: the statement is still owed, shown
     r = _post(app, path, "t-olivia", says)
-    assert r.status == 202 and r.body["state"] == "GRANTED" and p.state("side_effect_intent", iid) == "RECONCILED"
+    assert r.status == 200 and r.body["state"] == "GRANTED" and p.state("side_effect_intent", iid) == "RECONCILED"
     assert p.proj("side_effect_intent", iid).data["resolution"]["observed"] == "ABSENT" and pending() == []
     assert sum(target.calls.values()) == 1                                   # never tried again by itself
     assert _post(app, path, "t-olivia", says).status == 409                  # settled once

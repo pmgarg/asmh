@@ -221,6 +221,20 @@ def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
     return None
 
 
+def artifact_types(make: Any) -> dict[str, Any]:
+    """The typed records a person reads as K5 artifacts (K4 artifacts/{id}; `make` = asmh.api ArtifactType): what a SPEC or a
+    REVIEW approval is about. The digest is the one that approval, or the requirement's reference, names. A protected test
+    is never among them."""
+    def at(schema: str, digest: Any) -> Any:
+        return make("TYPED_RECORD", digest, k5().schema(f"{schema}.schema.json")["$id"])
+    out = {"record:elicitation_report": at("artifacts/elicitation-report", lambda _id, d: d["digest"])}
+    for rt, schema in ((RESEARCH_PLAN, "artifacts/research-plan"), (CLAIM_LEDGER, "artifacts/claim-ledger"),
+                       (INTERFACE_CONTRACT, "artifacts/interface-contract"), (COMPARISON, "artifacts/architecture-comparison"),
+                       (ADR, "entities/architecture-decision"), ("design_compilation", "artifacts/design-compilation")):
+        out[f"record:{rt}"] = at(schema, lambda _id, d: content_digest(d))
+    return out
+
+
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 

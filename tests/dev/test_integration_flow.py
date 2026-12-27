@@ -1207,7 +1207,7 @@ def test_api_runs_on_the_same_composition(store):
     tokens = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
     app = p.cp.api(verify_token=tokens.get)
     ok = app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"})
-    assert ok.status == 200 and ok.body["state"] == "REQUIREMENTS"             # the state the flow reached
+    assert ok.status == 200 and ok.body["lifecycle_state"] == "REQUIREMENTS"             # the state the flow reached
     assert app.handle("GET", f"/v1/projects/{p.prj}", headers={}).status == 401
     rel = new_id("rel")
     assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
