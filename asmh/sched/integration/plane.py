@@ -375,6 +375,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         plane.phase2 = phase2.work
     if phase2 is not None:                                   # with or without merges: T12 reads the same facts
         vc.human_wait_of[project_id] = phase2.trajectory.human_wait
+        vc.human_refusal_of[project_id] = phase2.trajectory.refused
     cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
                                                       protected=set(protected_branches))})
     job_with_targets = (lambda _t, job: job) if phase2 is None else partial(phase2.gates.with_targets, project_id)        # S2.2.3

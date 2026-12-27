@@ -139,6 +139,18 @@ class TrajectoryControl:
             state = standing(self.cp, view, pid, (SUBJECT, task_id), "owner")[0]
         return f"trajectory review of {task_id} is {state or 'not asked yet'}" if state not in ("GRANTED", "DENIED") else None
 
+    def refused(self, task_id: str) -> str | None:
+        """Why no person's answer lets T12 of the task pass any more: the owner denied the review of exactly its current FAIL results."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", task_id)
+            try:
+                failing = t is not None and self.failures(view, task_id)
+            except ValidationError:
+                return None
+            denied = failing and standing(self.cp, view, t.data.get("project_id"), (SUBJECT, task_id), "owner")[0] == "DENIED"
+        return f"the owner denied the trajectory review of {task_id}: {[f['id'] for f in failing]}" if denied else None
+
     def step(self, project_id: str) -> list[dict]:
         out = []
         with self.cp.store.read() as u:
