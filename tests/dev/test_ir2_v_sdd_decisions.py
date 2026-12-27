@@ -120,3 +120,28 @@ def test_a_question_asked_while_the_hold_is_being_released_keeps_it(p, monkeypat
 def test_the_hold_names_its_wait(p):
     ask(p, hold_reason="CONVERGENCE_STALLED")
     assert (project(p)["hold_reason"], project(p)["hold_detail"]) == ("CONVERGENCE_STALLED", f"{WAIT_HOLD}: {KEY}")
+
+
+# ------------------------------------------------------------------------------------------------ V-SDD-01
+def test_a_constraint_refused_at_the_run_endpoint_is_kept_for_its_rewrite(store):  # noqa: F811
+    from tests.dev.k1_support import POLICY_BUNDLE
+    p = IF.Platform(store)
+    elic = IF.to_requirements(p).entity_id
+    tok = IF.run_task(p, elic)
+    run = p.proj("task", elic).data["current_run_id"]
+    ids = p.cp.run_identity(IF.RUN_KEYS, "k1")
+    bearer = ids.issue(run_id=run, task_id=elic, project_id=p.prj, fencing_token=tok, audience="control_plane_run_api").token
+    b2 = p.cp.run_endpoints(policy=IF.AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=IF.ProposalDecider()))
+
+    def post(body):
+        r = IF._b2_call(p, b2, "proposals", run, bearer, {
+            "task_id": elic, "proposal_id": IF.new_id("prp"), "kind": "constraint.add", "target": {"entity": "artifact"}, "body": body})
+        return r.body
+    out = post({"statement": "The service accepts at most 100 requests per minute from one client.", "priority": "MANDATORY",
+                "check_kind": "MANUAL", "evidence_type": "DIFF"})
+    assert out["status"] == "REJECTED"
+    (kept,) = p.listing("record:refused_constraint")
+    said = " ".join(e["message"] for e in out["errors"])
+    assert kept.entity_id in said and "rewrite it ONCE" in said and "CR-0023" in said      # before: refused, nothing kept
+    assert not p.listing("record:constraint")

@@ -185,16 +185,20 @@ def test_derived_fields_are_found_through_schema_references():
         assert derived_field_findings("proposals/design-compilation-submit.schema.json", comp)
 
 
-def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_can_take(monkeypatch):
+def test_phase1_leaves_a_stated_constraint_to_its_committer_and_refuses_an_empty_one(monkeypatch):
     """CR-0023 (owner 2026-12-17 02:35 UTC): nothing evaluates a recorded constraint before merge in phase 1, so
     constraint.add is refused in run whatever its check, with a message naming an acceptance criterion and a
-    requirement prohibition. The stage text no longer offers it."""
+    requirement prohibition. The committer refuses it, because only the committer keeps it for its one rewrite (CR-0024,
+    V-SDD-01; test_ir2_v_sdd_decisions.py drives it through the run endpoint). The stage text no longer offers it."""
     import asmh.req.records as R
     t = _task("ELICITATION")
     for body in ({"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
                   "checker": {"name": "path_filter", "params": {}}},
                  {"statement": "x", "priority": "MANDATORY", "check_kind": "MANUAL", "evidence_type": "DIFF"},
-                 {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}, {}, "not an object"):
+                 {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}):
+        assert submission_findings(View(), t, "constraint.add", body) == []
+        assert "CR-0023" in R.constraint_refusal(body)
+    for body in ({}, {"statement": " "}, "not an object"):
         (f,) = submission_findings(View(), t, "constraint.add", body)
         assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f
     assert "constraint.add` for" not in DELIVERABLES["ELICITATION"]          # no longer offered
@@ -210,7 +214,7 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
     body["checker"]["name"] = "endpoint_surface_test"
     assert any("not one of" in f for f in submission_findings(View(), t, "constraint.add", body))
     body["checker"]["name"] = "file_count"
-    assert any("CR-0023" in f for f in submission_findings(View(), t, "constraint.add", body))
+    assert submission_findings(View(), t, "constraint.add", body) == [] and "CR-0023" in R.constraint_refusal(body)
 
 
 def test_stage_key_and_rows_for_verification_jobs():
