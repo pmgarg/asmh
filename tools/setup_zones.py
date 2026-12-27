@@ -340,7 +340,7 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     do.run("install", "-d", "-m", "0755", ETC)
     # whose signature on a QA manifest counts for the controller, which reads the file anew each time: root's, as the owners above are
     do.write(ETC / "qa-signers.json", qa)
-    do.write(ETC / "reviewers.json", reviewers)                       # and on an allowance to leave a named test out (CR-0080)
+    do.write(ETC / "reviewers.json", reviewers)                       # an allowance to leave a named test out (CR-0080), a finding that is no defect (CR-0077)
     do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
     if do.dry or (UNITS / f"{CONTROLLER}.service").exists():
         do.run("systemctl", "stop", f"{CONTROLLER}.service")         # its Docker starts anew and its images change

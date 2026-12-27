@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.evals.reviewers import ReviewerRegister
 from asmh.sched import phase2_product as PP
+from asmh.verify import controller_phase2 as C2
 from asmh.verify import explorer_job as EJ
 from asmh.verify import journeys as J
 from asmh.verify import regression_scenarios as RS
@@ -323,3 +326,131 @@ def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):
             d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="fine", basis="IFC-1", signed=signed)
     p.cp.phase2.statements.answer(p.prj, {"kind": "REGRESSION_SCENARIO", "id": sid}, said, OWNER, signed=SIGNED)
     assert d.phase2.suite(p.prj).entries[sid].review["signed"] == SIGNED
+
+
+# ------------------------------------------------------------------------ the verification service checks each decision itself (clause 7)
+@pytest.fixture
+def signed_no_defect(tmp_path):
+    """A finding of the exploration that the owner decided in the signing round, and what the plane hands a verification service about it."""
+    from asmh.core.api import InMemoryStateStore
+    from asmh.evals import approval_review as AR
+    from asmh.evals.reviewers import load_credential
+    from tests.dev import test_cp23_trial_requirement_review as RR
+    from tests.dev import test_p2_internal_review_round_routes as R
+    p = R.TD.world(InMemoryStateStore())
+    p.cp.directory.principals.setdefault(R.OWNER, {"kind": "human", "roles": ["owner", "reviewer"]})
+    r = R.Round(p, tmp_path)
+    _judge(_svc(p, {V1: ()}), V1)
+    PP.ProductDefects(p.cp, p.prj).step()
+    p.cp.phase2.statements.step(p.prj)
+    r.turn()
+    packets = [json.loads(f.read_text()) for f in sorted((r.reviews / "approvals").glob("*/packet.json"))]
+    packet = next(k for k in packets if (k["content"].get("no_defect") or {}).get("possible"))
+    sid, cred = packet["approval_id"], load_credential(r.cred)
+    body = AR.decision_body(packet, "NOT_A_DEFECT", identity=cred.identity, role=cred.role, key_id=cred.key_id,
+                            statement={"reason": "it is disabled until the form is complete", "basis": packet["content"]["no_defect"]["bases"][0]["ref"]})
+    (r.reviews / "approvals" / sid / "decision.json").write_text(json.dumps(AR.sign_decision(body, cred, RR._confirm)))
+    r.turn()
+    assert PP.ProductDefects(p.cp, p.prj).phase2.suite(p.prj).entries[sid].review["decision"] == "NOT_A_DEFECT"
+    plan = json.loads(json.dumps(PP.ProductDefects(p.cp, p.prj).phase2.plan(p.prj, ())))
+    return SimpleNamespace(p=p, r=r, sid=sid, plan=plan, packet=packet, tmp=tmp_path)
+
+
+def _service(w, entries, problems=()):
+    """The service's side: its own copy of the reviewer register, and the requirement versions of its own store."""
+    f = w.tmp / "service-reviewers.json"
+    f.write_text(json.dumps(ReviewerRegister(entries).dump()))
+    asked = []
+    store = SimpleNamespace(requirement_version_problems=lambda v: (asked.append(v), list(problems))[1])
+    return SimpleNamespace(service=SimpleNamespace(reviewers=f), project=w.p.prj, store=store, asked=asked)
+
+
+def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
+    w = signed_no_defect
+    entries = list(w.r.port.trust.register.entries)
+    s = _service(w, entries)
+    good = C2.decisions(s, w.plan)
+    assert good["no_defects"] == w.plan["no_defects"] and set(good["no_defects"].values()) == {w.sid} and "not_counted" not in good
+    assert s.asked == [{x["id"]: x["version"] for x in w.packet["content"]["no_defect"]["for_versions"]["requirements"]}]
+    assert C2.decisions(s, {"no_defects": {}}) == {"no_defects": {}}                       # nothing decided: no register is asked for
+
+    def refused(plan=w.plan, service=s, seen=None):
+        got = C2.decisions(service, plan)
+        assert got["no_defects"] == {} and list(got["not_counted"]) == [w.sid], got
+        return got["not_counted"][w.sid]
+
+    def changed(change):
+        plan = copy.deepcopy(w.plan)
+        change(plan["decisions"][w.sid])
+        return plan
+    assert "no signed decision" in refused({**w.plan, "decisions": {}})                    # the plane's word alone
+    assert "no signed decision" in refused({k: v for k, v in w.plan.items() if k != "decisions"})
+    cover = lambda d: d["packet"]["content"]["no_defect"]["covers"][0]  # noqa: E731
+    refused(changed(lambda d: cover(d).update({"where": "delete-everything"})))            # another finding than the one that was signed
+    refused(changed(lambda d: d["packet"].update({"content": {"no_defect": {}}})))
+    refused(changed(lambda d: d["decision"]["body"].update({"verdict": "ACCEPT"})))
+    refused(changed(lambda d: d["decision"].update({"signature": "x"})))
+    refused(changed(lambda d: d.update({"decision": None})))
+    other = SimpleNamespace(**{**vars(s), "project": new_id("prj")})
+    assert "something else" in refused(service=other)
+    assert refused(service=_service(w, []))                                                # not registered at the service
+    revoked = ReviewerRegister(entries).revoke(entries[0]["key_id"], "lost")
+    assert "revoked" in refused(service=_service(w, revoked.entries))
+    assert "is at version 2" in refused(service=_service(w, entries, ["requirement req_x is at version 2, not 1"]))
+    s.service.reviewers = None
+    assert "no reviewer register" in refused()
+
+
+def test_the_service_takes_no_other_finding_under_a_signed_decision(signed_no_defect):
+    """The signature covers the observations it names, not every finding the plane hangs on it."""
+    w = signed_no_defect
+    s = _service(w, list(w.r.port.trust.register.entries))
+    more = {**w.plan, "no_defects": {**w.plan["no_defects"], "sha256:" + "7" * 64: w.sid}}
+    assert C2.decisions(s, more)["no_defects"] == w.plan["no_defects"]
+
+
+def test_a_register_the_service_cannot_read_is_an_outage(signed_no_defect):
+    w = signed_no_defect
+    s = _service(w, [])
+    s.service.reviewers.write_text("{")
+    with pytest.raises(Unavailable, match="reviewer register"):
+        C2.decisions(s, w.plan)
+
+
+def test_a_reported_crash_counts_only_with_the_owners_key(signed_no_defect, monkeypatch):
+    """Whoever holds a reviewer's key decides about a control without effect, not about a crash; checked at the service too."""
+    from asmh.evals import api as EA
+    w = signed_no_defect
+    s = _service(w, list(w.r.port.trust.register.entries))
+    said = copy.deepcopy(w.packet["content"]["no_defect"])
+    role = ["INDEPENDENT_VERIFIER"]
+    monkeypatch.setattr(EA, "no_defect_decision", lambda *_a, **_k: (said, role[0]))
+    assert C2.decisions(s, w.plan)["no_defects"] == w.plan["no_defects"]
+    for o in said["covers"]:
+        o["class"] = "CRASH"
+    plan = {**w.plan, "no_defects": {RS.seen("CRASH", o["where"], o["steps"]): w.sid for o in said["covers"]}}
+    assert "does not decide on CRASH" in C2.decisions(s, plan)["not_counted"][w.sid]
+    role[0] = "OWNER_APPROVER"
+    assert C2.decisions(s, plan)["no_defects"] == plan["no_defects"]
+    for o in said["covers"]:
+        o["class"] = "CHECK_FAILED"                                                        # a check that failed is no finding a person can dismiss
+    assert "does not decide on CHECK_FAILED" in C2.decisions(s, plan)["not_counted"][w.sid]
+
+
+def test_a_decision_the_service_did_not_count_is_asked_again(plane, monkeypatch):
+    """The way on: the finding fails the build once more under a ticket of its own, whose scenario a person can sign again; nothing waits in silence."""
+    p, _versions = plane
+    _s, d, _first = _dead(p)
+    old = set(d.phase2.suite(p.prj).entries)
+    for sid in old:
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="disabled until filled in", basis="req_x.AC1", signed=SIGNED)
+    d.step()
+    s2 = _svc(p, {V2: ()}, register=False)
+    whole = s2.phase2.plan
+    monkeypatch.setattr(s2.phase2, "plan", lambda *a: {**whole(*a), "no_defects": {}, "not_counted": {x: "PolicyDenied: the key is revoked" for x in old}})
+    second = _judge(s2, V2)
+    assert second.verdict == "FAIL" and "the key is revoked" in json.dumps(second.record)
+    d2 = PP.ProductDefects(p.cp, p.prj)
+    d2.step()
+    new = {k: e.status for k, e in d2.phase2.suite(p.prj).entries.items() if k not in old}
+    assert "OPEN" in {t["status"] for t in d2.tickets().values()} and set(new.values()) == {"PROPOSED"} and not d2.not_dismissible(next(iter(new)))

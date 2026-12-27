@@ -502,11 +502,12 @@ class RegressionSuite:
 
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
                obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None,
-               basis: str | None = None, observed: Mapping | None = None, covers: Iterable[str] = (), signed: str | None = None) -> dict:
+               basis: str | None = None, observed: Mapping | None = None, covers: Iterable[str] = (), signed: str | None = None,
+               proof: Mapping | None = None) -> dict:
         """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage. NOT_A_DEFECT (CR-0077)
         ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same; ``basis`` is the criterion or
         interface under which the person says the product is right, ``observed`` the candidates and signed sessions that showed the finding, ``covers`` the
-        observations (:func:`seen`) the person was shown, ``signed`` the digest of the decision they signed: without one it is no decision."""
+        observations (:func:`seen`) the person was shown, ``signed`` the digest of the decision they signed: without one it is no decision. ``proof``: that decision and its packet."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
         if e is None or e.status != "PROPOSED":
@@ -542,7 +543,8 @@ class RegressionSuite:
                 raise ValidationError("CR-0077: no recorded session shows this finding")
             self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock(),
                                     "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions)),
-                                    "basis": str(basis), "covers": covers, "signed": signed, "observed": copy.deepcopy(dict(observed))}, status="REJECTED")
+                                    "basis": str(basis), "covers": covers, "signed": signed, "observed": copy.deepcopy(dict(observed)),
+                                    **({"proof": copy.deepcopy(dict(proof))} if proof else {})}, status="REJECTED")
         else:
             raise ValidationError("decision is ACCEPT, REJECT, SPEC_GAP or NOT_A_DEFECT")
         return copy.deepcopy(e.review)

@@ -116,7 +116,8 @@ The command also shows the owners whose signature opens a broker session, read f
 name and key. The broker makes a paid call only for a reservation for which you signed the evaluation protocol, so no other program of your
 user can spend with it. Beside them it writes the QA signers of the same branch, `/etc/asmh/qa-signers.json`: the controller runs a product
 only under a manifest that one of them signed. `/etc/asmh/reviewers.json` is the reviewer register of that branch: a signed allowance to leave
-one named test of a library's own suite out counts there only with a key of it. After a change of your key, of a reviewer's or of a QA key, fetch and install again.
+one named test of a library's own suite out, and a decision that a finding is no defect, count there only with a key of it. After a change of your
+key, of a reviewer's or of a QA key, fetch and install again; **a revocation too: until then the revoked key still counts there.**
 
 ## 3. The provider's key
 
@@ -219,3 +220,5 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).
+  A key of a person (owner, reviewer, QA) is revoked in the registers of the governance branch; then fetch and run `install` again, because the
+  controller reads root's copies in `/etc/asmh`.

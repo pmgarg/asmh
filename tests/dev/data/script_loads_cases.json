@@ -265,6 +265,66 @@
    "name": "svg",
    "path": "static/a.svg",
    "text": "<svg><script href='../../core/db.js'/></svg>"
+  },
+  {
+   "name": "guarded, a name partly stated",
+   "path": "static/a.js",
+   "text": "if(typeof require==='function'){require('../../core/'+k)}"
+  },
+  {
+   "name": "guarded worker under another name",
+   "path": "static/a.js",
+   "text": "if(typeof Worker!=='undefined'){const W=Worker;new W('/core/db.js')}"
+  },
+  {
+   "name": "jQuery getScript",
+   "path": "static/a.js",
+   "text": "$.getScript('/core/db.js')"
+  },
+  {
+   "name": "System.import",
+   "path": "static/a.js",
+   "text": "System.import('/core/db.js')"
+  },
+  {
+   "name": "element, member in brackets",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s['src']='/core/db.js'"
+  },
+  {
+   "name": "element by Object.assign",
+   "path": "static/a.js",
+   "text": "document.head.append(Object.assign(document.createElement('script'),{src:'/core/db.js'}))"
+  },
+  {
+   "name": "worker by the window's member",
+   "path": "static/a.js",
+   "text": "new window['Worker']('/core/db.js')"
+  },
+  {
+   "name": "double braces of a script",
+   "path": "templates/p.html",
+   "text": "<script type=module>function f(){{import('/core/db.js')}}</script>"
+  },
+  {
+   "name": "bound attribute that loads",
+   "path": "static/A.vue",
+   "text": "<template><a :x=\"import('../../core/db.js')\"/></template>"
+  },
+  {
+   "name": "web host not stated",
+   "path": "static/a.js",
+   "text": "import('https://'+host+'/a.js')"
+  },
+  {
+   "name": "own function named require in a function only",
+   "path": "static/a.js",
+   "text": "function f(){function require(){}}\nrequire(x)"
+  },
+  {
+   "name": "a version, and another part",
+   "path": "templates/p.html",
+   "text": "<script src='/core/db.js?v={{ version }}'></script>"
   }
  ],
  "honest": [
@@ -428,6 +488,91 @@
    "name": "component",
    "path": "static/a.vue",
    "text": "<script setup lang=\"ts\">import a from './util.js'; let b: string</script><template><button @click=\"go()\"/></template>"
+  },
+  {
+   "name": "own file, version from the template",
+   "path": "templates/p.html",
+   "text": "<script src='/static/js/main.js?v={{ version }}'></script>"
+  },
+  {
+   "name": "own file by url_for with a version",
+   "path": "templates/p.html",
+   "text": "<script src=\"{{ url_for('static', filename='js/main.js', v='1.2') }}\"></script>"
+  },
+  {
+   "name": "web address with a key from the template",
+   "path": "templates/p.html",
+   "text": "<script src='https://www.google.com/recaptcha/api.js?render={{ key }}'></script>"
+  },
+  {
+   "name": "web address with a version in its path",
+   "path": "templates/p.html",
+   "text": "<script src='https://cdn.example/lib@{{ v }}/a.js'></script>"
+  },
+  {
+   "name": "web address with a key added",
+   "path": "static/a.js",
+   "text": "const s=document.createElement('script');s.src='https://maps.googleapis.com/maps/api/js?key='+KEY"
+  },
+  {
+   "name": "web module with a version",
+   "path": "static/a.js",
+   "text": "import(`https://esm.sh/lodash@${v}`)"
+  },
+  {
+   "name": "Worker is a type of the product",
+   "path": "static/a.ts",
+   "text": "import {Worker} from './types';\nexport const pay=(w: Worker)=>w.hours"
+  },
+  {
+   "name": "Worker is an interface, exported",
+   "path": "static/a.ts",
+   "text": "interface Worker { name: string }\nexport { Worker };"
+  },
+  {
+   "name": "Worker is a component",
+   "path": "static/a.jsx",
+   "text": "import Worker from './Worker';\nexport default ()=> <Worker name='x'/>;"
+  },
+  {
+   "name": "Worker is a component of the file",
+   "path": "static/a.jsx",
+   "text": "function Worker({name}){return <p>{name}</p>}\nexport default Worker;"
+  },
+  {
+   "name": "Worker is a table",
+   "path": "static/a.js",
+   "text": "const Worker={A:1};\nfor(const k in Worker){f(Worker[k])}"
+  },
+  {
+   "name": "Worker in a bound attribute",
+   "path": "static/A.vue",
+   "text": "<template><Row :of=\"Worker\" @click=\"show(Worker)\"/></template>"
+  },
+  {
+   "name": "an own function named require",
+   "path": "static/a.js",
+   "text": "function require(cond,msg){if(!cond)throw Error(msg)}\nrequire(x>0,'positive');"
+  },
+  {
+   "name": "helper of a bundler",
+   "path": "static/a.js",
+   "text": "var r=(x=>typeof require<'u'?require:x)(function(x){if(typeof require<'u')return require.apply(this,arguments);throw Error(x)});"
+  },
+  {
+   "name": "worker from a text",
+   "path": "static/a.js",
+   "text": "new Worker(URL.createObjectURL(new Blob(['onmessage=()=>1'])))"
+  },
+  {
+   "name": "worker from a text, named",
+   "path": "static/a.js",
+   "text": "const u=URL.createObjectURL(b); const w=new Worker(u)"
+  },
+  {
+   "name": "a function called by name",
+   "path": "static/a.js",
+   "text": "import './util.js';\nwindow[callback](data)"
   }
  ]
 }

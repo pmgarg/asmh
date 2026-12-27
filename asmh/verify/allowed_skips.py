@@ -141,8 +141,9 @@ def defines(content: bytes, test: str) -> bool:
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
     last = _own_name(body["test"])
     names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
-    whole = _without_parameters(body["test"])
-    names |= {n for m in re.finditer(r"::|\.|/|\A", whole) if (n := whole[m.end():]) != last}      # Gfx/Draw.draws and Draw.draws
+    whole = re.sub(r"(?<!\w)DISABLED_", "", _without_parameters(body["test"]))                    # what GoogleTest writes before a test it skips
+    for w in (whole, re.sub(r"(?:::|\.|/)\s*\d+\s*(?=::|\.|/)", "", whole)):                          # Typed/0.draws is also said as Typed.draws
+        names |= {n for m in re.finditer(r"::|\.|/|\A", w) if (n := w[m.end():]) not in (last, _own_name(whole))}         # Gfx/Draw.draws and Draw.draws
     if last in body["test"] and (run := body["test"][body["test"].rindex(last):]) != last:
         names.add(run)                                                                          # draws[1.5]
     wanted = {"".join(_words(n)) for n in names}

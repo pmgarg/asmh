@@ -199,6 +199,19 @@ def verify_decision(decision: Any, packet: Mapping[str, Any], trust: ReviewerTru
     return body
 
 
+def no_defect_decision(proof: Any, trust: ReviewerTrust, *, project_id: str, scenario: str) -> tuple[dict, str]:
+    """(what the person was shown of the finding: its observations and the versions the decision holds for, the role of the key) of a signed decision
+    that one finding is no defect (CR-0077), checked from its packet and signature alone. Raises when it is none for this project and finding."""
+    if not isinstance(proof, Mapping) or not isinstance(proof.get("packet"), Mapping):
+        raise ValidationError("there is no signed decision with its packet")
+    packet = thaw(dict(proof["packet"]))
+    body = verify_decision(proof.get("decision"), packet, trust)
+    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], body["approval_id"]) != (
+            "NOT_A_DEFECT", "REGRESSION_SCENARIO", project_id, scenario):
+        raise PolicyDenied("the signed decision is about something else")
+    return dict(packet["content"]["no_defect"]), str(body["reviewer"]["role"])
+
+
 def _body_for_the_person(store: Any, handle: str, purpose: str) -> dict[str, str]:
     """The body of the test, or where it lies when the bodies are the verification controller's (owner decision I): its service writes it
     where root alone reads it, and the packet, which this account keeps, binds it by ``body_digest``."""
@@ -348,7 +361,7 @@ class RunnerApprovalReviewer:
                 f.unlink()
                 self._packets.pop(f.parent.name, None)
 
-    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
+    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
         got = placed(f, self.log)
@@ -363,7 +376,7 @@ class RunnerApprovalReviewer:
             return False
         try:
             body = verify_decision(signed, packet, self.trust)
-            apply(a, body)
+            apply(a, body, {"packet": {k: v for k, v in packet.items() if k != "related"}, "decision": signed})
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
                 now = u.projections.get("approval", a["id"])
@@ -385,18 +398,18 @@ class RunnerApprovalReviewer:
             a = {"id": q["id"], "kind": q["kind"], "project_id": project_id, "subject": {"type": q["kind"].lower(), "id": q["id"]},
                  "required_role": q["role"], "binds_digest": record_digest({"kind": q["kind"], "id": q["id"], "content": content})}
 
-            def apply(_a: Mapping, body: Mapping, q: Mapping = q) -> None:
+            def apply(_a: Mapping, body: Mapping, proof: Mapping, q: Mapping = q) -> None:
                 said = dict(body["statement"])
                 if "reason" in said:                            # the plane's record of the answer names the signed file it came from
                     said["reason"] = f"{said['reason']} (signed decision {record_digest(dict(body))})"
                 if q["kind"] == "REGRESSION_SCENARIO":
                     said["decision"] = body["verdict"]
-                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])}, signed=record_digest(dict(body)))
+                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])}, signed=record_digest(dict(body)), proof=proof)
             if self._take(a, self._packet(a, content), apply):
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out
 
-    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any]) -> None:
+    def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any], _proof: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
         item = {"decision": record_digest(dict(body)), "item": a["id"], "verdict": body["verdict"], "signer": who["id"],
                 "format": DECISION_FORMAT, "packet": body["packet_digest"]}
@@ -463,5 +476,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase", "no_defect_decision",
            "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

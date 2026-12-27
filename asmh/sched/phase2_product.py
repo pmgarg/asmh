@@ -98,7 +98,7 @@ class ProductDefects:
 
     # ------------------------------------------------------------------ the human review of a scenario
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None, basis: str | None = None, signed: str | None = None) -> dict:
+               obligation_id: str | None = None, basis: str | None = None, signed: str | None = None, proof: Mapping | None = None) -> dict:
         """A human's decision on a PROPOSED scenario. ACCEPT names the criterion of an APPROVED requirement (its version in force
         is read here, never taken from the caller) and an obligation of the current design that covers it."""
         requirement, no_defect = None, {}
@@ -108,7 +108,7 @@ class ProductDefects:
             if basis not in {b["ref"] for b in self.bases()}:
                 raise ValidationError(f"CR-0077: {basis!r} is no criterion of an approved requirement and no interface of the design in force")
             no_defect = {"versions": self.phase2.versions_of(self.pid), "basis": basis, "observed": self.observed(scenario_id),
-                         "covers": [o["seen"] for o in self.covers(scenario_id)], "signed": signed}
+                         "covers": [o["seen"] for o in self.covers(scenario_id)], "signed": signed, "proof": proof}
         if decision == "ACCEPT":
             if criterion not in set(self.cp._approved_criteria(self.pid)):
                 raise ValidationError(f"criterion {criterion!r} is not in an APPROVED requirement of this project")

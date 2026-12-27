@@ -84,6 +84,26 @@
   [
    "ops::operator[]",
    "ops::operator[] works"
+  ],
+  [
+   "Typed/0.draws",
+   "Typed.draws shall pass"
+  ],
+  [
+   "My/Typed/0.draws",
+   "Typed.draws shall pass"
+  ],
+  [
+   "Typed/Draw/2.draws",
+   "Draw.draws shall pass"
+  ],
+  [
+   "Suite.DISABLED_draws",
+   "Suite.draws shall pass"
+  ],
+  [
+   "gfx/v1.2.draws",
+   "v1.2.draws shall pass"
   ]
  ],
  "not_named": [
@@ -110,6 +130,14 @@
   [
    "io::read",
    "io ready"
+  ],
+  [
+   "Typed/0.draws",
+   "a user draws a line"
+  ],
+  [
+   "Suite.DISABLED_draws",
+   "a user draws a line"
   ]
  ]
 }

@@ -94,9 +94,10 @@ class Phase2Product:
 
     def plan(self, project_id: str, open_tests: Iterable[str]) -> dict:
         """What one session explores and replays, as data: the verification controller's service runs it from this alone."""
-        wanted, suite = set(open_tests), self.suite(project_id).entries
+        wanted, suite, said = set(open_tests), self.suite(project_id).entries, self.no_defects(project_id)
         return {"explore_budget": self.explore_budget, "native_budget": self.native_budget,
-                "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"), "no_defects": self.no_defects(project_id),
+                "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"), "no_defects": said,
+                "decisions": {sid: p for sid in sorted(set(said.values())) if (p := suite[sid].review.get("proof"))},
                 "replays": [{"id": sid, "scenario": e.scenario, "handle": e.handle, "admitted": e.status == "ADMITTED"}
                             for sid, e in sorted(suite.items()) if e.scenario.get("form") != "SESSION_CHECK"
                             and (e.status == "ADMITTED" or e.status not in ("REJECTED", "WITHDRAWN") and sid in wanted)]}
@@ -193,6 +194,8 @@ class Phase2Session:
                 ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
                                        "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
                 ex["completed"] = True
+        if self.plan.get("not_counted"):
+            ex["job"]["decisions_not_counted"] = dict(self.plan["not_counted"])
         decided = self.plan.get("no_defects") or {}
         for f in ex["findings"]:                                # CR-0077
             if f["class"] not in DECIDABLE_FINDINGS or f.get("source") == "regression" or not f.get("reproduction"):
@@ -244,6 +247,9 @@ def session_verdict(obs: Mapping, v: Mapping) -> dict:
     if refused := obs.get("phase2_refused"):
         v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "only_replays_missing": False,
              "reasons": [*v["reasons"], f"phase 2 validation: NOT_RUN ({refused})"]}
+    if v["verdict"] == "FAIL" and (gone := ((obs.get("exploration") or {}).get("job") or {}).get("decisions_not_counted")):
+        v = {**v, "reasons": [*v["reasons"], *(f"the decision that {sid} is no defect did not count at the verification service ({why}): the finding "
+                                               "is asked again, and a decision signed then counts" for sid, why in sorted(gone.items()))]}
     return dict(v)
 
 

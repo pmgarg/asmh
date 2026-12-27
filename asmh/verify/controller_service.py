@@ -526,7 +526,7 @@ class ControllerService:
         workdirs.sweep(self.state / "work")                          # of a service that was killed
         self.stores, self.open_signer, self.executor, self.lockfile = self.state / "stores", open_signer, executor, Path(lockfile)
         self.qa_signers = Path(entry["qa_signers"]) if entry.get("qa_signers") else None       # none: a development fixture's manifest needs no QA
-        self.reviewers = Path(entry["reviewers"]) if entry.get("reviewers") else None          # none: no allowance to leave a test out counts (CR-0080)
+        self.reviewers = Path(entry["reviewers"]) if entry.get("reviewers") else None          # none: no allowance to leave a test out counts (CR-0080), and no decision that a finding is no defect (CR-0077)
         if self.reviewers is not None:
             import asmh.evals.api                                    # noqa: F401  (what reads the register: loaded here, so that _code names it)
         self.product_engine = PlaneEngine(executor, lambda: product.IMAGES)

@@ -12,7 +12,8 @@ What the control plane says and the service cannot check: the deployed phase, wh
 their files over), and that it handed over every calibration it holds. The files' digest and the calibration are in the ledger; the phase shows in
 the environment that the evidence names. A calibration counts only with a QA person's signature under this service's own register, on
 this machine and with the harness in force; the first one a candidate is measured under stays its only one. An allowance to leave a test of the
-library's own suite out counts only with the signature of somebody in this service's own reviewer register (:func:`skip_trust`)."""
+library's own suite out counts only with the signature of somebody in this service's own reviewer register (:func:`signers`), and so does a
+decision that a finding of the exploration is no defect (:func:`decisions`)."""
 from __future__ import annotations
 
 import io
@@ -34,6 +35,7 @@ from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnv
 from asmh.verify.own_coverage import COLLECTOR_DIGEST
 from asmh.verify.performance_calibration import PerformanceCalibrations
 from asmh.verify.qa_signers import QaSignerRegister
+from asmh.verify.regression_scenarios import DECIDABLE_FINDINGS, OWNERS_FINDINGS, seen
 from asmh.verify.repository_commands import ExecutorCommandRunner
 from asmh.verify.service import ExecutorUnavailable, freeze
 
@@ -151,8 +153,9 @@ def timed(session: Any, handed_over: Mapping) -> tuple[Any, Any]:
     return calls, answers
 
 
-def skip_trust(session: Any) -> Any:
-    """Whose signature on an allowance to leave a test out counts (CR-0080): this service's own reviewer register, read anew each time the suite runs."""
+def signers(session: Any) -> Any:
+    """Whose signature on an allowance to leave a test out (CR-0080) or on a decision that a finding is no defect (CR-0077) counts: this service's own
+    reviewer register, read anew each time."""
     path = session.service.reviewers
     if path is None:
         return None
@@ -163,12 +166,39 @@ def skip_trust(session: Any) -> Any:
         raise Unavailable(f"the reviewer register of the verification service cannot be read ({type(e).__name__})") from None
 
 
+def decisions(session: Any, plan: Mapping) -> Mapping:
+    """``plan`` with the decisions that a finding is no defect which count here (CR-0077): signed by somebody in this service's own register, in the role
+    the finding asks for, for the observations and requirement versions that were signed. The others are named and count for nothing. What the
+    service cannot check is the version of the design: that it is still the one of the decision is the control plane's word."""
+    claimed = dict(plan.get("no_defects") or {})
+    if not claimed:
+        return plan
+    from asmh.evals.api import OWNER_APPROVER, no_defect_decision
+    trust, shown, refused = signers(session), {}, {}
+    for sid in sorted(set(claimed.values())):
+        try:
+            if trust is None:
+                raise PolicyDenied("this service has no reviewer register")
+            said, role = no_defect_decision((plan.get("decisions") or {}).get(sid), trust, project_id=session.project, scenario=sid)
+            for o in said["covers"]:
+                if o["class"] not in DECIDABLE_FINDINGS or o["class"] in OWNERS_FINDINGS and role != OWNER_APPROVER:
+                    raise PolicyDenied(f"a {role} key does not decide on {o['class']}")
+            if why := session.store.requirement_version_problems({str(r["id"]): r["version"] for r in said["for_versions"]["requirements"]}):
+                raise PolicyDenied(why[0])
+            shown |= {seen(o["class"], o["where"], o["steps"]): sid for o in said["covers"]}
+        except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
+            if isinstance(e, Unavailable):
+                raise
+            refused[sid] = f"{type(e).__name__}: {e}"[:300]
+    return {**plan, "no_defects": {o: sid for o, sid in claimed.items() if shown.get(o) == sid}, **({"not_counted": refused} if refused else {})}
+
+
 def toolchain(session: Any, job: Any, deployed: Mapping) -> NativeToolchain | None:
     """The C++ toolchain sandbox with the calibrations of one job; None before the phase that has it."""
     if phase_of(deployed) < NATIVE_PHASE:
         return None
     return NativeToolchain(place_archive=handed(job, "source_archive"), runs_on=session.service.product_engine, calibrations=timed(session, deployed)[0],
-                           skip_trust=lambda: skip_trust(session))
+                           skip_trust=lambda: signers(session))
 
 
 def verifier(session: Any, job: Any, deployed: Mapping) -> dict[str, Any]:

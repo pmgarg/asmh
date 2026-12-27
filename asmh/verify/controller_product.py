@@ -24,7 +24,7 @@ from asmh.verify.abi_analyzer import ABI_IMAGE
 from asmh.verify.acceptance_suite import without_answers, withheld_ids
 from asmh.verify.cli_runtime import CXX_IMAGE
 from asmh.verify.controller_acceptance import full
-from asmh.verify.controller_phase2 import handed
+from asmh.verify.controller_phase2 import decisions, handed
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.native_verify import NATIVE_IMAGE
 from asmh.verify.phase2_product import Phase2Session, session_identity
@@ -91,6 +91,8 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
     env = digest({**environment(session, browser=browser), **({"phase2": session_identity(record["manifest"], phase2)} if phase2 else {})})
+    if phase2:                                       # the environment names the decisions that were handed over, the ledger those that counted
+        phase2 = decisions(session, phase2)
     with workdirs.held("product", session._sub("product")) as d:
         candidate = freeze(session.repository(repository), commit, d / "tree")
         judge = (lambda check, observations: job.ask("judged", check=check, observations=observations)) if judged else None
@@ -107,6 +109,8 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         "kind": "PRODUCT", "session": session.id, "run": number, "candidate": candidate.commit, "tree": candidate.tree,
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got)),
+        **({"no_defects": sorted(set(said.values()))} if (said := (phase2 or {}).get("no_defects")) else {}),
+        **({"decisions_not_counted": gone} if (gone := (phase2 or {}).get("not_counted")) else {}),
         **({"took": job.took} if job.took else {})})
     return without_answers(got, record["manifest"], hidden)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -163,6 +164,22 @@ def test_a_page_and_its_script_are_judged_by_what_they_load(kind, case):
     assert was["verdict"] == "PASS"
     hidden = PG._hidden_by(now, was)
     assert bool(hidden) is (kind == "wrong") and all(case["path"] in h for h in hidden) and all("line " in h for h in hidden), now
+
+
+def test_a_large_or_odd_script_is_read_in_bounded_work_or_named_as_not_read(monkeypatch):
+    """V-YEE, avoid list kind 13: one text cannot hold the check for minutes, and one that would is a place the check could not read."""
+    from asmh.repo import script_loads as S
+    end = "import('./a.js')"
+    for text in ("if(a){}" + "else if(a){f(1)}" * 5000 + end, "(" * 5000 + "a" + ")" * 5000 + ";" + end, "function f(e,t){var n=e[t];return n&&n.b('x')}\n" * 10000 + end,
+                 "import(" + "+".join(["'a'"] * 3000) + ")"):
+        t0, got = time.monotonic(), S.script_loads(text)
+        assert len(got.named) == 1 and not got.unread and time.monotonic() - t0 < 20
+    t0 = time.monotonic()
+    S.page_loads("<p>{{ a </p>" * 50000), S.page_loads("<style>" + "@media print{#a{b:c}}" * 50000 + "</style>")
+    assert time.monotonic() - t0 < 20
+    monkeypatch.setattr(S, "MAX_WORK", 1000)
+    (why,) = S.script_loads("x();" * 2000 + end).unread
+    assert "too large" in why
 
 
 ONE = {"layers": [{"name": "ui", "modules": ["ui"]}, {"name": "core", "modules": ["calc"]}]}
