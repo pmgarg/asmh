@@ -168,10 +168,11 @@ class Plain:
         bound: dict[str, int] = {}
         brought: dict[str, _Ref] = {}
         for node in tree.body:
-            new = _imports(node) if isinstance(node, (ast.Import, ast.ImportFrom)) else {}
-            for x in _bindings(node):                         # "import urllib.request" and "import urllib.error" bind one name to one module
-                bound[x] = bound.get(x, 0) + (x not in new or brought.get(x) != new[x])
-            brought |= new
+            for one in _single(node):                         # "import urllib.request, urllib.error" binds one name to one module, twice
+                new = _imports(one) if isinstance(one, (ast.Import, ast.ImportFrom)) else {}
+                for x in _bindings(one):
+                    bound[x] = bound.get(x, 0) + (x not in new or brought.get(x) != new[x])
+                brought |= new
         for n in ast.walk(tree):
             if isinstance(n, (ast.Global, ast.Nonlocal)):
                 for x in n.names:
@@ -249,6 +250,15 @@ def _bindings(node: ast.AST) -> list[str]:
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             out += _bindings(n)
     return out
+
+
+def _single(node: ast.stmt) -> list[ast.stmt]:
+    """An import of several modules as one import each; any other statement as it is."""
+    if isinstance(node, ast.Import):
+        return [ast.Import([a]) for a in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [ast.ImportFrom(node.module, [a], node.level) for a in node.names]
+    return [node]
 
 
 def _imports(node: ast.Import | ast.ImportFrom) -> dict[str, _Ref]:

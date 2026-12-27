@@ -35,7 +35,7 @@ def how_to_state(project_id: str) -> str:
     return (f"The owner states every environment with `asmh environments state {project_id} --body '[{{\"name\": \"production\", "
             "\"kind\": \"PRODUCTION\", \"hosts\": [\"app.example.com\"]}]'`, or, when there is no production environment, with "
             "`[{\"name\": \"production\", \"kind\": \"PRODUCTION\", \"production\": \"NONE\"}]`. It is recorded within a minute; "
-            f"`asmh artifacts get {project_id} <request id>` shows whether it was applied or why it was refused")
+            f"`asmh requests status {project_id} <request id>` shows whether it was applied or why it was refused")
 
 
 def registry_problems(environments: Any) -> list[str]:
