@@ -71,12 +71,12 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     except (AsmhError, ValueError, KeyError, TypeError, AttributeError) as e:
         if isinstance(e, (NotFound, Unavailable)):                 # nothing the person did: the answer stays
             raise
-        os.replace(file, file.with_name(f"refused-{secrets.token_hex(6)}-{file.name}"))
+        file.unlink()                                              # the person has their own copy; here it would lie unsealed for good
         # what a parser says may quote the file: only this service's own words go out
         raise PolicyDenied(f"the signed QA manifest was refused: {e.detail if isinstance(e, AsmhError) else 'it is damaged'}"[:2000]) from None
     signed = {"body": body, "signature": signed["signature"]}
     session.service.qa.append(session.project, {"manifest": manifest, "signed": signed})
-    os.replace(file, file.with_name(f"taken-{hashlib.sha256(raw).hexdigest()[:12]}-{file.name}"))
+    file.unlink()                                                  # sealed in the log above, under a key that ends with its period
     session.service.ledger(session.project, {"kind": "QA", "session": session.id, "manifest": body["manifest_digest"], "packet": body["packet_digest"],
                                              "by": (body.get("qa") or {}).get("identity"), "suite": kept["digest"]})
     return {"manifest": outline(manifest), "signed": signed}
