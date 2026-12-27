@@ -4,15 +4,23 @@ The controller runs the test against small servers of its own, REFERENCES, in th
 
 * one that keeps the bound in the ways a product usually does (the first, the last or the newest N things; a text cut to N; ...),
 * and the same without the bound: PLAIN as it is; SPARING, which shows as little as an ordinary product may because of the request (it honours
-  a limit, a page, an offset, keeps equal entries once, trims texts, obeys a reset); REFUSING, which refuses what goes beyond the bound; and
-  HIDDEN, which shows none of the entries that are alike.
+  a limit, a page, an offset, keeps equal entries once, trims texts, obeys a reset); REFUSING, which refuses what goes beyond the bound; WIDE,
+  which keeps the bound N + 1 instead and honours a page; and HIDDEN, which shows none of the entries that are alike.
 
 A product may show fewer entries for another reason than the bound: drafts, other people's, archived ones, those of another day. Nobody can list
 these reasons (V-SAA-06, V-QAA-01), so PLAIN says the opposite, when it is CERTAIN that there is none: more than N of the entries are ALIKE.
-They were sent with the same headers and query, without a wait between them; every request since then addressed all of them in the same way or
-none; each field has one value in all of them, or is a text of its own in each (no number, date or version); and what the request for the list
-names is in the same fields of each. A product then shows all of these or none, whatever its reasons are. Up to N other entries beside them may
-be as they like, and further such groups. Everything else is a question that names the first thing to make equal.
+The comparison has NO EXCEPTIONS (V-QBA-02: every hole was one), it is of everything the product received:
+
+* the fields, the headers and the id that the test chose have one value in all of them, or are a text of its own in each. A text is free only
+  when a word that is no unit stands before its number ("note 1"); "0 pcs", "3d", "$5", "v2" and "2030-05-01" are values;
+* they were sent with the same query, without a wait between them;
+* every later request addressed all of them in the same way or none (reading the list addresses each entry that exists by then); one that
+  could mean some of them, also one that adds an entry of another form to the same list, leaves them uncertain;
+* what the request for the list names is in the same fields of each. Only a number for the size or the page, and the order, are left out.
+
+A product then shows all of these or none, whatever its reasons are. Up to N other entries beside them may be as they like, and further such
+groups. The parts of one entry (the items of an order) are compared the same way (V-QBA-01). Everything else is a question that names the first
+thing to make equal; a test that cannot be made so needs a person's yes (asmh.verify.test_jobs: accepted_test).
 
 What follows for each bound:
 
@@ -33,8 +41,8 @@ make a blind test pass: with and without the bound it is the same one.
 Trust: the servers and the runs are the controller's. The bound is read from the approved criterion. The test's author writes the test
 only; its text chooses among the shapes above (the statuses, the name of the list), which can make a run fail and so
 leave a question, and cannot make a test that is blind to the bound fail without it. A test written to tell the references from a
-product (by their ids, say) is not found out here: the null candidates and the review of the test look at that. Nor is a reason that lies in the
-words of a text of its own ("[draft] note 3"): the server takes such a text as free."""
+product (by their ids, say) is not found out here: the null candidates and the review of the test look at that. Nor is a reason that nothing
+in the test shows (an entry that nobody read for a year)."""
 from __future__ import annotations
 
 import ast
@@ -53,13 +61,21 @@ C = json.loads(%(config)r)
 CAPS, OPEN_CAP = C["caps"], C["without"]
 STORE, SEEN, LOCK, NEXT = {}, set(), threading.Lock(), [0]
 TOKENS, LAST, GONE = {}, [""], []
-TIMES, PAUSES = [], []
-SENDER, MADE, SINCE, UNSURE = {}, {}, {}, {}   # by id(entry): how and when it was made, what addressed it since, what else may have changed it
-PAGING = re.compile(r"(?<!per)(?<!per_)page$|offset|skip|start|from|after|since")
-ORDERING = re.compile(r"(?:sort|order|dir|direction|format|fields)(?:_?(?:by|dir|direction|order))?")
-UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-AMOUNT = re.compile(r"\\d[-./:,]\\d|\\d[tT]\\d|\\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\\b.*\\d|"
-                    r"\\d.*\\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\\b", re.DOTALL)
+TIMES, PAUSES, CHANGED = [], [], {}
+SENDER, MADE, SINCE, UNSURE, FORMS, NOW = {}, {}, {}, {}, {}, {"pairs": (), "words": (), "heads": {}}   # by id(entry): how and when it was made, what addressed it since, what else may have changed it
+PAGING = re.compile(r"page|offset|skip")
+SIZE = re.compile(r"limit|(?:page_?)?size|per_?page")
+ORDERING = re.compile(r"(?:sort|order)(?:_?(?:by|dir|direction|order))?|dir|direction")
+UUID = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?4[0-9a-f]{3}-?[89ab][0-9a-f]{3}-?[0-9a-f]{12}")
+TIMES_OF = set(("jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december mon "
+                "tue wed thu fri sat sun monday tuesday wednesday thursday friday saturday sunday today tomorrow yesterday day days week weeks month months "
+                "year years hour hours minute minutes second seconds zero one two three four five six seven eight nine ten eleven twelve").split())
+# a number after one of these words, or before one of those units, is an amount, a place in an order or a version
+BEFORE = TIMES_OF | set(("v ver version rev release q quarter w d h m s y usd eur gbp chf jpy inr aed rs level lvl grade prio priority stage size age rank score "
+                         "price cost amount qty quantity count total sum stock weight rating stars in at on by from to since until before after "
+                         "of over under left").split())
+AFTER = TIMES_OF | set(("s sec secs m min mins h hr hrs d w wk mo y yr ms mm cm km mi ft inch g kg mg lb lbs oz l ml t kb mb gb tb b k x byte bytes pt pts point "
+                        "points pc pcs piece pieces usd eur gbp chf jpy inr aed cent cents percent pct c f am pm star stars times items left th st nd rd").split())
 NO_SENDER = re.compile(r"host|content-.*|accept.*|connection|user-agent|date|cache-control|pragma|te|expect|if-.*|range|origin|referer|idempotency.*|"
                        r"traceparent|tracestate|transfer-encoding|.*(?:request|correlation)-id|x-(?:limit|page|per-page|offset).*")
 PARTS = (re.compile(r"\\s+"), re.compile(r"\\n"), re.compile(r"[,;|]"))
@@ -103,6 +119,8 @@ def number(x):
 
 def bounded(v, top, without=OPEN_CAP):
     """The answer with every bound that this server keeps. A bound it does not keep and shows an excess of is told to the controller."""
+    if without is not None and CAPS[without]["how"] == "inner":
+        v = [other_parts(x, CAPS[without]["n"]) for x in v] if isinstance(v, list) and top else other_parts(v, CAPS[without]["n"])
     for i, c in enumerate(CAPS):
         n, how = c["n"], c["how"]
         if how in ("first", "last", "newest"):
@@ -138,9 +156,23 @@ def flat(x, under=""):
 
 
 def free_text(v):
-    """A text that is no number, date, time or version: a product can look for it but not compare it with a bound."""
-    v = UUID.sub("x", v.lower()) if isinstance(v, str) else ""
-    return bool(v.strip()) and not v.strip().lstrip("+-").isdigit() and not AMOUNT.search(v)
+    """A text of which a product can only say whether it has a word: before each number in it stands a word that is no unit ("note 1", n1,
+    p1@example.com). Everything else (a date, a time, a sum, a version, a bare number) could be compared with a bound."""
+    if not isinstance(v, str):
+        return False
+    v = UUID.sub("id", v.lower())
+    for m in re.finditer(r"\\d+", v):
+        before = re.search(r"([^\\W\\d_]+)(?:[ #/_.:=@]*|-)$", v[:m.start()])
+        after = re.match(r"\\s*([^\\W\\d_]+)|\\s*[%%\\u20ac$\\u00a3]|[-./:,]\\d", v[m.end():])
+        if not before or before[1] in BEFORE or after and (after[1] is None or after[1] in AFTER):
+            return False
+    return any(w not in TIMES_OF for w in re.findall(r"[^\\W\\d_]+", v))
+
+
+def form(v):
+    """What is left of a free text without its numbers."""
+    v = UUID.sub("0", v.lower())
+    return re.sub(r"\\d+", "0", v) if re.search(r"\\d", v) else "words"
 
 
 def plain_text(v):
@@ -150,64 +182,131 @@ def plain_text(v):
 def level(word, v):
     """How a value has a word of the request: a product may look for a part of it, a whole word, or the same letters."""
     v = v if isinstance(v, str) else json.dumps(v)
+    if not free_text(word):
+        return [word.lower() == v.lower()]                           # a number or a date is a value, never a part of a text
     return [word.lower() in v.lower(), word.lower() in re.findall(r"\\w+", v.lower()), word in v]
 
 
-def alike(entries, n, pairs, words):
-    """(the entries that are in groups of more than n which no product can tell apart, why that is not certain or None).
-    Those of a group were made in the same way by the same sender,
-    nothing or the same happened to each of them since, and every field has one value in all of them, or is a text of its own in each that
-    the request touches in all of them in the same way or in none. So a product shows all of them or none: only the bound can cut the list.
+def names_some(v, entries):
+    """Whether a value that was sent can mean some of the entries and not others: a number, or what one of them has and another has not."""
+    if v is None or isinstance(v, bool) or v == "":
+        return False
+    if not free_text(v):
+        return True
+    have = [any(v == y for y in flat(x).values()) or v == str(x["id"]) for x in entries]
+    return any(have) and not all(have)
+
+
+def alike(entries, n):
+    """(the entries that are in groups of more than n which no product can tell apart, why that is not certain or None). Everything that the
+    product received is compared, without an exception: how each was sent, every field and an id that the test chose, every request since, and
+    what the request for the list says. A field has one value in all of a group, or is a free text of its own in each.
     No more than n may be left outside such groups (21 drafts beside 25 notes of which 5 are archived prove nothing)."""
-    parts, free = [(x, {**flat(x), **MADE[id(x)]["marks"]}) for x in entries], {}
+    return compare([(x, {**flat(x), **MADE[id(x)]["marks"]}) for x in entries], n)
+
+
+def alike_parts(parts, n, whole):
+    """The same for the parts of one entry (the items of an order): they were sent together, so only their fields differ."""
+    boxes = [[v] for v in parts]                                     # a box of its own, for equal texts are one object
+    got, why = compare([(b, flat(b[0]) | ({"id": b[0]["id"]} if "id" in b[0] else {}) if isinstance(b[0], dict) else {"value": b[0]}) for b in boxes], n, whole)
+    return {i for i, b in enumerate(boxes) if any(b is g for g in got)}, why
+
+
+def compare(parts, n, whole=None):
+    free = {}
     every = list(dict.fromkeys(k for _, p in parts for k in p))
     for f in every:
         texts = {plain_text(p[f]) for _, p in parts if free_text(p.get(f))}
         # a few different texts may be states; not when only a number in them differs
-        if len(texts) > n and (n >= 10 or len({re.sub(r"\\w*\\d\\w*", "0", t) for t in texts}) == 1):
+        if len(texts) > n and (n >= 10 or len({form(t) for t in texts} - {"words"}) == 1 and all(re.search(r"\\d", t) for t in texts)):
             free[f] = texts
+    known = lambda x: MADE[id(x if whole is None else whole)]
+    unsure = lambda x: UNSURE.get(id(x)) if whole is None else UNSURE.get(id(whole)) or (("LATER", whole_path(whole)) if id(whole) in CHANGED else None)
+    pairs = [(k, v) for k, v in NOW["pairs"] if not (v.isdigit() and (PAGING.fullmatch(k.lower()) or SIZE.fullmatch(k.lower()))) and not (
+        ORDERING.fullmatch(k.lower()) and all(w.lower() in {"asc", "desc", "ascending", "descending", *(f.lower() for f in every)} or
+                                              k.lower().startswith("sort") and re.fullmatch(r"[a-z_]*", w.lower()) for w in re.split(r"[,: +-]+", v)))]
     fixed = {k: f for k, _ in pairs for f in every if f not in free and k.lower() in (f.lower(), f.rpartition(".")[2].lower())}
-    wanted = [v for k, v in pairs if v and k not in fixed and not ORDERING.fullmatch(k.lower())
-              and not (v.isdigit() and (PAGING.search(k.lower()) or re.search(r"limit|size|per_?page", k.lower())))]
+    wanted = [v for k, v in pairs if k not in fixed and v] + [k for k, v in pairs if k not in fixed and not v]
     # a word of the query is in all of them; a part of the path is in all or in none, for it may be the name of a route
     must = [v for k, v in pairs if k in fixed] + [w for v in wanted for w in (re.findall(r"\\w+", v) if free_text(v) else [v])]
-    asked = [w for w in dict.fromkeys([*must, *wanted, *words]) if w not in {v for k, v in pairs if k in fixed}]
+    asked = [w for w in dict.fromkeys([*must, *wanted, *NOW["words"]]) if w not in {v for k, v in pairs if k in fixed}]
 
     def features(x, p):
-        made, places = MADE[id(x)], {**p, "query": " ".join(v for _, v in urllib.parse.parse_qsl(MADE[id(x)]["query"]))}
-        out = {("FIELD", f): free_text(p.get(f)) if f in free else json.dumps(p[f], sort_keys=True) if f in p else None for f in every}
+        made, places = known(x), {**{f: v for f, v in p.items() if not f.startswith("header ")}, "query": " ".join(v for _, v in urllib.parse.parse_qsl(known(x)["query"]))}
+        out = {("FIELD", f): form(p[f]) if f in free and free_text(p.get(f)) else json.dumps([p[f]], sort_keys=True) if f in p else None for f in every}
         out.update({("REQUEST", v): str(p.get(fixed[k])).lower() == v.lower() for k, v in pairs if k in fixed})
         out.update({("REQUEST", w): {f: got for f, v in places.items() if any(got := level(w, v))} for w in asked})
-        return {**out, ("SENDER", ""): [made["sender"], made["query"]], ("WAITED", ""): made["pause"], ("SINCE", ""): SINCE.get(id(x), [])}
+        out.update({("HEADER", k): made["heads"].get(k) == v for k, v in NOW["heads"].items()})
+        return {**out, ("SENDER", ""): made["query"], ("WAITED", ""): made["pause"], ("SINCE", ""): SINCE.get(id(x), [])}
 
     seen, classes = [(x, p, features(x, p)) for x, p in parts], {}
     for one in seen:
-        classes.setdefault(id(one[0]) in UNSURE and "unsure" or json.dumps(list(one[2].values()), sort_keys=True), []).append(one)
+        classes.setdefault("unsure" if unsure(one[0]) else json.dumps(list(one[2].values()), sort_keys=True), []).append(one)
+
     def same(c):
         """A field of a text of its own that has too few different texts in this class."""
-        return next((f for f in free if c[0][2][("FIELD", f)] and len({plain_text(p[f]) for _, p, _ in c}) <= n), None)
+        return next((f for f in free if free_text(c[0][1].get(f)) and len({plain_text(p[f]) for _, p, _ in c}) <= n), None)
+
+    def asks_all(c):
+        return all(c[0][2][("REQUEST", w)] for w in must) and all(c[0][2][("HEADER", k)] for k in NOW["heads"])
 
     def differs(some):
-        split = [(-1, ("UNSURE", UNSURE[id(x)])) for x, _, _ in some if id(x) in UNSURE][:1]
+        split = [(-1, ("UNSURE", unsure(x)[1])) for x, _, _ in some if unsure(x) and unsure(x)[0] == "LATER"][:1]
         split += [(0, ("REQUEST", w)) for w in must if not any(b[2][("REQUEST", w)] for b in some)]
-        split += [(max(sum(b[2][k] == a[2][k] for b in some) for a in some), k) for k in some[0][2]]
-        return min(split, key=lambda x: x[0])[1]
+        split += [(0, ("HEADER", k)) for k in NOW["heads"] if not any(b[2][("HEADER", k)] for b in some)]
+        split += [(max(sum(b[2][k] == a[2][k] for b in some) for a in some), k) for k in some[0][2] if any(b[2][k] != some[0][2][k] for b in some)]
+        kinds = [json.dumps(list(b[2].values()), sort_keys=True) for b in some]
+        if any(kinds.count(k) > n for k in set(kinds)):                   # enough are alike, but others came after them
+            split += [(0, ("FORM", unsure(x)[1])) for x, _, _ in some if unsure(x)][:1]
+        return min(split, default=(0, ("FIELD", "")), key=lambda x: x[0])[1]
 
     # every group that is large enough counts, for a product may hide one of them; what is left has to be too few to look like the bound
     large = [c for k, c in classes.items() if k != "unsure" and len(c) > n]
     most = [c for c in large if same(c) is None]
     left = [b for c in classes.values() if not any(c is m for m in most) for b in c]
-    if not any(all(c[0][2][("REQUEST", w)] for w in must) for c in most):
+    if not any(asks_all(c) for c in most):
         why = ("FIELD", same(large[0])) if large and not most else differs(seen) if seen else ("FIELD", "")
     else:
         why = differs(left) if len(left) > n else None
     return [x for c in most for x, _, _ in c], why
 
 
-def shows_alike(entries, n, pairs, words):
+def whole_path(whole):
+    return CHANGED[id(whole)]
+
+
+def tell_alike(why):
     """Tells the controller whether the entries of a list longer than the bound are certain to be shown together."""
-    why = alike(entries, n, pairs, words)[1]
     say("ALIKE" if why is None else "UNLIKE" + why[0] + "X" + str(why[1])[:60].encode().hex().upper())
+
+
+def in_parts(v, n, change):
+    """The entry with ``change(list or pieces, n)`` for what is more than n inside it (as inner() finds it)."""
+    if isinstance(v, dict):
+        return {k: x if k == "id" else in_parts(x, n, change) for k, x in v.items()}
+    if isinstance(v, list) and len(v) > n:
+        return change(v)
+    if isinstance(v, str):
+        for rx, glue in ((PARTS[1], "\\n"), (PARTS[2], ","), (PARTS[0], " ")):
+            got = [p for p in rx.split(v) if p.strip()]
+            if len(got) > n:
+                v = glue.join(change(got))
+    return v
+
+
+def other_parts(x, n):
+    """An entry on the servers without a bound on its parts: PLAIN says whether they are alike, SPARING keeps equal ones once, HIDDEN shows
+    none of those that are alike."""
+    whole = x if id(x) in MADE else None
+
+    def change(got):
+        if C["mode"] == "sparing":
+            return [p for i, p in enumerate(got) if p not in got[:i]]
+        most, why = alike_parts(got, n, whole) if whole is not None else (set(), ("FIELD", ""))
+        if C["mode"] == "plain":
+            tell_alike(why)
+        return [p for i, p in enumerate(got) if i not in most] if C["mode"] == "hidden" else got
+    return in_parts(x, n, change) if isinstance(x, dict) else x
 
 
 def note_sent(path, obj):
@@ -254,7 +353,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def limit(self, query):
         """The smallest page size the request asks for: a product may honour one that the criterion does not speak of."""
-        asked = [v for k, v in urllib.parse.parse_qsl(query) if not PAGING.search(k.lower())]
+        asked = [v for k, v in urllib.parse.parse_qsl(query) if not re.search(r"(?<!per)(?<!per_)page$|offset|skip|start|from|after|since", k.lower())]
         asked += [v for k, v in self.headers.items() if k.lower().startswith("x-")]
         got = [int(v) for v in asked if v.isdigit()]
         got += [int(v) + 1 for v in re.findall(r"\\d+-(\\d+)", str(self.headers.get("Range") or ""))]
@@ -294,7 +393,7 @@ class H(http.server.BaseHTTPRequestHandler):
         """Without the entries before the page or the offset the request asks for; ``size``: of a page whose size it does not say."""
         asked = self.limit(query)
         for k, v in urllib.parse.parse_qsl(query):
-            if v.isdigit() and PAGING.search(k.lower()):
+            if v.isdigit() and re.search(r"(?<!per)(?<!per_)page$|offset|skip|start|from|after|since", k.lower()):
                 n = int(v)
                 shown = shown[(n - 1) * (size if asked is None else asked) if k.lower().endswith("page") and n else n:]
         return shown
@@ -302,31 +401,47 @@ class H(http.server.BaseHTTPRequestHandler):
     def sender(self):
         return sorted((k.lower(), v) for k, v in self.headers.items() if not NO_SENDER.fullmatch(k.lower()))
 
-    def made(self, entry, query):
-        """How and when an entry was made, for alike()."""
-        heads = {k.lower(): v for k, v in self.headers.items() if k.lower() != "content-length"}
-        marks = {"header " + k: "key " + heads.pop(k) for k in list(heads) if re.search(r"idempotency|(?:request|correlation|trace)-?_?id|traceparent", k)}
-        SENDER[id(entry)] = self.sender()
+    def heads(self):
+        return {k.lower(): v for k, v in self.headers.items() if k.lower() != "content-length"}
+
+    def made(self, coll, entry, query, key=None):
+        """How and when an entry was made, for alike(). One of another form than those before it may mean one of them ({"cancels": 3})."""
         now, last = time.monotonic(), TIMES[-1:]
+        SENDER[id(entry)] = self.sender()
         TIMES.append(now)
-        MADE[id(entry)] = {"sender": sorted(heads.items()), "query": query, "marks": marks,
-                           "pause": len(PAUSES) if not (last and C["waits"] and now - last[0] > 0.9) else PAUSES.append(now) or len(PAUSES)}
+        if last and C["waits"] and now - last[0] > 0.9:
+            PAUSES.append(now)
+        MADE[id(entry)] = {"heads": self.heads(), "query": query, "marks": {**{"header " + k: v for k, v in self.heads().items()}, **({} if key is None else {"id": key})}, "pause": len(PAUSES)}
+        FORMS.setdefault(coll, {})
+        mine = json.dumps({k: "text" if free_text(v) else [v] for k, v in flat(entry).items()}, sort_keys=True)
+        for other in [k for k in FORMS[coll] if k != mine]:
+            UNSURE.update((i, ("FORM", coll)) for i in FORMS[coll].pop(other) if i not in UNSURE)
+        FORMS[coll].setdefault(mine, []).append(id(entry))
 
     def happens(self, path, query, body):
-        """Remembers what a request may do to the entries that exist, for alike(): it addresses one of them, or it is no certain creation."""
-        asks = self.command in ("GET", "HEAD", "OPTIONS")
+        """Remembers what a request may do to the entries that exist, for alike(). A read, and a change that can only mean the entry it
+        addresses, is a mark on what it reads or changes. Any other request but the making of an entry may have changed some of them."""
+        reads = self.command in ("GET", "HEAD", "OPTIONS")
         for coll, entries in STORE.items():
             key, _, rest = path[len(coll) + 1:].partition("/") if path.startswith(coll + "/") else ("", "", "")
             known = [x for x in entries if str(x["id"]) == key]
-            for x in known:
-                SINCE.setdefault(id(x), []).append([self.command, rest, query, json.dumps(body, sort_keys=True)])
-            creates = self.command == "POST" and path == coll or self.command == "PUT" and key and not rest
-            if entries and not (known or asks or creates or isinstance(body, dict) and "password" in body):
-                UNSURE.update((id(x), path) for x in entries)
+            creates = self.command == "POST" and path == coll or self.command == "PUT" and key and not rest and not known
+            if creates or not entries:
+                continue
+            mark = [self.command, rest if known else path, query, json.dumps(body, sort_keys=True), sorted(self.heads().items())]
+            for x in known or (entries if reads else ()):
+                SINCE.setdefault(id(x), []).append(mark)
+            values = flat({"": body}).values() if isinstance(body, dict) else [body]
+            values = [y for v in values for y in (v if isinstance(v, list) else [v])]
+            others = [x for x in entries if not any(x is y for y in known)]
+            if not reads and (not known or query or re.search(r"\\d", rest) or any(names_some(v, others) for v in values)):
+                UNSURE.update((id(x), ("LATER", path)) for x in others)
+            if not reads:
+                CHANGED.update((id(x), path) for x in known)
 
     def list_of(self, here, query, words=()):
         """A list as this server shows it, under the names the test reads."""
-        shown, pairs = list(here), urllib.parse.parse_qsl(query)
+        shown, NOW["words"] = list(here), words
         say("LISTED")
         if C["rich"]:
             shown = [x for x in shown if SENDER[id(x)] == self.sender()]
@@ -335,12 +450,14 @@ class H(http.server.BaseHTTPRequestHandler):
             if len(here) > CAPS[OPEN_CAP]["n"]:
                 say("MANY")
                 if C["mode"] == "plain":
-                    shows_alike(here, CAPS[OPEN_CAP]["n"], pairs, words)
+                    tell_alike(alike(here, CAPS[OPEN_CAP]["n"])[1])
             if C["mode"] == "hidden":
-                most = {id(x) for x in alike(here, CAPS[OPEN_CAP]["n"], pairs, words)[0]}
+                most = {id(x) for x in alike(here, CAPS[OPEN_CAP]["n"])[0]}
                 shown = [x for x in shown if id(x) not in most]
         if C["mode"] == "sparing":
             shown = self.spare(shown, query)
+        if C["mode"] == "wide":                             # its pages are as long as its list
+            shown = self.skip(shown, query, next((c["n"] for c in CAPS if c["how"] in ("first", "last", "newest")), len(shown))) if not C["rich"] else shown
         full, shown = len(shown), served(bounded(shown, True))
         if not C["names"]:
             return shown
@@ -377,6 +494,7 @@ class H(http.server.BaseHTTPRequestHandler):
         body = self.read()
         above, _, last = path.rpartition("/")
         with LOCK:
+            NOW.update(pairs=urllib.parse.parse_qsl(url.query, keep_blank_values=True), words=(), heads=self.heads() if self.command == "GET" else {})
             self.happens(path, url.query, body)
             here = STORE.get(path)
             item = None if here is not None else next((x for x in STORE.get(above, ()) if str(x["id"]) == last), None)
@@ -402,7 +520,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     if why:
                         return self.answer(why, {"error": "refused"})
                     made.append(self.add(here, entry))
-                    self.made(made[-1], url.query)
+                    self.made(path, made[-1], url.query, entry.get("id") if isinstance(entry, dict) else None)
                 shown = served(bounded(made[0], False) if many is None else made)
                 return self.answer(C["created"], {**{k: shown for k in C["names"]}, **shown} if C["names"] and many is None else shown)
             if self.command in ("PUT", "PATCH"):
@@ -414,9 +532,11 @@ class H(http.server.BaseHTTPRequestHandler):
                     if why:
                         return self.answer(why, {"error": "refused"})
                     STORE[above].append({**body, "id": last})
-                    self.made(STORE[above][-1], url.query)
+                    self.made(above, STORE[above][-1], url.query, last)
                     LAST[0] = above
                     return self.answer(C["created"], bounded(STORE[above][-1], False))
+                if isinstance(body, dict) and any(isinstance(v, list) or isinstance(v, str) and parts(v) > 1 for v in body.values()):
+                    CHANGED.pop(id(item), None)             # its parts are new
                 item.update({k: v for k, v in body.items() if k != "id"} if isinstance(body, dict) else {})
                 return self.answer(200, served(bounded(item, False)))
             if self.command == "DELETE":
@@ -515,15 +635,16 @@ def reference_runs(caps: Iterable[Mapping[str, Any]], tree: ast.Module | None, r
     caps = [dict(c) for c in caps]
     ways = _hows(caps) if tree is not None else []
     speech, shapes = _shapes(tree) if tree is not None else ({"created": 200}, [])
-    waits = tree is not None and bool(re.search(r"\bsleep\b|\btime\b|\bwait", ast.unparse(tree)))
+    waits = tree is not None and bool(re.search(r"sleep|(?<!date)time(?!out)|wait|select|clock|datetime", ast.unparse(tree)))
     ran: dict[str, str] = {}
     stops: list[str] = []
 
     def of(shape: Mapping[str, Any], how: tuple[str, ...], without: int | None, mode: str) -> tuple[bool, set[str]]:
         name = f"{'+'.join(how)}{'/named' if shape['names'] else ''}{'/deep' if shape['deep'] else '/rich' if shape['rich'] else ''}{'/text ids' if shape['text_ids'] else ''}: " \
-               f"{'all bounds' if without is None else f'without bound {without + 1}'}{'' if mode == 'plain' else ', ' + mode}"
-        config = {**speech, "waits": waits, **shape, "without": without, "mode": mode,
-                  "caps": [{"n": _whole(c["limit"], c.get("strict")), "how": h} for c, h in zip(caps, how)]}
+               f"{'all bounds' if without is None else f'{"with a wide" if mode == "wide" else "without"} bound {without + 1}'}{'' if mode in ('plain', 'wide') else ', ' + mode}"
+        wide = [mode == "wide" and i == without for i in range(len(caps))]       # it keeps that bound, one too many
+        config = {**speech, "waits": waits, **shape, "without": None if mode == "wide" else without, "mode": mode,
+                  "caps": [{"n": _whole(c["limit"], c.get("strict")) + w, "how": h} for c, h, w in zip(caps, how, wide)]}
         outcome, told, at = run(name, config)
         if outcome not in ("PASS", "FAIL", "TIMEOUT"):            # a server that came up too late, say: once more
             outcome, told, at = run(name, config)
@@ -580,12 +701,15 @@ def _judge(caps: list[dict[str, Any]], speaks: Any, shapes: list, tree: ast.Modu
             elif not plain and of(*speaks, i, "sparing")[0]:
                 status, detail = OPEN, f"the test passes on a server without the bound \"{text}\" that honours a limit or a page in the request, keeps " \
                                        f"equal entries once and obeys a reset: {more}"
-            elif not plain and speaks[1][i] in LISTS and (why := _unlike(told)):
+            elif not plain and c["kind"] == "THINGS" and (why := _unlike(told)):
                 status, detail = OPEN, f"a product without the bound \"{text}\" could show only {n:g} of the entries for another reason: {why}. Make more than " \
                                        f"{n:g} entries that are alike in everything but a text of their own"
-            elif not plain and speaks[1][i] in LISTS and of(*speaks, i, "hidden")[0]:
+            elif not plain and c["kind"] == "THINGS" and of(*speaks, i, "hidden")[0]:
                 status, detail = OPEN, f"the test passes on a server without the bound \"{text}\" that shows none of the entries that are alike: assert that the " \
-                                       f"list has exactly {n:g}, or that they are in it, not only that it has no more"
+                                       f"list has exactly {n:g}, or that they are in it, not only that it has no more, and make all of them before the first list is read"
+            elif not plain and of(*speaks, i, "wide")[0]:
+                status, detail = OPEN, f"the test passes on a server that keeps the bound {n + 1:g} in place of \"{text}\" and has pages: assert that the " \
+                                       f"whole answer has exactly {n:g}, not only that it is shorter than what was made"
             elif not plain:
                 status, detail = SEES, ""
             elif any(of(x, speaks[1], None, "plain")[0] and not of(x, speaks[1], i, "plain")[0] for x in shapes if x["names"] and not x["rich"] and x != speaks[0]):
@@ -601,11 +725,11 @@ def _judge(caps: list[dict[str, Any]], speaks: Any, shapes: list, tree: ast.Modu
         out.append({"text": text, "status": status, "detail": detail})
 
 
-LISTS = ("first", "last", "newest")
 _WHY = {"FIELD": "the field \"{}\" is not the same in all of them (give it one value, or a text in which only a number differs, as \"note 1\", \"note 2\")",
-        "REQUEST": "\"{}\" of the request is not in all of them in the same way (what the request names must be in each)", "SENDER": "they were not all sent in the same way (headers, query)",
-        "SINCE": "some of them were read, changed or addressed after they were made and others were not",
-        "UNSURE": "the request to \"{}\" may have changed some of them (make it before them)", "WAITED": "the test waited while it made them"}
+        "REQUEST": "\"{}\" of the request is not in all of them in the same way (what the request names must be in each)", "HEADER": "the header \"{}\" of the request was not sent in the same way with each of them", "SENDER": "they were not all sent with the same query",
+        "SINCE": "some of them, or the list with them in it, were read or changed after they were made and others were not (make all of them first)",
+        "FORM": "entries with other values were sent to \"{}\" after them, and one entry may cancel or replace another (send those others first)",
+        "UNSURE": "a later request to \"{}\" may have changed some of them (make it before them)", "WAITED": "the test waited while it made them"}
 
 
 def _unlike(told: Iterable[str]) -> str:

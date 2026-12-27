@@ -169,6 +169,10 @@ class EvaluationOperator:
                 return self._leave(a, why)
             checks = (self._test_review(u, a, thaw(project.data), facts=facts) if kind == "TEST_REVIEW"
                       else getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data)))
+            asked = open_test_questions(facts) if kind == "TEST_REVIEW" else {}
+            yes = self._owner_accepted(u, pid, facts, asked) if asked else None
+            if yes is not None:                                    # CR-0024 amendment 1: answered by the owner, not by this rule
+                checks.update({k: "" for k in asked})
             ev = evaluation_of(project.data) or {}
             prior = u.projections.get(f"record:{DECISION_RECORD}", a["id"])
         failed = {k: v for k, v in checks.items() if v}
@@ -179,7 +183,10 @@ class EvaluationOperator:
                                       "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id"),
                                       **({"acknowledged_assumptions": list(acks)} if acks else {}),
                                       # CR-0024 C1/C2: a rule-based test review is never a human semantic review
-                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {})},
+                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {}),
+                                      # CR-0024 amendment 1: nothing but these questions speaks against the test, or the owner accepted them
+                                      **({"questions": [q for k in sorted(asked) for q in asked[k]]} if failed and set(failed) <= set(asked) else {}),
+                                      **({"accepted_questions": yes} if yes is not None and not failed else {})},
                     key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
@@ -511,6 +518,14 @@ class EvaluationOperator:
             # exemption)
             "vacuity_verified": _vacuity_problem(facts)}
 
+    @staticmethod
+    def _owner_accepted(u: Any, project_id: str, facts: Mapping[str, Any], asked: Mapping[str, list[str]]) -> dict | None:
+        """The owner's yes to every question that is open now about exactly this test (asmh.verify: accepted_test); None: ask."""
+        from asmh.core.api import ReadView
+        from asmh.verify.api import accepted_test
+        yes = accepted_test(ReadView(u), project_id, str(facts.get("handle")), str(facts.get("body_digest")), facts.get("requirement") or {})
+        return None if yes is None or {q for qs in asked.values() for q in qs} - set(yes["questions"]) else yes
+
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
         sid, pid = subj.get("id", ""), project.get("project_id")
@@ -539,6 +554,20 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def open_test_questions(facts: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """Check -> the questions it leaves for a person, for a check that found nothing else (CR-0024 amendment 1). A check that failed, did not
+    run or does not say whether it left a question is not in it: no yes covers that."""
+    from asmh.verify.api import vacuity_verdict
+    out: dict[str, list[str]] = {}
+    analysis, ran = (facts or {}).get("analysis"), (facts or {}).get("vacuity")
+    if isinstance(analysis, Mapping) and analysis.get("ok") is True and isinstance(analysis.get("review"), (list, tuple)) and analysis["review"]:
+        out["test_analysis_passes"] = [str(q) for q in analysis["review"]]
+    if isinstance(ran, Mapping) and isinstance(ran.get("review"), (list, tuple)) and ran["review"] \
+            and vacuity_verdict({"mode": (facts or {}).get("mode") or "BLACK_BOX"}, ran, analysis=analysis)[0]:
+        out["vacuity_verified"] = [str(q) for q in ran["review"]]
+    return out
 
 
 def _analysis_problem(analysis: Any) -> str:
