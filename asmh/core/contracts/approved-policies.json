@@ -56,6 +56,18 @@
             "approved_by": "Prateek (owner)",
             "decision_ref": "Prateek (owner), decision card 2026-12-11T16:15:04Z 'Approve v4' (cmsg_01RAYRSGvrV4ukAaEnMc8nv55QDDG2qWuRBecvmrtikEFQ); writes the two v3 implementation acceptance conditions into the policy text; Phase 0 development and configuration validation; production enforcement needs an authenticated (C14) owner approval over the active digest",
             "document_path": "governance/policies/asmh-dependency-admission-v4.json",
+            "status": "SUPERSEDED",
+            "scope": "PHASE0_DEVELOPMENT",
+            "superseded_by": "asmh-dependency-admission-v5",
+            "superseded_at": "2026-12-25T02:13:44Z"
+        },
+        {
+            "key": "dependencies.admission_policy",
+            "policy_id": "asmh-dependency-admission-v5",
+            "digest": "sha256:199fd439438d47e00864da40f54228c69bae7584e151edbac5203ae33c46649f",
+            "approved_by": "Prateek (owner)",
+            "decision_ref": "Prateek (owner), decision card 2026-12-25T02:13:44Z 'Approve all 7 as recommended', answer A1 (cmsg_01RAYRSGvrV4ukAaEnMc8nv5WSaiLBSf2oN7hGQR3tegGE); CR-0057: pinned source archives for the test command only, no other change; phase 2 development; production enforcement needs an authenticated (C14) owner approval over the active digest",
+            "document_path": "governance/policies/asmh-dependency-admission-v5.json",
             "status": "ACTIVE",
             "scope": "PHASE0_DEVELOPMENT"
         }

@@ -9,21 +9,23 @@ Fails (exit 1) when:
  3. a story of a phase that is not authorised has left NOT_STARTED, or risk R31 is no longer OPEN without treatment
     evidence and an owner decision (release, deploy and operations stay disabled until phases 4 and 6);
  4. with --changed (PR mode): a workstream branch changes a path outside its own packages, the shared paths and the
-    extra paths of its own stories, or any branch changes a forbidden path or a path disabled until a later phase;
+    extra paths of its own stories, or any branch changes a forbidden path (one the plan names as protected is judged by
+    rules 5 and 5b) or a path disabled until a later phase;
  5. (owner review 2026-12-12) a phase branch whose name is not a recognised workstream or governance branch; a workstream
     branch that changes a protected path (plan, CI, policies, acceptance, risk decisions), another workstream's owned
     file, or an existing shared file it does not own; a workstream branch whose ledger change touches another
     workstream's stories, acceptance or independent-review fields, risks or phase reviews (no self-acceptance); a
     governance branch that changes product code;
  5b. (SW4-06) any other branch (claude/*, phase0/*, ...) that changes a protected path, unless the file is exactly as on
-    a governance/* branch or the change goes into a governance/* branch, where the owner reviews it;
+    the merged governance line (governance/phase1-controls) or the change goes into a governance/* branch, where the owner
+    reviews it. A proposal on another governance/* branch does not count until it is merged there (P0C-02);
  6. a CANDIDATE_READY or ACCEPTED story without full traceability: its backlog requirement ids, acceptance tests that
     exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit;
  7. (integration checkpoint, owner review 2026-12-12 items 2 and 4) the integration branch (plan `integration_branch`)
     carries a file of another owner whose content is not exactly that file on a branch of its owner (a workstream's
-    phase1/ws-<x>-* tips; governance/* tips for protected paths), or a ledger entry that no owner branch holds (a story
+    phase1/ws-<x>-* tips; the merged governance line for protected paths), or a ledger entry that no owner branch holds (a story
     entry must equal its owner's; a requirement may not be more advanced than on any branch, and is never ACCEPTED or
-    independently reviewed there; risks, phase reviews and baseline only as on main or a governance branch). Files of
+    independently reviewed there; risks, phase reviews and baseline only as on main or the governance line). Files of
     the integration owner and of EXIT are authored on the integration branch itself.
  8. (mid-phase review 2026-12-12, B13) evidence scope: a story's `evidence_scope`, when given, is COMPONENT (the
     component's own tests) or INTEGRATED (exercised through the composed control plane). INTEGRATED needs
@@ -32,7 +34,14 @@ Fails (exit 1) when:
     test never stands for a criterion that depends on a persisted transition, authenticated evidence, a real external
     effect or a protected runtime. CANDIDATE_READY stories without a scope are counted (reported, not yet failing).
 
-Usage: check_phase_plan.py [--plan governance/plans/phase1-workstreams.json] [--branch NAME --changed BASE HEAD]
+ 9. (internal review P0EV-08) with --every-phase: a phase the owner authorised has no plan, so nothing of rules 1 to 8 is
+    checked for it; or a story is NOT_STARTED in the ledger although code under asmh/ names it. Without --every-phase
+    both are printed (NOT CHECKED, LEDGER BEHIND) and do not fail: the plan and the ledger are the owner's to merge.
+
+Every governance/plans/phase<N>-workstreams.json is checked; --plan checks that one alone. In PR mode the plan of the
+branch's own phase (phase<N>/...) gives the lanes, else the first one.
+
+Usage: check_phase_plan.py [--every-phase] [--plan FILE] [--branch NAME --changed BASE HEAD]
 Standard library only; run with python3 -I.
 """
 from __future__ import annotations
@@ -48,11 +57,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BACKLOG = ROOT / "design/baseline/06-backlog.md"
 LEDGER = ROOT / "governance/implementation-ledger.json"
+PLANS = ROOT / "governance/plans"
 DONE = ("CANDIDATE_READY", "ACCEPTED")
 SCOPES = ("COMPONENT", "INTEGRATED")
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED", "BLOCKED", "DEFERRED")
-SHA = re.compile(r"^[0-9a-f]{40}$")
-CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
+CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?\Z")
 
 
 def backlog_stories(phase: int | None = None) -> dict[str, int]:
@@ -171,6 +181,9 @@ def check_plan(plan: dict, ledger: dict) -> list[str]:
             errors.append(f"{s}: {e['status']} without an existing handoff file")
         w = stories.get(s, {}).get("ws", "?")
         branch = (e.get("candidate") or {}).get("branch", "")
+        own = plan.get("branch_patterns", {}).get("candidate")          # a phase built on another branch than workstream lanes
+        if own and re.match(own, branch):
+            continue
         if not branch.startswith(f"phase{phase}/ws-{w.lower()}-"):
             errors.append(f"{s}: candidate branch {branch!r} is not a workstream {w} branch (phase{phase}/ws-{w.lower()}-*)")
 
@@ -182,6 +195,36 @@ def check_plan(plan: dict, ledger: dict) -> list[str]:
     if r31.get("status") != "OPEN" and not (r31.get("treatment_evidence") and r31.get("owner_decision")):
         errors.append("R31 left OPEN without treatment evidence and an owner decision")
     return errors
+
+
+def named_in_code(phase: int, root: Path | None = None) -> dict[str, str]:
+    """{story: the first file under asmh/ that names it} for the stories of a phase."""
+    out: dict[str, str] = {}
+    for f in sorted(((root or ROOT) / "asmh").rglob("*.py")):
+        for s in re.findall(rf"\bS{phase}\.\d+\.\d+\b", f.read_text(encoding="utf-8")):
+            out.setdefault(s, str(f.relative_to(root or ROOT)))
+    return out
+
+
+def started_errors(phase: int, ledger: dict, named: dict[str, str]) -> list[str]:
+    """Rule 9: the ledger never says NOT_STARTED of a story whose code is in the tree."""
+    return [f"{s}: NOT_STARTED in the ledger, but {f} names it" for s, f in sorted(named.items())
+            if s in backlog_stories(phase) and ledger["stories"].get(s, {}).get("status", "NOT_STARTED") == "NOT_STARTED"]
+
+
+def phase_plans(folder: Path | None = None) -> dict[int, dict]:
+    out = {}
+    for f in sorted((folder or PLANS).glob("phase*-workstreams.json")):
+        plan = json.loads(f.read_text(encoding="utf-8"))
+        if f.name != f"phase{plan['phase']}-workstreams.json":
+            raise SystemExit(f"{f.name}: the plan inside is of phase {plan['phase']}")
+        out[plan["phase"]] = plan
+    return out
+
+
+def unplanned_phases(plans: dict[int, dict]) -> list[int]:
+    """The authorised phases nothing checks (phase 0 closed before there were workstream plans)."""
+    return sorted({ph for p in plans.values() for ph in p["authorised_phases"] if ph > 0} - set(plans))
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -215,8 +258,8 @@ def ledger_errors(plan: dict, w: str, before: dict, after: dict) -> list[str]:
 
 
 def _owner_of(plan: dict, f: str) -> str | None:
-    m = re.match(r"^governance/handoffs/phase\d+-ws-([a-z]+)-", f)
-    if m:
+    m = re.match(r"^governance/handoffs/phase\d+-ws-([a-z0-9]+)-", f)
+    if m and (m.group(1).upper() in plan["workstreams"] or m.group(1).isalpha()):
         return m.group(1).upper()
     if f in plan.get("path_owners", {}):
         return plan["path_owners"][f]
@@ -238,12 +281,6 @@ def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
 
 
 GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
-
-
-def _line() -> list[str]:
-    """P0C-02: the merged governance line alone decides what a protected path may hold. Any other governance/* branch is a
-    proposal: only the line and main are protected on the host, so the builder can push such a branch himself."""
-    return [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]
 
 
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
@@ -269,7 +306,7 @@ def file_owners(plan: dict, f: str) -> set[str]:
 
 def integration_errors(plan: dict, changes, base: str | None, head: str | None) -> list[str]:
     ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"origin/{plan.get('integration_branch')}"]
-    gov_refs = _line()
+    gov_refs = [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]         # P0C-02: merged, not proposed
     if not ws_refs:
         return ["integration: no workstream branch tips are available to compare with (fail closed; fetch them)"]
     trees = _trees(ws_refs + gov_refs + ([head] if head else []))
@@ -360,15 +397,15 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
 
 def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
     """Rule 5b (SW4-06): on a branch in no lane, a protected path is exactly as on the merged governance line (GOVERNANCE_LINE).
-    V-IA-06: an old copy that some earlier governance branch still holds is not a current decision of the owner. P0C-02: nor is
-    a governance branch that was never merged; merge it first."""
+    P0C-02: no other governance/* branch counts. Anybody who can push a branch can push one of that name, so a file there is a
+    proposal; the owner's decision is its merge into the line, which is protected on GitHub. V-IA-06: an old copy is none either."""
     hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
     if not hit:
         return []
-    trees = _trees(_line() + ([head] if head else []))
-    here, line = trees.get(head, {}) if head else {}, trees.get(GOVERNANCE_LINE, {})
-    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the merged governance "
-            f"line; change it on a governance/* branch, have the owner merge that, then take its copy"
+    line = _trees([GOVERNANCE_LINE]).get(GOVERNANCE_LINE, {})
+    here = _trees([head]).get(head, {}) if head else {}
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the governance line "
+            f"{GOVERNANCE_LINE}; change it on a governance/* branch, which the owner reviews and merges into that line first"
             for f in hit if here.get(f) is None or here[f] != line.get(f)]                          # a deletion never
 
 
@@ -381,7 +418,9 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
     for f, st in changes:
         for p, why in plan.get("forbidden_paths", {}).items():
-            if _under(f, p) and not _verbatim_addition(plan, f, st, p, head):
+            # a file the plan names as protected inside such a directory (approved-policies.json: no baseline copy, the owner's record)
+            # goes the way of every protected path: changed on the governance line, elsewhere exactly as merged there
+            if _under(f, p) and f not in plan.get("protected_paths", []) and not _verbatim_addition(plan, f, st, p, head):
                 errors.append(f"{f}: forbidden path ({why})")
         for p, ph in plan.get("disabled_until_phase", {}).items():
             if _under(f, p) and phase < ph:
@@ -391,8 +430,10 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
         return errors + integration_errors(plan, changes, base, head)
     if pats and re.match(pats["governance"], branch):
         code = [f for f, _ in changes if f.startswith("asmh/") and not any(_under(f, p) for p in plan["protected_paths"])]
-        return errors + [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
-    m = re.match(rf"^phase{phase}/ws-([a-z]+)-", branch)
+        errors += [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
+        # P0C-02: a governance/* branch is a proposal for the governance line; into another branch it brings what was merged there
+        return errors if not target or re.match(pats["governance"], target) else errors + protected_copy_errors(plan, changes, head)
+    m = re.match(rf"^phase{phase}/ws-([a-z0-9]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]
     if not m:                                           # not a phase branch: the global rules and rule 5b
@@ -436,19 +477,7 @@ def changed_files(base: str, head: str) -> list[tuple[str, str]]:
     return list(zip(f[1::2], f[0::2], strict=True))
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--plan", default="governance/plans/phase1-workstreams.json")
-    ap.add_argument("--branch", default="")
-    ap.add_argument("--changed", nargs=2, metavar=("BASE", "HEAD"))
-    a = ap.parse_args(argv)
-    plan = json.loads((ROOT / a.plan).read_text(encoding="utf-8"))
-    ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
-    errors = check_plan(plan, ledger)
-    if a.changed:
-        base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1],
-                                target=a.changed[0].removeprefix("origin/"))
+def report(plan: dict, ledger: dict) -> None:
     counts: dict[str, int] = {}
     for v in plan["stories"].values():
         counts[v["ws"]] = counts.get(v["ws"], 0) + 1
@@ -465,7 +494,43 @@ def main(argv=None) -> int:
             k = e.get("evidence_scope") or "UNSCOPED"
             scopes[k] = scopes.get(k, 0) + 1
     print(f"evidence scope of candidate/accepted stories (rule 8): {dict(sorted(scopes.items()))}")
-    for e in errors:
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plan", help="check this plan alone (default: every plan of governance/plans)")
+    ap.add_argument("--every-phase", action="store_true", help="fail when an authorised phase has no plan")
+    ap.add_argument("--branch", default="")
+    ap.add_argument("--changed", nargs=2, metavar=("BASE", "HEAD"))
+    a = ap.parse_args(argv)
+    if a.plan:
+        plan = json.loads((ROOT / a.plan).read_text(encoding="utf-8"))
+        plans = {plan["phase"]: plan}
+    else:
+        plans = phase_plans()
+    if not plans:
+        print("FAIL: no phase plan to check")
+        return 1
+    ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    for phase, plan in sorted(plans.items()):
+        errors += check_plan(plan, ledger)
+        report(plan, ledger)
+    unplanned = unplanned_phases(plans) if a.every_phase or not a.plan else []
+    gaps = [("NOT CHECKED", f"phase {n} is authorised and has no plan (governance/plans/phase{n}-workstreams.json): its {len(backlog_stories(n))} "
+                            "stories have no owner, status or evidence check") for n in unplanned]
+    gaps += [("LEDGER BEHIND", why) for n in sorted({*plans, *unplanned}) for why in started_errors(n, ledger, named_in_code(n))]
+    if a.every_phase:
+        errors += [why for _kind, why in gaps]
+    else:
+        print("".join(f"{kind}: {why}\n" for kind, why in gaps), end="")
+    if a.changed:
+        m = re.match(r"^phase(\d+)/", a.branch)
+        plan = plans.get(int(m.group(1)) if m else 0) or plans[min(plans)]
+        base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1],
+                                target=a.changed[0].removeprefix("origin/"))
+    for e in dict.fromkeys(errors):
         print("FAIL:", e)
     print("PHASE PLAN CHECK:", "FAIL" if errors else "PASS")
     return 1 if errors else 0

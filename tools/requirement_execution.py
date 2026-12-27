@@ -134,7 +134,7 @@ OUTPUT_PATHS = ("candidates/integration/phase1-requirement-checklist.json",
 PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
 CI_REPO = "pmgarg/asmh"
 CI_WORKFLOW = ".github/workflows/ci.yml"
-CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[[a-z_]+\])?")      # P0C-01: " [push]", " [workflow_dispatch]", none on a PR
+CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[(push|schedule|workflow_dispatch)\])?")
 CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "shard", "job_id", "job_name",
              "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
 CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"
@@ -168,7 +168,9 @@ CI_TEST_STEP = "Developer and acceptance tests, shard"     # ci.yml: "<this> ${{
 CI_UPLOAD_STEP = re.compile(r"Run actions/upload-artifact@[0-9a-f]{40}")   # ci.yml's `if: always()` report upload
 CI_STAGES = ("SUCCESS", "CANCELLED", "FAILED")
 # pytest's short test summary lines in a GitHub job log ("<timestamp> FAILED tests/x.py::test - reason")
-FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/[^\s]+?)(?: - .*)?$")
+FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/.*)$")
+# P0B-02: what the line names: a file or test without a space, or a test case whose id in brackets may hold any text
+FAILED_NODE = re.compile(r"(tests/[^\s\[]+(?:\[.*?\])?)(?: - |$)")
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -866,12 +868,17 @@ def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[
 
 
 def failing_nodes(log: bytes) -> list[str]:
-    """The test nodes a pytest run in a GitHub job log reports FAILED or ERROR (its short test summary)."""
+    """The test nodes a pytest run in a GitHub job log reports FAILED or ERROR (its short test summary). P0B-02: none when a line
+    cannot be read in one way only: the failure is then of no named test, and counts for the whole shard."""
     out = set()
     for line in log.decode("utf-8", "replace").splitlines():
         m = FAILED_LINE.match(line.strip())
-        if m:
-            out.add(m.group(1))
+        if not m:
+            continue
+        node = FAILED_NODE.match(m.group(1))
+        if node is None or "[" in node.group(1) and "] - " in m.group(1)[node.end():]:
+            return []
+        out.add(node.group(1))
     return sorted(out)
 
 
@@ -1495,6 +1502,8 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
                     raise CIRefused("the downloaded artifact differs from the recorded digest or the stored zip")
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
+    if not recs and not krecs:
+        problems.append(f"no CI or KVM record in {EVIDENCE_DIR}: nothing was verified")        # P0B-03
     out = {"checked": len(recs), "problems": problems}
     if cancelled:
         out["cancelled_executions"] = cancelled
@@ -2423,8 +2432,9 @@ def _inventory_diff(mine: dict, theirs: dict) -> list[str]:
 
 # --------------------------------------------------------------------------------------------- local run
 def run_local(nodes: list[str], root: Path = ROOT, batch: int = 8, python: str = sys.executable,
-              basetemp: str | None = None) -> list[dict]:
-    """Run the mapped nodes on the committed, clean candidate; one JUnit report per batch of test files."""
+              basetemp: str | None = None, failed: list[str] | None = None) -> list[dict]:
+    """Run the mapped nodes on the committed, clean candidate; one JUnit report per batch of test files. `failed` receives a
+    line for every batch that did not pass or wrote no report."""
     prov = provenance(root)
     if prov["asmh.dirty"] != "false":
         raise SystemExit("refusing: the work tree is not clean, so no run could be bound to a commit")
@@ -2443,9 +2453,14 @@ def run_local(nodes: list[str], root: Path = ROOT, batch: int = 8, python: str =
         sel = [n for f in group for n in by_file[f]]
         print(f"batch {i // batch}: {len(group)} files, {len(sel)} nodes", flush=True)
         before = provenance(root)                  # a batch after a test dirtied the tree is recorded as dirty
-        subprocess.run(args + sel, cwd=root)
+        junit.unlink(missing_ok=True)              # P0B-04: never the report of an earlier run
+        code = subprocess.run(args + sel, cwd=root).returncode
+        if code and failed is not None:
+            failed.append(f"batch {i // batch}: pytest ended with {code}")
         if not junit.is_file():
             print(f"batch {i // batch}: no junit written", flush=True)
+            if failed is not None and not code:
+                failed.append(f"batch {i // batch}: no report")
             continue
         if before["asmh.commit"] != prov["asmh.commit"]:
             raise SystemExit("refusing: HEAD moved during the run")
@@ -2515,9 +2530,12 @@ def main(argv: list[str]) -> int:
                     if funcs.get(n["id"].split("[", 1)[0], {}).get("collected")})
     if a.only:
         nodes = [n for n in nodes if n.split("::", 1)[0] in a.only]
-    recs = run_local(nodes, ROOT, a.files_per_batch, basetemp=a.basetemp)
+    failed: list[str] = []
+    recs = run_local(nodes, ROOT, a.files_per_batch, basetemp=a.basetemp, failed=failed)
     print(json.dumps([{k: v for k, v in x.items() if k != "nodes"} for x in recs], indent=1))
-    return 0
+    for line in failed:
+        print(f"FAILED {line}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

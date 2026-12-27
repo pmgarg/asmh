@@ -12,6 +12,7 @@
 | asmh-trust-policy-v3.json | sha256:aab8c6b61d18039357c8264d160ad1ae26d9b92d435c0a23a6b4c73b2e6d2675 | ACTIVE (approved 2026-12-11 15:54 UTC for Phase 0 development and configuration validation) |
 | asmh-dependency-admission-v3.json | sha256:b6b74c388ffb32e33fd679e943a750cf05d58ab9c801e52fd2466dac38c22ca5 | SUPERSEDED by v4 2026-12-11 16:15 UTC (was ACTIVE from 15:54 UTC with 2 implementation acceptance conditions; kept for audit) |
 | asmh-dependency-admission-v4.json | sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c | ACTIVE (approved 2026-12-11 16:15 UTC, decision card; writes the 2 v3 acceptance conditions into the text) |
+| asmh-dependency-admission-v5.json | sha256:199fd439438d47e00864da40f54228c69bae7584e151edbac5203ae33c46649f | APPROVED for phase 2 (owner decision card 2026-12-25 02:13 UTC, 'Approve all 7 as recommended', answer A1; CR-0057: source archives for the test command only). ACTIVE, and v4 SUPERSEDED, once the phase 2 branch registers it after this file is merged. Phase 1 and `main` keep v4 |
 
 Both are restatements of the frozen draft.6 requirements named in each document's `sources`; they add no new control.
 A register entry is added only after the owner approves, recording `approved_by` and `decision_ref`.
