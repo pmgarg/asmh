@@ -41,7 +41,7 @@ its own budget stopped goes on with a higher one, within what the project's budg
 ``questions.json`` lists such tasks too (``budgets``).
 
 REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason}`` (CR-0083): the next version of an approved
-requirement is created and submitted; another person reviews it and the owner approves it like every other requirement, and only
+requirement is created and submitted; an owner who is another person reviews and approves it like every other requirement, and only
 then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
 
 QA_REPLACEMENT / ``approve``, target ``{signed, reason}`` (CR-0091, FR-POL-06): a QA manifest that changes or drops an earlier obligation
@@ -317,13 +317,21 @@ class OwnerOperations:
 
     def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import propose_owner_change
+        from asmh.verify.api import independence_problem
         _exactly(target, "requirement", "version", "change", "reason")
         owner = self._owner(project_id, grant)
-        others = [p for p in self.cp.directory.principals if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)]
-        if not others:
-            raise ValidationError("you would be the author of the new version, and its review needs another person with the owner role: "
-                                  "none is in this plane's directory")
-        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"])
+        trust = self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        me = trust.register.find(owner["id"], "OWNER_APPROVER", grant["keyid"])
+        others = {p: independence_problem(me, trust.active(p, "OWNER_APPROVER")) for p in self.cp.directory.principals
+                  if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)}
+        if all(others.values()):
+            raise ValidationError("you would be the author of the new version, and its review and its approval need another person with the "
+                                  "owner role: " + ("; ".join(f"{p}: {why}" for p, why in sorted(others.items()))
+                                                    or "none is in this plane's directory"))
+        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"],
+                                    same_person=[p for p, why in others.items() if why])
 
     def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import withdraw_owner_change
