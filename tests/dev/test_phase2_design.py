@@ -235,7 +235,12 @@ def test_an_effect_that_is_never_said_for_certain_is_recorded_and_becomes_the_ow
         for _ in range(3):                                                        # the same submission, its answer lost: one refusal
             with pytest.raises(ValidationError, match="creates PATH in the working directory") as e:
                 submit(p, say("no new files"), f"n{n}")
-    assert criterion in str(e.value) and current(p) is None and len(_refusals(p)) == DS.MAX_UNSAID_REFUSALS
+            # an agent's call is named by its content: each answer asks for other words, so that the next call is a new one
+            assert f"`not known, refused {n + 1} times`" in str(e.value)
+    assert all([u["said"] for u in thaw(r.data)["unsaid"]] == ["no new files"] for r in _refusals(p))
+    with pytest.raises(ValidationError, match="nothing else happens"):            # words that were never asked about are asked about first
+        submit(p, say("nothing else happens"), "other words")
+    assert criterion in str(e.value) and current(p) is None and len(_refusals(p)) == DS.MAX_UNSAID_REFUSALS + 1
     submit(p, say("no new files"), "taken")
     (gap, *_) = DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
     assert "no new files" in gap

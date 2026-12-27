@@ -191,6 +191,11 @@ def side_effect_problems(obligation: Mapping | None, *, declared: bool | None = 
     return out
 
 
+def unsaid_effects(obligation: Mapping | None) -> list[str]:
+    """The entries that `side_effect_problems(declared=False)` is about: only their words say what kind of effect they are."""
+    return [e for e in side_effects(obligation) if side_effect_class(e) != "WORKING_DIRECTORY" and declared_class(e) is None]
+
+
 def disk_expectation(rec: Mapping) -> dict | None:
     """The test's disk expectation, normalised (every key, defaults filled); None when the test carries none."""
     d = rec.get("disk") if isinstance(rec, Mapping) else None

@@ -800,24 +800,34 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
     ``criteria_texts`` (required, cold review N2-13): the APPROVED criteria's given/when/then
     (approved_criterion_texts), so a route that cannot restart the candidate is refused for an obligation covering a
     criterion whose text needs a restart."""
-    if not compilation:
-        return []
     from asmh.verify import api as verify_api
     # CP22 cold review C1-08: the design defect is recognised by the reason's CODE, never by a phrase in its text (a
     # reason embeds design-authored text such as a trigger ref); a reason without a code is a gap (fail closed)
-    return [str(why) for _, (route, why) in sorted(verify_api.design_routes(compilation,
-                                                                            criteria_texts=criteria_texts,
-                                                                            phase=phase, timing=timing).items())
-            if route is None and why and not verify_api.design_defect(why)]
+    return [str(why) for _, why in _unrouted(compilation, criteria_texts, phase=phase, timing=timing) if not verify_api.design_defect(why)]
+
+
+def _unrouted(compilation: Mapping[str, Any] | None, criteria_texts: Mapping[str, Any], *, phase: int = 1, timing: Any = None) -> list[tuple[str, Any]]:
+    """(obligation id, the reason with its code) of every obligation of the design that no route takes."""
+    if not compilation:
+        return []
+    from asmh.verify import api as verify_api
+    return [(str(oid), why) for oid, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts, phase=phase,
+                                                                                     timing=timing).items())
+            if route is None and why]
 
 
 def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[Any]:
     """The reasons (asmh.verify.reason, with their code) of the obligations that `contract_slips` tells."""
-    if not compilation:
-        return []
     from asmh.verify import api as verify_api
-    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items())
-            if route is None and why and verify_api.route_reason_kind(why) == "CONTRACT_SLIP"]
+    return [why for _, why in _unrouted(compilation, criteria_texts) if verify_api.route_reason_kind(why) == "CONTRACT_SLIP"]
+
+
+def unsaid_words(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any], phase: int = 1, timing: Any = None) -> list[dict[str, str]]:
+    """The effects and events of the design whose words do not say for certain what they are: {obligation, field, said}."""
+    from asmh.verify.api import unsaid_entries
+    obs = {str(o.get("id")): o for o in (compilation or {}).get("test_obligations") or () if isinstance(o, Mapping)}
+    return [{"obligation": oid, "field": field, "said": said} for oid, why in _unrouted(compilation, criteria_texts, phase=phase, timing=timing)
+            if getattr(why, "code", None) in UNSAID for field, said in unsaid_entries(obs[oid], why.code) or [("side_effects", str(why))]]
 
 
 def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
@@ -832,7 +842,8 @@ def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Map
 # V-RCA-01, V-RCA-02: what was said in a design that the submission refused (one record per refused submission). The refused design itself
 # is kept nowhere, so without this record nobody could tell how often the author was asked, or that an effect was said and then left out.
 DESIGN_REFUSAL = "design_refusal"
-MAX_UNSAID_REFUSALS = 2     # refusals of one design version for an effect or event not said for certain; then the owner is asked about it
+MAX_UNSAID_REFUSALS = 2     # refusals of the same words of an effect or event not said for certain; then the owner is asked about it
+MAX_UNSAID_ROUNDS = 6       # TBC (owner-tunable): refusals for such words, always other ones, of one design version; then the owner too
 UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID"})
 SAID_FIELDS = ("side_effects", "events_emitted")
 
@@ -851,10 +862,10 @@ def _said(compilation: Any) -> list[dict[str, str]]:
 
 
 def _design_base(view, project_id: str) -> str:
-    """The design version a submission would follow: each accepted version starts the count of its refusals again."""
+    """The design version a submission would follow, and the requirements it is for: a new one of either starts the count again."""
     cur = current_design_record(view, project_id)
     n = sum(1 for p in view.projections("record:design_compilation") if p.data.get("project_id") == project_id)
-    return f"{cur.entity_id}@{cur.version}" if cur is not None else f"none-after-{n}"
+    return f"{f'{cur.entity_id}@{cur.version}' if cur is not None else f'none-after-{n}'} {content_digest(approved_requirement_versions(view, project_id))}"
 
 
 def _refusals(view, project_id: str) -> list:
@@ -862,15 +873,32 @@ def _refusals(view, project_id: str) -> list:
                   key=lambda p: p.last_seq)
 
 
-def unsaid_too_often(view, project_id: str, refusal_id: str) -> bool:
-    """V-RCA-01: the author was asked MAX_UNSAID_REFUSALS times to say the effects or events of this design version for certain, so
-    nobody knows them and it is the owner's question (capability_gaps reads the recorded design). `refusal_id`: this submission's own."""
+def _word(e: Mapping[str, Any]) -> str:
+    return " ".join(str(e["said"]).lower().split())
+
+
+def unsaid_too_often(view, project_id: str, refusal_id: str, unsaid: list[dict[str, str]]) -> bool:
+    """V-RCA-01: the author was asked MAX_UNSAID_REFUSALS times what each of these effects or events is, and said the same again, so
+    nobody knows it and it is the owner's question (capability_gaps reads the recorded design). Words that the author never had refused
+    are not put to the owner, until MAX_UNSAID_ROUNDS ends that too. `refusal_id`: this submission's own."""
     base = _design_base(view, project_id)
-    return sum(1 for p in _refusals(view, project_id)
-               if p.entity_id != refusal_id and p.data.get("base") == base and p.data.get("unsaid")) >= MAX_UNSAID_REFUSALS
+    asked = [{_word(e) for e in p.data["unsaid"]} for p in _refusals(view, project_id)
+             if p.entity_id != refusal_id and p.data.get("base") == base and p.data.get("unsaid")]
+    return len(asked) >= MAX_UNSAID_ROUNDS or all(sum(_word(e) in a for a in asked) >= MAX_UNSAID_REFUSALS for e in unsaid)
 
 
-def record_design_refusal(engine, project_id: str, refusal_id: str, compilation: Any, why: list[str], *, unsaid: bool, run_id: str,
+def say_it_again(view, project_id: str, refusal_id: str) -> str:
+    """What to do for an author who cannot say an effect or event for certain. An agent's call is named by its content
+    (proposal_tool.envelope_ids): the same call again gets the stored refusal and is never counted, so each one needs its own rationale."""
+    base = _design_base(view, project_id)
+    rows = [p.entity_id for p in _refusals(view, project_id) if p.data.get("base") == base and p.data.get("unsaid")]
+    n = 1 + (rows.index(refusal_id) if refusal_id in rows else len(rows))                  # a repeat after a stop is told the same
+    return (f"if neither the request nor a criterion tells what an effect or event named below is, submit the design again as it is, with a "
+            f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked. The same call without a new "
+            "rationale only gets this answer again")
+
+
+def record_design_refusal(engine, project_id: str, refusal_id: str, compilation: Any, why: list[str], *, unsaid: list[dict[str, str]], run_id: str,
                           actor: Mapping[str, str]) -> None:
     from asmh.core.api import ReadView
     with engine.store.read() as u:
@@ -878,23 +906,25 @@ def record_design_refusal(engine, project_id: str, refusal_id: str, compilation:
         if view.projection(f"record:{DESIGN_REFUSAL}", refusal_id) is not None:       # refused before a stop lost the answer
             return
         base = _design_base(view, project_id)
-    engine.put_record(DESIGN_REFUSAL, refusal_id, {"project_id": project_id, "run_id": run_id, "base": base, "unsaid": bool(unsaid),
+    engine.put_record(DESIGN_REFUSAL, refusal_id, {"project_id": project_id, "run_id": run_id, "base": base, "unsaid": list(unsaid),
                                                    "why": [str(w)[:2000] for w in why], "said": _said(compilation)},
                       project_id=project_id, actor=actor, idempotency_key=f"design-refusal:{refusal_id}")
 
 
 def said_then_withdrawn(view, project_id: str, compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
     """V-RCA-02: the effects and events that a refused version of this design said and this one does not say, each with what its
-    obligation says now. A fact for the reviewer, never a judgement: a better wording of the same effect is listed too."""
+    obligation says now, as effect or event, and the other obligations that say the same words. A fact for the reviewer, never a judgement:
+    a better wording of the same effect is listed too."""
     now, there = _said(compilation), {str(o.get("id")) for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
-    word = lambda e: (e["field"], " ".join(e["said"].lower().split()))
     out: dict[tuple, dict[str, Any]] = {}
     for p in _refusals(view, project_id):
         for e in thaw(p.data).get("said") or ():
             same = [n for n in now if n["obligation"] == e["obligation"]] if e["obligation"] in there else now
-            if not any(word(n) == word(e) for n in same):
-                out[(e["obligation"], *word(e))] = {**e, "now": [n["said"] for n in same if n["field"] == e["field"]]
-                                                    if e["obligation"] in there else "the design has no such obligation any more"}
+            if not any(_word(n) == _word(e) for n in same):
+                others = sorted({n["obligation"] for n in now if _word(n) == _word(e)})
+                out[(e["obligation"], e["field"], _word(e))] = {
+                    **e, "now": [n["said"] for n in same] if e["obligation"] in there else "the design has no such obligation any more",
+                    **({"said_by": others} if others else {})}
     return list(out.values())
 
 
@@ -905,6 +935,27 @@ def stage_wait_key(kind: str) -> str:
 
 MAX_GAP_ASKS = 3        # TBC (owner-tunable): asks of one capability gap through the bare escalation port (no WaitBounds)
 GAP_LAPSED = ("EXPIRED", "REVOKED", "STALE", "SUPERSEDED", "CANCELLED")
+
+
+def _round(noes: Any) -> str:
+    """The part of an idempotency key that tells the asks of one gap apart: after how many of the owner's noes."""
+    return f":after-{len(noes)}" if noes else ""
+
+
+def _only_unsaid(gaps: list[str], unsaid: list[dict[str, str]]) -> bool:
+    """Better words alone could close every one of these gaps."""
+    return {g.split(":", 1)[0] for g in gaps} == {e["obligation"] for e in unsaid}
+
+
+def _noes_before(view, project_id: str, gaps: list[str], unsaid: list[dict[str, str]]) -> dict[str, Any]:
+    """{noes} when the owner said no to one of these gaps in an earlier version of the design: the new question says so."""
+    open_now = {_word(e) for e in unsaid} | set(gaps)
+    before = [p for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}") if p.data.get("project_id") == project_id
+              and p.data.get("decision") == "DENIED" and open_now & {*map(_word, p.data.get("unsaid") or ()), *(p.data.get("gaps") or ())}]
+    if not before:
+        return {}
+    last = thaw(max(before, key=lambda p: p.last_seq).data)
+    return {"noes": [*last.get("noes", ()), {"approval": last.get("approval")}]}
 
 
 def capability_gap_wait_key(gid: str) -> str:
@@ -1188,12 +1239,14 @@ class DesignStageController:
                                                         criteria_texts=approved_criterion_texts(view, project_id),
                                                         phase=self.phase, timing=self.timing_of(project_id))
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
+                unsaid = unsaid_words(comp_now, criteria_texts=approved_criterion_texts(view, project_id), phase=self.phase,
+                                      timing=self.timing_of(project_id)) if gaps else []
                 seen = view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) if gaps else None
                 # CORE2-05: a gap on record whose ask was never made (a stop, or a refused write, between the two) is asked now
                 if gaps and (seen is None or not any(seen.data.get(k) for k in ("approval", "asks", "disposition"))
                              and (self.waits is not None or self.escalate is not None)):
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
-                                 "version": design.version, "gaps": gaps, "status": "ESCALATED",
+                                 "version": design.version, "gaps": gaps, "unsaid": unsaid, "only_unsaid": _only_unsaid(gaps, unsaid), **_noes_before(view, project_id, gaps, unsaid), "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
             undelivered = self._undelivered_design(view, project_id, design) if pstate == "DESIGN" else None
             checks_due = False
@@ -1229,6 +1282,7 @@ class DesignStageController:
                     done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
         if undelivered is not None:
             done += self._ask_for_design(project_id, *undelivered)
+        done += self._gaps_after_a_no(project_id)                        # first: an answer about a design that was replaced opens nothing
         done += self._gap_dispositions(project_id)
         if gap is not None:
             done.append(self._capability_gap(project_id, *gap))
@@ -1416,30 +1470,88 @@ class DesignStageController:
             self.engine.put_record(CAPABILITY_GAP_RECORD, gid, dict(body), project_id=project_id,
                                    actor=self.requested_by, idempotency_key=f"capgap:{gid}", expected_version=0)
         except Conflict:
-            with self.engine.store.read() as u:
-                p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
-            if p is None or any(p.data.get(k) for k in ("approval", "asks", "disposition")):
-                return f"verifier capability gap already recorded {gid}"
-        apr, extra = None, {}
+            pass
+        with self.engine.store.read() as u:                              # the record as it is, also when it was there before
+            p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
+        if p is None or any(p.data.get(k) for k in ("approval", "asks", "disposition")):
+            return f"verifier capability gap already recorded {gid}"
+        body = thaw(p.data)
+        apr, extra, noes = None, {}, list(body.get("noes") or ())
         if self.waits is not None:
             key = capability_gap_wait_key(gid)
-            r = self.waits.escalate(project_id, key,
-                                    f"VERIFIER_CAPABILITY_GAP: design record {body['record']} has "
-                                    f"{len(body['gaps'])} obligation(s) no phase-1 verifier route can observe; the "
-                                    "owner decides (DENY: a requirements revision task; GRANT: the owner withdraws or "
-                                    "defers the requirement)",
+            r = self.waits.escalate(project_id, key, self._gap_question(body),
                                     details={"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
-                                             "digest": body["digest"], "gaps": list(body["gaps"])[:20]},
+                                             "digest": body["digest"], "gaps": list(body["gaps"])[:20], "noes": noes},
                                     hold=False)     # ask-only, as before: a gap never held the project
             apr, extra = r.get("escalation"), {"wait": key, "asks": 1}
         elif self.escalate is not None:
             apr, extra = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
-                                                    "digest": body["digest"], "gaps": list(body["gaps"])}), {"asks": 1}
+                                                    "digest": body["digest"], "gaps": list(body["gaps"]),
+                                                    **({"noes": noes} if noes else {})}), {"asks": 1}
         if extra:
             # P2-RV-04: the owner's decision of this ask is consumed (_gap_dispositions); keep which ask it is
             self._update_gap(project_id, gid, {**({"approval": apr} if isinstance(apr, str) and apr else {}), **extra},
-                             f"capgap-ask:{gid}")
+                             f"capgap-ask:{gid}{_round(noes)}")
         return f"verifier capability gap escalated {body['record']}: {len(body['gaps'])} obligation(s) unroutable"
+
+    @staticmethod
+    def _gap_question(body: Mapping[str, Any]) -> str:
+        """V-UBA-02: what the owner reads: each gap in the design's words (the first ones; the rest is in the wait's details), then what
+        each answer does."""
+        if body.get("only_unsaid"):
+            rows = [f"{e['obligation']}: {str(e['said'])[:120]!r}" for e in body["unsaid"]]
+            what = "the design's author was asked what these expected effects or events are, and did not say it for certain"
+            no = "one more design task, which is shown your words: say what each one is, or that it is left out"
+        else:
+            rows = [str(g)[:220] for g in body["gaps"]]
+            what = f"{len(rows)} obligation(s) no verifier route of this control plane can observe"
+            no = "a requirements revision task"
+        shown: list[str] = []
+        while len(shown) < len(rows) and len("; ".join([*shown, rows[len(shown)]])) <= 480:
+            shown.append(rows[len(shown)])
+        more = f"; and {len(rows) - len(shown)} more" if len(rows) > len(shown) else ""
+        again = " You said no to this before, and the design still says it." if body.get("noes") else ""
+        return (f"VERIFIER_CAPABILITY_GAP: design record {body['record']}: {what}: {'; '.join(shown)}{more}.{again} The owner decides (DENY: {no}; "
+                "GRANT: the owner withdraws or defers the requirement)")
+
+    def _gaps_after_a_no(self, project_id: str) -> list[str]:
+        """V-UBA-01: the owner's no opened a task, the task has ended and the design is still the same one: nothing would move the project any
+        more, so the gap is open again and the next step asks. Not while anybody works on it or is asked something, and not for a task
+        that ended FAILED_TERMINAL, which has its own question (K2 T15). A gap of a design that was replaced, or that is for requirements
+        that changed since, is over, and so is its question."""
+        from asmh.core.api import ReadView
+        from asmh.sched.waits import maintenance_questions
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            pj, design = view.projection("project", project_id), current_design_record(view, project_id)
+            comp = compilation_of(design)[0] if design is not None else None
+            current = design_record_digest(design.data) if comp is not None and not requirement_version_problems(view, project_id, comp) else None
+            gaps = [p for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}") if p.data.get("project_id") == project_id]
+            over = [p for p in gaps if p.data.get("digest") != current and p.data.get("approval") and not p.data.get("disposition")]
+            busy = any(self._live_task(view, project_id, k) for k in ("ELICITATION", "DESIGN")) or any(
+                a.state == "REQUESTED" and a.data.get("project_id") == project_id and a.entity_id not in maintenance_questions(view, project_id)
+                for a in view.projections("approval"))
+            again = []
+            for p in gaps if pj is not None and pj.state == "DESIGN" and not busy else ():
+                if p.data.get("digest") == current and p.data.get("disposition") in ("REVISION_TASK", "DESIGN_TASK"):
+                    mine = [t for t in view.projections("task") if t.data.get("project_id") == project_id and any(
+                        isinstance(r, Mapping) and r.get("record") == p.entity_id for r in t.data.get("reason") or ())]
+                    if mine and (last := max(mine, key=lambda t: t.last_seq)).state != "FAILED_TERMINAL":
+                        again.append((p, last.entity_id))
+        for p in over:
+            if p.data.get("wait") and self.waits is not None:
+                if (dec := self.waits.owner_decision(project_id, p.data["wait"])) is not None:
+                    self.waits.dispose(project_id, p.data["wait"], approval=dec[1])
+                self.waits.settle(project_id, p.data["wait"])
+            if self._update_gap(project_id, p.entity_id, {"disposition": "SUPERSEDED"}, f"capgap-over:{p.entity_id}:{p.version}", version=p.version):
+                out.append(f"verifier capability gap {p.entity_id}: its design was replaced: not asked any more")
+        for p, task in again:
+            noes = [*thaw(p.data).get("noes", ()), {"approval": p.data.get("approval"), "task": task}]
+            if self._update_gap(project_id, p.entity_id, {"noes": noes, **dict.fromkeys(("approval", "asks", "wait", "disposition", "decision"))},
+                                f"capgap-again:{p.entity_id}{_round(noes)}", version=p.version):
+                out.append(f"verifier capability gap {p.entity_id}: {task} ended and the design is unchanged: the owner is asked again")
+        return out
 
     def _update_gap(self, project_id: str, gid: str, change: Mapping[str, Any], idem: str,
                     version: int | None = None, then: Any = None) -> bool:
@@ -1459,7 +1571,9 @@ class DesignStageController:
         """Checkpoint 23 pass 2 P2-RV-04: the owner's decision of a VERIFIER_CAPABILITY_GAP escalation has a
         disposition (before, nothing read it and P07 refused again, so the run STALLED at DESIGN):
 
-        * DENIED: the owner refuses to carry the gap: ONE ELICITATION revision task (reason
+        * DENIED, and every gap is only an effect or event that the author did not say for certain (V-UBA-01): ONE more DESIGN
+          task (reason VERIFIER_CAPABILITY_GAP_DENIED) that is shown the owner's words;
+        * any other DENIED: the owner refuses to carry the gap: ONE ELICITATION revision task (reason
           VERIFIER_CAPABILITY_GAP_DENIED, the unroutable obligations and the requirements they come from) asks the
           requirements agent to bring the requirements behind the gap back to what phase 1 verifies, through the
           existing change path (consultation to the owner, then clarification; P06 replans);
@@ -1526,9 +1640,10 @@ class DesignStageController:
                 continue
             if st not in ("GRANTED", "DENIED"):
                 continue
-            disp = "REVISION_TASK" if st == "DENIED" else "OWNER_CHANGE"
+            kind = "DESIGN" if d.get("only_unsaid") else "ELICITATION"
+            disp = "OWNER_CHANGE" if st == "GRANTED" else "DESIGN_TASK" if kind == "DESIGN" else "REVISION_TASK"
             reason = [{"type": "VERIFIER_CAPABILITY_GAP_DENIED", "record": gid, "digest": d.get("digest"),
-                       "findings": {"gaps": list(d.get("gaps") or ()),
+                       "findings": {"unsaid": list(d["unsaid"])} if kind == "DESIGN" else {"gaps": list(d.get("gaps") or ()),
                                     "why": ("no verifier route measures what these obligations ask for on this control "
                                             "plane; the owner DENIED carrying the gap") if self.engine.deployed_phase >= 2 else
                                            ("phase 1 has no verifier route for these obligations (non-functional "
@@ -1536,20 +1651,20 @@ class DesignStageController:
                                             "verified in phase 1); the owner DENIED carrying the gap")}}]
             made: list = []
 
-            def then(ctx, reason=reason, made=made, disp=disp) -> None:
-                if disp == "REVISION_TASK":
-                    made.append(open_planning_task(ctx, project_id, "ELICITATION", reason=reason))
+            def then(ctx, reason=reason, made=made, st=st, kind=kind) -> None:
+                if st == "DENIED":
+                    made.append(open_planning_task(ctx, project_id, kind, reason=reason))
             try:
                 self.engine.put_record(CAPABILITY_GAP_RECORD, gid, {**d, "disposition": disp, "decision": st,
                                                                     "disposed_at": self.clock().isoformat()},
                                        project_id=project_id, actor=self.requested_by,
-                                       idempotency_key=f"capgap-disposition:{gid}", expected_version=ver, then=then)
+                                       idempotency_key=f"capgap-disposition:{gid}{_round(d.get('noes'))}", expected_version=ver, then=then)
             except Conflict:
                 continue
             if used is not None:
                 self.waits.dispose(project_id, d["wait"], approval=used)     # used once: not listed as DENIED
             out.append(f"verifier capability gap {gid}: owner {st}: "
-                       + (f"revision task {made[0]}" if made else "the owner changes the requirement"))
+                       + (f"{'design' if kind == 'DESIGN' else 'revision'} task {made[0]}" if made else "the owner changes the requirement"))
         return out
 
     def human_needs(self, project_id: str) -> list[dict]:
@@ -1613,7 +1728,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "open_slips", "said_then_withdrawn", "DESIGN_REFUSAL", "criterion_setting_refs", "cli_only_criteria",
+           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "open_slips", "unsaid_words", "said_then_withdrawn", "DESIGN_REFUSAL", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",

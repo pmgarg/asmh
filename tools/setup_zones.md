@@ -155,7 +155,7 @@ The first command makes the two files and names them in `/etc/asmh/zones.json`. 
 old files. It refuses while a program has the KMS file open, and names it. When it is cut off, run it again, also
 after a `recover-keys` in between: it goes on where it stopped. Until then leave the two key files where they are; if you moved them away,
 put them back first: `recover-keys` may refuse your copy, because the KMS file can be under the new keys (`.next`) already. If they are deleted,
-put the KMS file from the newest backup before the renewal back, then `recover-keys` takes the copy that belongs to it. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
+run `wrapping-keys` again first: from a certain point on it needs only the new files. Only when it refuses, put the KMS file from the newest backup before the renewal back, then `recover-keys` takes the copy that belongs to it. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
 Later installs keep this. After a `recover-keys` run both commands again. When it names files that end in `.next` as not used, a renewal had
 failed before, or a program of the runner's user put them there: delete them when all works.
 

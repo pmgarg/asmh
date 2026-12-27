@@ -529,8 +529,8 @@ class DesignCompiler:
         digest = record_digest(submitted)
         said, refusal = said_by_criterion(submitted), _stable(DS.DESIGN_REFUSAL, project_id, str(run_id), idempotency_key)
 
-        def refuse(errs: list[str], unsaid: bool = False) -> None:
-            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=unsaid, run_id=str(run_id), actor=CONTROLLER)
+        def refuse(errs: list[str], unsaid: Sequence[Mapping[str, str]] = ()) -> None:
+            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=list(unsaid), run_id=str(run_id), actor=CONTROLLER)
             raise ValidationError("; ".join(errs))
         repo = self.repository_of(project_id)
         text, extracted = self._extract(project_id, submitted, repo)
@@ -680,7 +680,7 @@ class DesignCompiler:
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
         version = 1 + (int((thaw(cur.data).get("content") or {}).get("version") or cur.version) if cur is not None else 0)
-        specs, unsaid = read_specs(repo), []
+        specs, words = read_specs(repo), []
         with self.engine.store.read() as u:
             view = ReadView(u)
             cat = build_catalogue(view, pid, repo, specs)
@@ -692,16 +692,17 @@ class DesignCompiler:
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission:
-                    errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
-                    unsaid = unsaid_effects(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
+                    texts, timing = DS.approved_criterion_texts(view, pid), self.timing_of(pid)
+                    errs += avoidable_gaps(res.compilation, texts, timing)
+                    words = DS.unsaid_words(res.compilation, criteria_texts=texts, phase=2, timing=timing)
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)
                 if submission and adaptation is not None:
                     errs += adaptation_problems(adaptation["old"], res.compilation, adaptation["decisions"])
                 # V-TCC-01: told with every other problem; alone and told often enough, the design is taken and the owner asked (capability_gaps)
-                if errs or not DS.unsaid_too_often(view, pid, refusal):
-                    errs += unsaid
+                if words and (errs or not DS.unsaid_too_often(view, pid, refusal, words)):
+                    errs += [*([] if errs else [DS.say_it_again(view, pid, refusal)]), *unsaid_effects(res.compilation, texts, timing)]
             risk, project = self._risk(view, pid), view.projection("project", pid)
             settled = project is not None and project.state in AD.SETTLED
             if settled:
@@ -711,7 +712,7 @@ class DesignCompiler:
                     submission and self.architecture is not None
                     and self.architecture.asked_for(view, pid, proposal["produced_by"].get("task_id")))
         if errs and refuse is not None:
-            refuse(errs, bool(unsaid))
+            refuse(errs, words)
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)

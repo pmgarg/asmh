@@ -58,7 +58,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import says_none
 from asmh.verify.behaviour import concurrent_steps, expectations, other_steps
-from asmh.verify.disk import FILE_EFFECT_FORM, OTHER_EFFECTS, file_effect, side_effect_problems, side_effects
+from asmh.verify.disk import FILE_EFFECT_FORM, OTHER_EFFECTS, file_effect, side_effect_problems, side_effects, unsaid_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
 from asmh.verify.quality_route import unseen
@@ -1695,6 +1695,22 @@ def _said(obligation: Mapping) -> Mapping:
     return {**obligation, "contract": {**c, "expected": kept}}
 
 
+def _removals(obligation: Mapping) -> tuple[list[str], list[str]]:
+    """The effects that something goes or stays away: (said for certain, only read as that)."""
+    gone = [e for e in side_effects(obligation) if removal_effect(e)]
+    sure = [e for e in gone if file_effect(e) or NO_FILE.fullmatch(" ".join(e.lower().split()))]
+    return sure, [e for e in gone if e not in sure]
+
+
+def unsaid_entries(obligation: Mapping, code: str) -> list[tuple[str, str]]:
+    """(field of `contract.expected`, the design's words) of every entry that a NEED_EFFECT_SAID or NEED_EVENT_SAID of the obligation is about."""
+    if code == "NEED_EVENT_SAID":
+        return [("events_emitted", e) for e in _strings((((_said(obligation).get("contract") or {}).get("expected")) or {}).get("events_emitted"))]
+    trigger = (obligation.get("contract") or {}).get("trigger")
+    journey = isinstance(trigger, Mapping) and trigger.get("kind") == "CLI"
+    return [("side_effects", e) for e in dict.fromkeys([*unsaid_effects(obligation), *(_removals(obligation)[1] if journey else ())])]
+
+
 def _effect_needs(route: str, oid: Any, obligation: Mapping) -> list[Reason | None]:
     """The problems of the expected side effects. What the entry says for certain and the route cannot see is a capability gap for the
     owner; what only its words suggest goes back to the design's author with the words to use."""
@@ -1705,10 +1721,9 @@ def _effect_needs(route: str, oid: Any, obligation: Mapping) -> list[Reason | No
               "a criterion says so. What the product only does while it runs (it "
               "starts, answers, prints a log line) is no side effect: leave it out") if unsaid else None,
            _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(gaps)) if gaps else None]
-    gone = [e for e in side_effects(obligation) if removal_effect(e)] if route == PRODUCT_JOURNEY else []
-    sure = [e for e in gone if file_effect(e) or NO_FILE.fullmatch(" ".join(e.lower().split()))]
+    sure, unsure_gone = _removals(obligation) if route == PRODUCT_JOURNEY else ([], [])
     view = "the controller's before/after view of the working directory; a journey only checks that named files exist with the expected content"
-    if unsure := [e[:80] for e in gone if e not in sure]:
+    if unsure := [e[:80] for e in unsure_gone]:
         out.append(_r("NEED_EFFECT_SAID", f"{oid}: side effects {unsure} read as if they need {view}. Name each file it must find as "
                                           f"{FILE_EFFECT_FORM}, and leave out what no criterion asks for. If a criterion does ask that a "
                                           "file goes or that no other file appears, write exactly `removes PATH in the working directory` "
@@ -1940,7 +1955,7 @@ def register() -> dict[str, dict[str, Any]]:
 __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRESOLVED", "Reason", "design_defect",
            "design_vocabulary", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW",
            "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
-           "register_limit", "removal_effect", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
+           "register_limit", "removal_effect", "unsaid_entries", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
            "TEST_HOST_CHECK", "native_library", "runtime_languages",
            "PROTOCOL_TEST", "protocol_messages", "protocol_served", "protocol_obligation",
            "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unreachable_kind", "unroutable"]
