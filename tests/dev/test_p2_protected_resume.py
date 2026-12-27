@@ -8,7 +8,6 @@ Synthetic keys, a scripted model and directories under tmp_path (no dm-crypt vol
 from __future__ import annotations
 
 import json
-import os
 import sys
 
 import pytest
@@ -19,6 +18,7 @@ from asmh.evals import run_archive as RA
 from asmh.evals import trial_resume as TR
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerTrust, load_credential
 from tests.dev import test_p2_real_trial_people as P
+from tests.dev.key_recovery_fixture import attest, new_key
 from tests.dev.test_cp23_archive_roots import owner_checkpoint, owner_signed
 
 sys.path.insert(0, str(P.ROOT / "tools"))
@@ -28,14 +28,14 @@ def _data_protection(tmp_path):
     enc, custody = tmp_path / "enc", tmp_path / "custody"
     for d in (enc / "tmp", custody):
         d.mkdir(parents=True)
-    key = tmp_path / "kms-custodian.key"
-    key.write_bytes(os.urandom(D.CUSTODIAN_KEY_BYTES))
-    key.chmod(0o600)
     config = tmp_path / "data-protection.json"
-    config.write_text(json.dumps({
+    doc = {
         "format": D.DATA_PROTECTION_FORMAT, "operations_project": new_id("prj"), "temp_dir": str(enc / "tmp"),
         **{k: str(enc / k) for k in ("data_root", "backups_root", "drills_root", "evidence_root", "artifacts_root", "logs_dir")},
-        "kms_custody_root": str(custody / "kms"), D.KEY_FILE: str(key)}))
+        "kms_custody_root": str(custody / "kms"), D.KEY_FILE: str(new_key(tmp_path / "kms-custodian.key")),
+        D.MASTER_KEY_FILE: str(new_key(tmp_path / "kms-wrapping.key"))}
+    config.write_text(json.dumps(doc))
+    attest(config, doc)
     return config
 
 
