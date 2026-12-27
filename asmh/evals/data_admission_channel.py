@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError
-from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
+from asmh.evals.review_files import move_aside, refuse_aside, settling, write_json_atomic
 
 PACKET_FILE = "packet.json"
 SIGNED_FILE = "admission.json"
@@ -54,13 +54,17 @@ class DataAdmissionChannel:
     def _take(self, cp: Any, project_id: str, d: Path) -> bool:
         f = d / SIGNED_FILE
         try:
-            if time.time() - f.stat().st_mtime < DECISION_SETTLE_S:
-                return False                                      # still being copied
-            raw = f.read_bytes()
+            raw, mtime = f.read_bytes(), f.stat().st_mtime
         except FileNotFoundError:
             return False
         try:
             signed = json.loads(raw)
+        except (ValueError, RecursionError) as e:
+            if not settling(f, raw, mtime):                       # else still being copied
+                refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
+                self.log(f"DATA ADMISSION REFUSED: {str(e)[:500]}")
+            return False
+        try:                                                      # a whole file needs no waiting, whatever its date (V-XE-05)
             if not isinstance(signed, dict):
                 raise ValueError("not a signed statement")
             cp.admit_project_data(project_id, signed)

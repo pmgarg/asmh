@@ -71,7 +71,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, thaw
 
 RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
@@ -127,7 +127,7 @@ class OwnerOperations:
         plane = dp is not None and project_id == dp.project
         if plane:
             self._show_status(d)
-        for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        for f in listing.entries(d, "*.json"):
             if f.name != QUESTIONS_FILE:
                 out.append(self._file(project_id, d, f)[1])
         if plane and out:
@@ -141,6 +141,8 @@ class OwnerOperations:
         if f.is_symlink() or not f.is_file():
             return True, f"{f.name}: ignored: not a file"
         raw = f.read_bytes()
+        if not _whole(raw):
+            return True, f"{f.name}: waits: not JSON, or only a part of it: is it still being copied? Put the whole file there, or take it away"
         try:
             rid = self.apply(project_id, _parse(raw))
         except (PolicyDenied, ValidationError, NotFound) as e:
@@ -162,11 +164,23 @@ class OwnerOperations:
         names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
         there unapplied: nothing may be destroyed until it is gone."""
         dp, out = self.cp.data_protection, []
-        for f in sorted(self.dir.glob("prj_*/*.json")):
+        files: list[Path] = []
+        try:
+            boxes = listing.entries(self.dir, "prj_*")
+        except OSError as e:
+            return [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
+        for d in boxes:                                     # V-XE-02: what cannot be read is not empty
+            try:
+                files += listing.entries(d, "*.json")
+            except NotADirectoryError:
+                continue
+            except OSError as e:
+                out.append(f"{d.name}: waits: this directory cannot be read, so nobody knows whether a hold lies there: {e}")
+        for f in files:
             if f.name == QUESTIONS_FILE:
                 continue
             try:
-                hold = _claims(_parse(f.read_bytes()))["capability"] == "LEGAL_HOLD"
+                hold = not _whole(raw := f.read_bytes()) or _claims(_parse(raw))["capability"] == "LEGAL_HOLD"        # V-WB-04: a part of a file may be a hold
             except ValidationError:
                 hold = False                                # no operation at all: the owner's round refuses it with the reason
             except OSError:
@@ -420,6 +434,17 @@ def _exactly(target: Mapping[str, Any], *names: str) -> None:
 
 def _no_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
+
+
+def _whole(raw: bytes) -> bool:
+    """Whether the bytes are a whole JSON text. A file that is still being copied is none."""
+    try:
+        json.loads(raw)
+    except ValueError:
+        return False
+    except RecursionError:                                       # refused with its reason
+        return True
+    return True
 
 
 def _parse(raw: bytes) -> Mapping[str, Any]:
