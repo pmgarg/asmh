@@ -51,7 +51,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record, design_record_digest, manual_design_reviewed
 import hashlib
 
-from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, named_in, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.failure_route import DISPUTE_RECORD
 from asmh.verify import launch as LAUNCH
@@ -179,6 +179,7 @@ def request_test_review(approvals: Any, state_store: Any, project_id: str, store
 ORDER_KEY = "test_order"
 REWORK_RECORD = "test_rework"
 MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner
+ACCEPTED = "ACCEPTED"   # rework slot: the owner said yes to the open questions of its test (CR-0024 amendment 1)
 MAX_ESCALATION_ASKS = 3     # TBC (owner-tunable): asks of one rework escalation through the bare approval port
 LIVE_ASK = ("REQUESTED", "GRANTED", "DENIED")
 
@@ -210,6 +211,44 @@ def decision_checks(view: Any, approval_id: str) -> dict:
     if d.get("outcome") != "DENY" or d.get("decided_by") != OPERATOR_ID:
         return {}
     return {k: v for k, v in (d.get("checks") or {}).items() if v}
+
+
+def open_questions(view: Any, approval_id: str) -> list[str]:
+    """CR-0024 amendment 1: what a person has to answer about the test of this denial, when NOTHING else speaks against it: the evaluation
+    operator denied it only because the controller's checks left these questions open. Any failed check beside them: empty."""
+    rec = view.projection("record:operator_decision", approval_id)
+    return [str(q) for q in rec.data.get("questions") or ()] if rec is not None and decision_checks(view, approval_id) else []
+
+
+def owner_answer(escalation: Mapping | None) -> dict:
+    """The escalation as the owner was asked, without what the wait keeps beside it (its approval, its asks, its digest)."""
+    return {k: v for k, v in thaw(dict(escalation or {})).items() if k not in ("approval", "asks", "reasked_at", "digest")}
+
+
+def accepted_test(view: Any, project_id: str, handle: str, body_digest: str, requirement: Mapping) -> dict | None:
+    """CR-0024 amendment 1: the project owner's yes to the open questions of exactly this test (handle, body, requirement at its version),
+    or None. It trusts the approval entity, which only a human owner decides (A01): GRANTED, and bound to the digest of the words it was asked
+    with. The rework record beside it only says where to look: its copy of the words counts when it has that digest, so a changed copy is
+    no answer. Returns {approval, person, questions}."""
+    for p in view.projections(f"record:{REWORK_RECORD}"):
+        d = thaw(p.data)
+        asked = owner_answer(d.get("asked"))
+        told = asked.get("details") or {}
+        if d.get("project_id") != project_id or d.get("status") != ACCEPTED or not told.get("questions") \
+                or asked.get("key") != rework_wait_key(d.get("key")) or told.get("rework") != p.entity_id \
+                or told.get("handle") != handle or told.get("digest") != body_digest or told.get("requirement") != dict(requirement):
+            continue
+        apr = view.projection("approval", str(d.get("accepted")))
+        a = thaw(apr.data) if apr is not None else {}
+        who = a.get("approver") or {}
+        if apr is None or apr.state != "GRANTED" or a.get("kind") != "ESCALATION" or a.get("project_id") != project_id \
+                or a.get("required_role") != "owner" or who.get("kind") != "human" or not who.get("id") or named_in(who["id"], a.get("authors") or ()) \
+                or (a.get("binds") or {}).get("artifact_digests") != [record_digest(asked)]:
+            continue
+        return {"approval": apr.entity_id, "person": str(who["id"]), "questions": [str(q) for q in told["questions"]]}
+    return None
+
+
 ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 PURPOSE = "protected test authoring order (P07 protected_suite_ready)"
 
@@ -476,6 +515,8 @@ class ProtectedTestJobs:
             aps = [(p.entity_id, p.state, thaw(p.data)) for p in ReadView(u).projections("approval")
                    if p.data.get("project_id") == project_id and p.data.get("kind") == "TEST_REVIEW"
                    and (p.data.get("subject") or {}).get("type") == REVIEW_SUBJECT]
+            yes = {p.data.get("approval") for p in ReadView(u).projections(f"record:{REWORK_RECORD}")
+                   if p.data.get("project_id") == project_id and p.data.get("status") == ACCEPTED}
         out, denied, reviewed = [], [], self._design_reviewed(project_id)
         for it in items:
             h = it["handle"]
@@ -498,14 +539,14 @@ class ProtectedTestJobs:
                     out.append({"handle": h, "approval": rid, "action": "REFUSED", "reason": str(e)})
             elif "REQUESTED" in by:
                 out.append({"handle": h, "approval": by["REQUESTED"], "action": "REQUESTED"})
-            elif "DENIED" in by:
+            elif "DENIED" in by and not (by["DENIED"] in yes and reviewed and self.approvals is not None):
                 denied.append((it, by["DENIED"]))
                 continue
             elif self.approvals is None:
                 out.append({"handle": h, "action": "WAITING", "reason": "no approval service composed to request a review"})
             elif not reviewed:
                 out.append({"handle": h, "action": "WAITING", "reason": UNREVIEWED})
-            else:
+            else:                  # never asked, lapsed, or denied for a question the owner has since answered with a yes
                 rid = _request_review(self.approvals, project_id, it, CONTROLLER, self.review_role, attempt=len(mine))
                 out.append({"handle": h, "approval": rid, "action": "REQUESTED_NEW"})
         # E2E-04: a denial answers for its obligation while that has no usable test, then for the test's own criterion
@@ -587,7 +628,7 @@ class ProtectedTestJobs:
             reqs = {p.entity_id: p for p in view.projections("requirement") if p.data.get("project_id") == project_id}
             reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
                        if p.data.get("project_id") == project_id]
-            findings = decision_checks(view, approval_id)
+            findings, questions = decision_checks(view, approval_id), open_questions(view, approval_id)
         oblig = None if comp is None else next((o for o in comp["test_obligations"]
                                                 if o.get("id") == item.get("obligation_id")
                                                 and o.get("tier") in _ordered_tiers(rec)), None)
@@ -621,6 +662,8 @@ class ProtectedTestJobs:
                    "requirement": dict(item["requirement"]), "findings": dict(findings)}]
         body = {"id": rid, "key": key, "obligation_id": oblig["id"], "handle": h, "approval": approval_id,
                 "digest": item["body_digest"], "findings": dict(findings), "attempt": n + 1,
+                **({"questions": questions, "criterion": item.get("criterion"), "requirement": dict(item["requirement"])}
+                   if escalate and questions else {}),
                 "status": "ESCALATED" if escalate else "REWORK_TASK", "task": tid}
         task_data = None if escalate else self._task_data(project_id, rec, ddig, oblig, refs, key,
                                                           rework={"attempt": n + 1, "record": rid}, reason=reason)
@@ -722,25 +765,35 @@ class ProtectedTestJobs:
         GRANT of THIS slot's ask (owner_decision: the wait's own ask, bound to its escalation digest) is used once:
         the slot is RELEASED (one more bounded round) and the wait DISPOSED. A GRANT of an earlier slot's ask (its use
         committed, its disposal lost) is disposed of and never applied to this slot. A DENY is durable (REWORK_DENIED:
-        never asked again, listed by WaitBounds.denied). A lapsed ask is asked again by ``escalate`` (REASK)."""
+        never asked again, listed by WaitBounds.denied). A lapsed ask is asked again by ``escalate`` (REASK).
+        CR-0024 amendment 1: when only open questions speak against the last test, more of the same work answers none of them. The owner is
+        asked about that test instead; the yes accepts it (slot ACCEPTED, one new review of the same body), the no is the durable DENY."""
         key = rework_wait_key(body["key"])
+        questions = [str(q) for q in body.get("questions") or ()]
         dec = self.waits.owner_decision(project_id, key)
         if dec is not None and dec[0] == "GRANTED":
             mine = ((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}
             if mine.get("rework") == body["id"]:
-                if not self._release_slot(project_id, body["id"], dec[1]):
+                if not self._release_slot(project_id, body["id"], dec[1], accepted=mine.get("questions")):
                     return {"action": "REWORK_ESCALATED", "escalation": dec[1],
                             "reason": "another step is using the owner's decision; re-read next step"}
                 self.waits.dispose(project_id, key, approval=dec[1])
+                if mine.get("questions"):
+                    return {"action": "TEST_QUESTION_ACCEPTED", "escalation": dec[1],
+                            "reason": "the owner accepted the test with its open question recorded; it is reviewed once more"}
                 return {"action": "REWORK_RELEASED", "escalation": dec[1],
                         "reason": f"the owner granted another bounded round of {MAX_REWORK} rework jobs"}
             self.waits.dispose(project_id, key, approval=dec[1])     # an earlier slot's decision: already used
         r = self.waits.escalate(
             project_id, key,
             f"the rework bound of protected-test obligation {body.get('obligation_id')} is spent ({body.get('attempt')} "
-            f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)",
+            f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)" if not questions else
+            f"May this test stand although a question about it is open? Protected test {body.get('handle')} of criterion {body.get('criterion')}, "
+            f"written {body.get('attempt')} times. YES accepts exactly this test, and the question stays in the result of the trial. NO ends the "
+            f"work on it, and the criterion stays without a test. The question: {' '.join(questions)}",
             details={"rework": body["id"], "obligation": body.get("obligation_id"), "key": body["key"],
-                     "handle": body.get("handle"), "digest": body.get("digest")},
+                     "handle": body.get("handle"), "digest": body.get("digest"),
+                     **({k: body.get(k) for k in ("criterion", "requirement", "questions")} if questions else {})},
             hold=False)                         # ask-only, as before: a spent rework bound never held the project
         if r["action"] == "DENIED":
             return {"action": "REWORK_DENIED", "escalation": r.get("escalation"),
@@ -748,14 +801,18 @@ class ProtectedTestJobs:
         return {"action": "REWORK_ESCALATED", "escalation": r.get("escalation"),
                 **({"asked_again": True} if r["action"] == "ESCALATION_REASKED" else {})}
 
-    def _release_slot(self, project_id: str, rid: str, approval: str) -> bool:
+    def _release_slot(self, project_id: str, rid: str, approval: str, *, accepted: Any = None) -> bool:
+        """The owner's yes used once: RELEASED (another bounded round), or ACCEPTED with the words of the ask when it was about a question."""
         with self.engine.store.read() as u:
             p = ReadView(u).projection(f"record:{REWORK_RECORD}", rid)
         if p is None or p.data.get("status") != "ESCALATED":
             return False
         try:
-            self.engine.put_record(REWORK_RECORD, rid, {**thaw(p.data), "status": "RELEASED",
-                                                        "released": {"approval": approval, "at": self.clock()}},
+            new = {"status": "RELEASED", "released": {"approval": approval, "at": self.clock()}}
+            if accepted:
+                asked = (self.waits.record(project_id, rework_wait_key(p.data["key"])) or {}).get("escalation")
+                new = {"status": ACCEPTED, "accepted": approval, "asked": owner_answer(asked)}
+            self.engine.put_record(REWORK_RECORD, rid, {**thaw(p.data), **new},
                                    project_id=project_id, actor=dict(CONTROLLER),
                                    idempotency_key=f"test-rework-release:{rid}", expected_version=p.version)
             return True
@@ -820,5 +877,5 @@ class ProtectedTestJobs:
         return tid
 
 
-__all__ = ["ENDED", "MAX_ESCALATION_ASKS", "MAX_REWORK", "rework_wait_key", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
+__all__ = ["accepted_test", "open_questions", "ENDED", "MAX_ESCALATION_ASKS", "MAX_REWORK", "rework_wait_key", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
            "review_request_port", "rework_id", "rework_task_id", "served_criteria", "suite_status"]

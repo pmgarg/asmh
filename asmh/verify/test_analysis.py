@@ -59,7 +59,7 @@ from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
 from asmh.verify.testhost_tests import analyse_checks, bounds_asked, is_testhost, null_library_runs
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/21"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08; /21 V-QAA-01
+ANALYSIS_VERSION = "cr0024-test-analysis/22"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08; /21 V-QAA-01; /22 V-QBA-01, -02, -05
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),

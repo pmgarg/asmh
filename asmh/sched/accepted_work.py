@@ -10,7 +10,11 @@ no opens a rework task with the reason (asmh.sched.design_stage, which waits onl
 (asmh.sched.lapsed). The same when that run was the last one allowed (FAILED_TERMINAL): whether to repeat what stands is no question, and a
 no to it must not stop the project. A run that the plane stopped for what it did (T10 with R09: CANCELLED) is the owner's to judge first;
 when they reopen the task, it ends the same way. "Done" is the stage's own completion condition, the one that would have let the run end COMPLETED
-(asmh.adapters.stages), and, for the two results that a stop between the commit and its receipt could hide, the committed result itself.
+(asmh.adapters.stages), and for an elicitation that revises an older set also that what it was opened for is answered (`_answered`). Where a
+stop between the commit and its receipt could hide the result, the committed result counts too (`_committed`); an elicitation report is
+not looked for there, so that run is repeated.
+
+A task that another one depends on is run again (`_awaited`): only a run brings it to SUCCEEDED, and nothing less lets the other start.
 
 Not here: the build, repair and assurance tasks, and the research tasks of phase 2 (the controller gave them a depth, or they run an
 experiment). Their result is judged on the task (T12, T13; the claim check, the outcome, the experiments), so it has to come back to
@@ -19,9 +23,10 @@ ledger, of which the first accepted proposal is only the beginning. A run that e
 again, except a discovery whose report the owner has approved: no other report is wanted, and past DISCOVERY it could never run."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from asmh.adapters.api import completion_problem
+from asmh.arch.api import DESIGN_RECORD
 from asmh.core.api import thaw
 
 STAGES = ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "PLANNING")
@@ -42,7 +47,9 @@ def accepted_work(view: Any, task: Any) -> str | None:
     run = view.projection("execution_run", d.get("current_run_id") or "")
     if run is None or run.state not in LOST and (run.state != "CANCELLED" or task.state == "FAILED_TERMINAL"):
         return None                                      # a task with a CANCELLED run is back in work only when a person reopened it (T17)
-    if _committed(view, task) or completion_problem(view, task, run.entity_id) is None:
+    if _awaited(view, task):
+        return None
+    if _committed(view, task, run.entity_id) or completion_problem(view, task, run.entity_id) is None and _answered(view, task):
         return f"its work was accepted before its run {run.entity_id} was {'stopped' if run.state == 'CANCELLED' else 'lost'}"
     return None
 
@@ -61,10 +68,46 @@ def _report_approved(view: Any, d: Any) -> bool:
                                or any(a.state == "GRANTED" for a in _questions(view, pj.entity_id)))
 
 
-def _committed(view: Any, task: Any) -> bool:
-    """The result is there although the run never got its receipt: the question on this task's report, the tasks of this task's plan."""
-    rows = {"DISCOVERY": lambda: _questions(view, task.data.get("project_id")), "PLANNING": lambda: view.projections("task")}.get(task.data["kind"])
-    return rows is not None and any((a.data.get("created_by") or {}).get("id") == task.entity_id for a in rows())
+def _awaited(view: Any, task: Any) -> bool:
+    """V-SBA-01: another task waits for this one. K2 T01 and T03 let it start only when this one has SUCCEEDED, and only a run gets it there."""
+    return any(task.entity_id in (t.data.get("depends_on") or ()) and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED")
+               for t in view.projections("task"))
+
+
+def _answered(view: Any, task: Any) -> bool:
+    """V-SBA-03: an elicitation run hands in its report first and revises the requirements after it, so in a set that was in order before,
+    the report alone meets the completion condition. A rework is done when nothing that its reason names stands as it did; without a reason
+    to compare (a change of an approved set) only the project's first elicitation is."""
+    d = thaw(task.data)
+    if d["kind"] != "ELICITATION":
+        return True
+    if not d.get("reason"):
+        return not any(t.data.get("kind") == "ELICITATION" and t.data.get("project_id") == d.get("project_id") and t.entity_id != task.entity_id
+                       for t in view.projections("task"))
+    from asmh.req.api import constraints_sent_back
+    from asmh.sched.design_stage import spec_denial, spec_review_failure
+    now = {"SPEC_DENIED": spec_denial, "SPEC_REVIEW_FAILED": spec_review_failure, "CONSTRAINT_SENT_BACK": constraints_sent_back}
+    for r in d["reason"]:
+        if not isinstance(r, Mapping) or r.get("type") not in now:
+            return False
+        stands = now[r["type"]](view, d["project_id"])
+        if stands is not None and any(thaw(stands[1]).get(k) == v for k, v in (r.get("findings") or {}).items()):
+            return False
+    return True
+
+
+def _committed(view: Any, task: Any, run_id: str) -> bool:
+    """The result is there although the run never got its receipt: the question on this task's report, the tasks of this task's plan, the
+    research plan or design of this run."""
+    kind = task.data["kind"]
+    if kind == "DISCOVERY":
+        return any((a.data.get("created_by") or {}).get("id") == task.entity_id for a in _questions(view, task.data.get("project_id")))
+    if kind == "PLANNING":
+        return any((t.data.get("created_by") or {}).get("id") == task.entity_id for t in view.projections("task"))
+    if kind in ("RESEARCH", "DESIGN"):
+        rows = view.projections("record:research_plan" if kind == "RESEARCH" else DESIGN_RECORD)
+        return any(not r.data.get("superseded") and str((r.data.get("submitted_by") or {}).get("id")).endswith(f":{run_id}") for r in rows)
+    return False
 
 
 __all__ = ["accepted_work"]
