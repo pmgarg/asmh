@@ -25,7 +25,9 @@ Environment (set by the parent test):
 - ASMH_DRILL_FAULT (internal review CORE-01/02; the trial then counts as witnessed by the owner's archive checkpoint, and
   carries what the paid Pi trial carries): `diag` = a diagnostics reader fails; `archive` = every archive write fails;
   `archive-once` = the first one fails; `sigint`/`sigterm` = the signal arrives in the third conductor round, and again while
-  the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `none` = no fault.
+  the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `cancel` = the parent
+  signals this process as a cancelled job does, and the end stays an error (tests/dev/test_ir_cancellation.py); `none` = no fault.
+- ASMH_DRILL_OWNER_WITNESS=1: the paid driver's own witness check (the owner's signed archive checkpoint, CR-0070) decides a resume.
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
 import os
@@ -51,6 +53,7 @@ KILL_AFTER = int(os.environ.get("ASMH_DRILL_KILL_AFTER_COMMITS") or 0)
 REQUIREMENT_REVIEW = os.environ.get("ASMH_DRILL_REQUIREMENT_REVIEW") == "1"
 ADVANCE_S = float(os.environ.get("ASMH_DRILL_ADVANCE_S") or 0.0)
 FAULT = os.environ.get("ASMH_DRILL_FAULT", "")
+OWNER_WITNESS = os.environ.get("ASMH_DRILL_OWNER_WITNESS") == "1"
 KILLED = 86
 ROUNDS = 200
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
@@ -211,6 +214,8 @@ def _inject(monkeypatch, fault: str) -> None:
 
 
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
+    if os.environ.get("ASMH_DRILL_ARCHIVE_WITNESS"):          # conftest gives every test one of its own; a runner has one
+        monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS", os.environ["ASMH_DRILL_ARCHIVE_WITNESS"])
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
     elif ADVANCE_S:
@@ -224,12 +229,13 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
                                source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
                                requirement_review=requirement_review, protocol=protocol(),
-                               anchor_witness=(lambda state, reservation: []) if FAULT else None)
+                               anchor_witness=K.owner_checkpointed_anchor_problems if OWNER_WITNESS
+                               else (lambda state, reservation: []) if FAULT else None)
     except (Exception, KeyboardInterrupt) as exc:
-        if not (FAIL_BEFORE_MODEL or FAULT):
+        if FAULT == "cancel" or not (FAIL_BEFORE_MODEL or FAULT):
             raise
         err = f"{type(exc).__name__}: {exc}"
-        report = json.loads(report_path.read_text())
+        report = json.loads(report_path.read_text()) if report_path.exists() else {}      # refused before the generation opened
     if FAIL_BEFORE_MODEL:
         assert err is not None, "the drill's failure before any model call did not happen"
     keep = ("outcome", "errors", "exception", "trial_status", "resumable", "charged_usd", "charged_upper_usd",

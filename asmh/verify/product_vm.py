@@ -41,7 +41,7 @@ from asmh.core.api import workdirs
 from asmh.core.api import bounded
 from asmh.verify import microvm as MV
 from asmh.verify.guest import product_agent as GA
-from asmh.verify.service import ExecutorUnavailable
+from asmh.verify.service import ExecutorUnavailable, remove_container
 
 CONTAINER = "CONTAINER_NOT_MICROVM"
 MICROVM = MV.ISOLATION_CLASS
@@ -86,8 +86,9 @@ class _Session:
 
     def docker(self, *args: str, timeout: int = 120, stdin: bytes | None = None) -> subprocess.CompletedProcess:
         """``docker args``. Too much output ends it (:class:`asmh.core.bounded.Flooded`, a non-zero exit code); ``TimeoutExpired`` means
-        that the engine still answers and the command did not end. A container that ``run`` waited for ends with it."""
-        name = None
+        that the engine still answers and the command did not end. A container that ``run`` waited for ends with it, and so does
+        the one of a ``run -d`` that this process was stopped in."""
+        name = args[args.index("--name") + 1] if args[:2] == ("run", "-d") and "--name" in args[2:4] else None
         if args[0] == "run" and args[1] != "-d":
             if "--name" not in args[1:4]:
                 args = ("run", "--name", f"asmh-run-{uuid.uuid4().hex[:12]}", *args[1:])
@@ -98,6 +99,9 @@ class _Session:
             self._remove(name)
             self.require_alive()
             raise
+        except BaseException:
+            self._remove(name)
+            raise
         if isinstance(r, bounded.Flooded):
             self._remove(name)
         if r.returncode != 0:
@@ -107,10 +111,7 @@ class _Session:
     def _remove(self, container: str | None) -> None:
         """The client that waited for this container was ended, the container was not."""
         if container is not None:
-            try:
-                _host_docker("rm", "-f", container, timeout=60, env=self._env)
-            except subprocess.TimeoutExpired:
-                pass                              # the engine is asked next
+            remove_container(container, self._env)
 
     def popen(self, *args: str, **kw) -> subprocess.Popen:
         return subprocess.Popen(["docker", *args], env=dict(self._env), **kw)

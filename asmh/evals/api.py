@@ -8,7 +8,7 @@ from asmh.evals.protocol import (ArmRecord, ProtocolReview, analyse, check_proto
 from asmh.evals.admission import (AdmissionAuthority, AdmissionVerifier, ReviewAttestation, ReviewerCredential,
                                   SignedAdmission, TaskAdmission)
 from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialExecutor, TrialResult, preflight,
-                               render_markdown, run_comparison, verify_report_digest, UNDIGESTED_KEYS)
+                               render_markdown, run_comparison, verify_report_digest, UNDIGESTED_KEYS, GRADING, grading_problem)
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, TrialRegister
 from asmh.evals.results import (Preregistration, ResolvedBatch, TrialAuthorization, authorize_qualified_trial,
                                 execution_body, isolation_problems, preregistration_body, register_head_body, resolve_batch, trial_state,
@@ -28,7 +28,7 @@ __all__ = ["DataAdmissionChannel", "move_aside", "refuse_aside", "write_text_ato
            "preflight", "render_markdown", "run_comparison", "DEFAULT_MMI", "Interval", "PairedComparison",
            "bootstrap_mean_interval", "compare_paired", "holm", "paired_lower_bound_t", "sign_flip_p", "verdict",
            "AdmissionAuthority", "AdmissionVerifier", "ReviewAttestation", "ReviewerCredential", "SignedAdmission",
-           "TaskAdmission", "SR23_BASELINES", "sr23_promotion", "verify_report_digest", "UNDIGESTED_KEYS",
+           "TaskAdmission", "SR23_BASELINES", "sr23_promotion", "verify_report_digest", "UNDIGESTED_KEYS", "GRADING", "grading_problem",
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
            "execution_body", "isolation_problems", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]

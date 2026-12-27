@@ -129,7 +129,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
         (StoreHeldEvidence over B's store; citations of an evd_ id the store does not hold and of a job input with another
         digest are reset) derives mandatory_all_pass false with weighted score 1.0, waits for a human (no calibrated judge
         before phase 4), counts as UNVERIFIABLE meanwhile, no human can PASS it through the K4 human-decision route (403),
-        and the human FAIL (202) makes its outcome FAIL and sends the derived child to Q01 + a SPEC approval (Q06 refused).
+        and the human FAIL (200) makes its outcome FAIL and sends the derived child to Q01 + a SPEC approval (Q06 refused).
     The gate of a release is release-bound (CR draft cp23-CR-DRAFT-D-release-bound-gate-items)."""
     p, parent, task = plane
     child, job = _child(p, parent, task, 1)
@@ -172,7 +172,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     assert _decide(p, job, "PASS").status == 403
     assert scorer.scores_of(job)[-1].status == "AWAITING_HUMAN"
     out = _decide(p, job, "FAIL")
-    assert out.status == 202 and out.body["verdict"] == "FAIL", out.body
+    assert out.status == 200 and out.body["verdict"] == "FAIL", out.body
     scorer = p.cp.rubric_scorer(p.prj)                              # rebuilt from committed state
     decided = [s for s in scorer.scores_of(job) if s.status == "HUMAN_DECIDED"]
     assert len(decided) == 1 and decided[0].decided_by == "human:rita" and scorer.outcome(decided[0].id) == "FAIL"  # AT-FR-VR-17: NEGATIVE failed-mandatory-item-outcome-fail-after-human-decision
@@ -207,12 +207,12 @@ def test_fr_vr_17_human_pass_of_a_passing_score_approves_the_child_and_the_route
     assert _decide(p, job, "PASS", who="builder-1").status == 403      # an agent_role in the directory, not a human
     key = new_id("evt")
     out = _decide(p, job, "PASS", key=key)
-    assert out.status == 202 and out.body["verdict"] == "PASS", out.body
+    assert out.status == 200 and out.body["verdict"] == "PASS", out.body
     assert p.state("requirement", child) == "APPROVED"
     c = thaw(p.proj("requirement", child).data)
     assert c["scope_review"]["within_scope"] is True and c["scope_review"]["review_ref"] == s.id
     again = _decide(p, job, "PASS", key=key)                             # the same request replayed
-    assert again.status == 202 and p.state("requirement", child) == "APPROVED"
+    assert again.status == 200 and p.state("requirement", child) == "APPROVED"
     assert [x.status for x in p.cp.rubric_scorer(p.prj).scores_of(job)] == ["HUMAN_DECIDED"]
 
 

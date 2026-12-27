@@ -216,6 +216,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
                      "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
                      "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
                      "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
+    "asmh/sched/waits.py::_holder": (
+        "AUTHORITY", "V-SDD-05: the project hold a persistent wait placed ends only when EVERY wait that needs it has its "
+                     "OWN escalation (WaitBounds._own_ask) GRANTED by the owner, or DENIED where the denial is itself the "
+                     "step (deny_ends); decided again in the transaction that ends the hold, which must be exactly the "
+                     "hold of that wait: a person's own hold, or one another wait's question needs, stays"),
     "asmh/sched/waits.py::owner_decision": (
         "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
                      "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
@@ -232,6 +237,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::_refused_questions": (
         "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
                          "content is in force; authorises nothing"),
+    "asmh/sched/lapsed.py::needless": (
+        "NON_AUTHORITY", "V-SEE-03: a task question whose budget stop or ended state is over is withdrawn; a GRANTED one is "
+                         "only read to say that the subject has its answer; it grants nothing"),
     "asmh/policy/approvals.py::renew": (
         "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
     "asmh/sched/composition.py::_discovery_grants": (

@@ -1207,7 +1207,7 @@ def test_api_runs_on_the_same_composition(store):
     tokens = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
     app = p.cp.api(verify_token=tokens.get)
     ok = app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"})
-    assert ok.status == 200 and ok.body["state"] == "REQUIREMENTS"             # the state the flow reached
+    assert ok.status == 200 and ok.body["lifecycle_state"] == "REQUIREMENTS"             # the state the flow reached
     assert app.handle("GET", f"/v1/projects/{p.prj}", headers={}).status == 401
     rel = new_id("rel")
     assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
@@ -3304,8 +3304,8 @@ class PiRuntime:
                             thaw(a.data.get("ack") or {}).get("errors")))
             return out
 
-    def close(self):
-        self.trial.close()
+    def close(self, *, stopped=False):
+        self.trial.close(stopped=stopped)
         if self.agent is not None:
             self.agent.close()
 
@@ -3394,7 +3394,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None, protocol_review=None):
+          project_owners=None, project_id=None, protocol_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3442,6 +3442,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     register signed is registered; no stand-in writes, attests or registers one.
     `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
     takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
+    `project_id`: the id a new project gets, when the driver needs it before the plane exists (its signer's certificates name it).
     `protocol_review` (owner decision EV2-09): (protocol, verified ProtocolReview): the evaluation protocol as packaged with the owner's
     own signed review of it (tests/dev/owner_protocol.py), instead of the review a synthetic key signs. No synthetic QA pre-attestation is
     bound into it, so the QA of such a trial is `dev_qa` or `qa_review`, never the operator's pre-attested registration.
@@ -3509,7 +3510,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     if log_anchor is not None and not resume:
         p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
-    p.prj = resume["project"] if resume else new_id("prj")
+    p.prj = resume["project"] if resume else project_id or new_id("prj")
     if policy_bundle is not None:                       # ControlPlane.policy_registry: durable high water, then load
         from asmh.policy.api import EngineBundleHighWater
         policy_registry.high_water = EngineBundleHighWater(p.eng, project_id=p.prj)
@@ -3819,11 +3820,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                "verification": sandbox_worker(lambda pid: said(vc.work(pid, build_job=build_job)))}
     if evidence is not None:
         tm = p.cp.trace_maintainer()
-        system, system_job = plane.system, plane.system_job
+        turns = plane.workers()           # V-SDD-02: the plane's own workers, as every plane runs them; here only their wording differs
+        workers["verification"] = sandbox_worker(lambda pid: said(turns["verification"](pid)))
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
             pv = p.pv = plane.product
-            integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
             if qa_review is not None:                  # CP33-IR04: a person's signed manifest, or the project waits
@@ -3839,10 +3840,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   + (f" cli_evidence={a['cli_evidence']}" if a.get("cli_evidence") else "")
                                                   + (f" cli_evidence_missing={a['cli_evidence_missing']}"
                                                      if a.get("cli_evidence_missing") else "")
-                                                  for a in integ.work(pid)])
+                                                  for a in turns["integration"](pid)])
         workers["system"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason")
                                                                  if a.get(k))
-                                                        for a in system.work(pid, system_job=system_job)])
+                                                        for a in turns["system"](pid)])
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
@@ -3877,6 +3878,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                **p.authority, **dict(conductor_opts or {})})
     if p.world is not None:
         p.world.append((p, agents[0]))
+    stopped = False
     try:
         if resume:                                         # C02.7 on start of the new process
             # checkpoint 23 F-core-02: through ControlPlane.start (the signed log anchor first, once per plane),
@@ -3894,6 +3896,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     except BaseException as exc:      # run 39: the caller's report reads the plane of a trial that crashed mid-loop, or
         # was stopped by a signal (CORE-02: KeyboardInterrupt and SystemExit are no Exception)
         exc.trial_plane = (p, op)
+        stopped = not isinstance(exc, Exception)
         raise
     finally:
         try:
@@ -3901,7 +3904,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                 p.before_close()
         finally:
             if runtime:
-                runtime.close()
+                runtime.close(stopped=stopped)
     return p, rec, op, agents[0]
 
 

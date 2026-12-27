@@ -319,7 +319,7 @@ class ProjectCapabilities:
             # held, as before (hold=True), with the stall's own hold reason; the hold and the ask in one transaction
             self.waits.escalate(project_id, STALL_WAIT_KEY,
                                 f"{HOLD_REASON}: {register['convergence'].get('reason') or 'no net verified gain'} "
-                                "(the owner decides: GRANT + hold release: planning continues; DENY: it stays held)",
+                                "(the owner decides: GRANT: planning continues; DENY: it stays held)",
                                 details=details, hold_reason=HOLD_REASON)
             return
         if prj is None or not prj.data.get("on_hold"):

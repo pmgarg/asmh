@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import record_digest
-from asmh.evals.api import UNDIGESTED_KEYS, EvalConfiguration, sr23_promotion, verify_report_digest
+from asmh.evals.api import GRADING, UNDIGESTED_KEYS, EvalConfiguration, sr23_promotion, verify_report_digest
 from asmh.evals.promotion import evaluation_evidence, sign_evaluation
 from asmh.evals.reviewers import (EVALUATION_SERVICE, RELEVANCE_REVIEWER, LoadedCredential, ReviewerRegister,
                                   ReviewerTrust, key_id_of)
@@ -55,7 +55,7 @@ def world(cand=jitter(0.80), baselines=THREE, *, purpose="ACCEPTANCE", change=No
                      "config_digest": plain.config_digest(),
                      "mandatory_controls_digest": record_digest(plain.mandatory_controls()),
                      "per_task": {t: f(t) for t in tasks}})
-    r = {"purpose": purpose, "status": "COMPLETE", "mmi": 0.03, "tasks": list(TASKS), "configurations": cfgs,
+    r = {"purpose": purpose, "status": "COMPLETE", "mmi": 0.03, "tasks": list(TASKS), "configurations": cfgs, "grading": GRADING,
          "spec_digest": "sha256:" + "2" * 64}
     r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
     r["sealed_use"] = {"set_id": "SEALED-T", "reservation_id": "r1", "state": "RETIRED",

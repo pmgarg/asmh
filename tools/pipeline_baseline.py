@@ -45,11 +45,11 @@ import bench_env as be  # noqa: E402
 from asmh.core.interfaces import record_digest  # noqa: E402
 from asmh.evals.admission import AdmissionAuthority, AdmissionVerifier  # noqa: E402
 from asmh.evals.corpus import load_task, materialise_start  # noqa: E402
-from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
+from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
                                verify_report_digest)
 from asmh.evals.scoring import interface_breaks, multi_step_scores, project_metrics, public_interface  # noqa: E402
 from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
-                                 run_repo_suite)
+                                 run_repo_suite, run_repo_tests)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ScriptedTransport  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
@@ -187,7 +187,8 @@ def _original_visible_tests(task, start: Path) -> list[str]:
 
 def visible_score(snapshot: Path, task, start: Path) -> int:
     """Passed count of the original visible tests on `snapshot`, with those test files restored from the start
-    state first (an agent cannot weaken them), run by the controller in the isolated grader."""
+    state first (an agent cannot weaken them), run by the controller in the isolated grader. It only chooses which of an
+    agent's own samples is graded, as visible feedback does; it is no grade (P0EV-01: the sample could write this count)."""
     targets = _original_visible_tests(task, start)
     if not targets:
         return 0
@@ -242,8 +243,12 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
         interface_ok = not breaks
     repo_ok = None
     if (task.brownfield or "REPO_INTEGRATION" in task.project_metrics) and final_snap and final_snap.is_dir():
+        # P0EV-01: what passes is said by the original tests judged where the candidate cannot reach; its own whole suite,
+        # which runs beside it, can only speak against it. No test that can be judged: not established (None), never True.
         rs = run_repo_suite(final_snap, task)
-        repo_ok = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0)
+        judged = run_repo_tests(final_snap, task, start, _original_visible_tests(task, start))
+        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0)
+        repo_ok = (reported and judged["passed"] == judged["judged"]) if judged["judged"] else None if reported else False
     proj = project_metrics(task, outcomes.get(task.steps, {}), build_ok, interface_ok, repo_ok, admitted)
     return final_out, {"sequence": {**seq, "per_step_success": {str(k): v for k, v in seq["per_step_success"].items()}},
                        "project": proj, "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
@@ -367,7 +372,8 @@ class VmExecutor:
         if any(s["leaked"] for s in samples):
             raise RuntimeError("provider key found in guest output: run stopped")
         if any(s["timed_out"] for s in samples):
-            return TrialResult({t: "timeout" for t in admitted}, spend, "TIMEOUT", "VM wall clock exceeded", env)
+            # a graded zero: the runner knows no status for it, and an unknown one ended the whole comparison
+            return TrialResult({t: "timeout" for t in admitted}, spend, "OK", "VM wall clock exceeded", env, grading=GRADING)
         for s in samples:          # controller-computed selection signal on the original visible tests
             s["visible_passed"] = visible_score(s["snaps"][task.steps], task, s["start"])
         best = max(samples, key=lambda s: s["visible_passed"])          # ties: the first sample
@@ -376,7 +382,7 @@ class VmExecutor:
         metrics["snapshot_digests"] = best["snapshot_digests"]
         detail = json.dumps({"samples": [{k: v for k, v in s.items() if k in ("visible_passed", "spend", "calls",
                                                                               "refused", "vms")} for s in samples]})
-        return TrialResult(outcomes, spend, "OK", detail[:2000], env, metrics)
+        return TrialResult(outcomes, spend, "OK", detail[:2000], env, metrics, GRADING)
 
 
 def build_spec(tasks: list[str], model: str, total_budget: float, trials: int, upstream_host: str,
@@ -394,7 +400,7 @@ def build_spec(tasks: list[str], model: str, total_budget: float, trials: int, u
     cfgs = tuple(EvalConfiguration(role.lower(), role, model, total_budget, cfg) for role in ROLES)
     return ComparisonSpec("phase0-pipeline-baseline", "plain_agent", cfgs, tuple(tasks), trials=trials,
                           purpose="DESCRIPTIVE", admissions=tuple(adm),
-                          environment_digest=environment_digest), verifier
+                          environment_digest=environment_digest, grading=GRADING), verifier
 
 
 # Relative model use of each configuration against one plain-agent sample (upper bounds used for the estimate):
@@ -492,7 +498,7 @@ class RegradeExecutor:
         outcomes, metrics = grade_attempt(task, {1: best["snap"]}, start, admitted)
         metrics["selected_sample"] = best["n"]
         metrics["snapshot_digests"] = {"1": best["tree"]}
-        return TrialResult(outcomes, orig["spend_usd"], "OK", json.dumps(rec)[:2000], env, metrics)
+        return TrialResult(outcomes, orig["spend_usd"], "OK", json.dumps(rec)[:2000], env, metrics, GRADING)
 
 
 def regrade(a) -> int:

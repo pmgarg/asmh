@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from asmh.api.api import build_api
+from asmh.api.api import ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
 from asmh.core.api import (ACCOUNTING_HOLD, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
@@ -78,7 +78,7 @@ from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
-                                    approved_criterion_texts, artifact_binds, compilation_of)
+                                    approved_criterion_texts, artifact_binds, artifact_types, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
@@ -101,7 +101,7 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
-from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
+from asmh.thread.api import (CurrentVersions, Node, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              obligation_set_problem,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -264,9 +264,9 @@ class ApprovalsPort:
         """B's A01 by `approver` (its guards decide: authorised human, separation of duties, binds current)."""
         return self.service.grant(approval_id, dict(approver), binds_digest)
 
-    def deny(self, approval_id, approver):
-        """B's A02 by `approver` (its guards decide)."""
-        return self.service.deny(approval_id, dict(approver))
+    def deny(self, approval_id, approver, *, notes: str = ""):
+        """B's A02 by `approver` (its guards decide), with the person's own words why."""
+        return self.service.deny(approval_id, dict(approver), notes=notes)
 
 
 LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
@@ -1765,7 +1765,7 @@ class ControlPlane:
                     dp.project, key,
                     f"project {r['subject_project']}: the recorded crypto-shred intent {r['_id']} cannot be completed: "
                     f"{e} (owner: release the legal hold or record a new owner-authorized shred_project, then GRANT "
-                    f"this escalation and release the hold)",
+                    f"this escalation)",
                     details={"intent": r["_id"], "subject_project": r["subject_project"], "refusal": str(e)[:500]})
                 out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
                             "refused": str(e), "wait": b["action"], "escalation": b.get("escalation"),
@@ -2355,6 +2355,39 @@ class ControlPlane:
             with self.store.read() as u:
                 return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
         return TraceGraph(self.engine, current)
+
+    def evidence_record(self, project_id: str, evidence_id: str) -> dict[str, Any]:
+        """K4 GET evidence/{id}: the project's signed record, verified again on this read (a tampered row is refused)."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            raise Unavailable("no evidence store composed for this project (fail closed)")
+        return thaw(store.get(evidence_id))
+
+    def trace_query(self, project_id: str, query: Mapping[str, str]) -> dict[str, Any]:
+        """K4 GET trace (FR-DT-01; `from` = TYPE:id of a node, `direction` = upstream or downstream along the links): the
+        nodes reached and the links between them, each with its status now. Without `from`: every link of the project."""
+        graph, start = self.trace_graph(project_id), query.get("from")
+        direction = query.get("direction")
+        if direction not in (None, "upstream", "downstream"):
+            raise ValidationError("direction is upstream or downstream")
+        links = graph.links(project_id, statuses=("VALIDATED", "PROPOSED", "STALE", "REJECTED"))
+        if start is None:
+            if direction is not None:
+                raise ValidationError("a direction needs the node it starts from (from=TYPE:id)")
+        else:
+            ntype, _, nid = start.partition(":")
+            ends = {Node.of(lk[e]) for lk in links for e in ("from", "to")}
+            at = {n for n in ends if (n.type, n.id) == (ntype, nid)}
+            if not at:
+                raise NotFound(f"no trace link of this project names the node {start} (from=TYPE:id, e.g. REQUIREMENT:req_...)")
+            walk = [getattr(graph, d) for d in ("upstream", "downstream") if direction in (None, d)]
+            reached = at.union(*(w(project_id, n) for w in walk for n in at))
+            links = [lk for lk in links if Node.of(lk["from"]) in reached and Node.of(lk["to"]) in reached]
+        nodes = {Node.of(lk[e]) for lk in links for e in ("from", "to")} | (at if start else set())
+        return {"project_id": project_id, "from": start, "direction": direction,
+                "nodes": [{"type": n.type, "id": n.id, "version": n.version}
+                          for n in sorted(nodes, key=lambda n: (n.type, n.id, n.version))],
+                "links": [{**lk, "status": graph.status(lk)} for lk in links]}
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -3544,7 +3577,7 @@ class ControlPlane:
                 return                       # the owner DENIED it and released the hold: durable, listed
             self.waits.escalate(project_id, key,
                                 f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
-                                "decides (GRANT + hold release: the project continues, and the merge request is "
+                                "decides (GRANT: the project continues, and the merge request is "
                                 "integrated and verified again on the branch as it is now, or goes back to planning "
                                 "when its evidence is no longer current; DENY: it stays stopped)",
                                 details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
@@ -3930,7 +3963,7 @@ class ControlPlane:
             jobs.register("log_anchor", HEARTBEAT, lambda: self.anchor_due(force=True))
         # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
         # held again) even when no controller looks at its subject any more
-        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
+        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self._sweep_waits(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
@@ -4578,9 +4611,10 @@ class ControlPlane:
                 continue
             b = self.waits.escalate(pid, key,
                                     f"deferred effect {item.effect} PARKED after {item.attempts} attempts (the "
-                                    f"owner's GRANT requeues it, DENY discards it, once the hold is released)",
+                                    f"owner's GRANT requeues it, DENY discards it)",
                                     details={"event_id": item.event_id, "effect": item.effect,
-                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]})
+                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]},
+                                    deny_ends=True)
             out.append({"action": "PARKED_ESCALATED", "event": item.event_id, "effect": item.effect,
                         "wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]})
         return out
@@ -4621,6 +4655,14 @@ class ControlPlane:
             self.waits.dispose(project_id, key, approval=approval)   # used: no longer the owner's pending item
         return {"action": "PARKED_" + data["disposition"], "event": item.event_id, "effect": item.effect,
                 "approval": approval, "decision": state}
+
+    def _sweep_waits(self, project_id: str | None) -> list:
+        """The ``persistent_waits`` job: a lapsed question is asked again, and a hold ends with the owner's answer (V-SDD-05)."""
+        asked = self.waits.reask_lapsed(project_id)
+        with self.store.read() as u:
+            held = [p.entity_id for p in u.projections.list("project")
+                    if p.data.get("on_hold") and project_id in (None, p.entity_id)]
+        return asked + [k for pid in held for k in self.waits.release_holds(pid)]
 
     def reopen_wait(self, project_id: str, key: str, *, actor: Mapping[str, str]) -> dict:
         """Checkpoint 23 pass 2 P3-RV-07: the human owner re-opens a wait whose escalation they DENIED (a DENY is a
@@ -4772,6 +4814,8 @@ class ControlPlane:
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision, "intents": self.resolve_intent,
+                                "evidence": self.evidence_record, "trace": self.trace_query,
+                                "artifact_types": artifact_types(ArtifactType),
                                 "threat_models": self.threat_model_desk(), **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:

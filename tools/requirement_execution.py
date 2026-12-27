@@ -134,7 +134,7 @@ OUTPUT_PATHS = ("candidates/integration/phase1-requirement-checklist.json",
 PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
 CI_REPO = "pmgarg/asmh"
 CI_WORKFLOW = ".github/workflows/ci.yml"
-CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[push\])?")
+CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[[a-z_]+\])?")      # P0C-01: " [push]", " [workflow_dispatch]", none on a PR
 CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "shard", "job_id", "job_name",
              "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
 CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"

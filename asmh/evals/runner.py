@@ -29,17 +29,20 @@ FR-EV-13 interval rule and the Holm-corrected paired test agree; DESCRIPTIVE com
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from statistics import fmean
 from typing import Any, Mapping, Protocol
 
-from asmh.core.api import (PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
+from asmh.core.api import (SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
 from asmh.evals.admission import AdmissionVerifier, SignedAdmission, TaskAdmission
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, DEFAULT_SEED, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
 
 ROLES = ("CANDIDATE", "PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING", "OTHER")
+# P0EV-01 (owner decision 31): how a result was graded. The one method whose result counts for a decision: the assertions run in a
+# process the candidate cannot reach (validity.py). Anything else, a report from before this key included, is descriptive.
+GRADING = SEPARATE_GRADING
 REQUIRED_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT")
 TRIAL_STATUS = ("OK", "INFRA_FAILURE", "BUDGET_EXHAUSTED")
 PURPOSES = ("ACCEPTANCE", "DESCRIPTIVE")
@@ -96,6 +99,7 @@ class ComparisonSpec:
     purpose: str = "DESCRIPTIVE"
     admissions: tuple[SignedAdmission, ...] = ()
     environment_digest: str | None = None  # S0.3.7: every trial must report running in exactly this environment
+    grading: str | None = None             # P0EV-01: every trial must report being graded by exactly this method
 
     def __post_init__(self):
         object.__setattr__(self, "configurations", tuple(self.configurations))
@@ -104,7 +108,8 @@ class ComparisonSpec:
 
     def digest(self) -> str:
         env = {} if self.environment_digest is None else {"environment_digest": self.environment_digest}
-        return record_digest({**env, "id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
+        how = {} if self.grading is None else {"grading": self.grading}
+        return record_digest({**env, **how, "id": self.id, "candidate": self.candidate, "tasks": list(self.tasks),
                               "trials": self.trials, "mmi": self.mmi, "seed": self.seed, "purpose": self.purpose,
                               "admissions": [a.digest() for a in self.admissions],
                               "configurations": [{"id": c.id, "role": c.role, "model": c.model,
@@ -122,6 +127,7 @@ class TrialResult:
     detail: str = ""
     environment_digest: str | None = None  # digest of the benchmark environment the trial actually ran in
     metrics: Mapping[str, Any] | None = None   # review 05 IR19: multi-step and project metrics (scoring.py)
+    grading: str | None = None             # P0EV-01: the method that made `outcomes` (GRADING)
 
 
 class TrialExecutor(Protocol):
@@ -179,6 +185,11 @@ def preflight(spec: ComparisonSpec, verifier: AdmissionVerifier | None = None) -
         raise PolicyDenied(f"an ACCEPTANCE comparison needs at least {ACCEPTANCE_MIN_TASKS} paired tasks")
     if spec.purpose == "ACCEPTANCE" and spec.environment_digest is None:
         raise PolicyDenied("an ACCEPTANCE comparison must name its benchmark environment digest (S0.3.7)")
+    if spec.purpose == "ACCEPTANCE" and spec.grading != GRADING:
+        raise PolicyDenied(f"an ACCEPTANCE comparison needs grading {GRADING}: the candidate must not be able to write its own "
+                           f"result (P0EV-01); this one says {spec.grading!r}")
+    if spec.grading not in (None, GRADING):
+        raise ValidationError(f"unknown grading method {spec.grading!r}")
     if spec.environment_digest is not None and (not isinstance(spec.environment_digest, str)
                                                 or not spec.environment_digest.startswith("sha256:")):
         raise ValidationError("environment_digest must be a sha256: digest")
@@ -292,7 +303,7 @@ def _breaks_rule(spec: ComparisonSpec, tr: TrialResult, allocation: float, admit
     if isinstance(spend, bool) or not isinstance(spend, (int, float)) or not math.isfinite(spend) or spend < 0 \
             or spend > allocation + _EPS:
         return True
-    if tr.status == "OK" and _graded_score(tr, admitted)[1]:
+    if tr.status == "OK" and (_graded_score(tr, admitted)[1] or tr.grading != spec.grading):
         return True
     return spec.environment_digest is not None and tr.environment_digest != spec.environment_digest
 
@@ -390,7 +401,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                             or spend < 0:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"invalid spend {spend!r}"})
-                        tr = TrialResult(tr.outcomes, 0.0, tr.status, tr.detail, tr.environment_digest, tr.metrics)
+                        tr = replace(tr, spend_usd=0.0)
                     elif spend > allocation + _EPS:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"spend {spend} above reservation {allocation}"})
@@ -398,6 +409,9 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                     if why:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"task evidence violation: {why}"})
+                    if tr.status == "OK" and tr.grading != spec.grading:
+                        violations.append({"configuration": c.id, "task": task, "trial": k,
+                                           "reason": f"trial graded by {tr.grading!r}, spec requires {spec.grading!r}"})
                     if spec.environment_digest is not None and tr.environment_digest != spec.environment_digest:
                         env_violations.append({"configuration": c.id, "task": task, "trial": k,
                                                "reason": f"trial ran in environment {tr.environment_digest!r}, "
@@ -424,7 +438,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     report = {
         "comparison_id": spec.id, "spec_digest": spec_digest, "purpose": spec.purpose,
         "status": "INVALID" if violations or env_violations else "COMPLETE", "budget_violations": violations,
-        "environment_digest": spec.environment_digest, "environment_violations": env_violations,
+        "environment_digest": spec.environment_digest, "environment_violations": env_violations, "grading": spec.grading,
         "budget_enforcement": "settlement-checked (hard cap before spending is the executor's and gateway's)",
         "matched": {"model": c0.model, "total_budget_usd": c0.total_budget_usd,
                     "mandatory_controls_digest": record_digest(c0.mandatory_controls())},
@@ -498,6 +512,14 @@ def verify_report_digest(report) -> bool:
         return False
 
 
+def grading_problem(report) -> str | None:
+    """Why a report's scores decide nothing (None: they may). A report that does not name the separated method was graded where the
+    candidate could write the result, as every report of phase 0 was."""
+    how = report.get("grading") if isinstance(report, Mapping) else None
+    return None if how == GRADING else (f"graded by {how or 'the method of phase 0, in the process of the candidate'}: quarantined, "
+                                        f"descriptive only (P0EV-01); a decision needs {GRADING}")
+
+
 def render_markdown(report: dict) -> str:
     m = report["matched"]
     lines = [f"# Evaluation report {report['comparison_id']} ({report['purpose']}, {report['status']})", "",
@@ -507,6 +529,8 @@ def render_markdown(report: dict) -> str:
              f"trials per task, {len(report['tasks'])} tasks. Minimum meaningful improvement {report['mmi']}. "
              f"Budget enforcement: {report['budget_enforcement']}.", ""]
     lines.append(f"Benchmark environment: {report.get('environment_digest') or 'not bound (descriptive only)'}.")
+    if grading_problem(report):
+        lines.append(f"QUARANTINED scores: {grading_problem(report)}.")
     for v in report["budget_violations"]:
         lines.append(f"* BUDGET VIOLATION: {v}")
     for v in report.get("environment_violations", []):
