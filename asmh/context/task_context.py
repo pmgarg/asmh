@@ -2020,8 +2020,8 @@ class TaskContext:
         return out
 
     def _open_effects(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
-        """V-UBA-01: a DESIGN task opened because the owner said no to effects or events that no version of the design said for certain. Shown
-        only when the committed gap record of this project says so (disposition DESIGN_TASK, same digest), with the owner's own words."""
+        """V-UBA-01, V-WAC-01: a DESIGN task opened because the owner said no to a gap of the current design: effects or events that no version
+        said for certain, or obligations no verifier route observes whose requirements were found right. Shown only when the committed gap record of this project says so (disposition DESIGN_TASK, same digest), with the owner's own words."""
         out = []
         for r in task.get("reason") or ():
             g = u.projections.get("record:verifier_capability_gap", str(r.get("record"))) \
@@ -2029,12 +2029,12 @@ class TaskContext:
             d = thaw(g.data) if g is not None else {}
             if d.get("project_id") != pid or d.get("disposition") != "DESIGN_TASK" or d.get("digest") != r.get("digest"):
                 continue
-            text = "\n".join(["The current design leaves open what these expected effects or events are, and the owner said no to that. Submit a new "
-                              "design that says each one for certain, or leaves it out when neither a criterion nor the owner's words ask for it:",
-                              *(f"- obligation {e.get('obligation')}, {e.get('field')}: {e.get('said')!r}" for e in d.get("unsaid") or ()),
-                              "The reasons it was refused for name the words to use:", *(f"- {w}" for w in list(d.get("gaps") or ())[:20])])
+            text = "\n".join(["The owner said no to the current design, because no verifier of this control plane can verify the obligations named below. The requirements "
+                              "stay as they are. Submit a new design that says each expected effect or event for certain, and that leaves out what "
+                              "neither a criterion nor the owner's words ask for:", *(f"- obligation {e.get('obligation')}, {e.get('field')}: {e.get('said')!r}" for e in d.get("unsaid") or ()),
+                              "Why each one cannot be verified as it is written, and the words to use:", *(f"- {w}" for w in list(d.get("gaps") or ())[:20])])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/open-effects/{str(r.get('digest'))[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
-            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))), of="leaving these effects open")
+            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))), of="this design")
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
