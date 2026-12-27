@@ -58,10 +58,12 @@ def _verified(store: SqliteStateStore, anchor: Any) -> None:
 def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner_trust_of: Callable[[], Any],
                    checkout: Path | str | None, encryption_status: Callable[..., Any] | None = None,
                    now: Callable[[], datetime] | None = None, clock_check: Callable[[], str | None] | None = None,
-                   keys: Any = None) -> dict[str, str]:
+                   keys: Any = None, controller: Callable[[str], Any] | None = None) -> dict[str, str]:
     """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it. `now`: another time
     than the machine's (tests). `clock_check`: why the time may not be believed (V-XE-03); default for the machine's time: the kernel's word.
-    `keys`: the port to the service that holds the wrapping keys (owner choice A); None: this user reads the key files."""
+    `keys`: the port to the service that holds the wrapping keys (owner choice A); None: this user reads the key files.
+    `controller`: (project) -> the verification controller's service of this computer, which keeps the protected tests of the trials that ran
+    with it (owner decision I); None: there is none."""
     from asmh.security.api import clock_problem
     if now is None:
         now, clock_check = (lambda: datetime.now(timezone.utc)), clock_check or clock_problem
@@ -83,6 +85,8 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
                                          encryption_status=encryption_status, owner_trust_of=owner_trust_of, clock_check=clock_check, keys=keys)
             if not st.composed:
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
+            if controller is not None and rec["project_id"]:
+                cp.data_protection.expiry.service = controller(rec["project_id"])
             inbox = state / "owner-operations"
             if rec["project_id"] and rec.get("ended_at"):          # V-WB-01: signed with the runner's key, in the machine's time
                 cp.data_protection.expiry.used_until[rec["project_id"]] = datetime.fromisoformat(rec["ended_at"]).timestamp()
@@ -145,7 +149,11 @@ def _retention_of_waiting(cp: Any, state: Path, store: Any, anchor: Any, inbox: 
     from asmh.sched.api import OwnerOperations
     unfinished = "upkeep" in TR.read_record(state)
     dp, said = cp.data_protection, None
-    if dp.expiry.pending():
+    try:
+        pending = dp.expiry.pending()
+    except Unavailable as e:                                 # the verification controller's service: the backups and checks go on
+        return {"data_lifecycle": f"FAILED: nobody can say what is past its retention period, nothing was deleted: {e}"}
+    if pending:
         why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
         if why is None and getattr(dp.lifecycle.signer, "absent", False):
             why = "no signing service for the proof of deletion is given (--signer-zone)"

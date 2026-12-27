@@ -188,13 +188,14 @@ def host():
     try:
         for d, mode, uid in (("bin", "0755", 0), ("custody", "1771", 0), ("data", "1771", 0), ("custody/signer", "0700", SIGNER),
                              ("custody/broker", "0700", BROKER), ("data/controller", "0700", CONTROLLER), ("data/controller/tmp", "0700", CONTROLLER),
+                             ("custody/controller", "0700", CONTROLLER),
                              ("run-user", "0700", CONTROLLER), ("run-s", "0755", SIGNER), ("run-b", "0755", BROKER), ("run-c", "0755", CONTROLLER)):
             assert _root("install", "-d", "-m", mode, "-o", uid, "-g", RUNNER if d in ("custody", "data") else uid, top / d).returncode == 0
         _root("install", "-m", "0755", tool_path("cosign"), top / "bin")
         doc = {"format": "asmh-zones/1", "runner_uid": RUNNER, "code": str(ROOT), "python": sys.executable,
                "signer": {"user": "t-signer", "state": f"{top}/custody/signer", "socket": f"{top}/run-s/s", "register": f"{top}/run-s/register.json"},
                "controller": {"user": "t-controller", "state": str(h.state), "socket": f"{top}/run-c/s", "artefacts": None, "rootfs": None,
-                              "qa_signers": None},
+                              "qa_signers": None, "seal_key_file": f"{top}/custody/controller/seal.key"},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
                           "owners": owners()}}
@@ -203,6 +204,7 @@ def host():
         _root("tee", top / "custody/broker/key", input="test-provider-key-0123456789")
         _root("chown", BROKER, top / "custody/broker/key")
         _root("chmod", "0600", top / "custody/broker/key")
+        _root("sh", "-c", 'umask 077; head -c 32 /dev/urandom > "$1"; chown "$2" "$1"', "sh", top / "custody/controller/seal.key", CONTROLLER)
         h.engine()
         h.pids = {}
         for name, uid, module, args in (("signer", SIGNER, "asmh.security.signer_deploy", ["sessions", "--trust-policy", str(TRUST_FILE)]),
@@ -379,7 +381,7 @@ def mul(a, b):
 
 def test_a_candidate_in_the_controllers_container_reaches_nothing_of_the_services(host):
     top = host.top
-    files = [f"{top}/{p}" for p in ("zones.json", "custody", "custody/broker/key", "custody/signer", "data/controller", "data/controller/seal.key",
+    files = [f"{top}/{p}" for p in ("zones.json", "custody", "custody/broker/key", "custody/signer", "data/controller", "custody/controller/seal.key",
                                     "data/controller/kms/kms.sqlite", "run-c/s", "run-s/s", "run-b/s", "run-user/docker.sock")]
     files += ["/run/docker.sock", "/var/run/docker.sock", str(ROOT / "asmh/verify/controller_service.py")]
     got = _says(host.runner(f"PRJ = {new_id('prj')!r}\n" + TRIAL + f"""
@@ -400,15 +402,39 @@ def test_what_another_program_had_verified_shows_in_the_next_trials_count(host):
     assert [r["signatures"][k] for r in (first, second) for k in ("not_by_this_trial", "not_by_this_service")] == [0, 0, 2, 0], (first, second)
 
 
+def test_the_daily_job_of_the_runners_user_sees_what_is_kept_and_ends_nothing_early(host):
+    """tools/data_protection_job.py's way to the service (NFR-PR-02): a session without a project."""
+    prj = new_id("prj")
+    _says(host.runner(f"PRJ = {prj!r}\n" + TRIAL + "publish(verify())\nprint(json.dumps(1))"))
+    got = _says(host.runner(f"PRJ = {prj!r}\n" + """
+from asmh.core.api import AsmhError
+from asmh.security.api import CallClient
+from asmh.verify.api import VerificationService
+s = zones.ServiceSession("controller", {"project": None, "harness_version": "data-protection-job"}, doc=doc)
+service, said = VerificationService(CallClient(s), PRJ), []
+kept = service.holdings()
+for days in (1, 365):
+    try:
+        said.append(service.end_scope(next(k for k in kept["keys"] if k.startswith("TEST_DATA")), days))
+    except AsmhError as e:
+        said.append(f"{type(e).__name__}: {e}")
+print(json.dumps({"stores": sorted({x[0] for x in kept["items"]}), "said": said, "same": service.holdings() == kept}))
+s.close()
+"""))
+    assert "verification controller: protected tests" in got["stores"] and got["same"] is True, got
+    assert "OWNER: TEST_DATA is kept for 365 days" in got["said"][0] and ("not over by the clock" in got["said"][1] or "not synchronised" in got["said"][1]), got
+
+
 def test_no_service_can_read_another_ones_state(host):
     for uid in (SIGNER, BROKER, CONTROLLER):
         got = _says(host.python(uid, ATTEMPTS + f"""
 for d in ("custody/signer", "custody/broker", "data/controller"):
     attempt(d, lambda: os.listdir({str(host.top)!r} + "/" + d))
 attempt("provider key", lambda: open({str(host.top)!r} + "/custody/broker/key").read())
+attempt("the controller's key", lambda: open({str(host.top)!r} + "/custody/controller/seal.key", "rb").read())
 print(json.dumps(tried))
 """))
-        own = {SIGNER: {"custody/signer"}, BROKER: {"custody/broker", "provider key"}, CONTROLLER: {"data/controller"}}[uid]
+        own = {SIGNER: {"custody/signer"}, BROKER: {"custody/broker", "provider key"}, CONTROLLER: {"data/controller", "the controller's key"}}[uid]
         assert {k for k, v in got.items() if v == "WORKED"} == own and all(v == "WORKED" or v.startswith("PermissionError") for v in got.values()), got
 
 
