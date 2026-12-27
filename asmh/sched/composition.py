@@ -1887,7 +1887,8 @@ class ControlPlane:
         and class (reported by the standing job and in the owner's status; no failure)."""
         from asmh.security.api import in_use_beyond
         dp = self._require_dp()
-        return in_use_beyond(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(), gone=dp.cipher.expired)
+        found = dp.expiry.items(there=False)                       # the lasting state is here
+        return in_use_beyond(found, days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(found), gone=dp.cipher.expired)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log

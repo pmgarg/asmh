@@ -42,7 +42,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import AsmhError, listing  # noqa: E402
+from asmh.core.api import AsmhError, Unavailable, listing  # noqa: E402
 from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
 from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT  # noqa: E402
@@ -65,6 +65,32 @@ def _signer(a):
     finally:
         if zone is not None:
             zone.close()
+
+
+@contextmanager
+def _controller(a):
+    """(project) -> the verification controller's service of this host for it, or None where no services are set up. A service that does not
+    answer keeps no store from its backup: each store's deletion says so and fails."""
+    from asmh.security import zones
+    if a.signer is not None or a.signer_zone is not None or not zones.DEPLOYMENT.exists():
+        yield None
+        return
+    from asmh.security.api import CallClient
+    from asmh.verify.api import VerificationService
+    session, why = None, ""
+    try:
+        session = ServiceSession("controller", {"project": None, "harness_version": "data-protection-job"}, doc=zones.deployment(zones.DEPLOYMENT))
+        call = CallClient(session)
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with the service is said by every store it matters to
+        why = f"the verification controller's service: {type(e).__name__}: {e}"[:600]
+
+        def call(_name, _body):
+            raise Unavailable(why)
+    try:
+        yield lambda project: VerificationService(call, project)
+    finally:
+        if session is not None:
+            session.close()
 
 
 def _start(a):
@@ -162,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            with _signer(a) as (signer, keys, unsigned):
-                out = SM.maintain(a.state_root, a.config, signer=signer, keys=keys, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
+            with _signer(a) as (signer, keys, unsigned), _controller(a) as controller:
+                out = SM.maintain(a.state_root, a.config, controller=controller, signer=signer, keys=keys, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
             bad = unsigned + SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []
