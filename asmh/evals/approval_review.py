@@ -29,14 +29,13 @@ so this module carries each of those decisions in and out, in the pattern of :mo
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
-from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
+from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
 from asmh.security.api import VIEW_RECORD
@@ -321,21 +320,26 @@ class RunnerApprovalReviewer:
         for f in sorted(self.dir.glob(f"*/{PACKET_FILE}")) if self.dir.is_dir() else ():
             if f.parent.name in live or (f.parent / DECISION_FILE).exists() or any(f.parent.glob(f"{DECISION_FILE}.applied-*")):
                 continue
-            if json.loads(f.read_text(encoding="utf-8")).get("project_id") == project_id:
+            try:
+                of = documents.read(f, "approval packet").get("project_id")
+            except ValidationError as e:                        # this process's own copy: it is written again when its approval is asked for
+                self.log(f"{e}: taken away")
+                of = project_id
+            if of == project_id:
                 f.unlink()
                 self._packets.pop(f.parent.name, None)
 
     def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except (FileNotFoundError, IsADirectoryError):
+        got = placed(f, self.log)
+        if got is None:
             return False
+        raw, mtime = got
         try:
             signed = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            if time.time() - mtime >= DECISION_SETTLE_S:
+        except (ValueError, RecursionError):
+            if not settling(f, raw, mtime):
                 self._refuse(a["id"], f, raw, "ValidationError: the decision file is not complete JSON")
             return False
         try:

@@ -31,7 +31,8 @@ __all__ = ["protocol_review_problems", "review_problems", "DataAdmissionChannel"
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
            "execution_body", "isolation_problems", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic  # noqa: E402  (signed owner decisions)
-__all__ += ["move_aside", "refuse_aside", "write_json_atomic", "write_text_atomic"]
+from asmh.evals.review_files import (holds, move_aside, placed, refuse_aside, settling, write_json_atomic,  # noqa: E402  (signed owner decisions)
+                                     write_text_atomic)
+__all__ += ["holds", "move_aside", "placed", "refuse_aside", "settling", "write_json_atomic", "write_text_atomic"]
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust  # noqa: E402  (whose signature counts)
 __all__ += ["OWNER_APPROVER", "ReviewerRegister", "ReviewerTrust"]

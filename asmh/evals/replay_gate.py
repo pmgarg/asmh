@@ -547,10 +547,14 @@ def late_recovery_problems(path: Any, *, checkout: Path | str) -> list[str]:
     """CR-0094 clause 1: why a killed, unarchived paid generation may not be recovered yet ([]: the owner accepted it). The word is in the
     same file as the owner's checkpoints on the protected governance ref (``"late_recovery": "ACCEPTED"``), which only a governance
     PR of the owner changes; the code cannot switch it on."""
+    from asmh.core.api import ValidationError, documents
     _records, problems = governance_checkpoints(path, checkout=checkout)
     if problems:
         return problems
-    said = json.loads(Path(str(path)).expanduser().read_text(encoding="utf-8")).get(LATE_RECOVERY)
+    try:
+        said = documents.read(Path(str(path)).expanduser(), "the owner's checkpoint list").get(LATE_RECOVERY)
+    except ValidationError as e:
+        return [str(e)]
     return [] if said == LATE_RECOVERY_ACCEPTED else [
         "LATE_RECOVERY_OFF: recovery of a paid generation killed before its archive is off until the owner accepts it on the governance "
         f"ref ({CHECKPOINTS_GOVERNANCE_PATH}: \"{LATE_RECOVERY}\": \"{LATE_RECOVERY_ACCEPTED}\"; CR-0094 clause 1)"]

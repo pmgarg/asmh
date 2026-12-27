@@ -709,15 +709,171 @@ def _(tmp, mp):
 
 
 # ------------------------------------------------------------------------------------------------ functions that need no row
+# ------------------------------------------------------------------------------------------------ phase 2
+@row("lock of an admitted dependency", "adapters/experiments:ExperimentWorkspaces._locks")
+def _(tmp, mp):
+    from asmh.adapters import experiments as X
+    f = put(tmp / "deps" / "asmh-deps-1" / X.LOCK_FILE, {"name": "a"})
+    return f, lambda: X.ExperimentWorkspaces._locks(None, tmp)
+
+
+@row("dependency deployment", "evals/deployment_dependencies:dependency_config")
+def _(tmp, mp):
+    from asmh.evals import deployment_dependencies as DD
+    f = put(tmp / "dependencies.json", {"format": DD.FORMAT, "admission_policy": "/p", "wheelhouse": "/w", "registries": {"pypi": {"r": {}}}})
+
+    def read():
+        got, why = DD.dependency_config(f, checkout=None)
+        return told(why, got)
+    return f, read
+
+
+@row("admission policy of a deployment", "evals/deployment_dependencies:_compose")
+def _(tmp, mp):
+    from asmh.evals import deployment_dependencies as DD
+
+    def taken(_policy):
+        raise EOFError
+    mp.setattr(DD, "verified_policy", taken)
+    f = put(tmp / "policy.json", {})
+
+    def read():
+        try:
+            DD._compose(None, None, {"admission_policy": str(f)}, {})
+        except EOFError:
+            pass
+    return f, read
+
+
+@row("control plane deployment", "evals/deployment_start:_config")
+def _(tmp, mp):
+    from asmh.evals import deployment_start as DS
+    f = put(tmp / "plane.json", {"format": DS.FORMAT, "operations_project": "prj_ops", **{k: f"/{k}" for k in DS.PATHS}})
+    return f, lambda: DS._config(f, None)
+
+
+@row("owner's word on a late recovery", "evals/replay_gate:late_recovery_problems", names="checkpoint list")
+def _(tmp, mp):
+    from asmh.evals import replay_gate as RG
+    f = put(tmp / "checkpoints.json", {"format": RG.CHECKPOINTS_FORMAT, "checkpoints": [], RG.LATE_RECOVERY: RG.LATE_RECOVERY_ACCEPTED})
+    def read():
+        out = RG.late_recovery_problems(f, checkout=tmp / "checkout")       # and when it is damaged between the two readings:
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(RG, "governance_checkpoints", lambda *a, **k: ([], []))
+            again = RG.late_recovery_problems(f, checkout=tmp / "checkout")
+        assert bool(out) == bool(again)
+        return told(out)
+    return f, read
+
+
+def _slice(tmp):
+    from asmh.evals import slice_archive as SA
+    parts = {x: b"{}" for x in SA.REQUIRED}
+    return SA, SA.write(tmp, "1", parts)
+
+
+@row("manifest of a slice's archive", "evals/slice_archive:_manifest_problems", names="manifest")
+def _(tmp, mp):
+    SA, d = _slice(tmp)
+    return d / SA.MANIFEST, lambda: told(SA._manifest_problems(d)[0])
+
+
+@row("human review of a slice", "evals/slice_archive:_review_problems", names="human review")
+def _(tmp, mp):
+    SA, d = _slice(tmp)
+    body = {**dict.fromkeys(SA.REVIEW_KEYS, 1), "reviewed_by": "o", "manifest_digest": "m", "run": "1", "verdict": "ACCEPTED"}
+    f = put(d / SA.REVIEW, {"format": SA.REVIEW_FORMAT, "body": body, "signer": {"identity": "o", "key_id": "k"}, "signature": "s"})
+    return f, lambda: told(SA._review_problems(d, "m", SimpleNamespace(verify=lambda *a: None)))
+
+
+@row("content of a slice's archive", "evals/slice_archive:slice_problems", names="")
+def _(tmp, mp):
+    SA, d = _slice(tmp)
+    mp.setattr(SA, "_manifest_problems", lambda _d: ([], "m"))
+    mp.setattr(SA, "_review_problems", lambda *a: [])
+    mp.setattr(SA, "thread_problems", lambda _r: [])
+    arm = {"criteria": ["c"], "suite_digest": "d"}
+    f = put(d / "slice.json", {"provenance": {"full": "PROVIDER", "baseline": "PROVIDER"}, "outcome": "DONE", "budget_usd": 5,
+                               "grading": {"full": arm, "baseline": arm}, "cost_usd": {"full": 1, "baseline": 1}})
+    put(d / "baseline" / "records.json", {"record:arm_trial": [{"data": {"status": "FINISHED", "kind": "STANDALONE", "result": "ELIGIBLE", "budget_usd": 5}}]})
+    return f, lambda: told(SA.slice_problems(d))
+
+
+def _asked_and_refused(at, step):
+    """A channel that reads a person's file: what it says of a damaged one, once it is not being copied any more."""
+    from asmh.evals import review_files as RF
+    RF._SAID.clear()
+    said: list[str] = []
+    f = put(at, {"n": 1})
+
+    def read():
+        if f.is_file():
+            os.utime(f, (1, 1))                                               # nobody is writing it
+        step(said)
+        return told(said)
+    return f, read
+
+
+@row("signed answer to an approval", "evals/approval_review:RunnerApprovalReviewer._take", absent="nothing", names="decision")
+def _(tmp, mp):
+    from asmh.evals import approval_review as AR
+    p = SimpleNamespace(store=SimpleNamespace(read=_view))
+
+    def judged(signed, *_a):
+        if not isinstance(signed, dict):
+            raise AsmhError("PolicyDenied: not a signed decision")
+        return {"verdict": "APPROVE", "reviewer": {"identity": "o"}}
+    mp.setattr(AR, "verify_decision", judged)
+
+    def step(said):
+        r = AR.RunnerApprovalReviewer(p, None, tmp, None, log=said.append)
+        if r._take({"id": "a1"}, {}, lambda *_a: None):
+            said.clear()
+    return _asked_and_refused(tmp / "a1" / AR.DECISION_FILE, step)
+
+
+@row("signed research decision", "sched/research_decisions:ResearchDecisions.step", absent="nothing", names="catalog.json")
+def _(tmp, mp):
+    def step(said):
+        _research(mp, tmp, said).step("prj_a")
+    return _asked_and_refused(tmp / "prj_a" / "catalog.json", step)
+
+
+def _view():
+    import contextlib
+    return contextlib.nullcontext(SimpleNamespace(projections=SimpleNamespace(get=lambda *_a: None, list=lambda *_a: [])))
+
+
+def _research(mp, tmp, said, applied=None):
+    from asmh.sched import research_decisions as RD
+
+    def apply(self, _p, signed):
+        if not isinstance(signed, dict):
+            raise AsmhError("ValidationError: not a signed research decision")
+        (applied if applied is not None else []).append(signed["n"])
+        return "APPLIED"
+    mp.setattr(RD.ResearchDecisions, "apply", apply)
+    mp.setattr(RD.ResearchDecisions, "packet", lambda self, p: {})
+    mp.setattr(RD.ResearchDecisions, "directory", lambda self, p: tmp / p)
+    d = RD.ResearchDecisions.__new__(RD.ResearchDecisions)
+    d.log = said.append
+    return d
+
+
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"
 SCREEN = "for the owner's listing only; what counts is read by a function with a row"
+DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
     "core/documents:read": "test_the_shared_reader, and every row that reads through it",
     "adapters/pi/runtime:main": "a program inside the container, on the spec its own supervisor wrote a moment before",
     "adapters/proposal_tool:_overlay": PACKAGED, "adapters/stages:_schema": PACKAGED,
+    "arch/design_eval:load_set": DEVELOPMENT_SET, "arch/domain_projects:load_set": DEVELOPMENT_SET, "arch/domain_projects:load_project": DEVELOPMENT_SET,
+    "arch/design_eval:main": CLI, "req/trajectory_replay:main": CLI,
+    "evals/approval_review:RunnerApprovalReviewer._withdraw_packets": "test_one_bad_among_three_good_ones[approval packets]",
+    "sched/phase2_repo:RepositoryUnderstanding._load": "any fault is a problem by name and the baseline is indexed again (tests/dev/test_phase2_repo.py)",
     "adapters/trial:PiTrial.probe_records": "records a probe wrote in the same call; none is a failed probe",
     "api/cli:main": CLI, "evals/heldout_approval:_main": CLI, "evals/qa_review:main": CLI, "verify/qa_signers:_main": CLI,
     "verify/recovery_qualification:_main": CLI, "security/signer_deploy:main": CLI,
@@ -881,6 +1037,30 @@ def _(tmp, mp):
     _deny(mp, d / "op2.json")
     out = ops.step("prj_a")
     return done == [0, 1, 3], [x for x in out if "cannot be read" in x], "op2.json"
+
+
+@many("signed research decisions")
+def _(tmp, mp):
+    applied, said = [], []
+    d = _research(mp, tmp, said, applied)
+    for i in range(4):
+        put(tmp / "prj_a" / f"d{i}.json", {"n": i})
+    _deny(mp, tmp / "prj_a" / "d2.json")
+    d.step("prj_a")
+    d.step("prj_a")                                              # said once, however often it is asked for
+    return applied == [0, 1, 3], said, "d2.json"
+
+
+@many("approval packets")
+def _(tmp, mp):
+    from asmh.evals import approval_review as AR
+    said = []
+    for i in range(4):
+        put(tmp / f"a{i}" / AR.PACKET_FILE, {"project_id": "prj_a" if i != 3 else "prj_b"})
+    (tmp / "a1" / AR.PACKET_FILE).write_text('{"project')
+    r = AR.RunnerApprovalReviewer(SimpleNamespace(store=SimpleNamespace(read=_view), cp=SimpleNamespace(phase2=None)), None, tmp, None, log=said.append)
+    r._withdraw_packets("prj_a")
+    return [d.name for d in sorted(tmp.iterdir()) if (d / AR.PACKET_FILE).exists()] == ["a3"], said, "a1"
 
 
 @many("backups of the owner's list")

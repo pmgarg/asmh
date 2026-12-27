@@ -94,6 +94,10 @@ def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
 
 
+def machine_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline_commit: str, runs: Sequence[Sequence[float]],
                      ratio: float, now: datetime, qa_identity: str, key_id: str, use: str, valid_days: int = MAX_VALID_DAYS,
                      obligation: str | None = None) -> dict:
@@ -207,7 +211,7 @@ class PerformanceCalibrations:
     project_id: str
     register_of: Callable[[], Any]
     image_of: Callable[[], str]
-    now: Callable[[], datetime]
+    now: Callable[[], datetime] = machine_now      # a person's key signed it in real time, whatever time the trial's plane keeps
     machine_of: Callable[[], Mapping] = machine_identity
     qualified_of: Callable[[], bool] = lambda: False       # whether the project is a registered evaluation project
     http: Any = None                    # the project's asmh.verify.http_timing.HttpTimingCalibrations
@@ -398,6 +402,6 @@ class PerformanceCalibrations:
         return ("PASS", None, facts) if got <= limit else ("FAIL", "TEST_FAILED", facts)
 
 
-__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body",
+__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body", "machine_now",
            "envelope_problems", "harness_digest", "machine_identity", "machine_problem", "obligation_digest", "sign_calibration", "statistics_of",
            "validity_problems", "workload_digest"]

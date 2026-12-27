@@ -211,11 +211,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         return bool((evaluation_of(None if p is None else thaw(p.data)) or {}).get("registration"))
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: native.identity()["native_image_id"],
-                                               cp.clock.dt, qualified_of=qualified)
+                                               qualified_of=qualified)
         if service is None:
             native = NativeToolchain(place_archive=place, runs_on=runs_on, calibrations=calibrations)
-        calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt,
-                                                   qualified_of=qualified)
+        calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds

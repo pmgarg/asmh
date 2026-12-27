@@ -17,7 +17,6 @@ from __future__ import annotations
 import io
 import tarfile
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -106,10 +105,6 @@ def _envelopes(rows: Any) -> list[Mapping]:
     return list(rows)
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _calibrations(session: Any, of: type, rows: Any, use: str | None, image_of: Callable[[], str]) -> Any:
     def register() -> QaSignerRegister | None:
         path = session.service.qa_signers
@@ -117,7 +112,7 @@ def _calibrations(session: Any, of: type, rows: Any, use: str | None, image_of: 
             return None if path is None else QaSignerRegister.load(path)
         except (OSError, ValueError, AsmhError) as e:
             raise Unavailable(f"the QA signer register of the verification service cannot be read ({type(e).__name__})") from None
-    made = of(_envelopes(rows), session.project, register, image_of, _now)
+    made = of(_envelopes(rows), session.project, register, image_of)
     made.session, made.use = session, use
     return made
 

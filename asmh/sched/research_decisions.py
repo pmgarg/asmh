@@ -314,15 +314,21 @@ class ResearchDecisions:
 
     # ------------------------------------------------------------------ the maintenance job
     def step(self, project_id: str) -> list[str]:
-        from asmh.evals.api import move_aside, refuse_aside, write_json_atomic
+        from asmh.evals.api import holds, move_aside, placed, refuse_aside, settling, write_json_atomic
         d, out = self.directory(project_id), []
         for f in sorted(d.glob("*.json")) if d.is_dir() else ():
-            if f.name == PACKET or f.is_symlink() or not f.is_file():
+            if f.name == PACKET or f.is_symlink() or (got := placed(f, self.log)) is None:
                 continue
-            raw = f.read_bytes()
+            raw = got[0]
             try:
-                status = self.apply(project_id, json.loads(raw.decode("utf-8")))
-            except (AsmhError, ValueError) as e:
+                try:
+                    signed = json.loads(raw.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    if settling(f, *got):                        # still being copied
+                        continue
+                    raise ValidationError("it is not complete JSON") from None
+                status = self.apply(project_id, signed)
+            except AsmhError as e:
                 refuse_aside(f, raw, f"research decision {f.name} refused: {e}", d / REFUSED)
                 self.log(f"RESEARCH DECISION REFUSED: {f.name}: {e}")
                 out.append(f"refused {f.name}: {e}"[:500])
@@ -333,11 +339,7 @@ class ResearchDecisions:
             # REVIEW_REQUESTED: the file stays and is applied by the round after the reviewer's grant
         packet = self.packet(project_id)
         pf = d / PACKET
-        try:
-            old = json.loads(pf.read_text("utf-8"))
-        except (OSError, ValueError):
-            old = None
-        if old != json.loads(json.dumps(packet)):
+        if not holds(pf, packet):
             d.mkdir(parents=True, exist_ok=True)
             write_json_atomic(pf, packet)
             out.append(f"research packet written {pf}")

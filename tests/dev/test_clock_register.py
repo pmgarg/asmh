@@ -14,6 +14,7 @@ import pytest
 
 from tests.dev.clock_scan import uses
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,13 +22,14 @@ ROOT = Path(__file__).resolve().parents[2]
 PLANE_DEFAULT = "the plane's clock, handed in by its composition; the machine's only for an object that nobody composed (a test, a tool)"
 MACHINE = "the machine's clock, real time: the owner signs, keys expire and retention ends in it, whatever time a trial's plane keeps"
 HOST = "the wall clock of this host, compared between processes that share the store; every process that compares runs on this host"
-GIVEN = "the time the caller names; without one the machine's, for the owner's own commands"
+GIVEN = "the time the caller names; without one the machine's, for the owner's own commands and for a function called by a tool or a test"
 STAMP = "a date written for people (a log line, a file's name, a report): nothing compares it"
 REPORTED = "how long a check took, for its report only: no limit is held against it"
 SPAN = "start and end of a telemetry span, dates by the K7 contract: no limit is held against them"
 
 CLOCKS: dict[str, dict[str, int]] = {
     PLANE_DEFAULT: {
+        "asmh/research/broker.py:ResearchBroker": 1, "asmh/research/controller.py:ResearchController.__init__": 1, "asmh/sched/api.py:wall_clock": 1,
         "asmh/adapters/runflow.py:RuntimeCatalogue.__init__": 1, "asmh/adapters/runflow.py:RequestBuilder.__init__": 1,
         "asmh/adapters/sdk.py:utcnow": 1, "asmh/adapters/trial.py:PiTrial.__init__": 1, "asmh/api/telemetry.py:Collector.__init__": 1,
         "asmh/api/usage.py:RunUsageRecorder._now": 1, "asmh/core/checkpoints.py:Checkpoints.__init__": 1,
@@ -43,6 +45,9 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/verify/test_interface.py:TestInterfaceGateway": 1,
     },
     MACHINE: {
+        # phase 2: what a person signed with their key (time calibrations, research decisions); the age of a source archive's commit
+        "asmh/verify/performance_calibration.py:machine_now": 1, "tools/calibrate_http_timing.py:measure": 1, "tools/calibrate_performance.py:measure": 1,
+        "asmh/sched/research_decisions.py:_now": 1, "asmh/security/source_archives.py:GithubArchives.__init__": 1,
         # retention (owner choice G): the machine's owner_clock, handed to all three by ControlPlane.compose_data_protection
         "asmh/security/privacy.py:Kms.__init__": 1, "asmh/security/privacy.py:KmsCustody.__init__": 1, "asmh/security/privacy.py:ProtectedStore.__init__": 1,
         "asmh/evals/standing_maintenance.py:maintain_store": 1,
@@ -70,6 +75,8 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/policy/engine.py:PolicyEngine._catch_up": 1, "asmh/policy/engine.py:PolicyEngine.answer_refusal": 1,
     },
     GIVEN: {
+        "asmh/arch/compiler.py:compile_design": 1, "asmh/arch/coverage.py:coverage_report": 1, "asmh/arch/profiles.py:Profile.record": 1,
+        "asmh/repo/impact.py:_ts": 1,
         "asmh/evals/exit_report.py:phase_exit_decision": 1, "asmh/evals/heldout_approval.py:sign_approval": 1, "asmh/evals/heldout_approval.py:sign_revocation": 1,
         "asmh/evals/heldout_approval.py:sign_result": 1, "asmh/evals/heldout_approval.py:approval_problems": 1,
         "asmh/evals/heldout_approval.py:qualification_status": 1, "asmh/evals/replay_gate.py:invalidation_body": 1, "asmh/evals/replay_gate.py:archive_op_body": 1,
@@ -78,6 +85,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/run_archive.py:owner_authority": 1, "asmh/evals/trial_resume.py:reconciliation_body": 1, "tools/reviewer_cli.py:owner_operation": 1,
     },
     STAMP: {
+        "asmh/evals/approval_review.py:_now": 1,
         "asmh/core/data_admission.py:_ts": 1, "asmh/core/interfaces/ids.py:new_id": 1, "asmh/evals/arm_runner.py:_now": 1, "asmh/evals/decision_acks.py:_ts": 1,
         "asmh/evals/qa_review.py:_now": 1, "asmh/evals/review_files.py:_stamp": 1, "asmh/evals/reviewers.py:_now": 1, "asmh/evals/run_archive.py:_rekey_inventory": 1,
         "asmh/evals/run_archive.py:_now": 1, "asmh/evals/sealed.py:AccessLog.append": 1, "asmh/evals/sealed.py:SetRegistry._event": 1,
@@ -90,6 +98,7 @@ CLOCKS: dict[str, dict[str, int]] = {
     },
     REPORTED: {"tools/run_contract_validator.py:main": 2},          # a protected tool: changed by a governance request only
     SPAN: {
+        "asmh/adapters/pi/runtime.py:Runtime.source_tool": 2,
         "asmh/adapters/pi/channel.py:ModelTap.__init__": 1, "asmh/adapters/pi/runtime.py:Runtime.step_span": 1, "asmh/adapters/pi/runtime.py:Runtime._tool": 4,
         "asmh/adapters/pi/runtime.py:Runtime.proposal_tool": 2, "asmh/adapters/pi/runtime.py:Runtime._crashed": 2, "asmh/adapters/pi/runtime.py:Runtime._run": 2,
         "asmh/adapters/pi/runtime.py:Runtime._submit": 3,
@@ -102,6 +111,10 @@ MACHINE_ON_A_PLANE: dict[str, str] = {
     **{f"asmh.security.privacy:{c}.clock": "retention ends in real time, whatever time the plane keeps (owner choice G)"
        for c in ("Kms", "KmsCustody", "ProtectedStore")},
     "asmh.sched.maintenance:MaintenanceJobs.clock": "the operations project's jobs (retention, backup, drill) fall due in the same time"}
+
+
+# phase 2, on every plane: what a person's key signed counts from the day they signed it
+SIGNED_ON_A_PLANE = {f"asmh.verify.{m}.now" for m in ("performance_calibration:PerformanceCalibrations", "http_timing:HttpTimingCalibrations")}
 
 
 def test_every_use_of_the_time_of_day_names_its_clock():
@@ -199,3 +212,27 @@ def test_no_object_of_a_composed_plane_keeps_another_time(tmp_path, lifecycle_si
     assert len({k for k, _ in found}) > 20                            # the walk reaches the plane's parts
     assert {k for (k, _), at in found.items() if abs(at - machine) >= 600 and abs(at - plane) > 600} == set(), "neither the plane's time nor the machine's"
     assert on_machine == (set(MACHINE_ON_A_PLANE) if real else set()), "an object of the plane keeps the machine's time: hand it the plane's clock, or say why"
+
+
+def test_no_object_of_a_phase_2_plane_keeps_another_time(tmp_path, producer, verifier):  # noqa: F811
+    """Found with this test's kind in mind: the signed time calibrations were judged by the plane's clock, so on a trial whose plane starts
+    at another date a valid one was "not yet valid", and one that had ended still counted."""
+    import time
+
+    from asmh.core.store import SqliteStateStore
+    from asmh.sched.api import verification_plane
+    from asmh.verify.qa_signers import QaSignerRegister
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_verification_plane import _ports
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    p = IF.Platform(SqliteStateStore(tmp_path / "p.db"), evidence=ev, directory=IF.OPERATOR_DIRECTORY, deployed_phase=2)
+    p.store._clock = p.cp.clock.dt                                    # as a trial does
+    IF.to_implementation(p)
+    plane = verification_plane(p.cp, p.prj, **{**_ports(p, ev, tmp_path), "qa_signers": lambda: QaSignerRegister([])})
+    found = clocks_of(p.cp, plane, p.cp.phase2_research.broker(p.prj), p.cp.phase2_research.ctl)
+    now, machine = p.cp.clock.ts(), time.time()
+    assert abs(now - machine) > 3600 and {"asmh.research.broker:ResearchBroker.clock", "asmh.research.controller:ResearchController.clock"} <= {k for k, _ in found}
+    assert {k for (k, _), at in found.items() if abs(at - machine) < 600} - {"asmh.security.signer:SigningService._clock"} == SIGNED_ON_A_PLANE      # the signer: this test's
+    p.store.close()
+    ev.close()

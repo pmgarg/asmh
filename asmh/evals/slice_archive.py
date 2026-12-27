@@ -51,12 +51,13 @@ def _manifest_problems(d: Path) -> tuple[list[str], str]:
     f = d / MANIFEST
     if not f.is_file():
         return ["the archive has no manifest"], ""
-    raw = f.read_bytes()
+    raw = b""
     try:
+        raw = f.read_bytes()
         m = json.loads(raw)
         files, ok = dict(m["files"]), m["format"] == FORMAT and d.name == f"slice-{m['run']}"
-    except (ValueError, KeyError, TypeError):
-        return ["the manifest is not readable"], bytes_digest(raw)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        return [f"the manifest {MANIFEST} is not readable ({type(e).__name__})"], bytes_digest(raw)
     out = [] if ok else ["the manifest is of another format or another run"]
     links = [p for p in d.rglob("*") if p.is_symlink()]
     there = {str(p.relative_to(d)) for p in d.rglob("*") if p.is_file()} - {MANIFEST, REVIEW}
@@ -123,8 +124,8 @@ def _review_problems(d: Path, digest: str, trust: Any) -> list[str]:
         if s["format"] != REVIEW_FORMAT or set(body) != REVIEW_KEYS or trust is None:
             return ["the human review is of another format, or no reviewer register was given to verify it"]
         trust.verify(str(who["identity"]), "OWNER_APPROVER", str(who["key_id"]), body, s["signature"], "slice review")
-    except (AsmhError, ValueError, KeyError, TypeError) as e:
-        return [f"the human review does not verify: {type(e).__name__}: {e}"[:300]]
+    except (AsmhError, OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        return [f"the human review {REVIEW} does not verify: {type(e).__name__}: {e}"[:300]]
     if body["reviewed_by"] != who["identity"] or body["manifest_digest"] != digest or f"slice-{body['run']}" != d.name:
         return ["the human review is about another archive or another content"]
     return [] if body["verdict"] == "ACCEPTED" else ["the human review rejected the result"]
@@ -159,7 +160,7 @@ def slice_problems(directory: Path, trust: Any = None) -> list[str]:
             out.append("the two products were not graded on the same criteria")
         if not all(isinstance(s["cost_usd"].get(a), (int, float)) and s["cost_usd"][a] > 0 for a in ("full", "baseline")):
             out.append("no measured cost of both workflows")
-    except (ValueError, KeyError, TypeError, AttributeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
         out.append(f"the archive's content is not readable: {type(e).__name__}: {e}"[:300])
     return out + _review_problems(d, digest, trust)
 
