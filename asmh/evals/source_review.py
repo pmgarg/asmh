@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, shown_path, tar_tree_id, tree_archive
+from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, screen, shown_path, tar_tree_id, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, settling, install_file, placed, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -147,9 +147,10 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
     if credential.role not in SIGNER_ROLES:
         raise PolicyDenied(f"a {credential.role} credential cannot sign a source review")
     phrase = confirmation_phrase(body)
-    lines = [f"Source review of record {body['record_id']} (project {body['project_id']})",
-             f"Snapshot {body['snapshot_digest']}", f"Checklist {body['checklist_digest']}", "Verdicts:"]
-    lines += [f"  {v:13} {k}" for k, v in sorted(body["items"].items())]
+    shown = screen.marked(body)                                              # what is signed stays as it is
+    lines = [f"Source review of record {shown['record_id']} (project {shown['project_id']})",
+             f"Snapshot {shown['snapshot_digest']}", f"Checklist {shown['checklist_digest']}", "Verdicts:"]
+    lines += [f"  {v:13} {k}" for k, v in sorted(shown["items"].items())]
     lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "",
               f"Type exactly: {phrase}"]
     typed = confirm("\n".join(lines) + "\n")

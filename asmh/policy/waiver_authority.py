@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, screen
 from asmh.policy.bundle import PolicyTrust
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, verify_envelope
 
@@ -155,7 +155,7 @@ def sign_owner_operation(predicate: Mapping[str, Any], credential: Any, confirm:
     body = {**predicate, "format": OPERATION_FORMAT, "decided_by": credential.identity,
             "signer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
     phrase = operation_phrase(body)
-    typed = confirm(f"{json.dumps(body, indent=1, sort_keys=True)}\nType exactly: {phrase}\n")
+    typed = confirm(f"{json.dumps(body, indent=1, sort_keys=True)}\nType exactly: {screen.quoted(phrase)}\n")
     if (typed or "").strip() != phrase:
         raise PolicyDenied("confirmation phrase not typed: nothing signed")
     return {"body": body, "signature": credential.sign(body)}

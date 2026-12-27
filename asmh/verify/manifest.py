@@ -189,6 +189,16 @@ def cli_commands(manifest) -> dict:
     return {c.get("name"): c for c in itf.get("cli") or [] if isinstance(c, dict) and isinstance(c.get("name"), str)}
 
 
+def _exploration_problems(m) -> list[str]:
+    """Why the exploration jobs would refuse what this manifest declares: said when QA registers it, not after the product was built (V-OBB-03)."""
+    from asmh.verify.explorer_job import input_problems, job_inputs       # they read this module
+    from asmh.verify.native_explorer import native_input_problems, native_inputs
+    try:
+        return input_problems(job_inputs(m)) + native_input_problems(native_inputs(m))
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        return [f"they cannot be read ({type(e).__name__}: {str(e)[:120]})"]
+
+
 def cli_command_errors(manifest) -> list[str]:
     E = []
     itf = (manifest or {}).get("interfaces") if isinstance((manifest or {}).get("interfaces"), dict) else {}
@@ -616,6 +626,7 @@ class RuntimeManifestRegistry:
                 except OR.Unverifiable as e:
                     E.append(f"FR-VR-36: operation {o.get('name')} transform of {f}: {e}")
         E += [f"FR-VR-36: {why}" for why in declaration_problems(m["interfaces"])]
+        E += [f"FR-VR-36: the exploration cannot take these interfaces: {why}" for why in _exploration_problems(m)]
         scr = (m.get("install") or {}).get("script") if isinstance(m.get("install"), dict) else None
         if not isinstance(scr, str) or not scr.strip() or scr.startswith("/") or ".." in scr.split("/"):
             E.append("FR-VR-39 (P09): install.script must name a setup script committed in the repository (relative path)")

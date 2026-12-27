@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest, screen, thaw
 from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
@@ -319,14 +319,15 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
     if credential.role not in SIGNER_ROLES:
         raise PolicyDenied(f"a {credential.role} credential cannot sign a qualification test review")
     phrase = confirmation_phrase(body)
-    lines = [f"Qualification test review (project {body['project_id']}, candidate {body['candidate']})",
-             f"Suite {body['suite_digest']}"]
-    lines += [f"Product {body['product_digest']}"] if body.get("product_digest") else []
-    g = body.get("generation") or {}
+    shown = screen.marked(body)                                              # what is signed stays as it is
+    lines = [f"Qualification test review (project {shown['project_id']}, candidate {shown['candidate']})",
+             f"Suite {shown['suite_digest']}"]
+    lines += [f"Product {shown['product_digest']}"] if shown.get("product_digest") else []
+    g = shown.get("generation") or {}
     lines += [f"Packet generation {g.get('number')} (basis {g.get('basis')}, nonce {g.get('nonce')}): this decision "
               "answers this generation only"] if g else []
     lines += ["Verdicts:"]
-    lines += [f"  {v:8} {k}" for k, v in sorted(body["items"].items())]
+    lines += [f"  {v:8} {k}" for k, v in sorted(shown["items"].items())]
     lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "", f"Type exactly: {phrase}"]
     typed = confirm("\n".join(lines) + "\n")
     if not isinstance(typed, str) or typed.strip() != phrase:

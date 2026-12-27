@@ -49,7 +49,7 @@ from asmh.verify.jcs_values import encode
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists
+from asmh.verify.partial_views import PUTS, TAKES, ShownSoFar, narrowed_lists
 
 PROFILE = "product_explorer"
 GENESIS = "sha256:" + "0" * 64
@@ -61,7 +61,8 @@ FORBIDDEN_KEYS = frozenset({"journeys", "journey", "checks", "check", "expected"
                             "protected_tests", "tests", "test", "source", "sources", "code", "context", "agent_context",
                             "trajectory", "transcript", "criteria", "state", "store"})
 NAMED_BY_PRODUCT = ("pages", "page_views")        # their keys are page names, not input fields
-API_KEYS = frozenset({"name", "kind", "entity", "required", "http", "takes_out_of"})
+NAMED_IN_AN_OPERATION = (TAKES, PUTS)             # the names under their ``when`` are fields of the product (V-OBB-03), not input fields
+API_KEYS = frozenset({"name", "kind", "entity", "required", "http", *NAMED_IN_AN_OPERATION})
 HTTP_KEYS = frozenset({"method", "path", "list_field", "id_field", "record_field"})
 CONFIRMABLE = ("CRASH", "SERVER_ERROR", "CONTROL_NO_EFFECT", "INTERFACE_MISMATCH", "NOT_PERSISTED", "STATE_LOST_ON_RESTART",
                "OBSERVATION_FAILED", "UNEXPECTED_STATE", "VIEW_MISMATCH")
@@ -95,7 +96,15 @@ def input_problems(surfaces: Any) -> list[str]:
         elif isinstance(v, (list, tuple)):
             for i, x in enumerate(v):
                 walk(x, f"{path}[{i}]")
-    walk({k: v for k, v in surfaces.items() if k not in NAMED_BY_PRODUCT}, "surfaces")
+
+    def without_own_names(o):
+        """The operation, and of each view it declares everything but the fields under ``when``."""
+        if not isinstance(o, Mapping):
+            return o
+        return {k: [{a: b for a, b in w.items() if a != "when"} if isinstance(w, Mapping) else w for w in v]
+                if k in NAMED_IN_AN_OPERATION and isinstance(v, (list, tuple)) else v for k, v in o.items()}
+    walk({k: [without_own_names(o) for o in v] if k == "api" and isinstance(v, (list, tuple)) else v
+          for k, v in surfaces.items() if k not in NAMED_BY_PRODUCT}, "surfaces")
     for i, o in enumerate(surfaces.get("api") or []):
         if not isinstance(o, Mapping) or not isinstance(o.get("name"), str):
             out.append(f"surfaces.api[{i}]: operation without a name")
@@ -132,8 +141,7 @@ def job_inputs(manifest: Mapping) -> dict:
             continue
         x = {k: copy.deepcopy(o[k]) for k in ("name", "kind", "entity") if o.get(k) is not None}
         x["required"] = [str(f) for f in o.get("required") or []]
-        if o.get("takes_out_of") is not None:
-            x["takes_out_of"] = copy.deepcopy(o["takes_out_of"])
+        x.update({k: copy.deepcopy(o[k]) for k in NAMED_IN_AN_OPERATION if o.get(k) is not None})
         if isinstance(o.get("http"), Mapping):
             x["http"] = {k: o["http"][k] for k in HTTP_KEYS if k in o["http"]}
         api.append(x)

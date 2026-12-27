@@ -73,10 +73,11 @@ TAMPERED_EXIT = 97
 STARTED = b"asmh-grader-started\n"      # the first thing both graders say, before any candidate code
 GRADER_INI = "[pytest]\n"            # the grader's own pytest configuration for hidden tests
 # The separated grader: two files of the repository, mounted read-only. It starts as uid 0 with nothing but the right to become the
-# tests' user in one process and the candidate's in the other. The hidden tests arrive on standard input.
+# tests' user in one process and the candidate's in the other, which both lose it, and to end them: without KILL `timeout` cannot stop
+# another user's process, and a container whose controller was killed never ended (V-QAA-07). The hidden tests arrive on standard input.
 SEPARATE_FILES = {"separate_grader.py": Path(__file__).with_name("separate_grader.py"),
                   "inproc_runner.py": Path(__file__).resolve().parents[1] / "verify" / "inproc_runner.py"}
-SEPARATE_FLAGS = (*("0:0" if f == "10001:10001" else f for f in DOCKER_FLAGS), "--cap-add", "SETUID", "--cap-add", "SETGID",
+SEPARATE_FLAGS = (*("0:0" if f == "10001:10001" else f for f in DOCKER_FLAGS), "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
                   "--tmpfs", f"/ws/{HIDDEN_DIR}:rw,size=64m,mode=0700,uid=10001,gid=10001")
 REPO_TEST_SLACK = 5                  # every limit of the controller's own trees is this many times the usual one, and a candidate's this many
 REPO_TEST_S = 20                     # times what they took: a slow machine takes longer, it does not have fewer tests. The usual time of one test

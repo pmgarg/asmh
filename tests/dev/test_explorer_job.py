@@ -264,3 +264,37 @@ def test_real_product_defect_found_by_exploration_alone(tmp_path, variant):
 def test_real_clean_product_has_no_finding(tmp_path):
     r = explore_real(tmp_path, None)
     assert r["findings"] == [] and r["complete"] and not r["incomplete"], r["findings"]
+
+
+# ------------------------------------------------------------------------------------- the product's own names in a declaration (V-OBB-03)
+@pytest.mark.parametrize("field", ["state", "code", "source", "test", "context", "store", "check", "example", "stage"])
+def test_a_field_of_the_product_may_have_any_name(field):
+    said = [{"view": "list_expenses", "when": {field: ["done"]}}]
+    m = copy.deepcopy(SIM_MANIFEST)
+    m["interfaces"]["api"] += [{"name": "set_it", "kind": "update", "entity": "expense", "required": ["id", field], "takes_out_of": said, "puts_back_into": said}]
+    s = job_inputs(m)
+    assert input_problems(s) == [] and [(o["takes_out_of"], o["puts_back_into"]) for o in s["api"] if o["name"] == "set_it"] == [(said, said)]
+
+
+@pytest.mark.parametrize("member", [{"takes_out_of": [{"view": "v", "when": {"a": ["b"]}, "expected": 1}]}, {"takes_out_of": {"when": {"tests": []}}},
+                                    {"when": {"tests": []}}, {"http": {"when": {"tests": []}}}])
+def test_the_same_word_anywhere_else_is_still_refused(member):
+    s = job_inputs(SIM_MANIFEST)
+    s["api"] = [{**s["api"][0], **member}]
+    assert input_problems(s)
+
+
+def test_what_the_exploration_would_refuse_is_said_when_the_manifest_is_registered():
+    from tests.dev import test_installer_state as IS
+    from tests.dev.test_run33_manifest_currency import checks_only, view
+    api = [{"name": "list_a", "kind": "list", "entity": "a", "required": []},
+           {"name": "set_a", "kind": "update", "entity": "a", "required": ["id", "state"], "takes_out_of": [{"view": "list_a", "when": {"state": ["done"]}}]}]
+
+    def said(api):
+        m = checks_only()
+        m["interfaces"]["api"] = api
+        return [p for p in IS.registry().problems(m, view())[0] if "the exploration cannot take" in p]
+    assert said(api) == []
+    api[1]["takes_out_of"][0]["expected"] = 1
+    (why,) = said(api)
+    assert "takes_out_of[0].expected" in why

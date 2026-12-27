@@ -204,7 +204,8 @@ def sign_invalidation(body: Mapping, credential: Any, confirm: Callable[[str], s
     if credential.role not in INVALIDATION_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign a replay invalidation")
     phrase = invalidation_phrase(body)
-    typed = confirm(invalidation_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(invalidation_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact invalidation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
@@ -330,7 +331,8 @@ def sign_archive_op(body: Mapping, credential: Any, confirm: Callable[[str], str
     if credential.role not in ARCHIVE_OP_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign an archive-authority operation")
     phrase = archive_op_phrase(body)
-    typed = confirm(archive_op_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(archive_op_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact operation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
@@ -500,7 +502,8 @@ def sign_checkpoint(body: Mapping, credential: Any, confirm: Callable[[str], str
     if credential.role not in CHECKPOINT_SIGNER_ROLES:
         raise ValueError(f"a {credential.role} credential cannot sign an archive chain checkpoint")
     phrase = checkpoint_phrase(body)
-    typed = confirm(checkpoint_summary(body, extends) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(checkpoint_summary(screen.marked(screen.marked(body)), screen.marked(extends)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise ValueError("the owner did not confirm this exact checkpoint; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},

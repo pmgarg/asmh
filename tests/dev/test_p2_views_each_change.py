@@ -13,14 +13,15 @@ from tests.dev.test_p2_internal_review_explore import TPV, session, sq  # noqa: 
 BOTH = ["list_expenses", "page:expenses"]
 
 
-def product(ops, page_only=False, unique=False, once=False, allowed=None, values=None, chain=None):
+def product(ops, page_only=False, unique=False, once=False, allowed=None, values=None, chain=None, follows=None):
     """``ops``: change operation -> (its input fields, what it does to the views: out, in, none, or lost: gone from the store too; or that by its
     body). ``allowed``: operation -> whether it is allowed after these steps of the record (409 otherwise). ``values``: field -> what it takes.
+    ``follows``: (body, the bodies accepted on the record so far) -> whether the product takes it now (409 otherwise).
     ``chain``: field -> the values it takes one after the other, each only after the one before (409 otherwise)."""
     may, takes, chain = allowed or {}, values or {}, chain or {}
 
     def act(do):
-        values, gone, lost, made, done = {}, set(), set(), [], {}
+        values, gone, lost, made, done, bodies = {}, set(), set(), [], {}, {}
 
         def rows():
             return [i for i in do({"op": "db", "entity": "expense"}).get("rows", []) if i not in lost]
@@ -49,7 +50,10 @@ def product(ops, page_only=False, unique=False, once=False, allowed=None, values
                 if any([*order, None].index(body.get(k)) != ([*order].index(had) + 1 if (had := values.get(body["id"], {}).get(k)) else 0)
                        if body.get(k) in order else True for k, order in chain.items() if k in fields):
                     return {"code": 409}
+                if follows is not None and not follows(body, bodies.get(body["id"], ())):
+                    return {"code": 409}
                 done.setdefault(body["id"], []).append(name)
+                bodies.setdefault(body["id"], []).append(copy.deepcopy(body))
                 effect = effect(body) if callable(effect) else effect
                 values.setdefault(body["id"], {}).update({k: body[k] for k in fields})
                 {"out": gone.add, "in": gone.discard, "lost": lost.add, "none": lambda _i: None}[effect](body["id"])

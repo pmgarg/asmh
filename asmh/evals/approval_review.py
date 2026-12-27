@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, screen, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
@@ -169,9 +169,10 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
             (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
         raise PolicyDenied("not an approval decision of this credential")
     phrase = confirmation_phrase(body)
-    typed = confirm(f"Decision of approval {body['approval_id']} (project {body['project_id']})\n  verdict {body['verdict']}\n"
-                    + (f"  you state {json.dumps(body['statement'], sort_keys=True)}\n" if body.get("statement") else "") +
-                    f"  binds {body['binds_digest']}\n  packet {body['packet_digest']}\n"
+    shown = screen.marked(body)                                              # what is signed stays as it is
+    typed = confirm(f"Decision of approval {shown['approval_id']} (project {shown['project_id']})\n  verdict {shown['verdict']}\n"
+                    + (f"  you state {json.dumps(shown['statement'], sort_keys=True)}\n" if shown.get("statement") else "") +
+                    f"  binds {shown['binds_digest']}\n  packet {shown['packet_digest']}\n"
                     f"Signer {credential.identity} ({credential.role}, {credential.key_id})\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("the reviewer did not confirm this exact decision; nothing signed")

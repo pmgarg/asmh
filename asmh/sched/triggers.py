@@ -27,6 +27,10 @@ same advance (cycle guard).
 * Q03 (approval.denied) has no guard in K2, so its trigger condition is checked here: the requirement's pending
   SPEC approval is DENIED. A transition with no guard and no checkable condition is never fired by the router;
 * the release path (P12 onwards) stays with its own controller and is refused at run time until phase 4;
+* the project does not move on to a state in which one of its unfinished tasks could never run again (`left_behind`): the report of a
+  discovery is approved while its run still works, and when that run was then lost, its task stood BLOCKED for good and the trial
+  could never end (KVM run 52094790818, a restart in that moment; a failed run that is retried is the same). A discovery task that would
+  only write again what the owner has approved is cancelled instead (`_written_and_approved`);
 * each firing uses an idempotency key derived from (transition, entity, version): a repeated advance after a crash
   replays instead of firing twice.
 
@@ -34,10 +38,11 @@ Human-act triggers (P16, P17, Q05, T17, I07, A01, A02, A05) are never fired here
 task's escalation is acted on (T17, as the person who granted) by asmh.sched.lapsed.LapsedQuestions.reopen_granted."""
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Command, thaw
 from asmh.sched.predicates import _supersedes
+from asmh.sched.scheduler import allowed_task_kinds
 
 ROUTER = {"id": "asmh-trigger-router", "kind": "service"}
 PROJECT = {
@@ -52,6 +57,8 @@ LEFT_REQUIREMENTS = ("P03", "P04")
 CHANGED = {"SUPERSEDED": "Q04", "WITHDRAWN": "Q05"}      # requirement state -> the transition that ended it
 TASK = {"SUSPENDED": ("T11", "T22")}
 MAX_ROUNDS = 25
+UNLEASED = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE")
+DONE = ("SUCCEEDED", "CANCELLED", "INVALIDATED")            # what the completion of an increment counts as done
 
 
 class TriggerRouter:
@@ -61,6 +68,7 @@ class TriggerRouter:
     def advance(self, project_id: str) -> list[tuple[str, str, str]]:
         """Fire every enabled condition-triggered transition of the project until none is enabled.
         Returns [(machine, entity id, transition id)] in firing order."""
+        self._written_and_approved(project_id)
         fired: list[tuple[str, str, str]] = []
         left: set[tuple[str, str, str]] = set()          # (machine, id, state) each entity has left in this advance
         for _ in range(MAX_ROUNDS):
@@ -69,6 +77,24 @@ class TriggerRouter:
                 return fired
             fired.append(step)
         return fired                     # bounded: a non-converging loop is the convergence monitor's to report
+
+    def _written_and_approved(self, project_id: str) -> None:
+        """The owner approved the current discovery report and the run that wrote it was lost or failed after it: a new run would write
+        another report, and the owner would be asked again for what is approved (the first baseline names that approval). So the task is
+        cancelled, by the scheduler as every other asked cancellation, and the project moves on."""
+        with self.engine.store.read() as u:
+            pj = u.projections.get("project", project_id)
+            tasks = u.projections.list("task")
+        if pj is None or pj.state != "DISCOVERY" or \
+                self.engine.check(Command("project", project_id, "P02", pj.version, ROUTER, f"trigger:P02:{project_id}:{pj.version}", project_id)):
+            return
+        for t in left_behind(self.engine.k2, tasks, project_id, pj.state, "P02"):
+            if t.state in UNLEASED and not t.data.get("cancel_requested"):
+                try:
+                    self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": "its discovery report is approved"},
+                                            expected_version=t.version, project_id=project_id, actor=ROUTER, note="cancel: report approved")
+                except AsmhError:        # leased meanwhile: the project waits for it
+                    continue
 
     def _one(self, project_id: str, left: set) -> tuple[str, str, str] | None:
         for machine, entity_id, tid, version, state in self._candidates(project_id):
@@ -91,6 +117,7 @@ class TriggerRouter:
             out = []
             if pj is not None:
                 out += [("project", project_id, t, pj.version, pj.state) for t in PROJECT.get(pj.state, ())]
+                out = [x for x in out if not left_behind(self.engine.k2, u.projections.list("task"), project_id, pj.state, x[2])]
             reqs = [r for r in u.projections.list("requirement") if r.data.get("project_id") == project_id]
             if pj is not None and pj.state in self.engine.k2.transition("P06").from_states and _changed_since(u, pj, reqs):
                 # before the project moves on with what changed
@@ -106,6 +133,13 @@ class TriggerRouter:
                 if task.data.get("project_id") == project_id:
                     out += [("task", task.entity_id, t, task.version, task.state) for t in TASK.get(task.state, ())]
         return out
+
+
+def left_behind(k2: Any, tasks: Iterable[Any], project_id: str, state: str, transition_id: str) -> list[Any]:
+    """The project's unfinished tasks whose kind may run in ``state`` and no longer in the state that ``transition_id`` leads to."""
+    kinds = allowed_task_kinds()
+    lost = set(kinds.get(state, ())) - set(kinds.get(k2.transition(transition_id).to, ()))
+    return [t for t in tasks if t.data.get("project_id") == project_id and t.data.get("kind") in lost and t.state not in DONE]
 
 
 def _changed_since(u: Any, project: Any, reqs: list) -> bool:
@@ -130,4 +164,4 @@ def _spec_denied(u: Any, req: Any) -> bool:
     return a is not None and a.state == "DENIED"
 
 
-__all__ = ["PROJECT", "REQUIREMENT", "ROUTER", "TASK", "TriggerRouter"]
+__all__ = ["PROJECT", "REQUIREMENT", "ROUTER", "TASK", "TriggerRouter", "left_behind"]

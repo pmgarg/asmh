@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, expired, key_counts, named_in, one_person, record_digest, utc_of
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, expired, key_counts, named_in, one_person, record_digest, screen, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -547,10 +547,11 @@ def sign_record(record: Mapping[str, Any], credential: LoadedCredential, confirm
         raise PolicyDenied("record names another signer, role or key: not authorised for this credential")
     body_digest = record_body_digest(record)
     phrase = confirmation_phrase(record)
-    summary = (f"Task {record['task_id']}\nTask digest {record['task_digest']}\n"
-               f"Admitted tests ({len(record['admitted_tests'])}):\n  " + "\n  ".join(record["admitted_tests"]) +
-               f"\nVerdict {record['verdict']}\nTechnical review author {record['review_author']}\n"
-               f"Review reference {record['review_ref']}\nSigner {credential.identity} ({credential.role}, "
+    shown = screen.marked(record)                                            # what is signed stays as it is
+    summary = (f"Task {shown['task_id']}\nTask digest {shown['task_digest']}\n"
+               f"Admitted tests ({len(shown['admitted_tests'])}):\n  " + "\n  ".join(shown["admitted_tests"]) +
+               f"\nVerdict {shown['verdict']}\nTechnical review author {shown['review_author']}\n"
+               f"Review reference {shown['review_ref']}\nSigner {credential.identity} ({credential.role}, "
                f"{credential.key_id})\nRecord digest {body_digest}\n\nType exactly: {phrase}\n")
     typed = confirm(summary)
     if not isinstance(typed, str) or typed.strip() != phrase:
@@ -715,9 +716,10 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
     confirmed_at = now or _now()
     if utc_of(confirmed_at) is None:
         raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
-    typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
-                    f"Observations ({len(record['observations'])}):\n"
-                    f"{_observation_lines(record['candidate'], record['observations'])}Record digest {record_digest(body)}\n\n"
+    shown = screen.marked(record)                                            # what is signed stays as it is
+    typed = confirm(f"Obligation {shown['obligation_id']} {shown['outcome']}\nCandidate {shown['candidate']}\n"
+                    f"Observations ({len(shown['observations'])}):\n"
+                    f"{_observation_lines(shown['candidate'], shown['observations'])}Record digest {record_digest(body)}\n\n"
                     f"Type exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("owner did not confirm this exact record; nothing signed")
