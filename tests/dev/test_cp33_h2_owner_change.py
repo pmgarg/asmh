@@ -189,15 +189,44 @@ def test_a_proposed_change_leaves_the_approvals_in_force_and_a_withdrawn_one_too
     assert ("SPEC", w.old) in before.values()
     w.change()
     _maintain(p)
-    for i in set(before) - set(_granted(p)):
-        a = [x for x in p.listing("approval") if x.entity_id == i][0]
-        print("LOST", a.state, thaw(a.data))
-        for x in p.listing("artifact"):
-            if x.entity_id == a.data["subject"]["id"]: print("SUBJ", x.state, str(thaw(x.data))[:600])
     assert _granted(p) == before
     w.sign("withdraw", requirement=w.next().entity_id)
     _maintain(p)
     assert _granted(p) == before and p.state("requirement", w.old) == "APPROVED"
+
+
+def test_a_second_requirement_is_changed_only_when_the_first_change_is_decided(w):
+    """V-VC-06: with two changes open, the withdrawal of one ended the approval of the other for good, and an approval rested on a
+    coverage report of a set of requirements that never came into force."""
+    p = w.p
+    elic = next(t for t in p.listing("task") if (t.data.get("kind") or "") == "ELICITATION")
+    other = p.req.draft({**thaw(elic.data), "id": elic.entity_id}, {
+        "title": "List expenses", "statement": "A manager can list the pending expenses.", "kind": "FUNCTIONAL", "priority": "OPTIONAL",
+        "acceptance_criteria": [{"given": "a pending expense", "when": "the manager lists expenses", "then": "the expense is listed"}],
+        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []}, idempotency_key="d-other")
+    p.req.submit_spec(other, review=p.req.current_review(other), elicitation_report=None, idempotency_key="s-other")
+    IF.quality_review(p)
+    p.grant(p.proj("requirement", other).data["pending_spec_approval"], IF.OWNER)
+    p.cp.triggers.advance(p.prj)
+    assert p.state("requirement", other) == p.state("requirement", w.old) == "APPROVED"
+    title = json.dumps({"title": "Another title of it"})
+    w.change()
+    new = w.next()
+    line = w.sign(requirement=other, version="1", change=title)
+    assert "refused" in line and new.entity_id in line and "one change at a time" in line
+    assert not [r for r in p.listing("requirement") if r.data.get("supersedes") == other]
+    IF.quality_review(p, reviewer=IF.OWNER)
+    apr = new.data["pending_spec_approval"]
+    p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.triggers.advance(p.prj)
+    _maintain(p)
+    assert "applied" in w.sign(requirement=other, version="1", change=title)
+    (second,) = [r for r in p.listing("requirement") if r.data.get("supersedes") == other]
+    held = _granted(p)
+    assert ("SPEC", new.entity_id) in held.values()
+    assert "applied" in w.sign("withdraw", requirement=second.entity_id)
+    _maintain(p)
+    assert _granted(p) == held                                     # a withdrawn change ended no approval
 
 
 def test_an_approved_change_still_ends_the_approval_of_the_old_version(w):

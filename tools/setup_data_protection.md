@@ -15,7 +15,8 @@ outside the checkout), in the format `asmh-data-protection-deployment/1` that `a
 (`data_protection_config_problems`): `operations_project`, `data_root`, `backups_root`, `drills_root`, `evidence_root`,
 `artifacts_root`, `logs_dir`, `temp_dir`, `kms_custody_root`, `kms_custodian_key_file`,
 `kms_master_key_file`. What you add yourself, such as `retention_days`, stays when `setup` runs again. Every directory is 0700 and
-owned by the runner user. The custody volume is a separate dm-crypt device, as the plane requires for the KMS key
+owned by the runner user, except the top of the custody volume: it is root's (1771), because the signer and the broker keep their own
+directories there (`tools/setup_zones.md`). The custody volume is a separate dm-crypt device, as the plane requires for the KMS key
 backup (`ControlPlane.compose_data_protection` refuses a custodian target inside the data, backups or drills).
 
 ## Passphrases

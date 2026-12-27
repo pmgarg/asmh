@@ -73,6 +73,60 @@ def test_what_the_source_does_not_settle_is_said_and_neither_kept_nor_broken(tmp
     assert not breaks and undecided
 
 
+# V-VC-04: how a name is used. (before, after, "kept" | "open" | what the break says); the text is a module `x.py` of its own
+USED = {
+    "a required argument where there was no __init__": ("class C: pass\n", "class C:\n    def __init__(self, x): pass\n", "C.__init__: new required"),
+    "an optional argument where there was no __init__": ("class C: pass\n", "class C:\n    def __init__(self, x=1): pass\n", "kept"),
+    "the base's __init__ asks for more": ("class _B: pass\nclass C(_B): pass\n",
+                                          "class _B:\n    def __init__(self, x): pass\nclass C(_B): pass\n", "C.__init__: new required"),
+    "no __init__, now a base from outside": ("class C: pass\n", "import o\nclass C(o.B): pass\n", "open"),
+    "a function is awaited now": ("def g(x): pass\n", "async def g(x): pass\n", "g: now returns something to await"),
+    "a coroutine is none any more": ("async def g(x): pass\n", "def g(x): pass\n", "g: no longer returns something to await"),
+    "a method becomes a property": ("class C:\n    def m(self): pass\n", "class C:\n    @property\n    def m(self): pass\n", "C.m: kind changed"),
+    "a property becomes a method": ("class C:\n    @property\n    def m(self): pass\n", "class C:\n    def m(self): pass\n", "C.m: kind changed"),
+    "a property gets a setter": ("class C:\n    @property\n    def m(self): pass\n",
+                                 "class C:\n    @property\n    def m(self): pass\n    @m.setter\n    def m(self, v): pass\n", "kept"),
+    "a property is cached now": ("class C:\n    @property\n    def m(self): pass\n",
+                                 "from functools import cached_property as c\nclass C:\n    @c\n    def m(self): pass\n", "kept"),
+    "a class method becomes a method": ("class C:\n    @classmethod\n    def m(cls, x): pass\n", "class C:\n    def m(cls, x): pass\n", "C.m: kind changed"),
+    "a static method becomes a method": ("class C:\n    @staticmethod\n    def m(x): pass\n", "class C:\n    def m(self, x): pass\n", "C.m: kind changed"),
+    "a static method becomes a class method": ("class C:\n    @staticmethod\n    def m(x): pass\n",
+                                               "class C:\n    @classmethod\n    def m(cls, x): pass\n", "kept"),
+    "a method becomes a static method": ("class C:\n    def m(self, x): pass\n", "class C:\n    @staticmethod\n    def m(x): pass\n", "kept"),
+    "self has another name": ("class C:\n    def m(self, x): pass\n", "class C:\n    def m(this, x): pass\n", "kept"),
+    "a decorator nobody here knows appears": ("def g(x): pass\n", "import o\n@o.d\ndef g(x): pass\n", "open"),
+    "the same unknown decorator on both sides": ("import o\n@o.d\ndef g(x): pass\n", "import o\n@o.d\ndef g(x, y=1): pass\n", "kept"),
+    "a decorator that keeps the call": ("def g(x): pass\n", "import functools\n@functools.lru_cache(maxsize=3)\ndef g(x): pass\n", "kept"),
+    "a decorator of the tree under a known name": ("def g(x): pass\n", "def cache(f): return 1\n@cache\ndef g(x): pass\n", "open"),
+    "a positional-only parameter has another name": ("def g(x, /): pass\n", "def g(y, /): pass\n", "kept"),
+    "positional parameters swapped behind *args": ("def g(a, b): pass\n", "def g(b, a, *args): pass\n", "g: positional parameters changed"),
+    "a required keyword may be given by position too": ("def g(x, *, k): pass\n", "def g(x, k): pass\n", "kept"),
+    "defined in a match": ("def g(x): pass\n", "import sys\nmatch sys.platform:\n    case 'linux':\n        def g(x): pass\n"
+                                                "    case _:\n        def g(x): return 1\n", "kept"),
+    "overwritten by a value": ("def g(x): pass\n", "def g(x): pass\ng = None\n", "g: kind changed"),
+    "a listed value goes": ("__all__ = ['V']\nV = 1\n", "__all__ = []\n", "V: removed"),
+    "a listed value is another one": ("__all__ = ['V']\nV = 1\n", "__all__ = ['V']\nV = int('2')\n", "kept"),
+    "a value of a plain module goes": ("V = 1\ndef g(): pass\n", "def g(): pass\n", "kept"),
+}
+
+
+@pytest.mark.parametrize("how", USED)
+def test_how_a_name_is_used_belongs_to_the_interface(tmp_path, how):
+    before, after, said = USED[how]
+    breaks, undecided = _compare(tmp_path, {"pkg/x.py": after}, {"pkg/x.py": before})
+    if said in ("kept", "open"):
+        assert breaks == [] and bool(undecided) is (said == "open"), (breaks, undecided)
+    else:
+        assert any(f"pkg.x:{said}" in b for b in breaks), (breaks, undecided)
+
+
+@pytest.mark.parametrize("after,broken", [("", True), ("from .v import VERSION\n", False), ("VERSION = '2'\n", False)])
+def test_a_constant_a_package_offers_stays(tmp_path, after, broken):
+    before = {"pkg/__init__.py": BASE["pkg/__init__.py"] + "VERSION = '1'\n"}
+    breaks, undecided = _compare(tmp_path, {"pkg/__init__.py": BASE["pkg/__init__.py"] + after, "pkg/v.py": "VERSION = '1'\n"}, before)
+    assert breaks == (["pkg:VERSION: removed"] if broken else []) and undecided == []
+
+
 def test_a_file_that_no_parser_reads_does_not_end_the_comparison(tmp_path):
     breaks, _ = _compare(tmp_path, {"pkg/b.py": "x = " + "(" * 5000, "pkg/c.py": "a\0b"})
     assert not breaks

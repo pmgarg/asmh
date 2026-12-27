@@ -11,6 +11,8 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -154,6 +156,67 @@ def test_a_stopped_fetch_leaves_the_checkout_usable(ref, tmp_path, monkeypatch):
     stall.unlink()
     assert not list((ref.here / ".git").glob("*.lock"))
     assert json.loads(A.protected_file(A.QA_SIGNERS_PATH, ref.here))["entries"] == []
+
+
+@pytest.fixture
+def silent():
+    """An origin over HTTP, as GitHub is, that takes every connection and never answers."""
+    s, taken = socket.create_server(("127.0.0.1", 0)), []
+
+    def take():
+        while True:
+            try:
+                taken.append(s.accept())
+            except OSError:
+                return
+    threading.Thread(target=take, daemon=True).start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{s.getsockname()[1]}/x.git", taken=taken)
+    s.close()
+    for c, _ in taken:
+        c.close()
+
+
+def helpers(url):
+    ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, check=True).stdout.splitlines()
+    return [x for x in ps if "remote-http" in x and url in x]
+
+
+@pytest.mark.parametrize("patient", [False, True])
+def test_a_connection_that_hangs_costs_its_own_time_and_nothing_after_it(ref, silent, monkeypatch, patient):
+    """V-UD-01: git's helper for http outlived git and held its pipes, so the fetch never ended, no other one began and the register
+    was unreadable for the rest of the generation; before the trial the job stood still."""
+    for k in ("http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(k, raising=False), monkeypatch.delenv(k.upper(), raising=False)
+    monkeypatch.setattr(R, "FETCH_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(R, "STOP_S", 1.0)
+    monkeypatch.setattr(R, "TURN_WAIT_S", 0.5)
+    good = subprocess.run(["git", "-C", str(ref.here), "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(ref.here), "remote", "set-url", "origin", silent.url], check=True)
+    t0 = time.monotonic()
+    with pytest.raises(A.ProtectedRefUnavailable):
+        A.protected_file(A.QA_SIGNERS_PATH, ref.here, patient=patient)
+    assert silent.taken and time.monotonic() - t0 < (3 * 3 + 5 if patient else 1.5)
+    subprocess.run(["git", "-C", str(ref.here), "remote", "set-url", "origin", good], check=True)
+    if not patient:
+        assert R._left[str(ref.here.resolve())].done.wait(5), "the fetch ends although its connection hangs"
+    monkeypatch.setattr(R, "TURN_WAIT_S", 20)
+    assert json.loads(A.protected_file(A.QA_SIGNERS_PATH, ref.here, patient=False))["entries"]
+    assert helpers(silent.url) == []
+
+
+def test_a_fetch_past_its_time_is_replaced_and_the_end_of_the_process_ends_it(ref, silent, monkeypatch):
+    for k in ("http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(k, raising=False), monkeypatch.delenv(k.upper(), raising=False)
+    key, stuck = str(ref.here.resolve()), SimpleNamespace(began=time.monotonic() - R.FETCH_TIMEOUT_S - R.STOP_S - 1, commit=None,
+                                                          why="still being fetched", done=threading.Event())
+    monkeypatch.setitem(R._left, key, stuck)                              # whatever keeps a fetch from its end
+    assert json.loads(A.protected_file(A.QA_SIGNERS_PATH, ref.here, patient=False))["entries"]
+    subprocess.run(["git", "-C", str(ref.here), "remote", "set-url", "origin", silent.url], check=True)
+    code = ("from pathlib import Path; from tests.dev import protected_ref as R\nR.TURN_WAIT_S = 1.0\n"
+            f"try: R.read('x', Path({str(ref.here)!r}), patient=False)\nexcept R.RefUnreadable as e: print(e)")
+    r = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60)
+    assert "still being fetched" in r.stdout and not r.stderr, r
+    assert silent.taken and helpers(silent.url) == []
 
 
 def signers_of(ref, monkeypatch, tmp_path):

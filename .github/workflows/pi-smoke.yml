@@ -42,20 +42,20 @@ jobs:
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
-          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+          git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
           test -s "$ASMH_MODEL_LEDGER"
       - name: Reviewer register from the protected governance ref (verifies owner-signed replay invalidations; never the checkout's copy)
         env:
           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: |
-          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          git show refs/remotes/origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
           test -s "$ASMH_REVIEWER_REGISTER"
       - name: Archive chain checkpoints from the protected governance ref (the owner-signed chain heads the replay gate requires; never the checkout's copy; cp23 F-EVALS-01)
         env:
           ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
         run: |
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
-          git show origin/governance/phase1-controls:governance/archive-chain-checkpoints.json > "$ASMH_ARCHIVE_CHECKPOINTS"
+          git show refs/remotes/origin/governance/phase1-controls:governance/archive-chain-checkpoints.json > "$ASMH_ARCHIVE_CHECKPOINTS"
           test -s "$ASMH_ARCHIVE_CHECKPOINTS"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the system interpreter's bytes, bytecode caches included, against the committed governance pin, with coreutils/git only, before any Python runs (uv sync starts the interpreter)"

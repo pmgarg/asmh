@@ -595,7 +595,12 @@ def _analysis_problem(analysis: Any) -> str:
     if not isinstance(analysis, Mapping):
         return "no controller analysis of this test body (CR-0024)"
     if analysis.get("ok") is True:
-        return ""
+        # V-WA-01: a question is for a person. The rule answers none, so the author gets the test back
+        asked = analysis.get("review")
+        if not isinstance(asked, (list, tuple)):
+            return "the analysis does not say whether it left a question for the review of the test"
+        return "" if not asked else (f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: assert each value "
+                                     "directly in the test function, `assert answer == value`, not through an object that collects results")
     failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
               if isinstance(c, Mapping) and c.get("ok") is False]
     return "; ".join(failed) or "the controller analysis did not pass"

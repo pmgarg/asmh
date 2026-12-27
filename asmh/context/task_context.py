@@ -633,8 +633,10 @@ _TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
 _STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 _COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
 # V-UC-07: the HTTP answers nearly every web test holds ("200 lines" says nothing of a test). A status that states a decision
-# of its own (409, 422, 429) is not among them.
+# of its own (409, 422, 429) is not among them. V-WC-03: such a number is common only as a status: where each protected line that holds
+# it speaks of one. `total == 500` is a value like any other.
 _COMMON_NUMBERS = frozenset("200 201 204 301 302 304 400 401 403 404 500 502 503 504".split())
+_SPEAKS_OF_A_STATUS = re.compile(r"status|(?<![a-z])code|http(?!s?://)|abort", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
 WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
@@ -651,11 +653,17 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
 
     def grams(ts: list[str]) -> set[tuple]:
         return {tuple(ts[i:i + QUOTED_TOKENS]) for i in range(len(ts) - QUOTED_TOKENS + 1)}
+    joined = re.sub(r"(?<=[\w-])[ \t]*\n[ \t]*(?=[\w-])", "", words)          # a value may run over the end of a line
     said, pub = tokens(words), "\n".join(public)
     known, open_text = set(tokens(pub)), pub.lower()
-    low, quoted = words.lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
+    low, quoted = f"{words}\n{joined}".lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
     about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
     mine, open_grams = grams(said), grams(tokens(pub))
+    said = [*said, *tokens(joined)]
+
+    def common(text: str) -> set[str]:
+        return {n for n in _COMMON_NUMBERS if all(_SPEAKS_OF_A_STATUS.search(line) for line in text.splitlines()
+                                                if n in _TOKEN.findall(line))}
     for item in protected:
         text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
         for line in text.splitlines():
@@ -664,10 +672,10 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
         if any(n.lower() in said for n in re.findall(r"\bdef\s+(test_\w+)", text)):
             return True
         bare = _STRING.sub(" ", text)
-        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - _COMMON_NUMBERS:
+        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - common(text):
             if n in said and (len(n) >= 3 or about_a_test):
                 return True
-        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - _COMMON_NUMBERS:
+        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - common(text):
             if not s or s in open_text:
                 continue
             if s in quoted and (len(s) >= 3 or about_a_test):

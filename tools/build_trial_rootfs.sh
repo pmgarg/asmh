@@ -6,12 +6,15 @@ out="${1:?output directory}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 ctx="$here/evals/trial-rootfs"
 mkdir -p "$out"
+# whom the files belong to in the end, as a container sees it: in a rootless daemon the invoking user is its root
+owner="$(id -u)"
+case "$(docker info --format '{{.SecurityOptions}}')" in *name=rootless*) owner=0 ;; esac
 cp "$here/asmh/security/probes/isolation_probe.py" "$ctx/isolation_probe.py"
 cp "$here/evals/runner-image/requirements.txt" "$ctx/runner-requirements.txt"
 rm -rf "$ctx/wheels" && mkdir "$ctx/wheels"
 trap 'rm -rf "$ctx/isolation_probe.py" "$ctx/runner-requirements.txt" "$ctx/wheels"' EXIT
 # Download the hash-pinned wheels with pip from the pinned runner base image (the host needs no pip).
-docker run --rm -v "$ctx:/ctx" -e HOST_UID="$(id -u)" \
+docker run --rm -v "$ctx:/ctx" -e HOST_UID="$owner" \
   python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 sh -euc '
   pip download --quiet --only-binary=:all: --require-hashes -r /ctx/runner-requirements.txt -d /ctx/wheels
   chown -R "$HOST_UID" /ctx/wheels' 
@@ -22,7 +25,7 @@ cid=$(docker create asmh-trial-rootfs:dev /asmh-init)
 # and modes in the image are the rootfs's own (root:root, agent 10001), not the invoking host user's.
 base="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 rm -f "$out/rootfs.ext4"
-docker export "$cid" | docker run --rm -i --network none -v "$out:/out" -v "$here/tools:/tools:ro" -e HOST_UID="$(id -u)" "$base" sh -euc '
+docker export "$cid" | docker run --rm -i --network none -v "$out:/out" -v "$here/tools:/tools:ro" -e HOST_UID="$owner" "$base" sh -euc '
   mkdir /r && tar -x -C /r --exclude="dev/*" --numeric-owner && rm -f /r/.dockerenv
   size_mb=$(( $(du -sm /r | cut -f1) * 13 / 10 + 256 ))
   E2FSPROGS_FAKE_TIME=1765411200 mkfs.ext4 -q -F -L asmh-root -U 6d0c1f5e-0b1a-4c4e-9a59-2f7f3a6b0e01 \

@@ -110,16 +110,19 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes, *, kinds: Sequence
 
 def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any]:
     """What actually answers a run's model calls (C6, checkpoint 12), read from the run's composed gateway, not from
-    any declaration: PROVIDER when B's gateway forwards through PinnedHTTPS to the provider host (a real model), else
+    any declaration: PROVIDER when B's gateway forwards through PinnedHTTPS to the provider host (a real model), or through the
+    broker's service that does so for it (asmh.security.broker_zone), else
     TEST_DOUBLE (a scripted model such as ScriptedAgent or the model double, on another transport). Evidence built
     from a TEST_DOUBLE run is integration evidence about the harness, never evidence about model behaviour."""
-    from asmh.security.api import PinnedHTTPS
+    from asmh.security.api import BrokerTransport, PinnedHTTPS
     inner = getattr(gateway, "gateway", None)
     t = getattr(inner, "transport", None)
     route = getattr(gateway, "route", None)
     out: dict[str, Any] = {"route": getattr(route, "name", None), "model_id": model_id}
     if isinstance(t, PinnedHTTPS):
         return {**out, "model_source": "PROVIDER", "upstream": f"{t.host}:{t.port}"}
+    if isinstance(t, BrokerTransport) and t.upstream:
+        return {**out, "model_source": "PROVIDER", "upstream": t.upstream, "through": "asmh-broker"}
     return {**out, "model_source": "TEST_DOUBLE",
             "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
 

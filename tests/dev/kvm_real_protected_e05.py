@@ -41,7 +41,7 @@ from pathlib import Path
 from tests.dev import kvm_real_model_trial as K   # first: its execution identity gate runs at import on the runner
 from tests.dev import protected_run_product
 from tests.dev.acceptance_run import acceptance_for
-from tests.dev.protected_composition import demonstrate_boundaries, evidence_problems
+from tests.dev.protected_composition import evidence_problems, protected_prechecks
 from asmh.core.api import thaw
 from asmh.evals import trial_resume as TR
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
@@ -119,7 +119,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     acceptance = acceptance_for(K.base_reservation(ledger_run))     # CP33-IR04: no recorded suite and file, no run
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
     K.require_product_vm(artefacts, rootfs)
-    prechecks = {"security_boundaries": demonstrate_boundaries()}
+    prechecks = protected_prechecks(reservation=K.base_reservation(ledger_run), budget_usd=budget, prices=K.model_prices())
 
     content = protected_run_product.compose(monkeypatch)
 

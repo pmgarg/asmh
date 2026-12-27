@@ -32,6 +32,7 @@ _ADDS = frozenset({"append", "add", "update", "extend", "insert", "setdefault"})
 _VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 _UNKNOWN = "\x00"                                                   # the part of a string that is known only at run time
 _BUILTINS = frozenset(dir(__import__("builtins")))
+_CASES = ("lower", "upper", "casefold", "title", "capitalize", "swapcase")
 _KEYS, _VALUES = "keys", "values"                                    # of an index path: only this part of a dictionary
 _NOTED = ("guard", "loop")                                           # why a list was filled, not what is in it
 _CATCHES_FAILURE = frozenset({"AssertionError", "Exception", "BaseException"})
@@ -197,7 +198,9 @@ def _collected(cls: ast.ClassDef, method: ast.AST) -> bool:
     asked = {n.attr for x in _own_nodes(method) if isinstance(x, (ast.Assert, ast.If)) and (isinstance(x, ast.Assert) or _failing(x.body))
              for n in ast.walk(x.test) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"}
     return any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr in _ADDS and isinstance(x.func.value, ast.Attribute)
-               and x.func.value.attr in asked for m in cls.body if isinstance(m, _FUNCTIONS) and m is not method for x in _own_nodes(m))
+               and x.func.value.attr in asked                               # self.bad += a != b, self.ok = self.ok and a == b
+               or m.name != "__init__" and isinstance(x, (ast.Assign, ast.AugAssign)) and any(
+                   isinstance(t, ast.Attribute) and t.attr in asked for t in (x.targets if isinstance(x, ast.Assign) else [x.target])) for m in cls.body if isinstance(m, _FUNCTIONS) and m is not method for x in _own_nodes(m))
 
 
 def _own_nodes(node: ast.AST) -> Iterable[ast.AST]:
@@ -263,6 +266,19 @@ def _shows_order(c: ast.Compare) -> bool:
         return all(isinstance(x, ast.Call) and call_name(x.func) in ("index", "find") for x in (a, b))
     return isinstance(c.ops[0], ast.Eq) and any(isinstance(y, ast.Call) and call_name(y.func) in ("sorted", "list") and y.args
                                                 and ast.unparse(x) in ast.unparse(y.args[0]) for x, y in ((a, b), (b, a)))
+
+
+def _turned(st: ast.AST) -> set[str]:
+    """The lists that a statement puts into another order: ``t.reverse()``, ``t = t[::-1]``, ``t = list(reversed(t))``."""
+    if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute) and isinstance(st.value.func.value, ast.Name):
+        return {st.value.func.value.id} if st.value.func.attr in ("reverse", "sort") else set()
+    if not isinstance(st, ast.Assign) or not any(_other_order(x) for x in ast.walk(st.value)):
+        return set()
+    return {t.id for t in st.targets if isinstance(t, ast.Name)}
+
+
+def _other_order(x: ast.AST) -> bool:
+    return isinstance(x, ast.Call) and call_name(x.func) in ("reversed", "sorted") or isinstance(x, ast.Slice) and ast.unparse(x).endswith(":-1")
 
 
 class Scope:
@@ -357,6 +373,8 @@ class Scope:
                 self._filled(getattr(x, "body", ()), x.iter, "loop")
             elif isinstance(x, ast.If):
                 self._filled(x.body, x.test, "guard")
+                self.sorted |= {n.id for n in ast.walk(x.test) if isinstance(n, ast.Name)} & {
+                    n for st in (*x.body, *x.orelse) for n in _turned(st)}  # if texts[0] != "apple": texts.reverse()
             elif isinstance(x, ast.Match):                                  # case (200, body): what a name of a pattern holds
                 for n in (n for c in x.cases for n in ast.walk(c.pattern)):
                     if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
@@ -380,6 +398,8 @@ class Scope:
                 if isinstance(base, ast.Name) and x.value.func.attr == "sort":
                     self.sorted.add(base.id)
                 if isinstance(base, ast.Name):                            # seen.append(v); conn.request("GET", "/notes")
+                    if x.value.func.attr == "setdefault" and len(x.value.args) == 2:      # answer.setdefault("f", 212.0)
+                        self.updates.setdefault(base.id, []).append((ast.copy_location(ast.Dict(x.value.args[:1], x.value.args[1:]), x), self))
                     if x.value.func.attr == "update":                     # want.update(answer); want.update(id=answer["id"])
                         named = [k for k in x.value.keywords if k.arg]
                         put = [*x.value.args, *([ast.copy_location(ast.Dict([ast.Constant(k.arg) for k in named], [k.value for k in named]), x)]
@@ -428,10 +448,13 @@ class Flow:
     BUDGET = 60000                                                         # steps; when they are spent, values are not found
 
     def __init__(self, tree: ast.Module, helpers: Mapping[str, ast.AST], *, negated: bool = False, bounded: bool = False,
-                 choice: bool = False, wanted: Iterable[str] = (), ordered: bool = False, given: str = "", inclusive: Iterable[float] = ()):
+                 choice: bool = False, wanted: Iterable[str] = (), ordered: bool = False, given: str = "", inclusive: Iterable[float] = (),
+                 any_case: bool = False):
+        self.any_case = any_case                                            # the criterion speaks of upper or lower case itself
         self.helpers, self.negated, self.bounded, self.choice, self.steps = helpers, negated, bounded, choice, 0
         self.wanted = {str(v).strip().strip("'\"").lower() for v in wanted}
         self.wanted_numbers, self.inclusive = numbers(self.wanted), {float(n) for n in inclusive}
+        self.stated_order = ordered
         self.ordered = ordered and not any(_shows_order(x) for x in ast.walk(tree) if isinstance(x, ast.Compare))      # stated, and not shown yet
         self.given = {v for v in self.wanted if _names_text(v, [given])}    # its values that the Given made: they go in with a request
         self.printed = [str(c.value) for x in ast.walk(tree) if isinstance(x, ast.Call) and call_name(x.func) in ("print", "write", "echo")
@@ -448,6 +471,8 @@ class Flow:
         self.counted: set[str] = set()                                      # what the file asserts the length of
         self.somewhere: list[Credit] = []                                  # found somewhere in the answer, where the criterion states an order
         self.loose: list[str] = []                                          # comparisons that would let a wrong value pass
+        self.bodies: list[dict | frozenset] = []                            # what goes into requests: whole, or only the names of its fields
+        self.requests: set = set()                                          # what goes into calls, whether or not their answer is asserted
         for x in ast.walk(tree):
             if isinstance(x, ast.Import):
                 self.imports.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in x.names})
@@ -856,6 +881,8 @@ class Flow:
             return NOTHING, "loop"
         ends = isinstance(st, (ast.Return, ast.Raise)) or _fails(st) or isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) \
             and call_name(st.value.func) in ("skip", "skipTest", "xfail", "exit", "_exit", "importorskip")
+        if isinstance(st, (ast.Expr, ast.Assign)) and isinstance(st.value, ast.Call):
+            self._sends(st.value, sc)
         out = [self._called([st], sc, seen)]
         if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
             out.append(self._unittest(st.value, sc))
@@ -1153,6 +1180,11 @@ class Flow:
                     return NOTHING                                          # perhaps none is left to be checked
                 if (name == "all") is holds and any(self._incomplete(n, sc) for n in ast.walk(items.generators[0].iter)):
                     return NOTHING
+                members = self._members(items.generators[0].iter, sc) if (name == "all") is not holds else None
+                if members and not isinstance(items.generators[0].iter, ast.Dict) and not all(self._answers(m, sc) for m in members) \
+                        and self._answers(items.generators[0].iter, sc):
+                    self._loosely(e, "one of the values it looks through is the test's own")            # any(x == 212.0 for x in (answer["f"], 212.0))
+                    return NOTHING
                 if (name == "all") is holds or self._answers(items.generators[0].iter, sc):
                     return self._check(items.elt, sc, holds, deep + 1)
                 return NOTHING
@@ -1277,10 +1309,10 @@ class Flow:
                 if (eq := self._own_equal(x, y, sc)) is not None:
                     return eq
             if self.ordered and self._without_order(a, b, sc):
-                self._loosely(a, "sorted() or a set hides the order the criterion states: compare the answer as it came")
+                self._loosely(a, "sorted(), min(), max() or a set hides the order the criterion states: compare the answer as it came")
                 return NOTHING
             out = [self._commit(both, sc)]
-            over = self._overwritten(a, sc) | self._overwritten(b, sc)
+            over = self._overwritten(a, sc) | self._overwritten(b, sc) | self._put_there(a, b, sc) | self._put_there(b, a, sc)
             if over:
                 self._loosely(a, "the expected value was taken from the answer itself")
                 out = [(out[0][0] - over, out[0][1])]
@@ -1291,7 +1323,7 @@ class Flow:
                     out += [self._compare(x.left, ast.GtE, ast.Constant(100 * n), sc, deep + 1),
                             self._compare(x.left, ast.LtE, ast.Constant(100 * n + 99), sc, deep + 1)]
             for x, y in ((a, b), (b, a)):
-                if any(ast.unparse(d) == ast.unparse(y) for d in self._stand_ins(x, sc)):
+                if any(ast.unparse(d) == ast.unparse(y) or (v := self._literal(d, sc)) is not None and v == self._literal(y, sc) for d in self._stand_ins(x, sc)):
                     self._loosely(x, "the expected value stands in where the answer has another one")
                     return NOTHING                                          # answer.get("f", 212.0) == 212.0
                 if isinstance(y, ast.Constant) and isinstance(y.value, bool):
@@ -1337,6 +1369,8 @@ class Flow:
         for x, limit in ((a, b), (b, a)):                                   # abs(got - 212.0) < 0.01
             if isinstance(x, ast.Call) and call_name(x.func) in ("abs", "fabs") and self._tight(x.args, [(limit, "")], sc):
                 return self._commit([(x, "")], sc)
+        if self.stated_order and all(isinstance(x, ast.Call) and call_name(x.func) == "index" for x in (a, b)):
+            return self._commit(both, sc)                                   # texts.index("apple") < texts.index("pear"): both are in it
         self._commit(both, sc)                                              # an assertion, but not of a value
         return NOTHING
 
@@ -1360,6 +1394,14 @@ class Flow:
             if isinstance(want, ast.Subscript) and (isinstance(want.slice, ast.Slice) or isinstance(self._number(want.slice, sc), int)) \
                     and isinstance(self._literal(want.value, sc), str):
                 return "only a part of the expected text is compared: compare the whole text"
+            if isinstance(want, ast.Call) and isinstance(want.func, ast.Attribute) and isinstance(self._literal(want.func.value, sc), str) and (
+                    want.func.attr in ("replace", "translate", "partition", "rpartition", "count", *_CASES) or want.func.attr in (
+                    "strip", "lstrip", "rstrip") and want.args and str(self._literal(want.args[0], sc)).strip()):
+                return f"{want.func.attr}() of the expected text is the same for other texts: compare the whole text as it came"
+            got = b if want is a else a
+            if not self.any_case and isinstance(got, ast.Call) and isinstance(got.func, ast.Attribute) and got.func.attr in _CASES and self._is_wanted(want, sc) \
+                    and isinstance(self._literal(want, sc), str) and not any("header" in str(getattr(n, "attr", getattr(n, "id", ""))) for n in self._made_of(got, sc)):
+                return f"{got.func.attr}() lets the text pass in another case: compare it as it came"
         return ""
 
     def _literal(self, e: ast.AST, sc: Scope) -> Any:
@@ -1403,6 +1445,9 @@ class Flow:
     def _without_order(self, a: ast.AST, b: ast.AST, sc: Scope) -> bool:
         """Every side that holds the answer is sorted by the test or a set, so any order passes; ``x == sorted(x)`` does show it."""
         def bare(e: ast.AST, s: Scope, deep: int = 0) -> bool:
+            if isinstance(e, ast.Name) and deep < 5 and len(d := self._defs(e, s)) == 1 and d[0][1] and isinstance(d[0][0], (ast.Tuple, ast.List)):
+                got = self._elements(*d[0][:3])                             # first, last = min(texts), max(texts)
+                return len(got) == 1 and got[0][0] is not d[0][0] and bare(*got[0], deep + 1)
             if isinstance(e, ast.Name) and deep < 5 and len(d := self._defs(e, s)) == 1 and (not d[0][1] or isinstance(d[0][0], ast.Call) and bare(
                     d[0][0], d[0][2], deep + 1)):
                 if (hit := s.find(e.id)) is not None and e.id in hit[0].sorted:
@@ -1414,8 +1459,11 @@ class Flow:
                 return bare(e.generators[0].iter, s, deep + 1)
             if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("list", "tuple", "map") and e.args and deep < 5:
                 return bare(e.args[-1], s, deep + 1)
-            return isinstance(e, ast.SetComp) or isinstance(e, ast.Set) or isinstance(e, ast.Call) and isinstance(e.func, ast.Name) \
-                and e.func.id in ("sorted", "set", "frozenset", "Counter")
+            if isinstance(e, ast.IfExp):                                    # t if t[0] == "apple" else t[::-1]
+                return self._answers(e.test, s) and any(_other_order(x) for x in ast.walk(e))
+            return isinstance(e, ast.SetComp) or isinstance(e, ast.Set) or isinstance(e, ast.Call) and (
+                isinstance(e.func, ast.Name) and e.func.id in ("sorted", "set", "frozenset", "Counter", "min", "max")
+                or call_name(e.func) in ("nsmallest", "nlargest"))
         held = [e for e in (a, b) if self._answers(e, sc)]
         return bool(held) and all(bare(e, sc) for e in held)
 
@@ -1441,14 +1489,51 @@ class Flow:
                             out |= got[0]
         return out
 
+    def _entries_put(self, e: ast.AST, sc: Scope, deep: int = 0) -> list[tuple[ast.AST, ast.AST]]:
+        """The entries that the test itself puts beside those of the answer: ``{**answer, "qty": 2}``, ``answer | {...}``,
+        ``ChainMap({...}, answer)``, ``dict(answer, qty=2)``."""
+        defs = self._defs(e, sc)
+        if len(defs) == 1 and not defs[0][1] and deep < 5 and defs[0][0] is not e:
+            return self._entries_put(defs[0][0], defs[0][2], deep + 1)
+        parts: list[ast.AST] = []
+        out: list[tuple[ast.AST, ast.AST]] = []
+        if isinstance(e, ast.Dict):
+            parts, out = [v for k, v in zip(e.keys, e.values) if k is None], [(k, v) for k, v in zip(e.keys, e.values) if k is not None]
+        elif isinstance(e, ast.BinOp) and isinstance(e.op, ast.BitOr):
+            parts = [e.left, e.right]
+        elif isinstance(e, ast.Call) and call_name(e.func) in ("ChainMap", "dict"):
+            parts = [*e.args, *(k.value for k in e.keywords if k.arg is None)]
+            out = [(ast.Constant(k.arg), k.value) for k in e.keywords if k.arg]
+        if not any(self._answers(p, sc) for p in parts):
+            return []                                                       # nothing of the answer is under them
+        return [(k, v) for k, v in [*out, *(x for p in parts for x in self._literal_entries(p, sc, deep + 1))] if not self._answers(v, sc)]
+
+    def _literal_entries(self, e: ast.AST, sc: Scope, deep: int) -> list[tuple[ast.AST, ast.AST]]:
+        defs = self._defs(e, sc)
+        if len(defs) == 1 and not defs[0][1] and deep < 5 and defs[0][0] is not e:
+            return self._literal_entries(defs[0][0], defs[0][2], deep + 1)
+        return [(k, v) for k, v in zip(e.keys, e.values) if k is not None] if isinstance(e, ast.Dict) and None not in e.keys else self._entries_put(e, sc, deep + 1)
+
+    def _put_there(self, got: ast.AST, want: ast.AST, sc: Scope) -> set:
+        """What a whole answer is compared with although the test put it there: ``{**answer, "qty": 2} == {"text": "milk", "qty": 2}``."""
+        if self._answers(want, sc) or not (held := self._entries_put(got, sc)):
+            return set()
+        mine = {ast.unparse(k) for k, _v in held}
+        other = {repr(self._literal(v, sc)) for k, v in self._literal_entries(want, sc, 0) if ast.unparse(k) not in mine}
+        return {v for _k, x in held if (v := self._literal(x, sc)) is not None and repr(v) not in other}
+
     def _stand_ins(self, e: ast.AST, sc: Scope) -> list[ast.AST]:
         """The literals an expression is worth when the answer does not have what is read."""
+        if isinstance(e, ast.Subscript) and (held := self._entries_put(e.value, sc)):      # {**answer, "qty": 2}["qty"]
+            return [v for k, v in held if ast.unparse(k) == ast.unparse(e.slice)]
         defs = self._defs(e, sc)
         if len(defs) == 1 and not defs[0][1]:
             return self._stand_ins(defs[0][0], defs[0][2]) if defs[0][0] is not e and not isinstance(defs[0][0], ast.Name) else []
         if isinstance(e, ast.IfExp):                                        # got if got == want else want
             return [x for x in (e.body, e.orelse) if not self._answers(x, sc)]
-        picked = e.values if isinstance(e, ast.BoolOp) else e.args[1:] if isinstance(e, ast.Call) and call_name(e.func) in ("get", "pop") else []
+        picked = e.values if isinstance(e, ast.BoolOp) else e.args[1:] if isinstance(e, ast.Call) and call_name(e.func) in ("get", "pop", "setdefault") else []
+        if isinstance(e, ast.Call) and call_name(e.func) == "get" and isinstance(e.func, ast.Attribute) and e.args:
+            picked = [*picked, *(v for k, v in self._entries_put(e.func.value, sc) if ast.unparse(k) == ast.unparse(e.args[0]))]
         return [x for x in picked if isinstance(x, (ast.Constant, ast.UnaryOp, ast.Dict, ast.List))]
 
     def _members(self, e: ast.AST, sc: Scope, deep: int = 0) -> list[ast.AST] | None:
@@ -1510,6 +1595,14 @@ class Flow:
         self.answered, self.got, self.seen = held
         return out
 
+    def _sends(self, call: ast.Call, sc: Scope) -> None:
+        """What a statement sends whose answer nothing may ever look at: the first of two requests of a When."""
+        held = self.answered, self.got, self.seen
+        self.answered, self.got, self.seen = False, {"": set(), "sent": set()}, set()
+        self._follow(call, sc, (), "")
+        self.requests |= self.got["sent"]
+        self.answered, self.got, self.seen = held
+
     # ---- the flow of one expression
     def _root(self, f: ast.AST) -> str:
         """The imported thing a call's function belongs to ("urllib.request.urlopen"), or ""."""
@@ -1540,6 +1633,8 @@ class Flow:
                         ast.Pow: lambda: a ** b if abs(a) < 1e4 and abs(b) < 16 else None}.get(type(e.op), lambda: None)()
             except (ArithmeticError, ValueError):
                 return None
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "abs" and len(e.args) == 1:
+            return None if (v := self._number(e.args[0], sc, deep + 1)) is None else abs(v)
         defs = self._defs(e, sc)
         return self._number(defs[0][0], defs[0][2], deep + 1) if len(defs) == 1 and not defs[0][1] else None
 
@@ -1547,6 +1642,8 @@ class Flow:
         """A string expression as text with ``_UNKNOWN`` for what only the run knows: f"/notes/{note['id']}"."""
         if isinstance(e, ast.Constant):
             return e.value if isinstance(e.value, str) else e.value.decode("utf-8", "replace") if isinstance(e.value, bytes) else str(e.value)
+        if isinstance(e, ast.UnaryOp) or isinstance(e, ast.Call) and call_name(e.func) == "abs":       # f"/add?a={-4}"
+            return None if (n := self._number(e, sc)) is None else str(n)
         if isinstance(e, ast.JoinedStr):
             return "".join(self._text(v.value if isinstance(v, ast.FormattedValue) else v, sc, deep + 1) or _UNKNOWN for v in e.values)
         if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
@@ -1599,6 +1696,8 @@ class Flow:
                     go(x, i=idx[1:])
         elif isinstance(e, ast.Dict):                                       # V-SAA-02: read as keys (for k in d, set(d)), its values are not
             part = idx[0] if idx else ""
+            if mode == "sent" and not idx and None not in e.keys:
+                self._sent_body(e, sc)
             last = max((n for n, k in enumerate(e.keys) if k is None and self._answers(e.values[n], sc)), default=0)
             for k, x in list(zip(e.keys, e.values))[last:]:                 # {**want, **answer}: the answer stands over what is before it
                 if k is None:
@@ -1628,7 +1727,10 @@ class Flow:
         elif isinstance(e, ast.Attribute):
             self._attribute(e, sc, idx, mode)
         elif isinstance(e, ast.Subscript):
+            mine = {v for pair in self._entries_put(e.value, sc) for x in pair if (v := self._literal(x, sc)) is not None}
+            mine -= self.got[mode] if mine else set()
             go(e.value)
+            self.got[mode] -= mine                                          # ChainMap({"qty": 2}, answer)["text"] says nothing of qty
             if not (isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, int)):
                 go(e.slice)                                                 # b["f"]: the key is part of what is read
         elif isinstance(e, ast.Call):
@@ -1650,6 +1752,13 @@ class Flow:
         else:
             for x in ast.iter_child_nodes(e):
                 go(x)
+
+    def _sent_body(self, e: ast.Dict, sc: Scope) -> None:
+        """The fields a request carries, with their values where the test's own text says them all."""
+        keys = [self._literal(k, sc) for k in e.keys]
+        values = [n if (n := self._number(v, sc)) is not None else self._literal(v, sc) for v in e.values]
+        whole = all(v is not None or isinstance(x, ast.Constant) for v, x in zip(values, e.values))
+        self.bodies.append(dict(zip(keys, values)) if whole and all(isinstance(k, str) for k in keys) else frozenset(map(str, keys)))
 
     def _attribute(self, e: ast.Attribute, sc: Scope, idx: tuple, mode: str) -> None:
         status = constant_of(e, {})
@@ -1700,6 +1809,9 @@ class Flow:
         name, root = call_name(e.func), self._root(e.func)
         kws = [(k.arg, k.value) for k in e.keywords]
         if sc.depth >= 8 or self.steps > self.BUDGET:
+            return
+        if name == "abs" and (worth := self._number(e, sc)) is not None:   # abs(-4) is 4
+            self._emit(worth, mode)
             return
         cls = self._class(e.func, sc)
         for n, f in enumerate([x for x in cls.body if isinstance(x, ast.AnnAssign)] if cls is not None and self._method(cls, "__init__") is None else ()):
