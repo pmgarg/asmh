@@ -327,7 +327,6 @@ class EvaluationOperator:
         key = ("REGISTER_MANIFEST", f"{project_id}:{req.digest}")
         if key in self._acted:
             return []
-        self._acted.add(key)
         slice_id = ev.get("slice")
         sl = next((x for x in self.rule_check.protocol.get("slices") or () if x.get("id") == slice_id), None)
         qa = dict((sl or {}).get("qa_manifest") or {})
@@ -362,6 +361,9 @@ class EvaluationOperator:
                              checks, self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
         if self.record is not None:
             self._write_act(project_id, project_id, d, extra, key=f"register:{req.digest}")
+        # P0A-08, as in submit_specs: done only once it took effect and its final record is written. Marked before, an act that a full
+        # disk interrupted stayed PENDING for good in this process
+        self._acted.add(key)
         self.log.append(d)
         if failed:
             return [f"left the runtime manifest of {project_id} for a human QA: {sorted(failed)}"]
