@@ -50,6 +50,7 @@ from asmh.verify import disk as DISK
 from asmh.verify.redaction_marks import require_no_mark_for_a_value
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
+from asmh.verify import leftovers as OWNED
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
@@ -495,26 +496,27 @@ class DockerExecutor:
         # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
         extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
                               and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
+        OWNED.sweep_once(env)
         try:
             work = ["-v", f"{vol}:/work:rw,nocopy", "-w", "/work"] if vol else ["-w", "/ws"]
             command = DISK.service_command_for(service_command, disk, workspace) if vol else list(service_command)
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
-                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
+                        "--label", "asmh.verify-run=1", *OWNED.labels(), *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
                         "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                         *[x for k, v in sorted((launch_env or {}).items()) for x in ("-e", f"{k}={v}")],
                         self.image, "timeout", "-s", "KILL", str(timeout_s + 30), *command]
             ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets,
                         launch_names=frozenset(launch_env or ()), work_volumes=frozenset({vol} if vol else ()))
-            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
+            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", *OWNED.labels(), net],
                            check=True, capture_output=True, env=env, timeout=60)
             if vol:
-                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", "--driver", "local",
+                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", *OWNED.labels(), "--driver", "local",
                                 "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt",
                                 f"o=size={DISK.WORK_MIB}m,mode=1777,nosuid,nodev", vol],
                                check=True, capture_output=True, env=env, timeout=60)
                 # a tmpfs volume lives only while a container mounts it: a trusted holder (no network, no capability,
                 # read-only, nothing executed but sleep) keeps it from the copy until the final listing
-                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1",
+                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1", *OWNED.labels(),
                                 "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                                 "--user", "10001:10001", "--read-only", "--env-file", "/dev/null", "-v",
                                 f"{vol}:/work:ro,nocopy", self.image, "sleep", str(timeout_s + 600)],
@@ -1022,35 +1024,39 @@ class VerifierService:
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
                test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
-               stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
+               stop: Callable[[], bool] | None = None, release_scope: bool = False,
+               refused: str | None = None) -> VerificationRun:
         """``stop``: the controller's stop signal (review A02). It is checked before every isolated step; once set, the
         run ends with VerificationStopped and no result (a step already running ends at its time limit).
         ``release_scope`` (checkpoint 24, FR-VR-07): the run verifies the release scope (the system verification of the
         integrated product, K2 P10/P12): the regression selection is the FULL suite whatever impact report is given,
-        and every candidate test runs at level 1 even where the plan's task kind selects no level 1."""
+        and every candidate test runs at level 1 even where the plan's task kind selects no level 1.
+        ``refused``: why whoever holds the repository could not even hand it over; the candidate fails with that reason."""
         if stop is not None:
             if stop():
                 raise VerificationStopped("verification stopped before it started")
             return replace(self, executor=_StoppableExecutor(self.executor, stop)).verify(
                 repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                protected_handles=protected_handles, release_scope=release_scope)
+                protected_handles=protected_handles, release_scope=release_scope, refused=refused)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
         try:
             return self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                                    verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                                   protected_handles=protected_handles, release_scope=release_scope)
+                                   protected_handles=protected_handles, release_scope=release_scope, unread=refused)
         finally:
             drop_protected_copies(base)
 
     def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                    candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
                    test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
-                   release_scope: bool) -> VerificationRun:
+                   release_scope: bool, unread: str | None) -> VerificationRun:
         refused = None
         try:
+            if unread is not None:
+                raise TreeRefused(unread)
             fc = freeze(repo, commit, base / "candidate")
             require_no_mark_for_a_value(repo, plan.start_commit, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files

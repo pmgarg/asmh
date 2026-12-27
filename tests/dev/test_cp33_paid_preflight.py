@@ -200,14 +200,17 @@ def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualific
     monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": True, "problems": []})
     from tests.dev import protected_composition as PC       # the deployed signer has its own tests (test_ir_protected_composition)
     monkeypatch.setattr(PC, "operations_project", lambda: "ops")
-    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
-                                                                             close=lambda: None))
+    executor = SimpleNamespace(identity=dict)
+    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(verifier=verifier, close=lambda: None))
+    monkeypatch.setattr(PC, "ControllerZone", lambda **kw: SimpleNamespace(
+        producer=producer, service=SimpleNamespace(project=kw["project"], executor=executor, store=lambda **kw: SimpleNamespace(
+            suite_digest=lambda: "sha256:" + "0" * 64)), report=dict, close=lambda: None))
     exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
                                      policy=policy, at_probe=planes.append,
                                      acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
     assert isinstance(exc, ProbeReached), exc
     assert report["verifier_qualification"] == {"in_force": True, "problems": []}          # stated before the first call
-    assert len(asked) == 1 and callable(asked[0].identity)
+    assert asked == [executor]
     (plane,) = planes
     ops = plane.cp.owner_operations
     assert isinstance(ops, OwnerOperations) and ops.trust_of is K.owner_trust and ops.dir == tmp_path / "s" / "owner-operations"

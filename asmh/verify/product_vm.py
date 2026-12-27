@@ -39,6 +39,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import bounded
+from asmh.verify import leftovers
 from asmh.verify import microvm as MV
 from asmh.verify.guest import product_agent as GA
 from asmh.verify.service import ExecutorUnavailable, remove_container
@@ -163,6 +164,7 @@ class HostEngine:
         return ids.setdefault(ref, host_image_id(ids.get(ref, ref), what))
 
     def open(self, images: Iterable[str] = ()) -> HostSession:
+        leftovers.sweep_once(HostSession._env)
         return HostSession(self._image)
 
 

@@ -225,11 +225,11 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
   fi
   local g
   g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
-  # the custody volume also holds the signer's and the broker's own directories (tools/setup_zones.md): its root is root's and sticky, so
-  # the runner user still makes and replaces its own keys there but cannot move theirs away; others may pass through, not list it;
-  # every file and directory in it is readable by its owner alone
-  if [ "$name" = "$CUSTODY_NAME" ]; then run chown "root:$g" "$mnt"; run chmod 1771 "$mnt"
-  else run chown "$RUN_USER:$g" "$mnt"; run chmod 0700 "$mnt"; fi
+  # the custody volume also holds the signer's and the broker's own directories, the data volume the verification controller's
+  # (tools/setup_zones.md): the root of each is root's and sticky, so the runner user still makes and replaces its own files there but
+  # cannot move theirs away; others may pass through, not list it; every directory in it is open to its owner alone
+  run chown "root:$g" "$mnt"
+  run chmod 1771 "$mnt"
 }
 
 own_passphrase() {                          # who can open the data must not be able to open its keys (owner choice A, condition 1)
