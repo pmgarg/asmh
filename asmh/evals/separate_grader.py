@@ -255,7 +255,7 @@ class Candidate(base._Derives):
         if v["$t"] == "std":
             return _standard(v["m"], v["q"])
         if v["$t"] == "mine":
-            made = _unpack(v["as"], self.dec) if "as" in v else (GivenZone if v["kind"] == "tzinfo" else Given)()
+            made = _unpack(v["as"], self.dec) if "as" in v else {"tzinfo": GivenZone, "path": GivenPath}.get(v["kind"], Given)()
             if isinstance(made, Given):
                 vars(made).update(_of=self, _number=v["id"])
             self.given[id(made)] = (v["id"], made)
@@ -373,6 +373,11 @@ class Given:
 
     def __next__(self):
         return self._of.back({"op": "next", "id": self._number})
+
+
+class GivenPath(Given):
+    def __fspath__(self):
+        raise ValueError("a path that a test hands to the product is an object of the test's: hand it over as text, `str(path)`")
 
 
 class GivenZone(Given, datetime.tzinfo):
@@ -525,7 +530,7 @@ class Tests:
         if d["id"] not in self.raised:
             bases = [self.exception(b) for b in d["bases"]] or [Exception]
             bases = [Exception if b is BaseException else b for b in bases]
-            cls = self.raised[d["id"]] = type(name or "CandidateError", tuple(dict.fromkeys(bases)), {"__module__": module or "candidate"})
+            cls = self.raised[d["id"]] = type(name or "CandidateError", tuple(dict.fromkeys(bases)), {"__module__": module or "candidate", "__getattr__": base.no_field})
             self.numbers[id(cls)] = d["id"]
         return self.raised[d["id"]]
 
@@ -570,7 +575,7 @@ class Tests:
         if id(v) not in self.known:
             self.known[id(v)] = len(self.given) + 1
             self.given[self.known[id(v)]] = v
-        mine = {"$t": "mine", "id": self.known[id(v)], "kind": "tzinfo" if isinstance(v, datetime.tzinfo) else "object"}
+        mine = {"$t": "mine", "id": self.known[id(v)], "kind": "tzinfo" if isinstance(v, datetime.tzinfo) else "path" if isinstance(v, os.PathLike) else "object"}
         return {**mine, "as": out[0]} if out else mine
 
     def serve(self, req):
