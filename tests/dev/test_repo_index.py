@@ -1,11 +1,14 @@
 """C08.1 repository index and build/test discovery (phase 2 w1, S2.1.1, FR-RU-01, AT-FR-RU-01)."""
 from __future__ import annotations
 
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from asmh.core.api import ValidationError
+from asmh.repo import index
 from asmh.repo.api import (CoverageMap, RepoIndex, RunOutcome, build_index, discover, normalise_route, validate,
                            validated_commands)
 from tests.dev.repo_fixture import DEEP_CHAIN, MULTI_LANG, git, make_repo, write_tree
@@ -199,3 +202,58 @@ def test_coverage_map_binds_a_full_commit():
 def test_fixture_tree_helper_is_deterministic(tmp_path):
     write_tree(tmp_path, {"x/y.txt": "\n  a\n"})
     assert (tmp_path / "x/y.txt").read_text() == "a\n"
+
+
+def test_the_lines_of_the_keys_of_a_configuration_file(tmp_path):
+    """FR-15-3: each key stands on its own line, also one with spaces, a path or a quote in it, and the first line that names it counts."""
+    text = 'first: 1\nsecond:\n  third : 3\n  first: 4\npaths:\n  "/users/{id}": {get: a, "x y": b}\n  Save the file: c\n\nlast:\n  - 1\n'
+    keys, why = index._config_keys("a.yaml", text.encode())
+    assert why is None and dict(keys) == {"first": 1, "second": 2, "second.third": 3, "second.first": 1, "paths": 5, "paths./users/{id}": 6,
+                                          "paths./users/{id}.get": 6, "paths./users/{id}.x y": 6, "paths.Save the file": 7, "last": 9}
+    assert dict(index._config_keys("a.json", b'{"a": {"b\\"c": 1,\n"d" : 2}}')[0]) == {"a": 1, 'a.b"c': 1, "a.d": 2}
+    assert index._config_keys("a.env", b"A=1\nexport BB = 2\n")[0] == [("A", 1), ("BB", 2)]
+
+
+def test_a_large_configuration_file_does_not_hold_the_plane():
+    """FR-15-3: 24,000 keys of 1 MB took 112 seconds."""
+    crd = "spec:\n  properties:\n" + "".join(
+        f"    field{i}Name:\n      type: string\n      description: What field {i} of the resource holds, in one ordinary sentence of text.\n" for i in range(8000))
+    at = time.monotonic()
+    keys, why = index._config_keys("crd.yaml", crd.encode())
+    assert why is None and len(keys) == 24_002 and dict(keys)["spec.properties.field7999Name"] == 3 + 3 * 7999
+    assert time.monotonic() - at < 30
+
+
+def _many(kind: str, n: int) -> dict[str, str]:
+    each = range(n)
+    if kind == "imports nobody has":
+        return {f"pkg{i // 50}/m{i}.py": "import os\nimport numpy as np\nimport a.b.c\n" + "".join(
+            f"def f{i}_{k}(x):\n    return np.sum(x) + os.path.join(x)\n" for k in range(5)) for i in each}
+    if kind == "one name everywhere":
+        return {f"p/m{i}.py": f"class C{i}(C{i % 9}):\n    def run(self, o):\n        self.go(); o.run(); o.run(1)\n" for i in each}
+    if kind == "one package":
+        return {"go.mod": "module m.x/a\n", **{f"p/m{i}.go": f'package p\nimport "m.x/b/c"\nfunc F{i}() {{ F{i + 1}(); F{i + 2}(); c.G() }}\n' for i in each}}
+    if kind == "tests":
+        return {f"tests/test_m{i}.py": f"def test_{i}():\n    get('/a/b{i}/c')\n" for i in each} | {
+            "app.py": "".join(f"@app.get('/a/b{i}/c')\ndef r{i}():\n    pass\n" for i in each)}
+    return {f"gen/m{i}.go": "// Code generated DO NOT EDIT\n// " + " ".join(f"in/x{k}.txt" for k in range(20)) + "\npackage p\n" for i in each}
+
+
+@pytest.mark.parametrize("kind", ["imports nobody has", "one name everywhere", "one package", "tests", "generated"])
+def test_the_index_of_four_times_the_files_takes_no_sixteen_times_the_work(tmp_path, kind):
+    """FR-15-3: counted in the steps of the interpreter, so that a busy machine changes nothing: 2,000 small files took 221 seconds."""
+    def steps(n: int) -> int:
+        root = tmp_path / str(n)
+        make_repo(root, _many(kind, n))
+        count = 0
+
+        def step(frame, event, arg):
+            nonlocal count
+            count += 1
+        sys.setprofile(step)
+        try:
+            build_index(root)
+        finally:
+            sys.setprofile(None)
+        return count
+    assert steps(400) < 6 * steps(100)

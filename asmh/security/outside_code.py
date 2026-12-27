@@ -24,6 +24,9 @@ output of a program), and outside code that was copied into the tree as source o
 verification run nothing of this can be fetched, because the sandboxes have no network and install admitted packages only: what is missed here
 can reach who builds the merged repository later, never the verified product.
 
+Time: every search is linear in the text, because the plane does nothing else while it runs (FR-11-3): no pattern looks for two words with
+anything between them. The first word is found once, and the second from there on.
+
 Trust: both trees are read from the control plane's repository by commit id. Every byte of them is the candidate's: data, only parsed."""
 from __future__ import annotations
 
@@ -31,7 +34,7 @@ import configparser
 import posixpath
 import re
 import tomllib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import product
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
@@ -56,8 +59,11 @@ _DOWNLOADS = re.compile(r"fetchcontent_\w+|externalproject_\w+|externaldata_\w+|
                         r"|cmake_language|ctest_update")
 _RUNS = frozenset({"execute_process", "exec_program", "add_custom_command", "add_custom_target", "install", "add_test"})
 _TOOL = re.compile(r"(?<![-\w])(curl|wget|aria2c|svn|hg|scp|rsync|invoke-webrequest|iwr|bitsadmin|certutil)\b"
-                   r"|\b(urllib|urlretrieve|urlopen|downloadfile|downloadstring|requests\.get|http\.client)\b|\bgit\w*\W.*\b(clone|fetch|pull|submodule|remote)\b"
-                   r"|(?<![-\w])(pip3?|pipx|uv|npm|npx|yarn|pnpm|cargo|go|gem|conan|vcpkg|apt|apt-get|brew)\b.*\b(install|add|get|download|sync|fetch|ci)\b", re.I | re.S)
+                   r"|\b(urllib|urlretrieve|urlopen|downloadfile|downloadstring|requests\.get|http\.client)\b", re.I)
+# a tool -> its command words that fetch, anywhere after it
+_TOOL_WITH = ((re.compile(r"\bgit\w*\W", re.I), re.compile(r"\b(clone|fetch|pull|submodule|remote)\b", re.I)),
+              (re.compile(r"(?<![-\w])(pip3?|pipx|uv|npm|npx|yarn|pnpm|cargo|go|gem|conan|vcpkg|apt|apt-get|brew)\b", re.I),
+               re.compile(r"\b(install|add|get|download|sync|fetch|ci)\b", re.I)))
 _URL = re.compile(r"\b(https?|ftp|git|ssh)://|\bgit@")
 _SETS = frozenset({"set", "option", "cmake_dependent_option", "list", "string", "math", "foreach", "file", "get_filename_component", "separate_arguments",
                    "execute_process", "unset", "cmake_path", "cmake_parse_arguments", "find_program", "get_property", "load_cache"})
@@ -66,15 +72,57 @@ _TOKEN = re.compile(r"""\#\[(?P<c>=*)\[.*?\](?P=c)\] | \#[^\n]* | \[(?P<b>=*)\[.
                     re.S | re.X)
 
 
+_OPENS = re.compile(r"\#?\[(=*)\[")
 _ESCAPE = re.compile(r"\\(.)", re.S)
 _CODE = re.compile(r"\bfile\s*\(\s*[\"\[=]*DOWNLOAD\b|\b(" + _DOWNLOADS.pattern + r")\s*\(", re.I)      # CMake code in what a command prints
 _NO_VALUE = frozenset({"file", "execute_process", "get_property", "load_cache", "math", "unset"})        # they set what is not in their arguments
-_LOADS = re.compile(r"(CMAKE|CPACK|CTEST)_\w*(INCLUDE\w*|TOOLCHAIN_FILE|_SCRIPTS?|CONFIG_FILE)|TEST_INCLUDE_FILES?")
-_PRESET = re.compile(r'"(?:toolchainFile|CMAKE_\w*(?:INCLUDE\w*|TOOLCHAIN_FILE))"\s*:\s*(?:\{[^}]*?"value"\s*:\s*)?"([^"]+)"')
+_KEY = re.compile(r'"(\w+)"(?=\s*:\s*(?:(\{)|"([^"]+)"))')             # a key of a preset, and its text or the start of its object
+_KEY_VALUE = re.compile(r'"value"\s*:\s*"([^"]+)"')
+_FIRST = 9                                  # a name after so many arguments is given what all from there on say, not what follows it alone (a list of files is long)
 VARIANTS = 32                               # so many texts of one argument are told apart; with more, all its parts are looked at together
-_BY_PIP = re.compile(r"\bpip3?\b[^\n]*?\s(?:-r|-c|--requirement|--constraint)[\s=]*[\"']?([^\s\"',;&|\]]+)")
-_IN_LIST = re.compile(r"^\s*(?:-\s+)?[\"']?(?:--requirement|--constraint|-r|-c)[\s=]*[\"']?([^\s\"',#]+)", re.M)
+_BY_PIP = re.compile(r"\s(?:-r|-c|--requirement|--constraint)[\s=]*[\"']?([^\s\"',;&|\]]+)|(\bpip3?\b)|\n")       # each in its line: _pip_lists
+_IN_LIST = re.compile(r"^[^\S\n]*(?:-\s+)?[\"']?(?:--requirement|--constraint|-r|-c)[\s=]*[\"']?([^\s\"',#]+)", re.M)
 _DATA_NAME = re.compile(r"[\"']([^\"'\n]*\.(?:txt|in|pip|lock|json|toml|ya?ml|cfg|ini))[\"']")
+
+
+def _fetches(text: str) -> bool:
+    """Whether a command runs a downloader."""
+    return bool(_TOOL.search(text)) or any((m := tool.search(text)) and verb.search(text, m.end()) for tool, verb in _TOOL_WITH)
+
+
+def _loads(name: str) -> bool:
+    """Whether a CMake variable or property of this name holds files that are run as CMake code."""
+    kind, _, rest = name.partition("_")
+    return name in ("TEST_INCLUDE_FILE", "TEST_INCLUDE_FILES") or kind in ("CMAKE", "CPACK", "CTEST") and re.fullmatch(r"\w*", rest) is not None and (
+        "INCLUDE" in rest or rest.endswith(("TOOLCHAIN_FILE", "_SCRIPT", "_SCRIPTS", "CONFIG_FILE")))
+
+
+def _preset_files(body: str) -> list[str]:
+    """What a presets file gives as a toolchain or an included file: the text of the key, or the "value" of its object."""
+    out, end, value = [], 0, _KEY_VALUE.search(body)
+    for m in _KEY.finditer(body):
+        if m[1] != "toolchainFile" and not (m[1].startswith("CMAKE_") and ("INCLUDE" in m[1] or m[1].endswith("TOOLCHAIN_FILE"))):
+            continue
+        if m[3]:
+            out.append(m[3])
+            continue
+        at = m.start(2)
+        if end < at:                                     # both only ever move on, so the file is read once
+            end = body.find("}", at) % (len(body) + 1)
+        while value and value.start() < at:
+            value = _KEY_VALUE.search(body, value.end())
+        if value and value.start() < end:
+            out.append(value[1])
+    return out
+
+
+def _pip_lists(text: str) -> Iterable[str]:
+    """The files that a line gives to pip with -r or -c."""
+    pip = False
+    for m in _BY_PIP.finditer(text):
+        if m[1] and pip:
+            yield m[1]
+        pip = bool(m[2] or m[1] and re.search(r"\bpip3?\b", m[1])) or pip and "\n" not in m[0]
 
 
 class Entry(NamedTuple):
@@ -100,6 +148,8 @@ def _calls(text: str, path: str) -> list[_Call]:
         if m is None:
             raise ValueError(f"unexpected {text[at:at + 20]!r}")
         t, at = m.group(), m.end()
+        if (o := _OPENS.match(t)) and not (len(t) > len(o[0]) and t.endswith(f"]{o[1]}]")):         # an error of CMake too, and once is enough
+            raise ValueError(f"{o[0]!r} is never closed")
         if t[0] == "#" or t.isspace():
             continue
         if depth == 0:
@@ -167,7 +217,7 @@ class _Tree:
         loaded = set()
         for body in self._text(presets, files, read).values():
             self.presets += [x.strip() for x in body.splitlines()]
-            loaded |= {_base(x) for x in _PRESET.findall(body)}
+            loaded |= {_base(x) for x in _preset_files(body)}
         while todo:                          # a file of any name can be loaded
             for path, body in self._text(sorted(todo), files, read).items():
                 try:
@@ -206,10 +256,15 @@ class _Tree:
         for c in self._parts(self.calls):
             if c.name in _SETS - _NO_VALUE:
                 names, values = [_variable(a) for a in c.args], [_value(a) for a in c.args]
-                for i, v in enumerate(names[:1] if c.name in ("set", "option", "foreach", "find_program") else names):
+                names = names[:1] if c.name in ("set", "option", "foreach", "find_program") else names
+                for i, v in enumerate(names[:_FIRST]):
                     if re.fullmatch(r"[\w.+/-]+", v):
                         rest = values[i + 1:]
                         single[v] += [" ".join(rest), "".join(rest), *(rest if c.name in ("foreach", "list") else ())]
+                late = [" ".join(values[_FIRST:]), "".join(values[_FIRST:])]
+                for v in dict.fromkeys(names[_FIRST:]):
+                    if re.fullmatch(r"[\w.+/-]+", v):
+                        single[v] += late
         self.known = {}
         self.setters = {v: list(dict.fromkeys([*x, "".join(x[1::2]), " ".join(x[::2])])) if len(x) > 2 else list(dict.fromkeys(x))
                         for v, x in single.items()}
@@ -217,7 +272,10 @@ class _Tree:
     def _of(self, v: str) -> list[str]:
         if v not in self.known:
             self.known[v] = [""]                         # a variable that reads itself: its other texts are in the list too
-            self.known[v] = self.texts_of(self.setters[v])
+            try:
+                self.known[v] = self.texts_of(self.setters[v])
+            except RecursionError:                       # variables that name each other, a thousand deep
+                raise _TooMuch from None
         return self.known[v]
 
     def texts_of(self, texts: Iterable[str]) -> list[str]:
@@ -319,8 +377,9 @@ class _Tree:
             for i, x in enumerate(says):
                 if x == "-P" or x == "SCRIPT" and c.name == "install":
                     add(c.args[i + 1:i + 2])
-                elif _LOADS.fullmatch(x):
+                elif _loads(x):
                     add(c.args[i + 1:])
+                    break                                # what follows is in it
         return out - {""}
 
     # ---- what fetches
@@ -344,13 +403,18 @@ class _Tree:
             sort(code, [])
         # function -> whether an address given to it can reach a command it runs (a test or an install step may be told one)
         runs: dict[str, bool] = {n: n not in ("add_test", "install") for n in _RUNS}
-        grew = True
-        while grew:
-            grew = False
-            for n, b in bodies.items():
-                of = [runs[c.name] for c in b if c.name in runs and _REF.search(c.text)]
-                if of and runs.get(n) != (any(of) or runs.get(n, False)):
-                    runs[n], grew = any(of) or runs.get(n, False), True
+        givers: dict[str, set[str]] = defaultdict(set)              # command -> the functions that give it something of theirs
+        for n, b in bodies.items():
+            for c in b:
+                if _REF.search(c.text):
+                    givers[c.name].add(n)
+        todo = list(runs)
+        while todo:                          # each function comes up once, or twice when an address turns out to reach it
+            name = todo.pop()
+            for n in givers.get(name, ()):
+                if runs.get(n) is None or runs[name] and not runs[n]:
+                    runs[n] = runs.get(n, False) or runs[name]
+                    todo.append(n)
         fetching: set[str] = set()
         alone: dict[int, bool] = {}
 
@@ -364,14 +428,21 @@ class _Tree:
                 texts = self.texts_of([" ".join(map(_value, c.args))])
             except _TooMuch:
                 return True
-            return any(_TOOL.search(x) or _CODE.search(x) or runs[c.name] and _URL.search(x) for x in texts)
+            return any(_fetches(x) or _CODE.search(x) or runs[c.name] and _URL.search(x) for x in texts)
 
         def fetches(c: _Call) -> bool:
             if id(c) not in alone:
                 alone[id(c)] = by_itself(c)
             return alone[id(c)] or c.name in fetching or any(map(fetches, self.inner.get(id(c), ())))
-        while new := {n for n, b in bodies.items() if n not in fetching and any(map(fetches, b))}:
-            fetching |= new
+        callers: dict[str, set[str]] = defaultdict(set)
+        for n, b in bodies.items():
+            for c in self._parts(b):
+                callers[c.name].add(n)
+        todo = [n for n, b in bodies.items() if any(map(fetches, b))]
+        while todo:
+            if (n := todo.pop()) not in fetching:
+                fetching.add(n)
+                todo += callers.get(n, ())
         found = [c for c in loose if fetches(c)] + [c for n in sorted(fetching) for c in bodies[n]]
         read = {v for c in loose if fetches(c) for a in c.args for v in _REF.findall(a)} | \
             {v for n in fetching for c in bodies[n] for a in c.args for v in _REF.findall(a) if v not in params[n]}
@@ -383,14 +454,19 @@ class _Tree:
         got: dict[int, str] = {}
         sets = [(i, c, {_variable(a) for x in self._parts([c]) if x.name in _SETS for a in x.args}) for i, c in enumerate(self.calls)
                 if id(c) not in mine]
-        grew = True
-        while grew:                          # a variable set from another variable
-            grew = False
-            for i, c, names in sets:
-                if i not in got and not read.isdisjoint(names):
-                    got[i], grew = c.text, True
-                    read |= {v for a in c.args for v in _REF.findall(a)}
-        return [x for _i, x in sorted(got.items())] + [x for x in self.presets if any(f'"{v}"' in x for v in read) or "FETCHCONTENT_" in x]
+        by: dict[str, list[tuple[int, _Call]]] = defaultdict(list)
+        for i, c, names in sets:
+            for v in names:
+                by[v].append((i, c))
+        todo = list(read)
+        while todo:                          # a variable set from another variable
+            for i, c in by.pop(todo.pop(), ()):
+                if i not in got:
+                    got[i] = c.text
+                    more = {v for a in c.args for v in _REF.findall(a)} - read
+                    read |= more
+                    todo += more
+        return [x for _i, x in sorted(got.items())] + [x for x in self.presets if not read.isdisjoint(x.split('"')[1:-1]) or "FETCHCONTENT_" in x]
 
 
 def _strings(x: Any, key: str = "") -> Iterable[tuple[str, str]]:
@@ -426,7 +502,7 @@ def _names_in(kind: str, text: str) -> Iterable[str]:
     elif kind == "list":
         yield from _IN_LIST.findall(text)
     if kind != "list":
-        yield from _BY_PIP.findall(text)
+        yield from _pip_lists(text)
         if re.match(r"(environment|conda|tox)", kind):
             yield from _IN_LIST.findall(text)
 
@@ -487,15 +563,16 @@ def new_outside_code(before: Mapping[str, Entry], after: Mapping[str, Entry], re
     old, new = _Tree(before, read), _Tree(after, read)
     out += [f"{p}: a CMake file that cannot be read ({why})" for p, why in sorted(new.unread.items()) if before.get(p) != after[p]]
     (was, _), (now, reads) = old.downloads(), new.downloads()
-    left = [c.text for c in was]
+    left = Counter(c.text for c in was)
     for c in now:
-        if c.text in left:
-            left.remove(c.text)
+        if left[c.text]:
+            left[c.text] -= 1
         else:
             out.append(f"{c.path}: a download of the build that is new or changed: {c.text[:160]}")
     first, second = (t.settings(d, reads) for t, d in ((old, was), (new, now)))
     if now and first != second:
-        diff = [x for x in second if x not in first] + [x for x in first if x not in second] + ["the order of its statements"]
+        one, two = set(first), set(second)
+        diff = [x for x in second if x not in one] + [x for x in first if x not in two] + ["the order of its statements"]
         out.append(f"what a download of the CMake build reads is set in another way: {diff[0][:160]}")
     return out
 

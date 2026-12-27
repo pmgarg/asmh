@@ -41,7 +41,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.arch.api import (PROFILES, adaptation_problems, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
-                           design_record_digest, extraction_question, feasibility_check, freeze_basis, is_pdf, parse_spec, read_rows,
+                           design_record_digest, event_schemas, extraction_question, feasibility_check, freeze_basis, is_pdf, parse_spec, read_rows,
                            requirement_graph, suffix, Reading, SourceReader, NOT_FOUND, OPAQUE, SPECS, TABLES, TEXTS)
 from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest,
                            thaw)
@@ -357,7 +357,7 @@ def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], ca
         res = compile_design(graph, prof, ProposedSynthesizer(per_node), project_id=project_id, version=version,
                              produced_by=proposal["produced_by"], catalogue=list(catalogue), now=at,
                              realisation_modes=proposal.get("realisation_modes") or ())
-    except (ValidationError, KeyError, TypeError, ValueError) as e:       # a cycle, or a malformed interface part
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError) as e:       # a cycle, or a malformed interface part
         return None, [f"{type(e).__name__}: {e}"]
     errs += res.problems
     errs += [f"requirement {graph.nodes[n].requirement['id']} needs more than 7 interfaces: split it with "
@@ -635,6 +635,18 @@ class DesignCompiler:
         for i in interfaces:
             i.pop("verification", None)
             i.update(reuse={"decision": "NEW"}, status="PROPOSED", requirement_nodes=[])
+        # C10.5: the payload the design states in its events[] is the one of every producer and consumer whose signature states none; an
+        # EVENT_MESSAGE of that name says it for all of them
+        messages = {(i.get("signature") or {}).get("name") or i.get("name") for i in interfaces if i["kind"] == "EVENT_MESSAGE" and (i.get("signature") or {}).get("payload_schema")}
+        payloads: dict[str, list[Any]] = {}
+        for e in submitted.get("events") or ():
+            if "payload_schema" in e and e["payload_schema"] not in payloads.setdefault(e.get("name"), []):
+                payloads[e["name"]].append(e["payload_schema"])
+        for i in interfaces:
+            sig, own = i.get("signature") or {}, event_schemas(i)
+            mine = {e: payloads[e][0] for e in (*(i.get("produces") or ()), *(i.get("consumes") or ())) if len(payloads.get(e, ())) == 1 and e not in own and e not in messages}
+            if mine and (own or not sig.get("event_schemas")):                       # one of another form is the author's to correct
+                i["signature"] = {**sig, "event_schemas": {**own, **mine}}
         sources = resolve_sources(view, pid, submitted.get("nodes") or (), extracted)
         # C10.4 on structured sources: an operation or message of a specification the controller read itself, whose name
         # a criterion uses, is an interface of the design even when the planner left it out (deterministic, no model)
@@ -647,6 +659,8 @@ class DesignCompiler:
             g = requirement_graph([{**reqs[rid], "id": rid, "state": "APPROVED",
                                     "version": reqs[rid].get("version", 1)}], {rid: srcs})
             for i in SpecSynthesizer().synthesize(next(iter(g.nodes.values())), [], prof):
+                if (same := found.get(i["id"])) is not None and same["signature"] != i["signature"]:       # another file names another thing so
+                    i = dict(i, id=f"{i['id'][:54]}-{record_digest({'signature': i['signature']})[-8:].upper()}")
                 if i["id"] not in ids:
                     ids.add(i["id"])
                     found[i["id"]] = dict(i, requirement_nodes=[])

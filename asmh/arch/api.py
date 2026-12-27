@@ -33,7 +33,7 @@ from asmh.arch.source_text import OPAQUE, SPECS, TABLES, TEXTS, is_pdf, read_row
 from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
 from asmh.arch.semantic import (analyzer_required, canon_route, compat_analysis, compat_evidence, contract_digest,  # noqa: F401
                                 tool_covers, derive_flow_compat, derive_implementation_state,  # noqa: F401
-                                derive_interface_reuse, interface_change, normalise_signature, schema_compat,
+                                derive_interface_reuse, event_schemas, interface_change, normalise_signature, schema_compat,
                                 sr08_interface)
 
 __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
@@ -49,7 +49,7 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
            "Reading", "OPAQUE", "SPECS", "TABLES", "TEXTS", "NOT_FOUND", "SourceFile", "SourceReader", "is_pdf", "parse_spec", "read_pdf", "read_rows", "read_source", "spec_doubts",
            "suffix", "uncommented",
            "analyzer_required", "canon_route", "compat_analysis", "compat_evidence", "contract_digest", "tool_covers", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
-           "interface_change", "normalise_signature", "schema_compat", "sr08_interface"]
+           "event_schemas", "interface_change", "normalise_signature", "schema_compat", "sr08_interface"]
 
 # Phase 2 (S2.2.2, S2.2.3): ADR rule checks and quality targets into the ARCHITECTURE and QUALITY gates
 from asmh.arch.adr_checks import (ARC1_KINDS, architecture_items as adr_check_items, compile_checks as compile_adr_checks,  # noqa: E402

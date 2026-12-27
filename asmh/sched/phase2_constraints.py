@@ -14,7 +14,8 @@
    the K5 constraint evaluation with signed CONSTRAINTS evidence.
 4. `graph_of(task, tree)` is the merge decision's port (read-only: it also runs inside the I01 recheck): None when no
    accepted constraint applies or the stored evaluation of exactly this constraint set and tree PASSes; "FAIL" when a
-   check failed; "UNREADABLE: ..." when a check lacks content the tree only points at (both go back to planning); otherwise the
+   check failed; "UNREADABLE: ..." when a check lacks content the tree only points at, or the task's tool calls do not show
+   whether a command ran (all go back to planning: only a builder can change it); otherwise the
    reason the request waits.
 
 Trusts: the event log, the product host's objects and the register. An evaluation of another tree, task, project or
@@ -30,7 +31,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import git_text
-from asmh.req.api import (NOT_READ, CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
+from asmh.req.api import (NOT_READ, NOT_SHOWN, CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
                           trajectory_events)
 from asmh.sched.phase2_reviews import review, standing
 
@@ -251,8 +252,11 @@ class ConstraintControl:
                    if r["verdict"] == v and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory]
                for v in ("FAIL", "UNVERIFIABLE")}
         if not bad["FAIL"] and (gone := sorted({e for r in ev.get("results") or [] for e in r["evidence"] if r["verdict"] == "UNVERIFIABLE"
-                                                and e.startswith(NOT_READ) and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory})):
-            return f"{UNREADABLE}: {gone[:10]}: put the content into the repository or remove the path"
+                                                and e.startswith((NOT_READ, NOT_SHOWN)) and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory})):
+            how = [text for start, text in ((NOT_READ, "put the content into the repository or remove the path"),
+                                            (NOT_SHOWN, "run a required command by itself, as a tool call of its own"))
+                   if any(e.startswith(start) for e in gone)]
+            return f"{UNREADABLE}: {gone[:10]}: {'; '.join(how)}"
         return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or ev.get('conflicts')}"
 
     def _manual(self, project_id: str, c: Mapping[str, Any], tree: str, mr: Any) -> dict | None:

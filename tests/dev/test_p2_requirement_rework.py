@@ -71,3 +71,25 @@ def test_the_signed_packet_shows_the_prohibitions_and_the_target(review_plane): 
     rec = {**thaw(p.proj("record:requirement_review", packet["review_id"]).data)}
     (shown,) = build_packet(packet["review_id"], rec, {rid: data}, packet["binding"])["requirements"]
     assert shown["prohibitions"] == data["prohibitions"] and shown["target"] == "x"
+
+
+def test_a_requirement_that_closes_a_loop_is_its_authors_to_correct(p):  # noqa: F811
+    """FR-15-1: approved, two requirements that are each other's parent stopped the plane in the first design (a walk without an end), and a
+    loop in depends_on was refused to the designer, who can change no requirement."""
+    elic, refs = to_requirements(p).entity_id, draft_body()["source_refs"]
+    a = _send(p, elic, "d1")
+    to = lambda rid: {"id": rid, "version": 1}                                                # noqa: E731
+    b = _send(p, elic, "d2", title="Reject expense", parent=to(a))
+    c = _send(p, elic, "d3", title="List expense", depends_on=[to(b)])
+    was = {i: thaw(p.proj("requirement", i).data) for i in (a, b, c)}
+    bad = [{"parent": to(a)}, {"depends_on": [to(a)]}, {"parent": to(b)}, {"parent": to(b), "depends_on": []}]
+    for n, links in enumerate(bad):
+        with pytest.raises(ValidationError, match="this requirement .*is a loop.*Leave out"):
+            _send(p, elic, f"x{n}", source_refs=[*refs, _ref(a)], **links)
+    with pytest.raises(ValidationError, match="names its parent only"):                       # a part that also depends on its whole
+        _send(p, elic, "x8", title="Export expense", parent=to(a), depends_on=[to(a)])
+    with pytest.raises(ValidationError, match=f"{c}.* is a loop"):                            # over two steps: c waits for b, a part of a
+        _send(p, elic, "x9", title="Reject expense", source_refs=[*refs, _ref(b)], parent=to(a), depends_on=[to(c)])
+    assert {i: thaw(p.proj("requirement", i).data) for i in (a, b, c)} == was
+    assert _send(p, elic, "y1", source_refs=[*refs, _ref(a)], statement="A manager can accept one expense.") == a         # the way on
+    assert _send(p, elic, "y2", title="List expense", source_refs=[*refs, _ref(c)], depends_on=[to(b), to(a)]) == c       # two ways to one, no loop

@@ -30,6 +30,7 @@ _READS = frozenset({"get", "keys", "items", "values", "strip", "lstrip", "rstrip
                     "get_content_type", "info", "getcode", "removeprefix", "removesuffix", "title", "text"})
 _ADDS = frozenset({"append", "add", "update", "extend", "insert", "setdefault"})
 _VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
+QUESTION = "not read, for the review of the test"                    # how the detail of a check starts that leaves something to a person
 _UNKNOWN = "\x00"                                                   # the part of a string that is known only at run time
 _BUILTINS = frozenset(dir(__import__("builtins")))
 _CASES = ("lower", "upper", "casefold", "title", "capitalize", "swapcase")

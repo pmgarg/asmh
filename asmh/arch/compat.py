@@ -37,6 +37,7 @@ from functools import lru_cache
 from itertools import chain, islice
 
 from jsonschema import Draft202012Validator, ValidationError
+from jsonschema._utils import equal
 from jsonschema.validators import extend
 from jsonschema_specifications import REGISTRY
 
@@ -222,7 +223,25 @@ def _pattern(_validator, p, inst, _schema):
     if isinstance(inst, str) and not _matches(p, inst): yield ValidationError(f"{inst[:80]!r} does not match {p!r}")
 
 
-_Validator = extend(Draft202012Validator, {"pattern": _pattern})
+def _same(x):
+    """The value with every number written one way: two values are equal in JSON Schema exactly when the JSON texts of this are."""
+    if isinstance(x, float) and x.is_integer(): return int(x)
+    if isinstance(x, dict): return {k: _same(v) for k, v in x.items()}
+    return [_same(v) for v in x] if isinstance(x, list) else x
+
+
+def _enum(_validator, values, inst, _schema):
+    """FR-14-4: the library compares the instance with every value: that many units, each as long as an instance made of parts."""
+    _spend(len(values) * (1 + len(_canon(inst)) if isinstance(inst, (dict, list)) else 1))
+    if all(not equal(v, inst) for v in values): yield ValidationError(f"not one of {len(values)} values")
+
+
+def _unique(_validator, wanted, inst, _schema):
+    """The library compares every pair of an array it cannot sort."""
+    if wanted and isinstance(inst, list) and len({_canon(_same(v)) for v in inst}) < len(inst): yield ValidationError("an element stands twice")
+
+
+_Validator = extend(Draft202012Validator, {"pattern": _pattern, "enum": _enum, "uniqueItems": _unique})
 
 
 def _names_bounded(s):
@@ -268,6 +287,8 @@ def well_formed(s):
     every number is within the range where the declared (double) and the checker's (exact) arithmetic agree (review round 19)."""
     if isinstance(s, bool): return True
     if not _exact_numbers(s): return False
+    # lists of names: one with anything else in it is no schema, and the library would compare every pair of it first
+    if any(isinstance(d.get(k), list) and not all(isinstance(x, str) for x in d[k]) for d in _walk(s) for k in ("required", "type")): return False
     try: Draft202012Validator.check_schema(s)
     except Exception: return False
     return all(safe_pattern(d["pattern"]) for d in _walk(s) if isinstance(d.get("pattern"), str))
