@@ -459,6 +459,17 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
     return out
 
 
+def unsaid_effects(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> list[str]:
+    """V-P1B-03 on a compiled design: an expected effect whose words do not say for certain what it is. The author wrote it, so it says it
+    again in the run; as phase 1 does (design_stage.contract_slips), it never reaches the owner as a missing verifier capability. The other
+    slips are not here: the compiler writes the triggers, the assertions and the split of a compiled obligation, not the author."""
+    from asmh.verify.api import design_routes
+    routes = design_routes(comp, criteria_texts=texts, phase=2, timing=timing)
+    return [f"{'/'.join(o['criteria'])}: {why} (correct the side effects in your test obligation of this criterion and submit the design again)"
+            for o in comp.get("test_obligations") or () for route, why in [routes[o["id"]]]
+            if route is None and getattr(why, "code", None) in ("NEED_EFFECT_SAID", "NEED_EVENT_SAID")]
+
+
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
     """Every criterion a STATE_MACHINE interface realises, or a data flow of the design carries, for which no obligation states a
     path or a flow the verifier can check: its trace link could never be VALIDATED (FR-DT-07), so its author is told before
@@ -656,6 +667,7 @@ class DesignCompiler:
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission:
                     errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
+                    errs += unsaid_effects(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)

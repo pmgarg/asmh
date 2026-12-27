@@ -69,7 +69,7 @@ def test_a_design_whose_effect_is_open_is_corrected_in_the_same_run_and_the_owne
     from tests.dev import test_integration_flow as IF
 
     def design(p, t):
-        comp = IF.compilation(p, kind="API_OPERATION")
+        comp = IF._trial_design(p, t)[-1][2]["compilation"]                          # phase 2 designs one interface per operation
         return [("design_compilation.submit", "artifact", {"compilation": {**comp, "test_obligations": [
             _with_effect(o, effect) for o in comp["test_obligations"]]}}) for effect in ("no new files", "none")]
 
