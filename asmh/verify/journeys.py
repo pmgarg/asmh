@@ -707,6 +707,16 @@ class Explorer:
             self._restart_check(wrote_by)
 
 
+def replay(manifest: Mapping, act: Callable[[dict], dict]) -> dict:
+    """Only the lifecycle and the listed journeys and checks: the replay of replaced obligations (VER-04). No judge: what a person has to
+    judge is UNVERIFIABLE here."""
+    from asmh.verify.product_runtime import run_lifecycle
+    ph = run_lifecycle(act, manifest)
+    if ph.get("START") != "PASS":
+        return {"phases": ph, "journeys": [], "checks": []}
+    return {"phases": ph, "journeys": run_journeys(act, manifest), "checks": OR.run_checks(act, manifest)}
+
+
 def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecycle=None) -> dict:
     """One validation session over act(): lifecycle, journeys, checks and exploration, sharing ONE expected-state model."""
     from asmh.verify.product_runtime import run_lifecycle

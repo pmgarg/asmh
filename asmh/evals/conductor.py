@@ -815,6 +815,8 @@ class Conductor:
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
         if callable(getattr(self.cp, "intent_needs", None)):
             out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
+        if callable(getattr(self.cp, "charge_needs", None)):
+            out["model charge without proof"] = self.cp.charge_needs        # CR-0074
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [

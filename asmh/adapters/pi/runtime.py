@@ -38,7 +38,7 @@ from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transp
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
-from asmh.context.api import SECRET_PATTERNS, LoopDetector
+from asmh.context.api import SECRET_PATTERNS, LoopDetector, WorkState
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
@@ -185,11 +185,11 @@ class Runtime:
                                     output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
+        self.work_state = WorkState(self.ws, OUTPUTS)
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
         self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
-        self.lost_answers = 0                     # model calls in a row whose outcome is unknown (each booked at its maximum)
         self._answered: dict[str, str | None] = {}           # tool call id -> why its call must not run (None: it may)
         self._answers = threading.Condition()
         self.calls: list[dict[str, Any]] = []
@@ -247,9 +247,8 @@ class Runtime:
             self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
             self._answers.notify_all()
         error, status = call.get("error"), call.get("status")
-        self.lost_answers = self.lost_answers + 1 if call.get("lost") else 0
-        if error in FINAL_ERRORS or self.lost_answers >= LOST_ANSWERS:
-            self._kill_pi()                            # RUN-01: asking again cannot help, or is paid for each time
+        if error in FINAL_ERRORS or call.get("lost"):  # RUN-01: asking again cannot help; a lost answer is booked at the maximum
+            self._kill_pi()                            # (V-RA-01: the tap says so) and nothing more is paid for until it is resolved
         elif not error and status == 200:              # RUN-12 (LLD C12.3): the limit on malformed answers
             with self._lock:
                 v = self.loop.observe_model_response(well_formed=not cut and all(tools.values()))
@@ -308,7 +307,7 @@ class Runtime:
             offered = self.cfg.get("tools", T.TOOLS)
             if name not in offered or name not in (*T.TOOLS, *self.proposal_tools()):
                 return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
-            verdict = self.loop.observe_tool_call(name, args)
+            verdict = self.loop.observe_tool_call(name, args, self.work_state.digest())
             if verdict.action == "SUSPEND":
                 self.suspended = verdict.reason
         if verdict.action == "SUSPEND":
@@ -722,6 +721,7 @@ class Runtime:
 
 GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
                   ("gateway_refused", "POLICY"),                  # route, model, inventory or request policy
+                  ("accounting_hold", "INFRASTRUCTURE"),          # a charge waits for the owner (CR-0074): nothing was sent
                   ("request_too_large", "POLICY"),                # over the gateway's or channel's size limit
                   ("gateway_unreachable", "INFRASTRUCTURE"),      # the request never left the gateway
                   ("gateway_upstream_error", "INFRASTRUCTURE"),   # the provider's answer was lost
@@ -730,8 +730,7 @@ GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gat
                   ("api_error", "INFRASTRUCTURE"), ("timeout_error", "INFRASTRUCTURE"),             # documented errors
                   ("authentication_error", "ENVIRONMENT"), ("billing_error", "ENVIRONMENT"),
                   ("permission_error", "ENVIRONMENT"))
-FINAL_ERRORS = ("budget_exhausted", "gateway_refused")             # the same request is refused again: Pi is stopped
-LOST_ANSWERS = 2         # in a row, booked at the maximum (V-RA-01: the tap says so): one lost answer is asked for again, once
+FINAL_ERRORS = ("budget_exhausted", "gateway_refused", "accounting_hold")             # the same request is refused again: Pi is stopped
 # RUN-02: an answer that stopped for its length is not whole
 CUT_OFF = ("max_tokens", "model_context_window_exceeded")
 CUT_CONTINUES = 2

@@ -149,13 +149,14 @@ class OwnerOperations:
         port = getattr(self.cp, "requirements", None)
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
-        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where")} for n in pv.human_needs(project_id)] if pv is not None else []
+        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
         raises = getattr(self.cp, "budget_raises", None)
-        budgets = raises.needs(project_id) if raises is not None else []
-        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {}),
-               **({"budgets": budgets} if budgets else {})}
+        asks = {"tickets": tickets, "budgets": raises.needs(project_id) if raises is not None else [],
+                "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)]}
+        asks = {k: v for k, v in asks.items() if v}
+        doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
-        if (rows or tickets or budgets) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+        if (rows or asks) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
             d.mkdir(parents=True, exist_ok=True)
             write_text_atomic(f, text)
 
