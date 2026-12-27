@@ -738,6 +738,17 @@ class IntegrationController:
                                    idempotency_key=f"baseline0:{approval_id}")
         return thaw(p.data) | {"id": rid}
 
+    def baseline_missing(self, mr: MergeRequest) -> bool:
+        """FR-02-1: the merge is reconciled and its baseline was not written (a stop, or a failed write, between the two): still to do."""
+        if mr.reconciliation is None or mr.binding is None or self.baseline is None or self.engine is None:
+            return False
+        with self.engine.store.read() as u:
+            return u.projections.get(f"record:{BASELINE_RECORD}", self._baseline_id(mr)) is None
+
+    @staticmethod
+    def _baseline_id(mr: MergeRequest) -> str:
+        return "art_" + str(mr.intent).split("_", 1)[-1]
+
     def record_baseline(self, mr: MergeRequest) -> dict:
         """After a reconciled (MATCH) merge onto the protected branch: the project's verified baseline for the next
         increment's warm start (FR-CX-05, C's S1.17.8), written as the integration controller. One record per merge
@@ -754,7 +765,7 @@ class IntegrationController:
         if mr.status != "MERGED" or mr.reconciliation is None or mr.binding is None:
             raise ValidationError(f"merge request {mr.id} is not a reconciled merge")
         rc, b = mr.reconciliation, mr.binding
-        rid = "art_" + str(mr.intent).split("_", 1)[-1]
+        rid = self._baseline_id(mr)
         with self.engine.store.read() as u:
             prior = u.projections.get(f"record:{BASELINE_RECORD}", rid)
         if prior is not None:

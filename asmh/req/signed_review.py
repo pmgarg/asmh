@@ -264,6 +264,71 @@ def verify_map(signed: Any, trust: Any, *, project_id: str) -> dict:
     return body
 
 
+# ------------------------------------------------------------------------------------------ signed again (FR-04-8)
+AGAIN = "; if the key was revoked, the same person signs the unchanged decision again with an ACTIVE key (tools/reviewer_cli.py sign-again)"
+
+
+def sign_again(signed: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
+    """The decision ``signed`` holds, word for word, signed by the same person with another key: only the key, its role and the time change."""
+    body = thaw(dict((signed or {}).get("body") or {}))
+    key, at, sign = {DECISION_FORMAT: ("reviewer", "reviewed_at", sign_decision), MAP_FORMAT: ("confirmed_by", "confirmed_at", sign_map)
+                     }.get(body.get("format"), (None, None, None))
+    if key is None:
+        raise ValidationError("not a signed requirement review or stakeholder map")
+    if (body.get(key) or {}).get("identity") != credential.identity:
+        raise PolicyDenied(f"only {(body.get(key) or {}).get('identity')} signs this decision again")
+    return sign({**body, key: {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}, at: _now()}, credential, confirm)
+
+
+def verify_map_of(record: Mapping[str, Any], signed: Any, trust: Any, *, project_id: str) -> dict:
+    """The confirmation's body when it verifies now and is exactly what the map record holds, by the person the record names."""
+    body = verify_map(signed, trust, project_id=project_id)
+    if thaw(body["map"]) != record.get("map") or (record.get("recorded_by") or {}).get("id") != body["confirmed_by"]["identity"]:
+        raise PolicyDenied("the stakeholder map record is not what its owner signed")
+    return body
+
+
+def verify_decision_of(record: Mapping[str, Any], signed: Any, trust: Any, *, project_id: str, review_id: str, ask: Any) -> dict:
+    """The decision's body when it verifies now for ``ask`` and is exactly what the review record holds, by the reviewer it names."""
+    from asmh.req import review as RV
+    body = verify_decision(signed, trust, project_id=project_id, review_id=review_id, set_digest=record["set_digest"],
+                           binding=RV.review_binding(record), items=list(record["items"]), ask=ask, proposals=record.get("withdrawal_proposals"))
+    got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]} for i in record["items"]}
+    if body.get("security") != record.get("security"):
+        raise PolicyDenied("the record does not hold the security answers its reviewer signed")
+    if got != record.get("verdicts") or (record.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:
+        raise PolicyDenied("the record is not what its reviewer signed")
+    return body
+
+
+def asks_of(view: Any, review_id: str, record: Mapping[str, Any]) -> list[str]:
+    """The asks a decision of this review answered: the record's own first, then each the plane settled with it."""
+    return list(dict.fromkeys([record.get("approval"), *(d.data.get("ask") for d in _settled(view, review_id))]))
+
+
+def _settled(view: Any, review_id: str) -> list[Any]:
+    return [s for s in view.projections("record:requirement_review_settlement")
+            if s.data.get("review_id") == review_id and s.data.get("status") == "SETTLED"]
+
+
+def _again(view: Any, project_id: str, kind: str, subject: str) -> list[Any]:
+    """What was signed again for the record: kept with its acknowledgement (service.record_signed_again)."""
+    return [thaw(a.data["signed"]) for a in view.projections("record:owner_decision_ack") if a.data.get("signed") is not None
+            and a.data.get("project_id") == project_id and a.data.get("kind") == kind and (a.data.get("applied_to") or {}).get("id") == subject]
+
+
+def _one_verifies(checks: list[Callable[[], Any]]) -> None:
+    """One signature is enough; when none verifies, the problem of the record's own is raised."""
+    first: Exception | None = None
+    for check in checks:
+        try:
+            check()
+            return
+        except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
+            first = first or exc
+    raise first or PolicyDenied("not signed")
+
+
 # ------------------------------------------------------------------------------------------ qualified reading
 def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
     """Fcold-04: why the project's requirement review evidence is NOT qualified (empty when it is). A qualified path
@@ -271,7 +336,8 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
     requirement of the project only when it came through the signed path AND its kept signed decision re-verifies now
     against the register (ACTIVE key) and matches the record (signer = reviewer, same verdicts / same map). The ``use``
     field alone is never trusted: a record labelled HUMAN without a signature that verifies is a problem, and so is
-    every DEVELOPMENT record."""
+    every DEVELOPMENT record. FR-04-8: a signature given again for exactly the same content (kept with the settled ask, or with its
+    acknowledgement) counts like the first one; each is verified in full here, wherever it is stored."""
     from asmh.req import review as RV
     out: list[str] = []
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
@@ -282,12 +348,10 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
         try:
             if md.get("use") != HUMAN or (md.get("authentication") or {}).get("path") != SIGNED:
                 raise PolicyDenied(f"the stakeholder map is labelled {md.get('use')}: not owner-signed")
-            body = verify_map((md.get("authentication") or {}).get("signed"), trust, project_id=project_id)
-            if thaw(body["map"]) != md.get("map") or (md.get("recorded_by") or {}).get("id") != \
-                    body["confirmed_by"]["identity"]:
-                raise PolicyDenied("the stakeholder map record is not what its owner signed")
+            _one_verifies([lambda s=s: verify_map_of(md, s, trust, project_id=project_id) for s in
+                           [(md.get("authentication") or {}).get("signed"), *_again(view, project_id, "stakeholder-map", project_id)]])
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
-            out.append(f"stakeholder map not qualified: {exc}")
+            out.append(f"stakeholder map not qualified: {exc}{AGAIN}")
     seen: set[str] = set()
     for q in view.projections("requirement"):
         d = thaw(q.data)
@@ -309,22 +373,16 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
                     or (rec.get("authentication") or {}).get("path") != SIGNED:
                 raise PolicyDenied(f"labelled {rec.get('use')} ({(rec.get('authentication') or {}).get('path')}): "
                                    "not decided through the signed reviewer-key path")
-            body = verify_decision((rec.get("authentication") or {}).get("signed"), trust, project_id=project_id,
-                                   review_id=rid, set_digest=rec["set_digest"], binding=RV.review_binding(rec),
-                                   items=list(rec["items"]), ask=rec.get("approval"),
-                                   proposals=rec.get("withdrawal_proposals"))
-            got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]}
-                   for i in rec["items"]}
-            if body.get("security") != rec.get("security"):
-                raise PolicyDenied("the record does not hold the security answers its reviewer signed")
-            if got != rec.get("verdicts") or (rec.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:
-                raise PolicyDenied("the record is not what its reviewer signed")
+            kept = [(rec.get("approval"), (rec.get("authentication") or {}).get("signed"))] + \
+                [(s.data.get("ask"), thaw((s.data.get("authentication") or {}).get("signed"))) for s in _settled(view, rid)] + \
+                [(ask, s) for s in _again(view, project_id, "requirement-review", rid) for ask in asks_of(view, rid, rec)]
+            _one_verifies([lambda a=a, s=s: verify_decision_of(rec, s, trust, project_id=project_id, review_id=rid, ask=a) for a, s in kept])
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
-            out.append(f"requirement review {rid} not qualified: {exc}")
+            out.append(f"requirement review {rid} not qualified: {exc}{AGAIN}")
     return out
 
 
 __all__ = ["DECISION_FORMAT", "DEVELOPMENT", "HUMAN", "MAP_FORMAT", "MAP_PACKET_FORMAT", "MAP_SIGNER_ROLES",
-           "PACKET_FORMAT", "REVIEW_SIGNER_ROLES", "SIGNED", "STAND_IN", "build_packet", "confirmation_phrase",
+           "PACKET_FORMAT", "REVIEW_SIGNER_ROLES", "SIGNED", "STAND_IN", "build_packet", "confirmation_phrase", "sign_again",
            "decision_body", "map_body", "map_packet", "qualified_problems", "sign_decision", "sign_map",
            "verify_decision", "verify_map", "withdrawal_problem"]

@@ -473,6 +473,57 @@ class RequirementsService:
             self._unapplied(signed)                 # applied meanwhile (a concurrent delivery): a duplicate
             raise
 
+    def signed_again_for(self, project_id: str, signed: Any) -> tuple[str, str] | None:
+        """(kind, record id) when ``signed`` names a stakeholder map or a requirement review of the project that is decided with a signature
+        in force and the file is no copy of a decision applied before: it can only be the same decision signed again. Read from what the file says, trusted for nothing."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        body = signed.get("body") if isinstance(signed, Mapping) else None
+        if not isinstance(body, Mapping) or body.get("project_id") != project_id:
+            return None
+        try:
+            self._unapplied(signed)
+        except (ValidationError, DecisionAlreadyApplied):
+            return None                                          # the steps that follow say what it is
+        is_map = body.get("format") == SR.MAP_FORMAT
+        rid = project_id if is_map else str(body.get("review_id"))
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.MAP_RECORD if is_map else RV.QUALITY_RECORD}", rid)
+            if p is None or p.data.get("project_id") != project_id or (p.data.get("authentication") or {}).get("path") != SR.SIGNED:
+                return None
+            if is_map:
+                return ("stakeholder-map", rid) if thaw(body.get("map")) == thaw(p.data.get("map")) else None
+            ask = u.projections.get("approval", str(body.get("ask")))
+        return None if p.data.get("status") != "DECIDED" or ask is None or ask.state != "GRANTED" else ("requirement-review", rid)
+
+    def record_signed_again(self, project_id: str, signed: Mapping[str, Any]) -> str:
+        """FR-04-8: the unchanged map confirmation or requirement review, signed again by the same person with an ACTIVE key after the
+        first key was revoked. It is verified like the first one and must be word for word what the record holds; it decides nothing and
+        changes no record. The signature is kept with its acknowledgement, for the qualified reading. Returns the acknowledgement's id."""
+        from asmh.core.api import ReadView
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        kind, rid = self.signed_again_for(project_id, signed) or (None, None)
+        if kind is None:
+            raise PolicyDenied("no decision of this project that was recorded with this content waits for another signature")
+        digest = self._unapplied(signed)
+        with self.engine.store.read() as u:
+            rec = thaw(u.projections.get(f"record:{RV.MAP_RECORD if kind == 'stakeholder-map' else RV.QUALITY_RECORD}", rid).data)
+            asks = [] if kind == "stakeholder-map" else SR.asks_of(ReadView(u), rid, rec)
+        if kind == "stakeholder-map":
+            body = SR.verify_map_of(rec, signed, self.reviewer_trust, project_id=project_id)
+            who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"}, frozenset({"owner"}), "the stakeholder map")
+        else:
+            ask = signed["body"].get("ask")
+            if ask not in asks:
+                raise PolicyDenied(f"the decision answers {ask}, which this review was never settled with")
+            body = SR.verify_decision_of(rec, signed, self.reviewer_trust, project_id=project_id, review_id=rid, ask=ask)
+            who = self._authenticated_human({"id": body["reviewer"]["identity"], "kind": "human"}, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
+        return self.engine.put_record(DECISION_ACK_RECORD, decision_ack_id(digest), {
+            "decision_digest": digest, "kind": kind, "applied_to": {"type": "signed-again", "id": rid}, "signer": dict(who),
+            "applied_at": self.now(), "signed": thaw(dict(signed)), "note": "the recorded decision signed again: nothing else changed"},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"decision-ack:{digest}", expected_version=0).entity_id
+
     # ------------------------------------------------------------------ consumer acknowledgement (checkpoint 27)
     def decision_ack(self, digest: str) -> dict | None:
         """The durable acknowledgement of the signed decision ``digest`` (its record), or None: never applied here."""

@@ -395,24 +395,26 @@ class TransitionEngine:
 
     def create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
                     actor: Mapping[str, str], idempotency_key: str, scope_id: str,
-                    request_digest: str | None = None, check: Callable[[Any], None] | None = None
-                    ) -> TransitionResult:
+                    request_digest: str | None = None, check: Callable[[Any], None] | None = None,
+                    patches: Callable[[Any], list[tuple[str, str, Mapping[str, Any]]]] | None = None) -> TransitionResult:
         return self._logged(lambda: self._create_many(items, project_id=project_id, actor=actor,
                                                       idempotency_key=idempotency_key, scope_id=scope_id,
-                                                      request_digest=request_digest, check=check),
+                                                      request_digest=request_digest, check=check, patches=patches),
                             actor=actor, project_id=project_id, what="create_many", key=idempotency_key)
 
     def _create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
                      actor: Mapping[str, str], idempotency_key: str, scope_id: str,
-                     request_digest: str | None = None, check: Callable[[Any], None] | None = None
-                     ) -> TransitionResult:
+                     request_digest: str | None = None, check: Callable[[Any], None] | None = None,
+                     patches: Callable[[Any], list[tuple[str, str, Mapping[str, Any]]]] | None = None) -> TransitionResult:
         """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
         (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key).
 
         `request_digest`: the digest of the caller's REQUEST the key is bound to (default: of the items), for a
         caller whose items carry ids minted per attempt (FR-SM-09: the same request replays, checkpoint 22 Fcore-04).
         `check(unit_of_work)`: runs in the committing transaction before anything is written and raises to refuse
-        (FR-CP-15: the lease and fencing check in the same step as the commit, Fcore-05)."""
+        (FR-CP-15: the lease and fencing check in the same step as the commit, Fcore-05).
+        `patches(unit_of_work)`: what the same commit changes on entities that exist, as (machine, id, patch) without a change of their
+        state (FR-01-7: the cancel request of the tasks that the new ones replace); it may raise to refuse everything."""
         req = request_digest or record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items],
                                                "project": project_id})
         key = f"{scope_id}:{idempotency_key}"
@@ -431,6 +433,11 @@ class TransitionEngine:
                 events.append(self._write_entity(u, cmd, machine, entity_id, m.initial,
                                                  {**thaw(data), "project_id": project_id}, 0, causation_id=None,
                                                  note="created", idempotency_key=f"{key}:{entity_id}")[1])
+            for machine, entity_id, patch in patches(u) if patches is not None else ():
+                cur = u.projections.get(machine, entity_id)
+                cmd = Command(machine, entity_id, "", cur.version, actor, idempotency_key, project_id)
+                events.append(self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)}, cur.version,
+                                                 causation_id=None, note="changed with what was created", idempotency_key=f"{key}:{entity_id}")[1])
             resp = {"events": events, "entities": [e for _, e, _ in items]}
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, resp)
         return TransitionResult(False, freeze(resp))

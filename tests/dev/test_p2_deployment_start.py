@@ -121,6 +121,21 @@ def test_the_owners_check_of_the_files_says_what_a_real_start_would(start, tmp_p
     assert main() == 1 and PLANE_ENV in capsys.readouterr().out
 
 
+def test_the_plane_says_that_no_policy_server_decides(start, monkeypatch):
+    """FR-12-1. BEFORE: the check of the bundle in force was empty while its server was dead and every decision a DENY."""
+    d = start()
+    reg = d.registry
+
+    def die():
+        reg._active[1]._proc.kill()
+        reg._active[1]._proc.wait()
+    die()
+    assert d.cp.policy_bundle_problems() == [] and reg._active[1].alive()                       # asked for, it is started again
+    die()
+    monkeypatch.setattr(reg, "_start_again", lambda _loaded: None)                              # it cannot be
+    assert "no policy server runs" in d.cp.policy_bundle_problems()[0]
+
+
 def test_a_registry_that_was_loaded_before_or_belongs_elsewhere_gets_no_rollback_state(policy_trust, signed_base, base_registry, policy_keys):
     s = InMemoryStateStore()
     cp = ControlPlane(s, DIRECTORY, IF.Clock(), policy_engine=IF._policy_engine(base_registry, s))
