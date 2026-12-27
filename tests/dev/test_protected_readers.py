@@ -737,6 +737,8 @@ CANDIDATE = "the candidate's own text, never a protected file: what cannot be re
 SCREEN = "for the owner's listing only; what counts is read by a function with a row"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "security/broker_zone:_ended": "a line that does not read ends no session, so what was spent since counts: "
+                                   "test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working (test_service_backup.py)",
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
                                                  "add a refusal, and an unreadable line of it is for people",
     **dict.fromkeys(("adapters/middleware:baseline", "adapters/proposal_tool:_contract", "core/intents:operations", "core/statemachines:guard_predicates",
