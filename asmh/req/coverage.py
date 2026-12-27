@@ -109,6 +109,8 @@ _ITSELF = re.compile(r"\b(?:services?|systems?|apps?|applications?|servers?|apis
 # markers of a subordinate clause: the CR-0021 conditions, and time clauses, which only matter to the polarity
 _WHEN = re.compile(r"\b(?:if|when|whenever|unless|except|otherwise|in case|as (?:long|soon) as|after|before|until|while|where|because"
                    r"|(?<!only )(?<!at )once(?! (?:a|an|per|every|only)\b))\b", re.IGNORECASE)
+# "whose end is not after its start", "that does not end after its start": a comparison, no time clause (V-VE-04)
+_COMPARES = re.compile(r"\bnot\s+$|\b(?:that|which|who|whose)\s+[^,;:]*\b(?:not|never|\w+n['’]t)\s+(?:[\w\u00a4-]+\s+){0,2}$", re.IGNORECASE)
 _LEAD_IN = re.compile(r"^\W*(?:(?:and|but|or|so|also|then|for|only|even)\b\W*)*$", re.IGNORECASE)
 _AUX = (r"(?:is|are|was|were|has|have|had|does|do|did|must|shall|should|will|would|can|could|cannot|may|might|gets?|returns?|"
         r"answers?|responds?|receives?|shows?|sees?|displays?|fails?|gives?|leads?|results?|goes|stays?|remains?|\w+n['’]t)")
@@ -311,8 +313,11 @@ def _reading(text: str) -> _Reading:
     """A statement read as main clause and conditions. When nothing but a condition is found, the whole text is the
     main clause (the check then falls back to the text as it stands)."""
     m = _mask(text)
-    conds, lead, trail, out, pos = [], [], [], [], 0
-    while (x := _WHEN.search(m, pos)) is not None:
+    conds, lead, trail, out, pos, past = [], [], [], [], 0, 0
+    while (x := _WHEN.search(m, max(pos, past))) is not None:
+        if x.group(0).lower() in ("after", "before") and _COMPARES.search(m[pos:x.start()]):
+            past = x.end()
+            continue
         leading = bool(_LEAD_IN.match(m[pos:x.start()]))
         end = x.end() if x.group(0).lower() == "otherwise" else _condition_end(m, x.start(), leading)
         out.append(m[pos:x.start()])
@@ -747,8 +752,15 @@ def _modifier_check(part: Mapping[str, Any]):
     mods = _reading(str(part["text"])).modifiers
     # "no key or a key that is not known": two cases, and a criterion is the opposite only when it is that of both
     either = [[m] if len(_DENIES.findall(m)) < 2 else re.split(r"\s+or\s+", m) for m in mods]
-    return (lambda c: all(w & _all_words(c["gw"]) for w in want) and not any(all(_opposite_words(a, c["given_when"]) for a in m) for m in either)), \
+    return (lambda c: all(w & _all_words(c["gw"]) for w in want) and not any(
+        all(_opposite_words(a, c["given_when"]) for a in m) and not _says_it(whole, c["given_when"]) for whole, m in zip(mods, either))), \
         "it must use the request's words for it (" + "; ".join(f"one of: {', '.join(sorted(w))}" for w in want) + ")"
+
+
+def _says_it(modifier: str, given_when: str) -> bool:
+    """Whether a Given/When has a negated modifier of the request word for word: that is no opposite of it."""
+    plain = [" ".join(w for w in re.findall(r"[\w'’-]+|\u00a4+", _mask(t).lower()) if w not in ("is", "are", "that", "which", "who", "whose")) for t in (modifier, given_when)]
+    return bool(plain[0]) and f" {plain[0]} " in f" {plain[1]} "
 
 
 def _refused_items(part: Mapping[str, Any]) -> list[str]:
@@ -936,17 +948,34 @@ def _named(text: str, family: Mapping[str, re.Pattern[str]]) -> set[str]:
     return {name for name, rx in family.items() if rx.search(text)}
 
 
+_TAKEN = re.compile(r"\b(?:accept|tak|read|import|enter|upload|pars|receiv|load|submit|typ)(?:s|e|es|ed|en|ing)?\b", re.IGNORECASE)
+_KEPT = re.compile(r"\b(?:stor|keep|kept|sav|persist|databas)(?:s|e|es|ed|ing)?\b", re.IGNORECASE)
+_EXITS = re.compile(r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:is\s+)?[1-9]", re.IGNORECASE)
+_ONLY = re.compile(r"\b(?:only|exclusively|nothing but|solely)\b", re.IGNORECASE)
+
+
 def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str] | None:
     """(what the part names, what a citing requirement names in its place, its ref), or None. In its place: no citing
     criterion (then: no statement) names what the part does, and the request names the other one nowhere. A criterion names it
     with its Then: a Given or When may bring the other one on purpose, and a Then that refuses it ("an XML body: HTTP 415") is
-    the request's own rule (V-TA-01). LIMIT: a Given that keeps the data in another store is the reviewer's to see."""
+    the request's own rule (V-TA-01). It is no such case when the part says what is taken in ("accepts only JSON") and the Then takes
+    the other one, when the product keeps its data in another store, or when a refusal answers in another format (V-VE-03).
+    LIMIT: another way to say what is taken in, or where data is kept, is the reviewers' to see."""
     from asmh.req.constraints import refused_outcome
     for family in _FAMILY_RES:
         wanted = _named(str(part["text"]), family)
         if not wanted:
             continue
         asked = _named(request_text, family)
+        for c in (c for c in carriers if c["kind"] == "criterion"):
+            refused, brought = refused_outcome(c["then"], c["text"]) or bool(_EXITS.search(c["then"])), _named(c["gw"], family)
+            if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and not refused:
+                continue
+            taken = brought if not refused and (_TAKEN.search(part["text"]) or _KEPT.search(part["text"]) and _KEPT.search(c["gw"])) else set()
+            answered = {n for n in _named(_mask(c["then"]), family) - brought if refused and not _negative(c["then"])}
+            exclusive = _ONLY.search(part["text"]) or not any(wanted & _named(str(o["text"]), family) for o in carriers)
+            if exclusive and (other := (taken | answered) - asked):
+                return " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"])
         for says in ("text", "statement"):                   # what the criteria say counts before what the statement claims
             if any(wanted & _named(str(c[says]), family) for c in carriers):
                 break

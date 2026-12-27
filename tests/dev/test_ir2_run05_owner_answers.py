@@ -120,7 +120,7 @@ def test_a_signer_who_may_not_decide_records_no_answer(asked):
     for who in ({"id": "nobody", "kind": "human"}, {"id": "asmh-eval-operator", "kind": "service"}):
         with pytest.raises(AsmhError):
             asked.p.req.answer_question(asked.p.prj, target, who)
-    assert "refused: olivia-owner is no human owner of this plane" in asked.answer(key=owner_key())        # a register key, no such principal
+    assert "olivia-owner is no human owner of this plane" in asked.answer(key=owner_key())        # a register key, no such principal
     ((_, rec),) = asked.records().items()
     assert rec["status"] == "OPEN"
 

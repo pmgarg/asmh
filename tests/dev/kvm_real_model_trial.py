@@ -1251,7 +1251,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
                                      project_id=project,
-                                     project_owners=sorted(channel.principals) if admission is not None else None,
+                                     project_owners=sorted(channel.principals) if channel is not None else None,
+                                     synthetic_admission=admission is None,
                                      protocol_review=(protocol.protocol, protocol.review) if protocol is not None else None,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
