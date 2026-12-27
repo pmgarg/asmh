@@ -344,6 +344,8 @@ def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
     _security_model(b, model(project_id=b.p.prj))
     got, why = _trigger(b, comp)
     assert got and "TO-ADD covers interface api" in why
+    assert _trigger(b, None)[0] is True and "no person has answered" in _trigger(b, None)[1]
+    _set(b, answer=False)
     assert _trigger(b, None)[0] is False and "no design in force" in _trigger(b, None)[1]
     comp["test_obligations"][0]["interfaces"] = ["csv"]                                # inside, in no abuse case
     assert _trigger(b, comp)[0] is False
@@ -365,6 +367,8 @@ def test_a_design_that_names_its_interfaces_otherwise_than_the_model_does_not_sw
     got, why = _trigger(b, alone)                                                      # the change is the whole design
     assert got and "IF-LOGIN" in why and "['api'] are not in the design" in why
     _plain(b)
+    assert "no person has answered" in _trigger(b, _design(b, "IF-LOGIN"))[1]
+    _set(b, answer=False)
     got, why = _trigger(b, _design(b, "IF-LOGIN"))                                     # one task of several: what is it about?
     assert got is False and "['api']" in why and "names no asset at them" in why and "named after authentication" in why
     _set(b, title="Expense claims of a manager")                                       # the model's asset of sensitivity HIGH

@@ -612,7 +612,7 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
             raise ValidationError(f"--security {v!r}: expected REQ_ID=yes|no:REASON")
         answers[rid.strip()] = {"relevant": said.strip().lower() == "yes", "why": why.strip()}
     if packet.get("security"):
-        sys.stderr.write("\nIs each requirement security-relevant? Yes gives its tasks the hardest tests. You sign these answers:\n")
+        sys.stderr.write("\nIs each requirement security-relevant, or does it affect what crosses a trust boundary (what the server takes from outside)? Yes gives its tasks the hardest tests. You sign these answers:\n")
         for p in packet["security"]:
             x = {**p, **answers.get(p["requirement"], {})}
             sys.stderr.write(f"  {'YES' if x['relevant'] else 'NO '} {p['requirement']}: {x['why']}{' (your answer)' if p['requirement'] in answers else ''}\n")

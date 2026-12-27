@@ -18,9 +18,10 @@ run verifies) is security-relevant, in ANY profile and with or without a threat 
    trust boundary, authentication or authorization mechanism, sensitive-data operation or security-relevant interface must trigger
    Level 3 verification regardless of risk rating"; "MEDIUM-risk data classification alone does not").
 
-An interface that ALL obligations of the design share ("api") does not tell one task from another, and level 3 is not for "every
-unrelated web-app task" (decision 7): there, and where the design does not use the model's interface names, 4 holds when the change
-names an asset that is at the boundary, of any rating. A change that covers the whole design affects every interface of it.
+Where the interface does not tell one task from another, the ANSWER of the requirement's review decides 4 (V-ZD-03): it is shared by ALL
+obligations of the design ("api"), or the change names none, or the design does not use the model's interface names. Only the "no" of a
+PERSON counts there: the rule's words miss a boundary too often. A change that names an asset at the boundary, of any rating, counts in
+spite of a "no", and so does one that covers the whole design. Level 3 is still not for "every unrelated web-app task" (decision 7).
 
 The name of an interface ("IF-LOGIN") is a label and not a trigger of its own; a "no" says when a name points that way.
 
@@ -120,9 +121,19 @@ def relevance(requirements: Mapping[str, Mapping[str, Any]], criteria: Iterable[
         """No interface decides it: an operation on data rated HIGH counts by itself."""
         held = about(a for tm in models for a in tm["assets"] if a.get("sensitivity") == "HIGH")
         return (True, f"the change is about {held[0]} (\"{held[1]}\"), which the threat model rates HIGH") if held else (False, reason)
-    if comp is None and not affected:
-        return otherwise(f"{none}; no design in force, so no interface was compared with the threat model")
     why, assets, known = _model_interfaces(models)
+    unasked = sorted(r for r in requirements if (answers.get(r) or {}).get("by") != PERSON)
+
+    def undecided(reason: str) -> tuple[bool, str]:
+        """The interface decides nothing although the model has a security-relevant one: the "no" of a person does, or it is a yes."""
+        if why and unasked:
+            return True, f"{reason}, and no person has answered for {', '.join(unasked)} whether it affects that boundary, which counts as yes"
+        return otherwise(reason)
+    if not affected and (named := about(a for i in why for a in assets.get(i, ()))):
+        return True, f"the change names no interface and is about {named[0]} (\"{named[1]}\"), which is at a trust boundary of the threat model"
+    if not affected:
+        return undecided(f"{none}; {'no design in force' if comp is None else 'its obligations name no interface'}, so none was compared with the threat model")
+    open_ = False
     others = [o for o in obligations if not wanted & set(o.get("criteria") or ())]
     for i, how in sorted(affected.items()):
         if i not in why:
@@ -132,6 +143,7 @@ def relevance(requirements: Mapping[str, Mapping[str, Any]], criteria: Iterable[
             return True, f"{how} interface {i} of the threat model, which {why[i]}"
         if named := about(assets.get(i, ())):
             return True, f"{how} interface {i} of the threat model and the change is about {named[0]} (\"{named[1]}\")"
+        open_ = True
         none += f"; interface {i} of the threat model is shared by every obligation of the design and the change names no asset at it"
     designed = set(described) | {i for o in obligations for i in o.get("interfaces") or ()}
     missing, unknown = sorted(set(why) - designed), sorted(set(affected) - known)
@@ -142,7 +154,10 @@ def relevance(requirements: Mapping[str, Mapping[str, Any]], criteria: Iterable[
         if named := about(a for i in missing for a in assets.get(i, ())):
             return True, (f"{affected[unknown[0]]} interface {unknown[0]}, which the threat model does not name while its interfaces {missing} are not "
                           f"in the design, and the change is about {named[0]} (\"{named[1]}\")")
+        open_ = True
         none += f"; the design does not use the threat model's interface names {missing}, and the change names no asset at them"
+    if open_:
+        return undecided(none)
     return otherwise(f"{none}, and no interface it affects is one at which the threat model has a flow over a trust boundary or an abuse case")
 
 

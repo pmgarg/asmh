@@ -48,7 +48,7 @@ def _changed(report):
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
      "GET /notes answers HTTP 200 and lists 0 notes"),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
-     "HTTP 200 and the message \"only JSON\" is returned")])
+     "HTTP 200 and the message \"not supported\" is returned")])
 def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, right, when, then):
     got = _report(request_text, (RUN, right, "the entries are listed"), (RUN, when, then))
     assert _changed(got) == []
