@@ -341,7 +341,6 @@ class IntegrationController:
     def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> tuple[list, bool]:
         """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself
         failed to run); any failure is a problem (a failed check waits, it says nothing about the candidate)."""
-        import shutil
         d = Path(workdirs.make("merge-tree"))
         try:
             self.host.export_tree(tree, d / "tree")
@@ -353,7 +352,7 @@ class IntegrationController:
         except (AsmhError, OSError) as e:
             return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"], True
         finally:
-            shutil.rmtree(d, ignore_errors=True)
+            workdirs.remove_tree(d)
 
     def merge_decision(self, mr_id: str) -> tuple[list[str], dict]:
         mr = self._get(mr_id)

@@ -202,11 +202,11 @@ def load_trust(register_path: Path):
     """ReviewerTrust over the public register (no keys: only SSH-ED25519 entries can verify here), or (None, why)."""
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     try:
+        if not Path(register_path).exists():
+            return None, f"no reviewer register at {register_path}"
         return ReviewerTrust(ReviewerRegister.load(register_path)), None
-    except FileNotFoundError:
-        return None, f"no reviewer register at {register_path}"
     except Exception as ex:                                       # noqa: BLE001 - any invalid register verifies nothing
-        return None, f"reviewer register invalid ({type(ex).__name__}: {str(ex)[:80]})"
+        return None, f"reviewer register invalid ({type(ex).__name__}: {str(ex)[:300]})"
 
 
 def _stale(field: str, want, got) -> str:

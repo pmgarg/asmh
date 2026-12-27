@@ -26,9 +26,25 @@ T = "md-table-injection"
 
 
 def _drive(at, seed, size="32M"):
+    """The seed as a drive. What it closes against its owner is closed on the drive by debugfs, as a guest did it: mkfs, run by an
+    ordinary user, reads no such file."""
     at.parent.mkdir(parents=True, exist_ok=True)
     at.unlink(missing_ok=True)
+    closed = {}
+
+    def look(d):
+        for p in d.iterdir():
+            mode, folder = p.lstat().st_mode, p.is_dir()
+            if not p.is_symlink() and mode & (0o500 if folder else 0o400) != (0o500 if folder else 0o400):
+                closed[p] = mode
+                p.chmod(0o700)
+            if folder and not p.is_symlink():
+                look(p)
+    look(seed)
     subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(seed), str(at), size], check=True)
+    if closed:
+        ask = "".join(f"sif /{p.relative_to(seed)} mode 0{mode:o}\n" for p, mode in closed.items())
+        subprocess.run(["debugfs", "-w", "-f", "-", str(at)], input=ask, text=True, capture_output=True, check=True)
     return at
 
 
