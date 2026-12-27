@@ -559,5 +559,82 @@
   },
   "operation": "GET /a",
   "body": "import pytest\ndef test_c():\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, b = _call('GET', p)\n        if s != 400:\n            pytest.fail(p)\n"
+ },
+ {
+  "what": "D two values by format",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a={}&b={}'.format(-4, 10))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D two values by percent",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a=%d&b=%d' % (-4, 10))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D two values by named format",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a={a}&b={b}'.format(a=-4, b=10))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D two values by plus",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a=' + str(-4) + '&b=' + str(10))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D format without the sign",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a={}&b={}'.format(4, 10))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D format with a field left out",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a={}'.format(-4))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "D percent with another field",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the field sum is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a=%d&c=%d' % (-4, 10))\n    assert s == 200\n    assert b['sum'] == 6\n"
  }
 ]
