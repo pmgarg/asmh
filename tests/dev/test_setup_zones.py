@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import pwd
 import subprocess
 import sys
@@ -109,7 +110,8 @@ def test_the_builds_give_their_files_to_the_user_of_a_rootless_daemon():
         "tools/build_trial_rootfs.sh", "tools/build_runner_image.sh", "asmh/verify/images/product-vm/build.sh", "asmh/verify/images/browser/build.sh"}
     for f in builds:
         text = f.read_text()
-        assert "*name=rootless*) owner=0" in text and text.count("chown") == text.count('chown "$HOST_UID"') + text.count('chown -R "$HOST_UID"')
+        given_to = {w.replace("\\", "") for w in re.findall(r"\bchown (?:-R )?(\S+)", re.sub(r"for x in [^;]+;", "", text))}      # not a list of tools
+        assert "*name=rootless*) owner=0" in text and given_to == {'"$HOST_UID"'}, (f.name, given_to)
 
 
 @pytest.mark.parametrize(("said", "code", "root"), [("[name=seccomp,profile=builtin]", 0, 0), ("[name=seccomp name=rootless]", 0, "own"),
