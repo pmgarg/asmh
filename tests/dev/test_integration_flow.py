@@ -3502,8 +3502,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
                  **(runtime.trial.control_plane_kwargs() if runtime else {}),
-                 **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
-                    if persistent and verification_service is None else {}),
+                 **({"sandbox_roots": (work,)} if persistent else {}),
+                 **({"protected_root": work.parent / f"{work.name}-protected"} if persistent and verification_service is None else {}),
                  **({"verification_service": verification_service} if verification_service is not None else {}),
                  **({"log_anchor": log_anchor} if log_anchor is not None else {}),
                  **({"reviewer_trust": requirement_review.trust,

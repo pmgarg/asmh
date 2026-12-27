@@ -925,8 +925,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     require_product_vm(artefacts, rootfs)
     prechecks = None
     if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
-        from asmh.verify.api import verification_executor
-        PC.require_qualified_verifier(verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=True))
+        PC.require_qualified_verifier(PC.ServiceExecutor())
         prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=budget, prices=model_prices(),
                                            protocol=protocol)
 
@@ -1149,7 +1148,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     resume = res is not None
     gateways: list = []
     composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
-    evidence = port = p = op = agents = channel = qa = admission = zone = broker = project = None
+    evidence = port = p = op = agents = channel = qa = admission = zone = broker = project = controller = None
     kept_carry_of = carry_of
 
     def carry_of(plane, agents):
@@ -1190,7 +1189,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         if acceptance is not None:
             project = meta["project_id"] or new_id("prj")
             zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS)
-            producer, verifier, report["evidence_signing"] = zone.producer, zone.verifier, zone.report()
+            controller = PC.ControllerZone(project=project, signer=zone, sessions=state / PC.SESSIONS)
+            producer, verifier, report["evidence_signing"] = controller.producer, zone.verifier, controller.report()
         else:
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
         evidence = Evidence(producer, verifier, state / "evidence")
@@ -1241,8 +1241,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                         protocol=protocol, owners=channel.trust if channel is not None else None)
             if acceptance is not None:                       # EV2-08 (FR-VR-19): stated, never assumed
                 from tests.dev.acceptance_run import verifier_qualification
-                report["verifier_qualification"] = verifier_qualification(
-                    new_plane.cp.verification_executor(**(agent_side.get("microvm") or {})))
+                report["verifier_qualification"] = verifier_qualification(controller.service.executor)
                 print(f"VERIFIER QUALIFICATION: {report['verifier_qualification']}", flush=True)
                 if paid(agent_side):
                     PC.require_qualified_verifier(None, report["verifier_qualification"])
@@ -1255,7 +1254,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      resume=carry, conductor_opts=process_opts(conductor_opts, meta["generation"]),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
-                                     project_id=project,
+                                     project_id=project, verification_service=controller and controller.service,
                                      project_owners=sorted(channel.principals) if channel is not None else None,
                                      synthetic_admission=admission is None,
                                      protocol_review=(protocol.protocol, protocol.review) if protocol is not None else None,
@@ -1307,8 +1306,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                state)
                 except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
                     report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-            _zones_report(report, zone, broker)
-            for closing in (evidence, store, zone, broker):
+            _zones_report(report, controller, broker)
+            for closing in (evidence, store, controller, zone, broker):
                 if closing is not None:
                     try:
                         closing.close()
@@ -1318,10 +1317,10 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
-def _zones_report(report: dict, zone, broker=None) -> None:
-    """What signer and broker say of this trial, over all its generations and by their own counts, asked when everything is over."""
+def _zones_report(report: dict, controller, broker=None) -> None:
+    """What the verification controller with its signer and the broker say of this trial, over all its generations and by their own counts, asked when everything is over."""
     from tests.dev.trial_accounting import provider_total
-    for key, ask in (("evidence_signing", zone and zone.report),
+    for key, ask in (("evidence_signing", controller and controller.report),
                      ("broker", broker and (lambda: broker.report(provider_total(report, report.get("earlier_generations")))))):
         if ask:
             try:

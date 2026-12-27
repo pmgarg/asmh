@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
@@ -58,6 +59,7 @@ CALLS: dict[str, Callable[..., Any]] = {}
 JOBS: dict[str, Callable[..., Any]] = {}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
+REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
 _LOG = logging.getLogger("asmh.verify.controller")
 
 
@@ -99,7 +101,14 @@ class _Signing:
                     stale.status()
                 except (AsmhError, OSError):
                     stale.close()
-                    self._take()
+                    until = time.monotonic() + REOPEN_S
+                    while self.session is stale:
+                        try:
+                            self._take()
+                        except Unavailable:                          # it is still starting
+                            if time.monotonic() > until:
+                                raise
+                            time.sleep(0.5)
 
     def signed(self) -> dict[str, dict[str, int]]:
         try:
@@ -195,7 +204,7 @@ class ControllerSession:
 
     # -------------------------------------------------------------------------------------------------- the calls
     def call(self, name: str, body: bytes) -> bytes:
-        fn = {"store": self._store, "candidate": self._candidate, "start": self._start, "poll": self._poll, "identity": self._identity,
+        fn = {"store": self._store, "candidate": self._candidate, "start": self._start, "poll": self._poll, "identity": self.service.executor_identity,
               "publish": self._publish, "record_vacuity": self._record_vacuity}.get(name)
         if fn is None and name in CALLS:
             fn = partial(CALLS[name], self)
@@ -224,12 +233,6 @@ class ControllerSession:
     def _not_signed_here(self, ids: Sequence[str], candidate: str) -> list[str]:
         known = {e["evidence"]: e["candidate"] for e in self.service.entries(self.project) if e["kind"] == "EVIDENCE"}
         return [f"{i}: this service signed no such evidence for candidate {candidate[:12]}" for i in ids if known.get(i) != candidate]
-
-    def _identity(self) -> dict[str, Any]:
-        try:
-            return dict(self.service.executor.identity())
-        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
-            raise Unavailable(f"the executor of the verification service: {type(e).__name__}: {e}"[:600]) from None
 
     def _candidate(self, pack: bytes) -> str:
         """A pack of commits, kept as a repository of this service: bare, with git's own settings and no reference."""
@@ -392,6 +395,24 @@ def without_test_text(run: VerificationRun) -> VerificationRun:
                                       for r in run.results))
 
 
+class _Look:
+    """A session without a project: where candidates would run, and nothing else."""
+
+    def __init__(self, service: "ControllerService"):
+        self.service = service
+
+    def call(self, name: str, body: bytes) -> bytes:
+        if name != "identity" or wire.decode(body) != {}:
+            raise PolicyDenied("a session without a project asks for the executor's identity only")
+        return wire.encode(self.service.executor_identity())
+
+    def status(self) -> dict[str, Any]:
+        return {}
+
+    def close(self) -> None:
+        """Nothing is held."""
+
+
 class ControllerService:
     """`entry`: the deployment's "controller"; `uid`: the control plane's user; `open_signer(project)`: a session with the signer as the
     controller; `executor`: where candidates and protected tests run, never the caller's."""
@@ -408,7 +429,7 @@ class ControllerService:
         self.details = S.SealedLog(self.state / "log", self.cipher, name="verification")
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self._held: dict[str, str] = {}
-        self._live: dict[str, ControllerSession] = {}
+        self._live: dict[str, ControllerSession | _Look] = {}
         ca = S.SignerCa(self.state / "ca", clients=[CLIENT])
         self.calls = S.CallServer(ca, self._call, host=host, name="verification-controller")
         self.ca, self._code = ca, S.code_facts()
@@ -424,6 +445,12 @@ class ControllerService:
         if len(key) != 32:
             raise Unavailable(f"{p} is not a key of 32 bytes")
         return key
+
+    def executor_identity(self) -> dict[str, Any]:
+        try:
+            return dict(self.executor.identity())
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            raise Unavailable(f"the executor of the verification service: {type(e).__name__}: {e}"[:600]) from None
 
     # -------------------------------------------------------------------------------------------------- the ledger: ids and digests only
     def _ledger_file(self, project: str) -> Path:
@@ -457,14 +484,15 @@ class ControllerService:
 
     def _open(self, request: dict, _pid: int, _uid: int) -> tuple[dict, Any, Any]:
         project, version = request.get("project"), request.get("harness_version")
-        if set(request) != {"project", "harness_version"} or not isinstance(project, str) or not S.PROJECT_ID.fullmatch(project) or \
+        if set(request) != {"project", "harness_version"} or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
                 not isinstance(version, str) or not 0 < len(version) <= 60:
             raise ValidationError("a session names its project and the harness version")
         number = os.urandom(12).hex()
         with self._lock:
             if project in self._held:
                 raise PolicyDenied(f"another session has {project} verified now")
-            self._held[project] = number
+            if project is not None:
+                self._held[project] = number
         session, mark = None, None
 
         def end() -> None:
@@ -474,9 +502,9 @@ class ControllerService:
             with self._lock:
                 self._held.pop(project, None)
         try:
-            session = ControllerSession(self, number, project, version)
+            session = _Look(self) if project is None else ControllerSession(self, number, project, version)
             self.calls.renew()
-            client, mark = self.ca.credential(f"session-{number}", identity=CLIENT, projects=[project])
+            client, mark = self.ca.credential(f"session-{number}", identity=CLIENT, projects=[] if project is None else [project])
             self._live[mark] = session
             return {**self.calls.where(), "client": client, "code": self._code, "session": number, **session.status()}, session.status, end
         except BaseException:

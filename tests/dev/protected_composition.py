@@ -41,6 +41,7 @@ CONTROLLER, LIFECYCLE = "asmh-verification-controller", "asmh-lifecycle-manager"
 DEPLOYED, TEST_KEYS = "DEPLOYED_SIGNER", "TEST_KEYS:labelled-development-run"
 BOUNDARY_TESTS = ("tests/dev/test_signer_deploy.py", "tests/dev/test_egress_proxy.py", "tests/dev/test_zones.py")
 REOPEN_S = 30.0                                  # how long a service that was started again may take until it answers
+HARNESS_VERSION = "0.1.0"                        # as the trial's plane states it
 SESSIONS = "zone-sessions.json"                  # in the trial's state directory
 REPOSITORY, SANDBOX_WORKFLOW = "pmgarg/asmh", ".github/workflows/kvm-role-sandbox.yml"
 
@@ -180,12 +181,11 @@ class SignerZone(_Zone):
             raise
 
 
-
 class ControllerZone(_Zone):
     """One trial's session with the verification controller's service: `service` stands at the seams of the plane, `producer` where a signer
     of evidence is expected. `signer`: the trial's :class:`SignerZone`, whose lifecycle certificate signs the proofs of deletion."""
 
-    def __init__(self, *, project: str, signer: SignerZone, harness_version: str, sessions: Path | None = None):
+    def __init__(self, *, project: str, signer: SignerZone, harness_version: str = HARNESS_VERSION, sessions: Path | None = None):
         from asmh.security.api import CallClient
         from asmh.verify.api import VerificationService
         self.project, self.zone, self.harness_version = project, signer, harness_version
@@ -291,10 +291,46 @@ def _broker_answers(session: Any) -> None:
         conn.close()
 
 
+def look_at_controller() -> Any:
+    """A session with the verification controller's service that has nothing verified."""
+    from asmh.security import zones
+    return zones.ServiceSession("controller", {"project": None, "harness_version": HARNESS_VERSION}, doc=zones.deployment(zones.DEPLOYMENT),
+                                checkout=ROOT)
+
+
+class ServiceExecutor:
+    """Where the verification controller's service runs candidates, as the service itself says it over its real connection."""
+
+    def __init__(self, session: Any = None):
+        from asmh.security.api import CallClient
+        from asmh.verify.api import VerificationService
+        own = look_at_controller() if session is None else None
+        try:
+            self._identity = VerificationService(CallClient(session or own), "").executor.identity()
+        finally:
+            if own is not None:
+                own.close()
+
+    def identity(self) -> dict[str, Any]:
+        return dict(self._identity)
+
+
+def _controller_answers(session: Any) -> None:
+    from asmh.verify.product_vm import MICROVM
+    from asmh.verify.service import ExecutorUnavailable
+    try:
+        ran = ServiceExecutor(session).identity().get("isolation")
+    except ExecutorUnavailable as e:
+        raise Unavailable(str(e)) from None
+    if ran != MICROVM:
+        raise PolicyDenied(f"it runs candidates as {ran}, not in microVMs")
+
+
 def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None) -> dict:
-    """USD 0, before a protected trial opens: signer and broker run this checkout's code under users of their own, this account cannot
+    """USD 0, before a protected trial opens: signer, verification controller and broker run this checkout's code under users of their own, this account cannot
     reach their keys, has none of the known ways to root and holds no provider key itself; the broker would take these prices, this
-    budget and the owner's protocol, and has the rest of the budget left; and both answer over their real connections."""
+    budget and the owner's protocol, and has the rest of the budget left; the controller runs candidates in microVMs; and all three answer
+    over their real connections."""
     from asmh.security import zones
     from asmh.security.broker_zone import open_broker
     problems = zones.separation_problems(zones.DEPLOYMENT, checkout=ROOT)
@@ -305,6 +341,7 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
         for name, ask, answers in (
                 ("signer", lambda: zones.ServiceSession("signer", {"project": None, "lifecycle": [operations]}, doc=doc, checkout=ROOT),
                  lambda s: _signer_answers(s, operations)),
+                ("controller", look_at_controller, _controller_answers),
                 ("broker", lambda: open_broker(doc, reservation=reservation, budget_usd=budget_usd, prices=prices,
                                                protocol_review=protocol_review, look=True, checkout=ROOT), _broker_answers)):
             try:
@@ -321,9 +358,9 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
                 problems.append(f"the {name} service opens a session but does not serve it: {type(e).__name__}: {e}")
             session.close()
     out = {"problems": problems, "trial_uid": os.geteuid(), "service_uids": uids}
-    print(f"SEPARATION OF SIGNER AND BROKER ({reservation}): {json.dumps(out, sort_keys=True)}", flush=True)
+    print(f"SEPARATION OF SIGNER, CONTROLLER AND BROKER ({reservation}): {json.dumps(out, sort_keys=True)}", flush=True)
     if problems:
-        raise PolicyDenied("signer and broker are not separated from this account; nothing was opened or spent: " + "; ".join(problems),
+        raise PolicyDenied("signer, verification controller and broker are not separated from this account; nothing was opened or spent: " + "; ".join(problems),
                            issues=problems)
     return out
 
@@ -380,7 +417,7 @@ def evidence_problems(report: Mapping) -> list[str]:
                                             not count.get("in_own_sessions", 0) <= count.get("by_signer", -1)):
         out.append(f"this project has evidence that the trial did not ask for, or signatures of another service ({signing.get('signatures')})")
     if (report.get("separation") or {}).get("problems") != []:
-        out.append("signer and broker were not shown to be separated from the trial's account")
+        out.append("signer, verification controller and broker were not shown to be separated from the trial's account")
     proof = report.get("sandbox_proof") or {}
     if proof.get("conclusion") != "success" or not proof.get("commit") or report.get("commit") not in (None, proof["commit"]):
         out.append(f"the role sandboxes were not shown to hold for this commit ({proof.get('commit')}: {proof.get('conclusion')})")
