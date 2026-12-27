@@ -183,6 +183,7 @@ class Owner:
     def __init__(self, p, w, tmp_path):
         self.p, self.w, self.dir = p, w, tmp_path / "ops" / PRJ
         self.dir.mkdir(parents=True)
+        p.cp.directory = type(p.cp.directory)({**p.cp.directory.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})  # P0B-01
         self.ops = OwnerOperations(p.cp, tmp_path / "ops", trust_of=owner_register)
 
     def unmeasured(self):
