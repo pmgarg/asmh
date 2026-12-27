@@ -119,5 +119,14 @@ def test_a_test_that_makes_no_more_than_the_bound_is_sent_back(shape):
     assert _said(WEAK[shape])
 
 
+@pytest.mark.parametrize("source", [
+    "from helpers import titles\ndef test_a():\n    for t in titles(): call('POST','/notes',{'t':t})\n",
+    "@pytest.fixture\ndef mk(request):\n    def _m(rows):\n        for r in rows: call('POST','/notes',r)\n    return _m\ndef test_a(mk):\n    mk(DATA)\n"])
+def test_an_amount_the_file_does_not_state_is_left_to_the_review(source):
+    unread = []
+    assert not_exceeded(ast.parse(HEAD + source + ASSERT), output_capacities("the list has at most 20 notes"), unread) == []
+    assert "how often" in unread[0]
+
+
 def test_a_function_that_calls_itself_in_a_circle_is_read():
     assert _said("def a(n):\n    b(n)\ndef b(n):\n    a(n)\n    call('POST','/notes',{'t':n})\ndef test_a():\n    a(3)\n")

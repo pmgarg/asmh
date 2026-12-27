@@ -29,6 +29,7 @@ _NOT_AMOUNTS = frozenset({"timeout", "port", "status", "status_code", "code", "r
 _NOT_AMOUNT_CALLS = ("connection", "connect", "sleep", "getenv", "environ", "wait")
 
 
+_SENDS = re.compile(r"_*(?:post|put|patch|create|make|import|upload|submit|send|seed|fill)(?:_|\d|[A-Z]|$)")
 _MAPS = frozenset({"map", "imap", "imap_unordered", "starmap"})                 # f(x) for each x: map(f, xs), pool.map(f, xs)
 _WRITES = re.compile(r"_*(?:post|put|patch|create|insert|add|append|save|store|write|import|upload|send|submit)(?:_|\d|[A-Z]|$)")
 
@@ -43,6 +44,7 @@ def _own(name: Any) -> bool:
 
 class _Reader:
     def __init__(self, tree: ast.Module) -> None:
+        self.unread: list[str] = []                      # repetitions round a call that makes something, which the file does not state
         self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         self.nodes = list(ast.walk(tree))
         self.defs = {n.name: n for n in self.nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -229,14 +231,19 @@ class _Reader:
 
     def _rounds(self, up: ast.AST, child: ast.AST) -> float:
         if isinstance(up, (ast.For, ast.AsyncFor)) and child is not up.iter and child not in up.orelse and not self._waits(up):
-            return max(self.size(up.iter) or self._left_at(up), 1)
+            return self._read(self.size(up.iter) or self._left_at(up), up.iter)
         if isinstance(up, ast.While) and child in up.body and not self._waits(up):
-            return max(self._until(up.test), self._left_at(up), 1)
+            return self._read(max(self._until(up.test), self._left_at(up)), up.test)
         if isinstance(up, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and not isinstance(child, ast.comprehension):
-            return max(self.size(up), 1)
+            return self._read(self.size(up), up.generators[0].iter)
         if isinstance(up, ast.Lambda) and isinstance(call := self.parent.get(up), ast.Call) and _called(call) in _MAPS:
-            return max(self.size(call), 1)
+            return self._read(self.size(call), call.args[-1])
         return 1
+
+    def _read(self, n: float, what: ast.AST) -> float:
+        if not n and not (isinstance(what, (ast.List, ast.Tuple)) and not what.elts):
+            self.unread.append(ast.unparse(what)[:60])
+        return max(n, 1)
 
     def _left_at(self, loop: ast.AST) -> float:
         """``for i in itertools.count(): if i > 25: break``."""
@@ -250,7 +257,7 @@ class _Reader:
     def times(self, n: ast.AST, depth: int = 0) -> float:
         """How often the file runs a node: the loops around it and the calls of its own function. A loop left by ``break`` or
         ``return`` that sleeps or catches waits for the candidate and counts once."""
-        fn = self.function(n)
+        fn, before = self.function(n), len(self.unread)
         total = self._loops(n, fn)
         if fn is not None and depth < 4 and not fn.name.startswith("test"):
             made: dict[tuple, float] = {}
@@ -269,6 +276,8 @@ class _Reader:
                     k = (len(c.args), tuple(sorted(str(x.arg) for x in c.keywords)), _method(c))
                     made[k] = made.get(k, 0) + self.times(c, depth + 1)
             total *= max(made.values(), default=0 if callers or given or self._never_run(fn) else 1)
+        if not total:
+            del self.unread[before:]                       # never run: what it would repeat says nothing
         return min(total, _MAX)
 
     def _never_run(self, fn: Any) -> bool:
@@ -319,10 +328,16 @@ def _makes(c: ast.Call) -> bool:
 
 def _things(r: _Reader) -> float:
     made: dict[str, float] = {}
+    unread: list[str] = []
     for name, calls in r.calls.items():
         for c in calls:
             if _makes(c) and name not in r.defs:                       # a function of the file counts by the calls in it
-                made[name] = made.get(name, 0) + r.times(c)
+                r.unread = []
+                n = r.times(c)
+                made[name] = made.get(name, 0) + n
+                if n and (_method(c) in ("POST", "PUT", "PATCH") or _SENDS.match(name) or name in ("Request", "urlopen", "request", "run", "Popen")):
+                    unread += r.unread
+    r.unread = unread
     best = max(made.values(), default=0)
     for c in (c for calls in r.calls.values() for c in calls if _makes(c) and not r.compared(c)):       # post("/bulk", list(rows(25)))
         best = max([best, *(r.size(a) for a in [*c.args, *(k.value for k in c.keywords)] if isinstance(a, ast.Call) and
@@ -385,8 +400,10 @@ def _number_in(r: _Reader, e: ast.AST, depth: int = 0) -> float:
     return max(r.number(e), max((_number_in(r, x, depth + 1) for x in ast.iter_child_nodes(e)), default=0))
 
 
-def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]]) -> list[str]:
-    """The capacities (output_capacities) whose excess the test does not create, each said as what to add."""
+def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]], unread: list[str] | None = None) -> list[str]:
+    """The capacities (output_capacities) whose excess the test does not create, each said as what to add. How many things a test
+    makes may stand where the file does not say it ("for t in titles()" of another module): such a test is not sent back for it;
+    ``unread`` receives what could not be read, for the review of the test."""
     caps = list(capacities)
     if not caps:
         return []
@@ -401,6 +418,10 @@ def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]]) -> l
         else:
             made, what = max(_amount(r), _things(r)), f"send numbers whose result would be {'at least' if strict else 'more than'} {limit}"
         if not (made >= limit if strict else made > limit):
+            if c["kind"] == "THINGS" and r.unread:
+                if unread is not None:
+                    unread += [f"\"{c['text']}\": how often \"{u}\" repeats" for u in dict.fromkeys(r.unread)]
+                continue
             out.append(f"\"{c['text']}\": {what}, then assert the bound on the answer")
     return out
 

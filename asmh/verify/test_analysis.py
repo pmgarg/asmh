@@ -580,9 +580,11 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
     caps = output_capacities(then, " ".join(str(v) for v in crit.values()))
-    under = not_exceeded(tree, caps)
+    unread: list[str] = []
+    under = not_exceeded(tree, caps, unread)
     checks["capacity"] = {"ok": not under if caps else None, "detail": "not applicable" if not caps else
-                          f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else ""}
+                          f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else
+                          f"not read, for the review of the test: {'; '.join(unread)}; does it exceed the bound?" if unread else ""}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
