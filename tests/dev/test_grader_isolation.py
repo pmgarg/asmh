@@ -43,7 +43,7 @@ def test_only_the_validity_pipeline_may_grade_as_trusted_reference():
                     for kw in call.keywords:
                         if kw.arg in ("trusted_reference", "isolated"):
                             ok = (f.relative_to(ROOT).as_posix() == "asmh/evals/validity.py"
-                                  and fn.name in ("check_validity", "run_hidden_tests", "run_repo_suite", "_beside"))
+                                  and fn.name in ("check_validity", "run_hidden_tests", "_run_hidden", "run_repo_suite", "_beside"))
                             if not ok:
                                 offenders.append(f"{f.relative_to(ROOT)}:{call.lineno} {fn.name}")
     assert offenders == []
