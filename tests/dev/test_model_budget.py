@@ -1,6 +1,7 @@
 """Owner review 2026-12-12 item 7: one aggregate model budget across all workstreams and runners."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,14 +18,24 @@ def e(run, reserved, usd=None, ws="EXIT"):
     return {"run": run, "purpose": "p", "workstream": ws, "reserved_usd": reserved, "usd": usd}
 
 
-def test_real_ledger_is_valid_and_owner_capped_at_69_70():
+def test_the_real_ledgers_cap_is_the_sum_of_what_the_owners_cards_added():
     """Owner cards: USD 75 (2026-12-12 09:45 UTC), raised to USD 97 (2026-12-14 16:19 UTC) for the expiring credit; that
     credit expired with USD 29.70 spent, and USD 20 of the next credit was approved for dev runs (2026-12-16 02:14 UTC),
-    then USD 10 more (2026-12-16 17:27 UTC) and USD 10 more (2026-12-17 06:08 UTC)."""
+    then USD 10 more (2026-12-16 17:27 UTC), USD 10 more (2026-12-17 06:08 UTC) and USD 10 for the final end-to-end run
+    (2026-12-23 08:41 UTC): USD 79.70. The governance line's ledger holds later cards too, so the rule is tested and not one day's number:
+    from the USD 49.70 of 02:14 UTC on, every dollar of the cap was added by a card that is named with its time."""
     d = json.loads((ROOT / "governance/budget/model-spend.json").read_text())
-    assert mb.lint(d) == [] and d["cap_usd"] == 69.7
+    said, base = d["cap_decision"], 49.7
+    raises = re.findall(r"owner card (20\d\d-\d\d-\d\d \d\d:\d\d) UTC '[^']+'(?:(?!owner card).)*? adds USD (\d+)\b(?:(?!owner card).)*?"
+                        r"so the cap is USD (\d+\.\d\d)", said)
+    assert mb.lint(d) == [] and "so the cap is 29.70 + 20 = USD 49.70" in said and len(raises) == said.count("adds USD") >= 3
+    assert [t for t, _, _ in raises] == sorted({t for t, _, _ in raises})
+    for _when, added, cap in raises:
+        base = round(base + int(added), 2)
+        assert base == float(cap)
+    assert d["cap_usd"] == base >= 79.7
     assert all(x in d["cap_decision"] for x in ("09:45", "2026-12-14 16:19 UTC", "2026-12-16 02:14 UTC", "2026-12-16 17:27 UTC",
-                                                    "2026-12-17 06:08 UTC"))
+                                                    "2026-12-17 06:08 UTC", "2026-12-23 08:41 UTC"))
 
 
 def test_open_reservations_count_in_full_and_actuals_replace_them():
