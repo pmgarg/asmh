@@ -76,7 +76,7 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
     real = O.CLI.main
 
     def cli(argv, confirm=confirm):              # the one answer the CLI itself asks on the terminal, per kind
-        if argv[0] == "approval-review":
+        if argv[0] == "approval-review" and "--verdict" not in argv:
             argv = [*argv, "--verdict", "APPROVE"]
         if argv[0] == "source-review":
             items = json.loads(Path(argv[argv.index("--packet") + 1]).read_text())["checklist"]
