@@ -531,8 +531,10 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
 
     P0A-05: a trial that did not finish (budget, wall clock, infrastructure) has no metrics and succeeded in nothing: it counts in every
     success rate, as it counts zero in the score (C17.3). An obligation that applies and that a finished trial did not establish has no
-    rate: neither success nor failure is known (`not_established` says in how many trials; V-UC-01). The regression
-    rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no regression and no absence of one.
+    rate: neither success nor failure is known (`not_established` says in how many trials; V-UC-01). The rate of
+    complete products of the tasks without an original repository then stands apart, since it can be known when that of all tasks cannot
+    (V-WC-02). The regression rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no
+    regression and no absence of one.
     `comparison`: the trials of every configuration, which show what applies to a task that no trial of this one finished."""
     comparison = trials if comparison is None else comparison
     if not any(t.get("metrics") for t in comparison):
@@ -551,6 +553,12 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
         unknown = sum(h is None for h in held)
         out[k] = {"rate": sum(h is True for h in held) / len(held) if held and not unknown else None, "applicable": len(held),
                   **({"not_established": unknown} if unknown else {})}
+    if out["COMPLETE_PRODUCT_SUCCESS"].get("not_established"):
+        held = [bool(t.get("metrics")) and t["metrics"]["project"].get("COMPLETE_PRODUCT_SUCCESS") for t in trials
+                if (task := t.get("task", ""), "REPO_INTEGRATION") not in applies and (task, "COMPLETE_PRODUCT_SUCCESS") in applies]
+        known = held and all(h is not None for h in held)
+        out["COMPLETE_PRODUCT_SUCCESS"]["without_original_repository"] = {
+            "rate": sum(h is True for h in held) / len(held) if known else None, "applicable": len(held)}
     return out
 
 
@@ -608,13 +616,16 @@ def render_markdown(report: dict) -> str:
                 continue
             f = lambda k: f"not established ({m[k]['not_established']} of {m[k]['applicable']})" if m[k].get("not_established") \
                 else "-" if m[k]["rate"] is None else f"{m[k]['rate']:.2f} ({m[k]['applicable']})"  # noqa: E731
+            apart = m["COMPLETE_PRODUCT_SUCCESS"].get("without_original_repository") or {}
+            alone = f"; {apart['rate']:.2f} ({apart['applicable']}) on the tasks without an original repository" \
+                if apart.get("rate") is not None else ""
             regression = "-" if m["cumulative_regression_rate"] is None else f"{m['cumulative_regression_rate']:.2f}"
             measured = f"{m['n_trials_with_metrics']} of {m.get('n_trials', c['n_trials'])}"
             lines.append(f"| {c['id']} | {measured} | {m['strict_sequence_success_rate']:.2f} | {m['final_state_success_rate']:.2f} "
                          f"| {m['recovered_rate']:.2f} | {m['per_step_success_rate']:.2f} | "
                          f"{regression} | {f('BUILD_SUCCESS')} | "
                          f"{f('PUBLIC_INTERFACE_COMPATIBILITY')} | {f('REPO_INTEGRATION')} | "
-                         f"{f('COMPLETE_PRODUCT_SUCCESS')} |")
+                         f"{f('COMPLETE_PRODUCT_SUCCESS')}{alone} |")
     lines += ["", f"Paired comparisons ({report['test_method']}):", "",
               "| Candidate | Baseline | Mean difference | Corrected 95% interval | p | p (Holm) | Verdict |",
               "|---|---|---|---|---|---|---|"]
