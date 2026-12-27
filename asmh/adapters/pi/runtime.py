@@ -34,7 +34,7 @@ from typing import Any, Mapping
 from asmh.adapters import proposal_tool as PT
 from asmh.adapters import tools as T
 from asmh.adapters.container.stores import OUTPUTS_ROOT
-from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, NO_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
@@ -193,7 +193,8 @@ class Runtime:
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
-        self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
+        self.last_model_call: dict[str, Any] | None = None   # the last call the model taps saw end, and when it began
+        self._last_asked, self._taps = float("-inf"), []
         self._answered: dict[str, str | None] = {}           # tool call id -> why its call must not run (None: it may)
         self._answers = threading.Condition()
         self.calls: list[dict[str, Any]] = []
@@ -236,6 +237,10 @@ class Runtime:
             print(f"asmh: telemetry batch lost: {type(e).__name__}: {e} {getattr(e, '__dict__', '')}"[:2000],
                   file=sys.stderr)
 
+    def _tap(self) -> ModelTap:
+        self._taps.append(ModelTap(self.model_call))
+        return self._taps[-1]
+
     def model_call(self, call: Mapping[str, Any]) -> None:
         """One model call observed on the model socket (ModelTap): a gen_ai.client span with the usage split."""
         self.span("gen_ai.client", call["start"], call["end"], {
@@ -250,7 +255,9 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
+        if call["start"] >= self._last_asked:          # a connection's end can report a call after the one that repeated it
+            self._last_asked = call["start"]
+            self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
         cut = call.get("stop_reason") in CUT_OFF
         if cut:                                        # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
@@ -597,7 +604,7 @@ class Runtime:
         warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
         self._t_run = time.time()
         stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"],
-                                       tap_factory=lambda: ModelTap(self.model_call))
+                                       tap_factory=self._tap)
         self._serve()
         self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
         before = snapshot(self.ws)
@@ -696,8 +703,11 @@ class Runtime:
     def failed_last_call(self) -> dict[str, str] | None:
         """cp21 scale preflight: Pi 0.73 exits 0 with no output when its last model call failed after a context
         overflow recovery (a 413 request_too_large from the model channel), so an exit code of 0 alone is never
-        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal."""
+        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal, and so does
+        one that ended while a call was still waiting for its answer."""
         c = self.last_model_call
+        if any((asked := t.unanswered()) is not None and asked >= self._last_asked for t in list(self._taps)):
+            c = {"status": None, "error": NO_ANSWER}
         status = c.get("status") if c else None
         if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
             return None
@@ -742,6 +752,7 @@ GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gat
                   ("gateway_unreachable", "INFRASTRUCTURE"),      # the request never left the gateway
                   ("gateway_upstream_error", "INFRASTRUCTURE"),   # the provider's answer was lost
                   (INCOMPLETE_ANSWER, "INFRASTRUCTURE"),          # the answer broke off
+                  (NO_ANSWER, "INFRASTRUCTURE"),                  # the connection ended without one
                   ("overloaded_error", "INFRASTRUCTURE"), ("rate_limit_error", "INFRASTRUCTURE"),   # the provider's own
                   ("api_error", "INFRASTRUCTURE"), ("timeout_error", "INFRASTRUCTURE"),             # documented errors
                   ("authentication_error", "ENVIRONMENT"), ("billing_error", "ENVIRONMENT"),
