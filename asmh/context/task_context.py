@@ -388,7 +388,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "build_tasks", "parameters", "integration_refusals"),
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
@@ -1656,6 +1656,21 @@ class TaskContext:
                 "and requirement references):\n" + json.dumps(rows, indent=1, ensure_ascii=False))
         return [CandidateItem("DEFECT_REPORT", "integration-refusals", _cap(text, self.max_chars), "SPEC",
                               pinned=True)]
+
+    def _build_tasks(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """V-PAA-03: the build and repair tasks that exist, so that no planner gives work out twice for want of knowing it. None: no item."""
+        merged = {m.data.get("task") for m in u.projections.list("record:merge_request") if m.data.get("status") == "MERGED"}
+        rows = [{"task": t.entity_id, "kind": t.data["kind"], "state": t.state, "merged": t.entity_id in merged,
+                 "objective": t.data.get("objective"), "acceptance_criteria_refs": thaw(t.data.get("acceptance_criteria_refs") or []),
+                 "depends_on": thaw(t.data.get("depends_on") or [])}
+                for t in sorted(u.projections.list("task"), key=lambda x: x.entity_id)
+                if t.data.get("project_id") == pid and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
+        if not rows:
+            return []
+        text = ("Build tasks this project already has. Do not plan again what one of them does or has done (`merged`: it is in the product), "
+                "unless the reason of this planning task, a refused merge or a changed requirement makes its work wrong:\n"
+                + json.dumps(rows, indent=1, ensure_ascii=False))
+        return [CandidateItem("HANDOFF_SUMMARY", "build-tasks", _cap(text, self.max_chars), "SPEC", pinned=True)]
 
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""

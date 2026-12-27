@@ -210,6 +210,19 @@ def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], ex
             f"carries the whole product, so that they extend it after it merges"]
 
 
+def _planned_already(planner: str, add_tasks, existing) -> list[str]:
+    """V-PAA-03: a planning task plans its work once. A second proposal of the same task that names the same criteria for a build again
+    would have the same product built, verified and merged twice. One that depends on the earlier build extends it, and another planning
+    task may plan it anew (a repair, a changed requirement)."""
+    mine = {frozenset(thaw(t.data).get("acceptance_criteria_refs") or ()): t for t in existing
+            if t.data.get("kind") == "IMPLEMENTATION" and (t.data.get("created_by") or {}).get("id") == planner and t.state not in DEAD}
+    return [f"FR-TG-01: {a['client_ref']}: an accepted proposal of this planning task already gave exactly these acceptance criteria to build task "
+            f"{t.entity_id} ({t.state}); leave this task out, let it depend on {t.entity_id}, or name that one in remove_task_ids to replace it while it has not started"
+            for a in add_tasks if a["kind"] == "IMPLEMENTATION"
+            and (t := mine.get(frozenset(a.get("acceptance_criteria_refs") or ()))) is not None
+            and t.entity_id not in a["depends_on"]]
+
+
 class _Planned:
     """A task as planned (not yet committed), for the T03 checks admission can already decide."""
 
@@ -301,6 +314,7 @@ class PlannerAdmission:
             t = existing.get(rid)
             if t is None or t.state not in UNSTARTED:
                 errs.append(f"FR-TG-01: remove {rid}: not an unstarted task of this project")
+        errs += _planned_already(planner.entity_id, body["add_tasks"], [t for i, t in existing.items() if i not in removed])
         ids = {r: new_id("tsk") for r in refs}
         live = {i for i, t in existing.items() if t.state not in DEAD and i not in removed}
         edges = []

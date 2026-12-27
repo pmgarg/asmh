@@ -29,8 +29,8 @@ same advance (cycle guard).
 * the release path (P12 onwards) stays with its own controller and is refused at run time until phase 4;
 * the project does not move on to a state in which one of its unfinished tasks could never run again (`left_behind`): the report of a
   discovery is approved while its run still works, and when that run was then lost, its task stood BLOCKED for good and the trial
-  could never end (KVM run 52094790818, a restart in that moment; a failed run that is retried is the same). A discovery task that would
-  only write again what the owner has approved is cancelled instead (`_written_and_approved`);
+  could never end (KVM run 52094790818, a restart in that moment; a failed run that is retried is the same). A task whose
+  work was accepted before its run was lost is not waited for long: the scheduler ends it (asmh.sched.accepted_work);
 * each firing uses an idempotency key derived from (transition, entity, version): a repeated advance after a crash
   replays instead of firing twice.
 
@@ -56,9 +56,7 @@ REQUIREMENT = {"PROPOSED": ("Q02", "Q03"), "APPROVED": ("Q04",)}
 LEFT_REQUIREMENTS = ("P03", "P04")
 CHANGED = {"SUPERSEDED": "Q04", "WITHDRAWN": "Q05"}      # requirement state -> the transition that ended it
 TASK = {"SUSPENDED": ("T11", "T22")}
-AT_WORK = (*PROJECT, "VERIFICATION")
 MAX_ROUNDS = 25
-UNLEASED = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE")
 DONE = ("SUCCEEDED", "CANCELLED", "INVALIDATED")            # what the completion of an increment counts as done
 
 
@@ -69,7 +67,6 @@ class TriggerRouter:
     def advance(self, project_id: str) -> list[tuple[str, str, str]]:
         """Fire every enabled condition-triggered transition of the project until none is enabled.
         Returns [(machine, entity id, transition id)] in firing order."""
-        self._written_and_approved(project_id)
         fired: list[tuple[str, str, str]] = []
         left: set[tuple[str, str, str]] = set()          # (machine, id, state) each entity has left in this advance
         for _ in range(MAX_ROUNDS):
@@ -78,26 +75,6 @@ class TriggerRouter:
                 return fired
             fired.append(step)
         return fired                     # bounded: a non-converging loop is the convergence monitor's to report
-
-    def _written_and_approved(self, project_id: str) -> None:
-        """The owner approved the current discovery report and the run that wrote it was lost or failed after it, or its verification sent
-        the task back: a new run would write another report, and the owner would be asked again for what is approved (the first baseline
-        names that approval). So the task is cancelled, by the scheduler as every other asked cancellation. A project past DISCOVERY has an
-        approved report (P02 is the only way out of that state)."""
-        with self.engine.store.read() as u:
-            pj = u.projections.get("project", project_id)
-            tasks = u.projections.list("task")
-        if pj is None or pj.state not in AT_WORK or pj.state == "DISCOVERY" and \
-                self.engine.check(Command("project", project_id, "P02", pj.version, ROUTER, f"trigger:P02:{project_id}:{pj.version}", project_id)):
-            return
-        for t in tasks:
-            if t.data.get("project_id") == project_id and t.data.get("kind") == "DISCOVERY" and t.state in UNLEASED \
-                    and not t.data.get("cancel_requested"):
-                try:
-                    self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": "its discovery report is approved"},
-                                            expected_version=t.version, project_id=project_id, actor=ROUTER, note="cancel: report approved")
-                except AsmhError:        # leased meanwhile: the project waits for it
-                    continue
 
     def _one(self, project_id: str, left: set) -> tuple[str, str, str] | None:
         for machine, entity_id, tid, version, state in self._candidates(project_id):
@@ -140,7 +117,7 @@ class TriggerRouter:
 
 def left_behind(k2: Any, tasks: Iterable[Any], project_id: str, state: str, transition_id: str) -> list[Any]:
     """The project's unfinished tasks whose kind may run in ``state`` and no longer in the state that ``transition_id`` leads to. A discovery
-    that waits only for its verification holds nothing up: sent back later, it is cancelled (`TriggerRouter._written_and_approved`)."""
+    that waits only for its verification holds nothing up: sent back later, it is ended (asmh.sched.accepted_work)."""
     kinds = allowed_task_kinds()
     lost = set(kinds.get(state, ())) - set(kinds.get(k2.transition(transition_id).to, ()))
     return [t for t in tasks if t.data.get("project_id") == project_id and t.data.get("kind") in lost and t.state not in DONE

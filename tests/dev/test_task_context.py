@@ -1184,6 +1184,27 @@ def test_the_planner_sees_why_the_integration_controller_refused_a_verified_buil
     assert "integration_refusals" in CONSUMES["PLANNING"]
 
 
+def test_the_planner_sees_the_build_tasks_that_exist_and_which_are_in_the_product(store):
+    """V-PAA-03: without them a second planner could only plan the whole product again."""
+    from tests.dev.test_budget_ledger import world
+    from tests.dev.test_task_run_machines import PRJ
+    w, _ = world(store)
+    ctx = TaskContext(store, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None)
+    with store.read() as u:
+        assert ctx._build_tasks(u, PRJ, {}, {}) == []
+    done = w.task("SUCCEEDED", kind="IMPLEMENTATION", objective="approve expenses", acceptance_criteria_refs=["req_01M9MRT67F3AF3YG7ZXSA47NTW.AC1"])
+    todo = w.task("PENDING", kind="REPAIR", objective="mend it")
+    w.task("PENDING", kind="DESIGN", objective="design it")
+    w.eng.put_record("merge_request", "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", {"project_id": PRJ, "task": done, "status": "MERGED"}, project_id=PRJ,
+                     actor={"id": "asmh-integration-controller", "kind": "service"}, idempotency_key="m")
+    with store.read() as u:
+        (item,) = ctx._build_tasks(u, PRJ, {}, {})
+        assert ctx._build_tasks(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", {}, {}) == []
+    rows = {r["task"]: r for r in json.loads(item.text[item.text.index("\n") + 1:])}
+    assert set(rows) == {done, todo} and rows[done]["merged"] and not rows[todo]["merged"]
+    assert rows[done]["acceptance_criteria_refs"] == ["req_01M9MRT67F3AF3YG7ZXSA47NTW.AC1"] and "build_tasks" in CONSUMES["PLANNING"]
+
+
 def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_verifier():
     """CR-0020: the reserved names the agents are told match D's asmh.verify.api lists, once D's overlay is composed
     (D batch 66); until then the words in RESERVED_LAUNCH_NAMES are the contract D announced."""
