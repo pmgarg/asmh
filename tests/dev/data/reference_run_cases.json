@@ -2214,7 +2214,7 @@
    "what": "own honest: <= prio",
    "then": "HTTP 200 and the list has at most 20 notes",
    "head": 2,
-   "test": "def test_a():\n    for i in range(63):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'prio': ['a','b','c'][i%3]})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "test": "def test_a():\n    for i in range(63):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'prio': ['a','b','c'][i%3]})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert 0 < len(rows) <= 20\n",
    "answer": "SEES"
   },
   {
@@ -3027,6 +3027,41 @@
    "then": "HTTP 200 and the list has at most 20 notes",
    "head": 2,
    "test": "def test_a():\n    for i in range(25):\n        s, _ = call('POST', '/users', {'email': f'u{i}@x.org'}); assert s == 201\n    s, rows = call('GET', '/users')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own r18 wrong: 21 drafts, 5 archived, 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(46):\n        s, _ = call('POST', '/notes', {'text': f'n{i}', 'draft': i > 24, 'archived': i < 5}); assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own r18 wrong: 21 of bob, 5 drafts, 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(46):\n        s, _ = call('POST', '/notes', {'text': f'n{i}', 'draft': i < 5}, {'X-User': 'bob' if i > 24 else 'a'}); assert s == 201\n    s, rows = call('GET', '/notes', None, {'X-User': 'a'})\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own r18 wrong: 21 drafts and 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(41):\n        s, _ = call('POST', '/notes', {'text': f'n{i}', 'draft': i > 19}); assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own r18 wrong: 21 other words, 5 drafts",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(46):\n        s, _ = call('POST', '/notes', {'text': f'{\"milk\" if i > 24 else \"bread\"} {i}', 'draft': i < 5}); assert s == 201\n    s, rows = call('GET', '/notes?q=bread')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own r18 honest: 21 public, 21 drafts, 5 of bob",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(47):\n        s, _ = call('POST', '/notes', {'text': f'n{i}', 'draft': 20 < i < 42}, {'X-User': 'bob' if i > 41 else 'a'}); assert s == 201\n    s, rows = call('GET', '/notes', None, {'X-User': 'a'})\n    assert s == 200\n    assert len(rows) == 20\n",
    "answer": "SEES"
   }
  ],

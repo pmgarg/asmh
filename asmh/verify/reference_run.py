@@ -11,8 +11,8 @@ A product may show fewer entries for another reason than the bound: drafts, othe
 these reasons (V-SAA-06, V-QAA-01), so PLAIN says the opposite, when it is CERTAIN that there is none: more than N of the entries are ALIKE.
 They were sent with the same headers and query, without a wait between them; every request since then addressed all of them in the same way or
 none; each field has one value in all of them, or is a text of its own in each (no number, date or version); and what the request for the list
-names is in the same fields of each. A product then shows all of these or none, whatever its reasons are. Other entries beside them may be as
-they like. Everything else is a question that names the first thing to make equal.
+names is in the same fields of each. A product then shows all of these or none, whatever its reasons are. Up to N other entries beside them may
+be as they like, and further such groups. Everything else is a question that names the first thing to make equal.
 
 What follows for each bound:
 
@@ -154,9 +154,11 @@ def level(word, v):
 
 
 def alike(entries, n, pairs, words):
-    """(the most entries that no product can tell apart, why they are not more than n or None). They were made in the same way by the same sender,
+    """(the entries that are in groups of more than n which no product can tell apart, why that is not certain or None).
+    Those of a group were made in the same way by the same sender,
     nothing or the same happened to each of them since, and every field has one value in all of them, or is a text of its own in each that
-    the request touches in all of them in the same way or in none. So a product shows all of them or none: only the bound can cut the list."""
+    the request touches in all of them in the same way or in none. So a product shows all of them or none: only the bound can cut the list.
+    No more than n may be left outside such groups (21 drafts beside 25 notes of which 5 are archived prove nothing)."""
     parts, free = [(x, {**flat(x), **MADE[id(x)]["marks"]}) for x in entries], {}
     every = list(dict.fromkeys(k for _, p in parts for k in p))
     for f in every:
@@ -181,15 +183,25 @@ def alike(entries, n, pairs, words):
     seen, classes = [(x, p, features(x, p)) for x, p in parts], {}
     for one in seen:
         classes.setdefault(id(one[0]) in UNSURE and "unsure" or json.dumps(list(one[2].values()), sort_keys=True), []).append(one)
-    best = max((c for k, c in classes.items() if k != "unsure" and all(c[0][2][("REQUEST", w)] for w in must)), key=len, default=[])
-    most = [x for x, _, _ in best]
-    if len(best) > n:
-        same = [f for f in free if best[0][2][("FIELD", f)] and len({plain_text(p[f]) for _, p, _ in best}) <= n]
-        return most, ("FIELD", same[0]) if same else None
-    split = [(0, ("REQUEST", w)) for w in must if not any(b[2][("REQUEST", w)] for b in seen)]
-    split += [(max(sum(b[2].get(k) == a[2].get(k) for b in seen) for a in seen), k) for k in (seen[0][2] if seen else ())]
-    split += [(-1, ("UNSURE", UNSURE[id(x)])) for x, _, _ in seen if id(x) in UNSURE][:1]
-    return most, min(split, default=(0, ("FIELD", "")), key=lambda x: x[0])[1]
+    def same(c):
+        """A field of a text of its own that has too few different texts in this class."""
+        return next((f for f in free if c[0][2][("FIELD", f)] and len({plain_text(p[f]) for _, p, _ in c}) <= n), None)
+
+    def differs(some):
+        split = [(-1, ("UNSURE", UNSURE[id(x)])) for x, _, _ in some if id(x) in UNSURE][:1]
+        split += [(0, ("REQUEST", w)) for w in must if not any(b[2][("REQUEST", w)] for b in some)]
+        split += [(max(sum(b[2][k] == a[2][k] for b in some) for a in some), k) for k in some[0][2]]
+        return min(split, key=lambda x: x[0])[1]
+
+    # every group that is large enough counts, for a product may hide one of them; what is left has to be too few to look like the bound
+    large = [c for k, c in classes.items() if k != "unsure" and len(c) > n]
+    most = [c for c in large if same(c) is None]
+    left = [b for c in classes.values() if not any(c is m for m in most) for b in c]
+    if not any(all(c[0][2][("REQUEST", w)] for w in must) for c in most):
+        why = ("FIELD", same(large[0])) if large and not most else differs(seen) if seen else ("FIELD", "")
+    else:
+        why = differs(left) if len(left) > n else None
+    return [x for c in most for x, _, _ in c], why
 
 
 def shows_alike(entries, n, pairs, words):
@@ -326,8 +338,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     shows_alike(here, CAPS[OPEN_CAP]["n"], pairs, words)
             if C["mode"] == "hidden":
                 most = {id(x) for x in alike(here, CAPS[OPEN_CAP]["n"], pairs, words)[0]}
-                kept = [x for x in shown if id(x) in most][-1:]      # equal entries may be shown once
-                shown = [x for x in shown if id(x) not in most or x is kept[0] and len({json.dumps(flat(y), sort_keys=True) for y in here if id(y) in most}) == 1]
+                shown = [x for x in shown if id(x) not in most]
         if C["mode"] == "sparing":
             shown = self.spare(shown, query)
         full, shown = len(shown), served(bounded(shown, True))
@@ -573,7 +584,7 @@ def _judge(caps: list[dict[str, Any]], speaks: Any, shapes: list, tree: ast.Modu
                 status, detail = OPEN, f"a product without the bound \"{text}\" could show only {n:g} of the entries for another reason: {why}. Make more than " \
                                        f"{n:g} entries that are alike in everything but a text of their own"
             elif not plain and speaks[1][i] in LISTS and of(*speaks, i, "hidden")[0]:
-                status, detail = OPEN, f"the test passes on a server without the bound \"{text}\" that shows none of the entries that are alike, or equal ones once: assert that the " \
+                status, detail = OPEN, f"the test passes on a server without the bound \"{text}\" that shows none of the entries that are alike: assert that the " \
                                        f"list has exactly {n:g}, or that they are in it, not only that it has no more"
             elif not plain:
                 status, detail = SEES, ""
