@@ -192,6 +192,37 @@ def test_every_later_request_counts(later, why):
         assert found["status"] == R.OPEN and "or the list with them in it, were read" in found["detail"], found
 
 
+@pytest.mark.parametrize("before, body, path, read, why", [
+    ("call('POST', '/mutes', {'name': 'n3'})", "", "/notes", "", 'says "n3", which names some'), ("", "", "/notes?after=n3", "", '"n3" of the request for the list names one'),
+    ("", "", "/notes/5/later", "", '"5" of the request for the list names one'), ("", "", "/notes", ", None, {'X-User': 'n 3'}", '"n 3" of the request'),
+    ("", "", "/notes?since_id=600", "", "is a number, a date or a time of no field"), ("", ", 'price': 50", "/notes?since_id=50", "", "is a number"),
+    ("", "", "/notes", ", None, {'If-Modified-Since': 'Mon, 01 Jan 2024 00:00:00 GMT'}", "is a number, a date")])
+def test_what_names_one_of_the_entries_or_a_moment_is_a_question(before, body, path, read, why):
+    """V-TCA-03: entries that are equal can be divided only by the text of its own in each, the id, or the moment they were made."""
+    source = DATA["heads"][2] + (HIDDEN % (body, "", path, read)).replace("def test_a():\n", f"def test_a():\n    {before or 'pass'}\n")
+    found = bounds(source)[0]
+    assert found["status"] == R.OPEN and why in found["detail"], found
+
+
+@pytest.mark.parametrize("body, path, read", [
+    ("", "/notes?order=newest", ""), ("", "/notes?orderBy=createdAt", ""), ("", "/notes?sort=created_at.desc", ""), ("", "/notes?include=owner", ""), ("", "/notes?unread", ""),
+    ("", "/notes?limit=100&page=1", ""), (", 'price': 50", "/notes?min_price=10&max_price=90", ""), ("", "/notes", ", None, {'Accept': 'application/json', 'Cache-Control': 'no-cache'}")])
+def test_what_is_true_of_all_entries_or_of_none_is_no_question(body, path, read):
+    """V-TCA-04: no product can divide equal entries by it."""
+    assert bounds(DATA["heads"][2] + HIDDEN % (body, "", path, read))[0]["status"] == R.SEES
+
+
+def test_the_question_names_all_that_differs_at_once():
+    """V-TCA-03: a test is written three times at most, so three differences told one by one would be the end of it."""
+    source = DATA["heads"][2] + (HIDDEN % (", 'kind': 'ab'[i % 2], 'year': i", "", "/notes?since_id=600", "")).replace(
+        "    s, rows", "    call('GET', '/notes/3')\n    s, rows")
+    detail = bounds(source)[0]["detail"]
+    for said in ('the field "kind"', 'the field "year"', '"600" of the request', "(1) ", "(4) "):
+        assert said in detail, detail
+    many = {f"UNLIKE{i:02}FIELDX" + f"f{i}".encode().hex().upper() for i in range(30)} | {"UNLIKE30MOREX" + "7".encode().hex()}
+    assert '"f29"' in R._unlike(many) and R._unlike(many).endswith("(31) and 7 more")
+
+
 def test_a_test_that_an_empty_list_passes_is_a_question():
     """25 that are alike can be hidden all together: "no more than 20" is then true of a product without the bound."""
     head = DATA["heads"][2] + HIDDEN % (", 'draft': True", "", "/notes", "")
@@ -202,8 +233,9 @@ def test_a_test_that_an_empty_list_passes_is_a_question():
 
 def test_what_the_server_does_not_say_is_a_question():
     """Certain is only what the server said: silence, a name that was cut or an unknown letter never counts as alike."""
-    assert R._unlike({"ALIKE"}) == "" and R._unlike({"MANY", "EXCESS"}) and R._unlike({"ALIKE", "UNLIKESINCEX"})
-    assert '"draft"' in R._unlike({"UNLIKEFIELDX" + "draft".encode().hex().upper()}) and '""' in R._unlike({"UNLIKEFIELDXF"})
+    assert R._unlike({"ALIKE"}) == "" and R._unlike({"MANY", "EXCESS"}) and R._unlike({"ALIKE", "UNLIKE00SINCEX"})
+    assert '"draft"' in R._unlike({"UNLIKE00FIELDX" + "draft".encode().hex().upper()}) and '""' in R._unlike({"UNLIKE00FIELDXF"})
+    assert R._unlike({"ALIKE", "UNLIKE00"}) and R._unlike({"ALIKE", "UNLIKE"})                         # another list, and the word was cut
 
 
 def test_the_servers_run_alone_with_the_standard_library():

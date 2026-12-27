@@ -27,13 +27,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
 from asmh.context.api import CONSUMES, contains_secret
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
-                           Unavailable, ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
+                           Unavailable, ValidationError, new_id, record_digest, reserve_separate, separate_refused,
+                           settle_separate, thaw)
 from asmh.research import api as R
 from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
 from asmh.sched.leases import lease_of
@@ -49,6 +51,7 @@ REPEAT = "research_repeat"          # one per research task whose question anoth
 WITHHELD = "(withheld: it looks like it holds a secret)"
 EXPERIMENT_BUDGET = "experiment_budget"
 SPIKE_REPLAY = "spike_replay"
+REPLAY_WAIT = timedelta(hours=1)          # TBC (owner-tunable): how long the plan's review waits for a replay whose sandbox does not start
 CONTROL_PLANE = dict(CONTROL_PLANE_PRINCIPAL)
 TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
@@ -182,7 +185,29 @@ class ResearchPlane:
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
-            experiments_paid=lambda pid, view: bool(self.granted(pid, EXPERIMENT_BUDGET, view)))
+            experiments_paid=self._experiment_payable, replay_awaited=self._replay_awaited)
+
+    def _viewed(self, view: Any, read: Callable[[Any], Any]) -> Any:
+        if view is not None:
+            return read(view)
+        with self.cp.store.read() as u:
+            return read(ReadView(u))
+
+    def _experiment_payable(self, project_id: str, view: Any = None) -> bool:
+        """V-VBA-01: what `reserving` asks at the lease: a positive grant in force, and room for it in the project's budget."""
+        def read(v: Any) -> bool:
+            grant = thaw(self.granted(project_id, EXPERIMENT_BUDGET, v))
+            return isinstance(grant, dict) and bool(grant.get("cost_usd")) and not separate_refused(v, project_id, grant)
+        return self._viewed(view, read)
+
+    def _replay_awaited(self, spike_id: str, view: Any = None) -> bool:
+        """V-VBA-02: whether the plan's review waits for the replay of this report. A sandbox that did not start for `REPLAY_WAIT` holds nobody
+        any longer: the reviewer is asked and shown that the report is only claimed."""
+        if self.s.replayer is None and self.experiments is None:
+            return False
+        rec = self._viewed(view, lambda v: v.projection(f"record:{SPIKE_REPLAY}", spike_id))
+        since = rec.data.get("waiting_since") if rec is not None else None
+        return since is None or self.cp.clock.dt() - datetime.fromisoformat(since) < REPLAY_WAIT
 
     def plan_open(self, view: Any, project_id: str, plan_id: str) -> str | None:
         """Why the REVIEW of this plan is not asked yet: its research still works (V-TCC-02)."""
@@ -562,6 +587,11 @@ class ResearchPlane:
                 done.append(f"spike {p.entity_id} not replayed yet: {e}")
                 got = None
             if got is None:
+                run_id, exp = self._experiment_of(p)
+                if exp is not None and exp.state in TERMINAL_TASK and self._record(SPIKE_REPLAY, p.entity_id) is None:
+                    self._put(SPIKE_REPLAY, p.entity_id, {"spike_id": p.entity_id, "task_id": exp.entity_id, "run_id": run_id, "metrics": None,
+                                                          "problem": "not replayed yet: its sandbox did not start",
+                                                          "waiting_since": self.cp.clock.dt().isoformat()}, project_id, None)
                 waiting.add(p.data["task_id"])
                 continue
             st = self.ctl.replay_spike(project_id=project_id, spike_id=p.entity_id, idempotency_key=f"replay:{p.entity_id}",
@@ -585,14 +615,18 @@ class ResearchPlane:
             p = u.projections.get("record:sandbox", str(run_id))
         return p is None or p.data.get("status") == "DESTROYED"
 
+    def _experiment_of(self, spike: Any) -> tuple[str, Any]:
+        """(run, task) of the experiment behind a report: the committer accepts a report only from the run it names."""
+        run_id = str(((spike.data["report"].get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        with self.cp.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+            return run_id, u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+
     def _replay(self, project_id: str, spike: Any) -> dict[str, Any] | None:
         """The default replayer: the reported commands on the committed tree of the experiment run, in a sandbox of the
         runtime. None: no runtime is bound, or the experiment has not ended. What was run and why it failed is kept in
         `record:spike_replay`; a replay without metrics is a failed replay (never a pass)."""
-        run_id = str(((spike.data["report"].get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
-        with self.cp.store.read() as u:                  # the committer accepts a report only from the run it names
-            r = u.projections.get("execution_run", run_id)
-            exp = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+        run_id, exp = self._experiment_of(spike)
         if self.experiments is None or exp is None or exp.state not in TERMINAL_TASK:
             return None
         with self.cp.store.read() as u:
@@ -654,11 +688,10 @@ class ResearchPlane:
 
     # ------------------------------------------------------------------ 3. independent claim check (FR-RS-06, SR-13)
     def _claim_check(self, project_id: str, task: Any) -> list[str]:
-        """Order the check when the research (and its experiment task) is not running any more and the ledger has PROPOSED
+        """Order the check when the research has ended, no experiment of it is open any more (`open_experiment`), and the ledger has PROPOSED
         claims or the latest report is not audited. A ledger that changes gets a new job (bound by digest)."""
-        busy = [t for t in self._research_tasks(project_id) if t.state not in TERMINAL_TASK
-                and task.entity_id in (t.entity_id, t.data.get(R.RESEARCH_OF))]
-        if busy or self.ctl.control(project_id, task.entity_id)["ledger_id"] is None:
+        if task.state not in TERMINAL_TASK or self.ctl.open_experiment(project_id, task.entity_id) \
+                or self.ctl.control(project_id, task.entity_id)["ledger_id"] is None:
             return []
         b = self.ctl.claim_check_input(project_id, task.entity_id)
         if not b["ledger"].get("claims") or not (any(c["status"] == "PROPOSED" for c in b["ledger"]["claims"])

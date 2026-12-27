@@ -4,14 +4,19 @@ before. The yes is trusted from the approval entity (a human owner's GRANT, boun
 takes one part of that away and the test stays refused."""
 from __future__ import annotations
 
+import stat
+
 import pytest
 
+from asmh.api.server import _view
 from asmh.core.api import ReadView, record_digest, thaw
 from asmh.evals import operator as O
+from asmh.evals.conductor import Conductor, TrialRecord
 from asmh.sched.api import wait_question
 from asmh.verify.api import ANALYSIS_VERSION, accepted_test
 from asmh.verify.jobs import CONTROLLER
-from asmh.verify.test_jobs import MAX_REWORK, REWORK_RECORD
+from asmh.verify.product_loop import criteria_texts
+from asmh.verify.test_jobs import MAX_REWORK, REWORK_RECORD, question_words
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_cp23_fix3_escalations import _asks, _decide, _denied_keys, _patch, _step
 from tests.dev.test_test_review_rework import World, _projections
@@ -28,9 +33,16 @@ def _operator_denies(w, handle, *, questions=(Q,), checks=None):
     return rid
 
 
-def _asked(**last):
+def _asked_in(tmp_path, **last):
+    """As :func:`_asked`, on a plane whose owner has a folder."""
+    w, w.last, _, _ = _asked(folder=tmp_path, **last)
+    return w
+
+
+def _asked(folder=None, **last):
     """The bound is spent and the last denial left only the question; returns (world, the last test, its denied review, the ask)."""
     w = World()
+    w.p.cp.requirement_review_dir = folder
     w.p.cp.protected_store_of = lambda pid: w.pl.stores.get(pid)
     w.jobs = lambda: w.p.cp.protected_test_jobs(BUDGET)
     w.deny(w.submit())
@@ -70,9 +82,71 @@ def test_the_owner_is_asked_about_the_test_its_question_and_what_a_yes_means():
     w, h, _, ask = _asked()
     with w.p.store.read() as u:
         words = wait_question(ReadView(u), ask.data)
-    for part in (h, w.crit, Q, "YES accepts exactly this test", "the question stays in the result", "NO ends the work"):
-        assert part in words
+    with w.p.store.read() as u:
+        then = criteria_texts(ReadView(u), w.p.prj)[w.crit]["then"].rstrip(".")
+    for part in (h, w.crit, f"THEN {then}", Q.split("test: ")[1], "YES accepts exactly this test, once", "the question stays in the result", "NO ends the work",
+                 "has no folder for the owner"):
+        assert part in words, words
+    assert "capacity:" not in words                                              # the analysis's own names say nothing to an owner
     assert ask.data["required_role"] == "owner"
+
+
+def _folder(w, tmp_path):
+    w.p.cp.requirement_review_dir = tmp_path
+    return tmp_path / w.p.prj / "test-questions"
+
+
+def test_the_list_a_person_answers_from_shows_the_question():
+    """V-TCA-02: K4's list of the open approvals; the target is for reading, the yes still counts for the digest only."""
+    w, h, _, ask = _asked()
+    row = _view(ask)
+    assert "May this test stand" in row["scope"]["target"] and Q.split("test: ")[1] in row["scope"]["target"]
+    _patch(w.p, "approval", ask.entity_id, scope={**thaw(ask.data)["scope"], "target": "persistent_wait/art_other: May this test stand"})
+    _decide(w.p, ask.entity_id, "GRANTED")
+    assert "TEST_QUESTION_ACCEPTED" not in [a["action"] for a in _step(w)] and _accepted(w, h) is None
+
+
+@pytest.mark.parametrize("answer", ["GRANTED", "DENIED"])
+def test_the_owner_reads_the_test_until_they_answered(tmp_path, answer):
+    w = _asked_in(tmp_path)
+    folder, (ask,), h = _folder(w, tmp_path), _asks(w.p, "REQUESTED"), w.last
+    (f,) = folder.iterdir()
+    with w.p.store.read() as u:
+        words = wait_question(ReadView(u), ask.data)
+    assert f"READ THE TEST FIRST: {f}" in words and stat.S_IMODE(f.stat().st_mode) == 0o600 and stat.S_IMODE(folder.stat().st_mode) == 0o700
+    text = f.read_text()
+    assert text.endswith(w.s.read_body(CONTROLLER, h, purpose="t").decode()) and "YES accepts exactly this test" in text and Q.split("test: ")[1] in text
+    f.unlink()                                                                    # lost: it is there again as long as the ask is open
+    _step(w)
+    assert [x.name for x in folder.iterdir()] == [f.name] and f.read_text() == text
+    _decide(w.p, ask.entity_id, answer)
+    _step(w)
+    assert not list(folder.iterdir())
+    _step(w)
+    assert not list(folder.iterdir())
+    with w.p.store.read() as u:                                                   # no line of the test in the log
+        body = [x.strip() for x in w.s.read_body(CONTROLLER, h, purpose="t").decode().splitlines() if len(x.strip()) > 20]
+        said = str([thaw(p.data) for t in ("approval", "record:persistent_wait", f"record:{REWORK_RECORD}") for p in u.projections.list(t)])
+    assert body and not [x for x in body if x in said]
+
+
+def test_a_long_question_keeps_the_answers_and_the_place_of_the_test(tmp_path):
+    long = Q + " and more" * 200
+    w = _asked_in(tmp_path, questions=(long,), checks={"vacuity_verified": long})
+    (ask,) = _asks(w.p, "REQUESTED")
+    with w.p.store.read() as u:
+        words = wait_question(ReadView(u), ask.data)
+    (f,) = _folder(w, tmp_path).iterdir()
+    assert len(words) <= 1000 and "NO ends the work" in words and str(f) in words and words.endswith("(all of it in that file)")
+    assert f.read_text().count("and more") == 200
+
+
+def test_a_long_criterion_hides_neither_the_place_nor_the_answers(tmp_path):
+    body = {"handle": "t_1", "criterion": "req_1.AC1", "attempt": 3, "questions": [Q]}
+    crit = {"given": "a user " * 200, "when": "The question: x", "then": "y"}
+    head, asked = question_words(body, crit, short=300)
+    assert len(head) < 800 and "NO ends the work" in head and asked == Q.split("test: ")[1]
+    assert question_words(body, crit)[0].count("a user") == 200
 
 
 def test_the_yes_accepts_this_test_and_orders_no_more_work():
@@ -87,6 +161,30 @@ def test_the_yes_accepts_this_test_and_orders_no_more_work():
     w.p.approvals.grant(new, IF.REVIEWER, w.p.approvals.record(new)["binds_digest"])
     assert [a["action"] for a in _step(w) if a["handle"] == h] == ["BOUND"] and w.s.usable_for_pass(h)
     assert _asks(w.p, "REQUESTED") == []
+
+
+def test_the_report_of_a_real_trial_says_which_test_stands_on_a_yes():
+    """V-TCA-01: not only "vacuity: OK"; and what a person still has to answer is in it with its words."""
+    from tests.dev import kvm_real_model_trial as K
+    w, h, _, ask = _asked()
+    pending = Conductor(w.p.cp, w.p.prj, human=None).pending_human()
+    said = K._left_to_people(TrialRecord(project_id=w.p.prj, pending_human=pending))
+    assert "May this test stand" in str(said["pending_human"]) and said["accepted_questions"] == []
+    _decide(w.p, ask.entity_id, "GRANTED")
+    _step(w)
+    _step(w)
+    (new,) = [x.entity_id for x in _projections(w.p, "approval") if x.data.get("kind") == "TEST_REVIEW" and x.state == "REQUESTED"]
+    yes = _accepted(w, h)
+    w.p.eng.put_record("operator_decision", new, {"outcome": "GRANT", "decided_by": "asmh-eval-operator", "checks": {}, "accepted_questions": yes},
+                       project_id=w.p.prj, actor=dict(O.OPERATOR), idempotency_key=f"od:{new}")
+    real = type(w.s).review_facts
+    w.s.review_facts = lambda who, handle, *, purpose: {**real(w.s, who, handle, purpose=purpose), **({"vacuity": {"status": "OK", "review": [Q]}} if handle == h else {})}
+    got = K._protected_tests(w.p)
+    (row,) = [r for r in got["tests"] if r["accepted_by"]]
+    assert row["accepted_by"] == {"person": IF.OWNER["id"], "approval": ask.entity_id} and row["open_questions"] == [Q] and row["criterion"] == w.crit
+    assert len(got["on_the_owners_yes"]) == 1 and IF.OWNER["id"] in got["on_the_owners_yes"][0]
+    done = K._left_to_people(TrialRecord(project_id=w.p.prj, accepted_questions=Conductor(w.p.cp, w.p.prj, human=None).accepted_questions()))
+    assert done["pending_human"] == [] and done["accepted_questions"][0]["questions"] == [Q] and done["accepted_questions"][0]["test"] == h
 
 
 def test_the_no_is_durable_and_accepts_nothing():

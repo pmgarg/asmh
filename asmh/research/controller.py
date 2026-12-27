@@ -60,6 +60,7 @@ EXPERIMENT_PROFILE = "research_experiment"
 RESEARCH_OF = "research_of"               # task data of an experiment task: the research task whose plan it runs
 LEVEL1_NODE = "LEVEL-1"                   # the task's own question, for level 1 research (no plan)
 ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
+UNLEASED = frozenset({"PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE"})      # K2: no run works on the task, and nobody is asked about it
 AGENT_CLAIM_FIELDS = ("answers", "passage_verdicts", "independent_origins", "checked_by")
 
 
@@ -108,7 +109,8 @@ class ResearchController:
                  spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
                  selected_level: Callable[[Any, str, str], int | None] | None = None,
                  report_body: Callable[[str, str], bytes | None] | None = None,
-                 experiments_paid: Callable[[str, Any], bool] = lambda _pid, _view: False):
+                 experiments_paid: Callable[[str, Any], bool] = lambda _pid, _view: False,
+                 replay_awaited: Callable[[str, Any], bool] = lambda _spike_id, _view: False):
         self.engine, self.approvals = engine, approvals
         # project id -> its curated catalog, read at use (one catalog for every project when given as such)
         self.catalog_of = catalog if callable(catalog) else (lambda _pid: catalog)
@@ -122,8 +124,10 @@ class ResearchController:
         # (run id, digest) -> the report body the run uploaded. With the port, a report without its body is refused: the
         # audit could not read what it audits.
         self.report_body = report_body
-        # (project_id, view or None) -> a budget for experiments is in force: only then does an experiment that has no run yet get one
+        # (project_id, view or None) -> a lease of an experiment would get its budget now: granted, and the project has room for it
         self.experiments_paid = experiments_paid
+        # (spike report id, view or None) -> the controller's replay of this CLAIMED report is still to come
+        self.replay_awaited = replay_awaited
 
     # ================================================================== store helpers
     _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
@@ -710,10 +714,15 @@ class ResearchController:
         return rec
 
     def _run_lost(self, report: Mapping) -> bool:
-        run_id = str(((report.get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
-        with self.engine.store.read() as u:
-            r = u.projections.get("execution_run", run_id)
+        r = self._run_of(report)
         return r is not None and r.state in ("EXPIRED", "FAILED", "CANCELLED")
+
+    def _run_of(self, report: Mapping) -> Any:
+        run_id = str(((report.get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        if self._view is not None:
+            return self._view.projection("execution_run", run_id)
+        with self.engine.store.read() as u:
+            return u.projections.get("execution_run", run_id)
 
     def replay_spike(self, *, project_id: str, spike_id: str, replay: Mapping, idempotency_key: str) -> str:
         """The verification controller's replay result (C09.9, SR-16). The tolerance is policy; the replay may only
@@ -776,8 +785,7 @@ class ResearchController:
         return bool(jobs) and all(j.state in ENDED for j in jobs)
 
     def open_work(self, project_id: str, task_id: str) -> str | None:
-        """V-TCC-02: why this research can still find something, so that nobody decides about its outcome yet; None: it has ended. An
-        experiment nobody granted a budget for is no such work: it never runs, and the person decides without it."""
+        """V-TCC-02: why this research can still find something, so that nobody decides about its outcome yet; None: it has ended."""
         t = self._task(task_id)
         if t is None or t.state not in ENDED:
             return f"research task {task_id} has not ended ({'gone' if t is None else t.state})"
@@ -792,10 +800,24 @@ class ResearchController:
                         for k in self._list(CLAIM_CHECK, project_id))
             if waits or not jobs or not all(jobs.values()):
                 return f"the independent audit of the report of research task {task_id} is open"
+        return self.open_experiment(project_id, task_id)
+
+    def open_experiment(self, project_id: str, task_id: str) -> str | None:
+        """V-VBA-01, V-VBA-02: the experiment of this research that can still end with something new; None: there is none. One that needs a
+        run and would get no budget now (nobody granted one, the grant was taken back, the project has no room for it) never runs, and the
+        person decides without it. A report whose run was lost cannot be replayed; it gives way to the next run's."""
         for x in self._tasks(project_id):
             if x.data.get(RESEARCH_OF) == task_id and x.state not in ENDED and (
-                    x.data.get("current_run_id") or self.experiments_paid(project_id, self._view)):
+                    x.state not in UNLEASED or self.experiments_paid(project_id, self._view)):
                 return f"experiment task {x.entity_id} of research task {task_id} has not ended ({x.state})"
+        for sid in self.control(project_id, task_id)["spikes"]:
+            r = self._get(SPIKE, sid)
+            if r is None or r.data.get("status") != "CLAIMED" or self._run_lost(r.data["report"]):
+                continue
+            run = self._run_of(r.data["report"])
+            exp = self._task(run.data.get("task_id")) if run is not None else None
+            if exp is not None and exp.state in ENDED and self.replay_awaited(sid, self._view):      # one that has not ended is judged above
+                return f"the replay of the experiment report {sid} of research task {task_id} is open"
         return None
 
     def _tasks(self, project_id: str) -> list:

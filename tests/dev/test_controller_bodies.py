@@ -163,3 +163,26 @@ def test_the_whole_review_with_the_bodies_elsewhere(store, evidence, base_regist
     (_gen(p, port) / "test-review-decision.json").write_text(json.dumps(_sign(cred, json.loads(written.read_text()))))
     done = _resume(p)
     assert done.outcome == "DONE" and port.problems(p.prj) == [], (done.outcome, port.refused)
+
+
+def test_the_owner_reads_a_test_they_are_asked_about_in_the_services_folder(held):
+    """V-TCA-02: the text goes into the service's own folder, never into an answer; it goes when nobody is asked any more."""
+    (h1, h2) = [r["handle"] for r in held.store.inventory(CONTROLLER, purpose="t")]
+    bodies = {t: held.zone.controller._live[next(iter(held.zone.controller._live))].store.read_body(CONTROLLER, t, purpose="t").decode() for t in (h1, h2)}
+    got = held.store.owner_questions(asked={h1: "May this test stand?"}, keep=[])
+    path = Path(got[h1])
+    assert path.is_relative_to(held.zone.root / "c") and stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert path.read_text().startswith("May this test stand?") and path.read_text().endswith(bodies[h1])
+    other = Path(held.store.owner_questions(asked={h2: "And this?"}, keep=[h1])[h2])
+    assert path.exists() and other.exists()
+    packet = Path(held.store.review_packet(packet=_packet(held)))
+    held.store.review_packet(packet=None)                                      # the packet of the qualification is a matter of its own
+    assert not packet.exists() and path.exists() and other.exists()
+    held.store.owner_questions(asked={}, keep=[h2])
+    assert not path.exists() and other.exists()
+    held.store.owner_questions(asked={}, keep=[])
+    assert not (held.zone.root / "c" / "review" / PRJ).exists()
+    for bad in ("../../x", "pt_made_up"):
+        with pytest.raises(AsmhError):
+            held.store.owner_questions(asked={bad: "?"}, keep=[])
+    _no_body_in(held.answers)

@@ -270,6 +270,15 @@ def reserve_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
     _put(ctx, "project", project_id, acc)
 
 
+def separate_refused(view, project_id: str, grant: Any) -> list[str]:
+    """Why `reserve_separate` would refuse this grant now; empty: the project has room for it."""
+    proj = view.projection("project", project_id)
+    try:
+        return over(_open(view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id), amounts(grant))
+    except (BudgetExhausted, ValidationError) as e:
+        return [str(e)]
+
+
 def settle_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
     """Close a `reserve_separate`: the whole grant counts as spent (nothing meters an experiment's cost, and an unknown
     cost is never booked as zero)."""
@@ -281,5 +290,5 @@ def settle_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
     _put(ctx, "project", project_id, acc)
 
 
-__all__ = ["reserve_separate", "settle_separate", "DIMENSIONS", "BudgetExhausted", "BudgetLedger", "account", "amounts", "headroom", "over",
+__all__ = ["reserve_separate", "separate_refused", "settle_separate", "DIMENSIONS", "BudgetExhausted", "BudgetLedger", "account", "amounts", "headroom", "over",
            "project_account_id", "run_account_id"]

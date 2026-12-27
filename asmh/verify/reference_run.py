@@ -9,18 +9,21 @@ The controller runs the test against small servers of its own, REFERENCES, in th
 
 A product may show fewer entries for another reason than the bound: drafts, other people's, archived ones, those of another day. Nobody can list
 these reasons (V-SAA-06, V-QAA-01), so PLAIN says the opposite, when it is CERTAIN that there is none: more than N of the entries are ALIKE.
-The comparison has NO EXCEPTIONS (V-QBA-02: every hole was one), it is of everything the product received:
+ONE rule decides that (V-TCA-03, V-TCA-04), without exceptions (V-QBA-02: every hole was one). Entries that are equal in all that the product
+received can be divided only by what tells them apart, the text of its own in each and the id, or by the moment they were made. So:
 
-* the fields, the headers and the id that the test chose have one value in all of them, or are a text of its own in each. A text is free only
-  when a word that is no unit stands before its number ("note 1"); "0 pcs", "3d", "$5", "v2" and "2030-05-01" are values;
-* they were sent with the same query, without a wait between them;
-* every later request addressed all of them in the same way or none (reading the list addresses each entry that exists by then); one that
-  could mean some of them, also one that adds an entry of another form to the same list, leaves them uncertain;
-* what the request for the list names is in the same fields of each. Only a number for the size or the page, and the order, are left out.
+1. every field, header and chosen id has one value in all of them, or is a text of its own in each. A text is free only when a word that is no
+   unit stands before its number ("note 1"); "0 pcs", "3d", "$5", "v2" and "2030-05-01" are values. They were sent with the same query;
+2. nothing else that the test sends names some of them: no request before (a mute) or after (a change that names a part), no address, query or
+   header of the request for the list, no field beside the parts of an entry. A name is the text or the id, also written without its spaces;
+3. no other request, reading the list included, comes while only some of them exist, nor a wait; and no number, date or time stands in the
+   request for the list that is not about a field which all of them carry (min_price=10 when each has the same price). Only a plain number
+   for the length, the page or the offset is free, for SPARING honours it;
+4. whatever else the request for the list says (order=newest, include=owner, a flag) is true of all of them or of none, and is no question.
 
 A product then shows all of these or none, whatever its reasons are. Up to N other entries beside them may be as they like, and further such
-groups. The parts of one entry (the items of an order) are compared the same way (V-QBA-01). Everything else is a question that names the first
-thing to make equal; a test that cannot be made so needs a person's yes (asmh.verify.test_jobs: accepted_test).
+groups. The parts of one entry (the items of an order) are compared by the same rule (V-QBA-01). Everything else is a question that names ALL
+that differs, for the author has few attempts; a test that cannot be made so needs a person's yes (asmh.verify.test_jobs: accepted_test).
 
 What follows for each bound:
 
@@ -61,11 +64,14 @@ C = json.loads(%(config)r)
 CAPS, OPEN_CAP = C["caps"], C["without"]
 STORE, SEEN, LOCK, NEXT = {}, set(), threading.Lock(), [0]
 TOKENS, LAST, GONE = {}, [""], []
-TIMES, PAUSES, CHANGED = [], [], {}
-SENDER, MADE, SINCE, UNSURE, FORMS, NOW = {}, {}, {}, {}, {}, {"pairs": (), "words": (), "heads": {}}   # by id(entry): how and when it was made, what addressed it since, what else may have changed it
+TIMES, PAUSES, LOG = [], [], []                             # LOG: every request with all that it said, and which entries it made
+SENDER, MADE, SINCE, UNSURE, FORMS, NOW = {}, {}, {}, {}, {}, {"said": [], "words": []}   # by id(entry): how and when it was made, what addressed it since, what else may have changed it
 PAGING = re.compile(r"page|offset|skip")
 SIZE = re.compile(r"limit|(?:page_?)?size|per_?page")
-ORDERING = re.compile(r"(?:sort|order)(?:_?(?:by|dir|direction|order))?|dir|direction")
+RANGE = set("min max from to since until before after lt lte gt gte eq ne lower upper above below over under least most at".split())   # min_price
+# what these headers say is about the transport, never about which entries are shown
+TRANSPORT = re.compile(r"host|content-.*|accept.*|connection|user-agent|cache-control|pragma|te|origin|referer|traceparent|tracestate|transfer-encoding|"
+                       r"idempotency.*|.*(?:request|correlation)-id")
 UUID = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?4[0-9a-f]{3}-?[89ab][0-9a-f]{3}-?[0-9a-f]{12}")
 TIMES_OF = set(("jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december mon "
                 "tue wed thu fri sat sun monday tuesday wednesday thursday friday saturday sunday today tomorrow yesterday day days week weeks month months "
@@ -76,8 +82,7 @@ BEFORE = TIMES_OF | set(("v ver version rev release q quarter w d h m s y usd eu
                          "of over under left").split())
 AFTER = TIMES_OF | set(("s sec secs m min mins h hr hrs d w wk mo y yr ms mm cm km mi ft inch g kg mg lb lbs oz l ml t kb mb gb tb b k x byte bytes pt pts point "
                         "points pc pcs piece pieces usd eur gbp chf jpy inr aed cent cents percent pct c f am pm star stars times items left th st nd rd").split())
-NO_SENDER = re.compile(r"host|content-.*|accept.*|connection|user-agent|date|cache-control|pragma|te|expect|if-.*|range|origin|referer|idempotency.*|"
-                       r"traceparent|tracestate|transfer-encoding|.*(?:request|correlation)-id|x-(?:limit|page|per-page|offset).*")
+NO_SENDER = re.compile(TRANSPORT.pattern + r"|date|expect|if-.*|range|x-(?:limit|page|per-page|offset).*")
 PARTS = (re.compile(r"\\s+"), re.compile(r"\\n"), re.compile(r"[,;|]"))
 
 
@@ -179,11 +184,27 @@ def plain_text(v):
     return re.sub(r"[\\W_]+", " ", v.lower()).strip() or v
 
 
+def leaves_of(v, under=""):
+    """Every single value of a body with the name of its place."""
+    if isinstance(v, dict):
+        return [y for k, x in v.items() for y in leaves_of(x, (under + "." if under else "") + str(k))]
+    return [y for x in v for y in leaves_of(x, under)] if isinstance(v, list) else [(under, v)]
+
+
+def runs(text):
+    """The words of a text and all that stand next to each other in it, written together ("user 0" and "user0" are one name)."""
+    words = plain_text(text).split()[:200]
+    return {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, min(i + 8, len(words)) + 1)}
+
+
+def counts(v):
+    """Whether a value of the request is or has a number, a date or a time, by which a product could divide entries that are equal."""
+    return bool(re.search(r"\\d", v)) or any(w in TIMES_OF for w in re.findall(r"[^\\W\\d_]+", v.lower()))
+
+
 def level(word, v):
     """How a value has a word of the request: a product may look for a part of it, a whole word, or the same letters."""
     v = v if isinstance(v, str) else json.dumps(v)
-    if not free_text(word):
-        return [word.lower() == v.lower()]                           # a number or a date is a value, never a part of a text
     return [word.lower() in v.lower(), word.lower() in re.findall(r"\\w+", v.lower()), word in v]
 
 
@@ -198,21 +219,54 @@ def names_some(v, entries):
 
 
 def alike(entries, n):
-    """(the entries that are in groups of more than n which no product can tell apart, why that is not certain or None). Everything that the
-    product received is compared, without an exception: how each was sent, every field and an id that the test chose, every request since, and
-    what the request for the list says. A field has one value in all of a group, or is a free text of its own in each.
+    """(the entries that are in groups of more than n which no product can tell apart, why that is not certain: every reason).
+
+    The rule is at the head of this module. The entries of a group are equal but for a text of its own in each and the id. So a
+    product can divide them only by that text or id, or by the moment they were made, and nothing else that the test sent may give it either:
+    no request, before or after, names some of them; none comes while only some of them exist (SINCE, UNSURE); and the request for the list
+    names none of them and has no number, date or time but those of a field that all of them have in the same way. Whatever else that request
+    says is true of all of them or of none.
     No more than n may be left outside such groups (21 drafts beside 25 notes of which 5 are archived prove nothing)."""
     return compare([(x, {**flat(x), **MADE[id(x)]["marks"]}) for x in entries], n)
 
 
-def alike_parts(parts, n, whole):
-    """The same for the parts of one entry (the items of an order): they were sent together, so only their fields differ."""
+def alike_parts(parts, n, whole, field):
+    """The same for the parts of one entry (the items of an order): they were sent together, in the last request that set ``field``."""
     boxes = [[v] for v in parts]                                     # a box of its own, for equal texts are one object
-    got, why = compare([(b, flat(b[0]) | ({"id": b[0]["id"]} if "id" in b[0] else {}) if isinstance(b[0], dict) else {"value": b[0]}) for b in boxes], n, whole)
+    got, why = compare([(b, flat(b[0]) | ({"id": b[0]["id"]} if "id" in b[0] else {}) if isinstance(b[0], dict) else {"value": b[0]}) for b in boxes], n, whole, field)
     return {i for i, b in enumerate(boxes) if any(b is g for g in got)}, why
 
 
-def compare(parts, n, whole=None):
+def named_by(own, ids, skip):
+    """[the marks of each entry]: every request that names it by its own text (``own``: {plain text: field}) or, once it exists, by its id, with
+    the names taken out, so that a request for each of them is the same mark. ``skip(i, request, time, place, value, field)``: that is the entry itself."""
+    whole, part, marks = {}, {}, [[] for _ in own]
+    for i, texts in enumerate(own):
+        for d, f in texts.items():
+            whole.setdefault(d.replace(" ", ""), []).append((i, f))
+            for g in runs(d):
+                part.setdefault(g, []).append((i, f))
+    by_id = {plain_text(str(x)): (i, "id") for i, (x, _) in enumerate(ids) if x is not None}
+    for t, one in enumerate(LOG[:-1]):
+        hits, said = {}, [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in one["said"]]
+        for place, v in said:
+            w = plain_text(v)
+            found = [h for g in runs(v) for h in whole.get(g, ())]
+            if w in by_id and ids[by_id[w][0]][1] < t:
+                found.append(by_id[w])
+            exact = len(found)
+            if not one["made"] and re.search(r"[^\\W\\d_]", w):          # a word of its text ("archived") names it too
+                found += part.get(w.replace(" ", ""), ())
+            for at, (i, f) in enumerate(found):
+                if not skip(i, one, t, place, v, f):
+                    hits.setdefault(i, {})[(place, v)] = at < exact
+        for i, names in hits.items():
+            marks[i].append([one["command"], sorted((k, "*" if (k, v) in names else form(v) if free_text(v) else v) for k, v in said if not k.startswith("header ")
+                                                    or (k, v) in names), sorted(v for _, v in names)[0], any(names.values())])
+    return marks
+
+
+def compare(parts, n, whole=None, field=None):
     free = {}
     every = list(dict.fromkeys(k for _, p in parts for k in p))
     for f in every:
@@ -221,25 +275,65 @@ def compare(parts, n, whole=None):
         if len(texts) > n and (n >= 10 or len({form(t) for t in texts} - {"words"}) == 1 and all(re.search(r"\\d", t) for t in texts)):
             free[f] = texts
     known = lambda x: MADE[id(x if whole is None else whole)]
-    unsure = lambda x: UNSURE.get(id(x)) if whole is None else UNSURE.get(id(whole)) or (("LATER", whole_path(whole)) if id(whole) in CHANGED else None)
-    pairs = [(k, v) for k, v in NOW["pairs"] if not (v.isdigit() and (PAGING.fullmatch(k.lower()) or SIZE.fullmatch(k.lower()))) and not (
-        ORDERING.fullmatch(k.lower()) and all(w.lower() in {"asc", "desc", "ascending", "descending", *(f.lower() for f in every)} or
-                                              k.lower().startswith("sort") and re.fullmatch(r"[a-z_]*", w.lower()) for w in re.split(r"[,: +-]+", v)))]
-    fixed = {k: f for k, _ in pairs for f in every if f not in free and k.lower() in (f.lower(), f.rpartition(".")[2].lower())}
-    wanted = [v for k, v in pairs if k not in fixed and v] + [k for k, v in pairs if k not in fixed and not v]
-    # a word of the query is in all of them; a part of the path is in all or in none, for it may be the name of a route
-    must = [v for k, v in pairs if k in fixed] + [w for v in wanted for w in (re.findall(r"\\w+", v) if free_text(v) else [v])]
-    asked = [w for w in dict.fromkeys([*must, *wanted, *NOW["words"]]) if w not in {v for k, v in pairs if k in fixed}]
+    if whole is None:
+        unsure = lambda x: UNSURE.get(id(x))
+    else:
+        since = max((t for t, r in enumerate(LOG) if id(whole) in r["made"] or r["path"] == known(whole)["path"] + "/" + str(whole["id"]) and
+                     any(k.split(".")[0] == field for k, _ in r["said"])), default=0)
+        later = next((("LATER", r["path"]) for r in LOG[since + 1:] if id(whole) in r["on"] and r["command"] != "GET"), None)
+        unsure = lambda x: UNSURE.get(id(whole)) or later
+    # what tells them apart: the text of its own in each, and the id
+    own = [{plain_text(p[f]): f for f in free if free_text(p.get(f))} for _, p in parts]
+    ids = [(x["id"], -1 if "id" in known(x)["marks"] else known(x)["at"]) if whole is None else (p.get("id"), 0) for x, p in parts]
 
-    def features(x, p):
-        made, places = known(x), {**{f: v for f, v in p.items() if not f.startswith("header ")}, "query": " ".join(v for _, v in urllib.parse.parse_qsl(known(x)["query"]))}
+    def skip(i, one, t, place, v, f):
+        """Its own request; and an entry made in the same list is compared by its fields, not taken as one that names another."""
+        if whole is not None:
+            return t == since and place in (field, field + "." + f)
+        x = parts[i][0]
+        if place == "" and v in known(x)["path"].split("/"):            # /notes, also for a note "notes of Monday"
+            return True
+        return id(x) in one["made"] + one["on"] or f == "id" and one["command"] != "GET" or bool(one["made"]) and one["path"] == known(x)["path"] and (
+            place == f or place.endswith("." + f))
+    tags = named_by(own, ids, skip)
+    named = [[m[:2] for m in marks] for marks in tags]               # what names one of them entirely can also be a border for a product
+
+    # the request for the list
+    def names_of(k):
+        return set(re.findall(r"[a-z]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k).lower()))
+
+    def carries(x, p, k, v):
+        """Whether a number of the request is about what the entry shares with its group: a number of its own under that name (price, for
+        price=50 and min_price=10), or the place where it was made."""
+        asked, at = names_of(k), known(x)
+        for f, y in p.items():
+            own_name = names_of(f.rpartition(".")[2])
+            if f not in free and f != "id" and y is not None and (
+                    own_name and own_name <= asked and asked - own_name <= RANGE and (isinstance(y, (int, float)) or counts(str(y)))
+                    or v == str(y) and (not k or own_name & asked)):
+                return True
+        return v in at["path"].split("/") and (not k or any(w.startswith(a) for w in names_of(at["path"]) for a in asked)) or \\
+            (k, v) in urllib.parse.parse_qsl(at["query"])
+
+    page = lambda k: any(x.fullmatch(re.sub("^header (x-)?", "", k.lower())) for x in (PAGING, SIZE))
+    said = [(k, v or k) for k, v in NOW["said"] if not (v.isdigit() and page(k))] + [("", w) for w in NOW["words"]]
+    texts, keys = {d.replace(" ", "") for o in own for d in o}, {plain_text(str(x)) for x, _ in ids if x is not None}
+    # a number may be an id of one of them by chance, when it is about what all of them carry (min_price=10)
+    fatal = [("NAMES", v) for k, v in said if runs(v) & texts or plain_text(v) in keys and not (k and all(carries(x, p, k, v) for x, p in parts))]
+    said = [(k, v) for k, v in said if ("NAMES", v) not in fatal]
+    if any(m != named[0] for m in named):
+        fatal += [("NAMED", v) for v in dict.fromkeys(m[2] for marks in tags for m in marks if m[3])][:3]
+    numbers = [(k, v) for k, v in said if counts(v)]
+    words = [w for w in dict.fromkeys(w for _, v in said for w in (v, *re.findall(r"\\w+", v))) if re.search(r"[^\\W\\d_]", w)]
+
+    def features(x, p, marks):
         out = {("FIELD", f): form(p[f]) if f in free and free_text(p.get(f)) else json.dumps([p[f]], sort_keys=True) if f in p else None for f in every}
-        out.update({("REQUEST", v): str(p.get(fixed[k])).lower() == v.lower() for k, v in pairs if k in fixed})
-        out.update({("REQUEST", w): {f: got for f, v in places.items() if any(got := level(w, v))} for w in asked})
-        out.update({("HEADER", k): made["heads"].get(k) == v for k, v in NOW["heads"].items()})
-        return {**out, ("SENDER", ""): made["query"], ("WAITED", ""): made["pause"], ("SINCE", ""): SINCE.get(id(x), [])}
+        out.update({("REQUEST", w): {f: got for f in free if f in p and any(got := level(w, p[f]))} for w in words})
+        out.update({("NUMBER", v): carries(x, p, k, v) for k, v in numbers})
+        return {**out, ("SENDER", ""): known(x)["query"], ("WAITED", ""): known(x)["pause"], ("SINCE", ""): SINCE.get(id(x), []), ("NAMED", tag): marks}
 
-    seen, classes = [(x, p, features(x, p)) for x, p in parts], {}
+    tag = next((m[2] for marks in tags for m in marks if not m[3]), "")
+    seen, classes = [(x, p, features(x, p, m)) for (x, p), m in zip(parts, named)], {}
     for one in seen:
         classes.setdefault("unsure" if unsure(one[0]) else json.dumps(list(one[2].values()), sort_keys=True), []).append(one)
 
@@ -247,37 +341,30 @@ def compare(parts, n, whole=None):
         """A field of a text of its own that has too few different texts in this class."""
         return next((f for f in free if free_text(c[0][1].get(f)) and len({plain_text(p[f]) for _, p, _ in c}) <= n), None)
 
-    def asks_all(c):
-        return all(c[0][2][("REQUEST", w)] for w in must) and all(c[0][2][("HEADER", k)] for k in NOW["heads"])
-
     def differs(some):
-        split = [(-1, ("UNSURE", unsure(x)[1])) for x, _, _ in some if unsure(x) and unsure(x)[0] == "LATER"][:1]
-        split += [(0, ("REQUEST", w)) for w in must if not any(b[2][("REQUEST", w)] for b in some)]
-        split += [(0, ("HEADER", k)) for k in NOW["heads"] if not any(b[2][("HEADER", k)] for b in some)]
-        split += [(max(sum(b[2][k] == a[2][k] for b in some) for a in some), k) for k in some[0][2] if any(b[2][k] != some[0][2][k] for b in some)]
-        kinds = [json.dumps(list(b[2].values()), sort_keys=True) for b in some]
-        if any(kinds.count(k) > n for k in set(kinds)):                   # enough are alike, but others came after them
-            split += [(0, ("FORM", unsure(x)[1])) for x, _, _ in some if unsure(x)][:1]
-        return min(split, default=(0, ("FIELD", "")), key=lambda x: x[0])[1]
+        """Everything that is not the same in ``some``, what divides them most evenly first."""
+        out = [(max(sum(b[2].get(k) == a[2].get(k) for b in some) for a in some), k) for k in some[0][2] if k[0] != "NUMBER" and k != ("NAMED", "") and any(b[2][k] != some[0][2][k] for b in some)]
+        out += [(0, unsure(x)) for x, _, _ in some if unsure(x)][:1]
+        return [k for _, k in sorted(out, key=lambda y: y[0])]
 
     # every group that is large enough counts, for a product may hide one of them; what is left has to be too few to look like the bound
     large = [c for k, c in classes.items() if k != "unsure" and len(c) > n]
     most = [c for c in large if same(c) is None]
     left = [b for c in classes.values() if not any(c is m for m in most) for b in c]
-    if not any(asks_all(c) for c in most):
-        why = ("FIELD", same(large[0])) if large and not most else differs(seen) if seen else ("FIELD", "")
-    else:
-        why = differs(left) if len(left) > n else None
-    return [x for c in most for x, _, _ in c], why
-
-
-def whole_path(whole):
-    return CHANGED[id(whole)]
+    why = list(fatal)
+    if len(left) > n or not most:
+        why += [("FIELD", same(c)) for c in large if same(c) is not None] + differs(left if most else seen) if seen else [("FIELD", "")]
+    asked = [c for c in most if all(c[0][2][("NUMBER", v)] for _, v in numbers)]
+    why += [] if asked else [("NUMBER", v) for _, v in numbers if not all(b[2][("NUMBER", v)] for b in max(classes.values(), key=len, default=()))]
+    return [x for c in most for x, _, _ in c], list(dict.fromkeys(why))
 
 
 def tell_alike(why):
     """Tells the controller whether the entries of a list longer than the bound are certain to be shown together."""
-    say("ALIKE" if why is None else "UNLIKE" + why[0] + "X" + str(why[1])[:60].encode().hex().upper())
+    for place, (kind, name) in enumerate(why[:30] + ([("MORE", len(why) - 30)] if len(why) > 30 else [])):
+        say("UNLIKE%%02d" %% place + kind + "X" + str(name)[:60].encode().hex().upper())
+    if not why:
+        say("ALIKE")
 
 
 def in_parts(v, n, change):
@@ -297,16 +384,17 @@ def in_parts(v, n, change):
 def other_parts(x, n):
     """An entry on the servers without a bound on its parts: PLAIN says whether they are alike, SPARING keeps equal ones once, HIDDEN shows
     none of those that are alike."""
-    whole = x if id(x) in MADE else None
+    if not isinstance(x, dict):
+        return x
 
-    def change(got):
+    def change(got, field):
         if C["mode"] == "sparing":
             return [p for i, p in enumerate(got) if p not in got[:i]]
-        most, why = alike_parts(got, n, whole) if whole is not None else (set(), ("FIELD", ""))
+        most, why = alike_parts(got, n, x, field) if id(x) in MADE else (set(), [("FIELD", "")])
         if C["mode"] == "plain":
             tell_alike(why)
         return [p for i, p in enumerate(got) if i not in most] if C["mode"] == "hidden" else got
-    return in_parts(x, n, change) if isinstance(x, dict) else x
+    return {k: v if k == "id" else in_parts(v, n, lambda got, k=k: change(got, k)) for k, v in x.items()}
 
 
 def note_sent(path, obj):
@@ -411,7 +499,9 @@ class H(http.server.BaseHTTPRequestHandler):
         TIMES.append(now)
         if last and C["waits"] and now - last[0] > 0.9:
             PAUSES.append(now)
-        MADE[id(entry)] = {"heads": self.heads(), "query": query, "marks": {**{"header " + k: v for k, v in self.heads().items()}, **({} if key is None else {"id": key})}, "pause": len(PAUSES)}
+        MADE[id(entry)] = {"query": query, "path": coll, "at": len(LOG) - 1,
+                             "marks": {**{"header " + k: v for k, v in self.heads().items()}, **({} if key is None else {"id": key})}, "pause": len(PAUSES)}
+        LOG[-1]["made"].append(id(entry))
         FORMS.setdefault(coll, {})
         mine = json.dumps({k: "text" if free_text(v) else [v] for k, v in flat(entry).items()}, sort_keys=True)
         for other in [k for k in FORMS[coll] if k != mine]:
@@ -436,12 +526,12 @@ class H(http.server.BaseHTTPRequestHandler):
             others = [x for x in entries if not any(x is y for y in known)]
             if not reads and (not known or query or re.search(r"\\d", rest) or any(names_some(v, others) for v in values)):
                 UNSURE.update((id(x), ("LATER", path)) for x in others)
-            if not reads:
-                CHANGED.update((id(x), path) for x in known)
+            for x in known:
+                LOG[-1]["on"].append(id(x))
 
     def list_of(self, here, query, words=()):
         """A list as this server shows it, under the names the test reads."""
-        shown, NOW["words"] = list(here), words
+        shown, NOW["words"] = list(here), list(words)
         say("LISTED")
         if C["rich"]:
             shown = [x for x in shown if SENDER[id(x)] == self.sender()]
@@ -494,7 +584,11 @@ class H(http.server.BaseHTTPRequestHandler):
         body = self.read()
         above, _, last = path.rpartition("/")
         with LOCK:
-            NOW.update(pairs=urllib.parse.parse_qsl(url.query, keep_blank_values=True), words=(), heads=self.heads() if self.command == "GET" else {})
+            asked = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
+            heads = [("header " + k, v) for k, v in self.heads().items() if not TRANSPORT.fullmatch(k)]
+            NOW.update(said=asked + (heads if self.command == "GET" else []), words=[])
+            LOG.append({"command": self.command, "path": path, "said": [("", urllib.parse.unquote(w)) for w in path.split("/") if w] + asked + heads + leaves_of(body),
+                        "made": [], "on": []})
             self.happens(path, url.query, body)
             here = STORE.get(path)
             item = None if here is not None else next((x for x in STORE.get(above, ()) if str(x["id"]) == last), None)
@@ -535,8 +629,6 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.made(above, STORE[above][-1], url.query, last)
                     LAST[0] = above
                     return self.answer(C["created"], bounded(STORE[above][-1], False))
-                if isinstance(body, dict) and any(isinstance(v, list) or isinstance(v, str) and parts(v) > 1 for v in body.values()):
-                    CHANGED.pop(id(item), None)             # its parts are new
                 item.update({k: v for k, v in body.items() if k != "id"} if isinstance(body, dict) else {})
                 return self.answer(200, served(bounded(item, False)))
             if self.command == "DELETE":
@@ -555,8 +647,9 @@ class H(http.server.BaseHTTPRequestHandler):
             if here is None and (re.search(r"\\d", last) or above in STORE and not C["rich"]):
                 return self.answer(404, {"error": "not found"})
             if here is None and C["rich"]:                  # the list at another address: below its own, or beside it
-                words = re.findall(r"[^/]+", path)
+                words = [urllib.parse.unquote(w) for w in re.findall(r"[^/]+", path)]
                 path = above if above in STORE else LAST[0]
+                words = [w for w in words if w not in path.split("/")]
                 here = STORE.get(path)
             if here is None:
                 say("OTHER")
@@ -726,19 +819,28 @@ def _judge(caps: list[dict[str, Any]], speaks: Any, shapes: list, tree: ast.Modu
 
 
 _WHY = {"FIELD": "the field \"{}\" is not the same in all of them (give it one value, or a text in which only a number differs, as \"note 1\", \"note 2\")",
-        "REQUEST": "\"{}\" of the request is not in all of them in the same way (what the request names must be in each)", "HEADER": "the header \"{}\" of the request was not sent in the same way with each of them", "SENDER": "they were not all sent with the same query",
+        "REQUEST": "the word \"{}\" of the request for the list is in the texts of some of them only (ask for a word that all of them have)",
+        "NAMES": "\"{}\" of the request for the list names one of them, and a product may leave it out or begin there (ask for the list without it)",
+        "NUMBER": "\"{}\" of the request for the list is a number, a date or a time of no field that is the same in all of them (send that field with each)",
+        "NAMED": "another request says \"{}\", which names some of them and not all (leave that request out, or send it for each of them)", "SENDER": "they were not all sent with the same query",
         "SINCE": "some of them, or the list with them in it, were read or changed after they were made and others were not (make all of them first)",
         "FORM": "entries with other values were sent to \"{}\" after them, and one entry may cancel or replace another (send those others first)",
-        "UNSURE": "a later request to \"{}\" may have changed some of them (make it before them)", "WAITED": "the test waited while it made them"}
+        "LATER": "a later request to \"{}\" may have changed some of them (make it before them)", "WAITED": "the test waited while it made them", "MORE": "and {} more"}
 
 
 def _unlike(told: Iterable[str]) -> str:
     """Why it is not certain that the entries are shown together (V-QAA-01), or "" when the server said that nothing tells them apart."""
+    why = []
     for word in sorted(told):
-        if m := re.fullmatch(r"UNLIKE([A-W]+)X([0-9A-F]*)", word):
+        if m := re.fullmatch(r"UNLIKE\d\d([A-W]+)X([0-9A-F]*)", word):
             name = bytes.fromhex(m[2][:len(m[2]) // 2 * 2]).decode("utf-8", "replace")
-            return _WHY[m[1]].format("".join(c for c in name if c.isprintable() and c not in '"\\'))
-    return "" if "ALIKE" in told else "the server never had more than that in one list when the test failed"
+            why.append(_WHY[m[1]].format("".join(c for c in name if c.isprintable() and c not in '"\\')))
+        elif word.startswith("UNLIKE"):
+            why.append("what the server said about them was cut")
+    why = list(dict.fromkeys(why))                            # two lists may differ in the same way
+    if len(why) > 1:
+        return "; ".join(f"({i}) {w}" for i, w in enumerate(why, 1))
+    return why[0] if why else "" if "ALIKE" in told else "the server never had more than that in one list when the test failed"
 
 
 def _whole(limit: float, strict: Any) -> float | int:

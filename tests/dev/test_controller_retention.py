@@ -645,6 +645,27 @@ def test_the_packet_with_the_tests_in_plain_text_goes_with_them(svc, ends):
     assert not [x for x in svc.look(prj).holdings()["items"] if "packet" in x[0]] and not B.packet_dir(svc.now, prj).exists()
 
 
+def test_each_of_the_three_kinds_of_files_for_a_person_goes_by_its_own_rule(svc):
+    """The join of V-TCA-02: the owner's question about a test and the test of an approval's review lie in one folder and both end in .txt."""
+    from asmh.verify import controller_bodies as B
+    prj = new_id("prj")
+    s, (h, *_) = _fill(svc.now, prj)
+    s.real.id = "vs_1"
+    question = Path(B.owner_questions(s.real, asked={h: "May this test stand?"}, keep=[])[h])
+    body = Path(B.review_bodies(s.real, handles=[h])[h])
+    packet = Path(B.review_packet(s.real, packet=_packet(svc, s, [h])))
+    assert len({question, body, packet}) == 3
+    B.review_packet(s.real, packet=None)
+    assert question.is_file() and body.is_file() and not packet.exists()
+    B.review_bodies(s.real, handles=[])
+    assert question.is_file() and not body.exists()
+    body = Path(B.review_bodies(s.real, handles=[h])[h])
+    B.owner_questions(s.real, asked={}, keep=[])
+    assert body.is_file() and not question.exists()
+    B.review_bodies(s.real, handles=[])
+    assert not question.parent.exists()
+
+
 @pytest.mark.parametrize("ends", ["shred", "revoke", "period", "answered", "other answered"])
 def test_the_body_a_person_reads_goes_with_its_question_and_no_sooner(svc, ends):
     """The two kinds of review share a folder: the answer to the packet of all tests took the body of a test another approval still asked about."""
