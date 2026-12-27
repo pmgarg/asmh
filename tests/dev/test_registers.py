@@ -62,8 +62,8 @@ def test_every_registered_site_exists():
     """Proves AT-FR-SM-16: every register entry names a real site (registers complete)."""
     missing = []
     for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
-        if entry.endswith(("apv_items.item", "merge_checks.quality_targets")):
-            continue                                             # nested helpers, listed only so the scan can name it
+        if entry.endswith(("apv_items.item", "merge_checks.quality_targets", "reference_runs.of")):
+            continue                                             # nested helpers, listed only so the scan can name them
         try:
             resolve(entry)
         except (ImportError, AttributeError):

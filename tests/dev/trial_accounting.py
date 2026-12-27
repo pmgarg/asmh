@@ -87,6 +87,11 @@ def provider_total(report: Mapping[str, Any], earlier: Mapping[str, Any] | None)
             "probe_usd": round(before["probe_usd"] + float((report.get("protocol_probe") or {}).get("usd") or 0.0), 6)}
 
 
+def earlier_figures(earlier: Mapping[str, Any] | None) -> dict[str, Any]:
+    """What the trial booked before this generation, as :func:`provider_total` counts it."""
+    return provider_total({}, earlier)
+
+
 def earlier_generations(meta: Mapping[str, Any]) -> dict[str, Any] | None:
     """The provider figures the trial's identity record kept for its earlier generations, None in the first one. A generation that
     was lost, or that ended before these figures were kept, is a problem: its provider money is not known call by call."""

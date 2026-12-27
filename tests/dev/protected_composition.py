@@ -191,6 +191,20 @@ class SignerZone(_Zone):
             raise
 
 
+NEW_TRIAL = ("Its evidence could not be accepted at the end. When a service was put back from a backup that is older than this trial's last work, "
+             "begin a new trial under a new reservation (tools/setup_zones.md, \"Later\")")
+
+
+def signature_problem(count: Mapping[str, Any]) -> str | None:
+    """Why the evidence signed for a trial's project cannot count (None: it can). `count`: "signatures" of :meth:`ControllerZone.report`. The
+    numbers are the services' own, which this account cannot write; they only grow, so what they show at a trial's resume stays true."""
+    if not count.get("in_own_sessions", 0) <= count.get("by_signer", -1):
+        return f"the signer's log has fewer signatures for this project than the trial has evidence; it was lost or is an older copy ({dict(count)})"
+    if count.get("not_by_this_trial") != 0 or count.get("not_by_this_service") != 0:
+        return f"this project has evidence that the trial did not ask for, or signatures of another service ({dict(count)})"
+    return None
+
+
 class ControllerZone(_Zone):
     """One trial's session with the verification controller's service: `service` stands at the seams of the plane, `producer` where a signer
     of evidence is expected. `signer`: the trial's :class:`SignerZone`, whose lifecycle certificate signs the proofs of deletion."""
@@ -200,6 +214,14 @@ class ControllerZone(_Zone):
         from asmh.verify.api import VerificationService
         self.project, self.zone, self.harness_version = project, signer, harness_version
         super().__init__("controller", sessions)
+        if sessions is not None:                                          # V-TBB-04: what cannot be accepted at the end is refused before it costs
+            try:
+                problem = signature_problem(self.report()["signatures"])
+                if problem:
+                    raise PolicyDenied(f"OWNER: this trial does not go on; nothing was spent: {problem}. {NEW_TRIAL}")
+            except BaseException:
+                self.close()
+                raise
         self.service = VerificationService(CallClient(self.session, reopen=self.renewed), project)
         self.producer = RemoteProducer(signer.signer)
 
@@ -264,6 +286,17 @@ class Broker(_Zone):
         return {"service_uid": self.session.uid, "calls": s["calls"], "own_sessions": list(self.mine.ids), "spent_usd": round(own, 6),
                 "foreign_sessions": sorted(foreign), "not_by_this_trial_usd": round(sum(foreign.values()), 6), "booked_usd": round(upper, 6), "uncertain_usd": round(unsure, 6),
                 "agrees": not foreign and upper - unsure - eps <= own <= upper + eps}
+
+
+def require_whole_books(broker: Broker, booked: Mapping[str, Any] | None) -> None:
+    """USD 0, before a paid trial goes on (V-TBB-04): the broker's books still hold what the trial paid in its earlier generations and nothing of
+    another. `booked`: what the trial kept of them (earlier_generations), None in its first one. Books that name more than the trial does are
+    no loss: a generation that was lost kept no figure."""
+    got = broker.report(booked or {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0})
+    least = got["booked_usd"] - got["uncertain_usd"]
+    if got["foreign_sessions"] or got["spent_usd"] < least - 5e-6 * max(1, (booked or {}).get("calls", 0)):
+        raise PolicyDenied(f"OWNER: this trial does not go on; nothing was spent: the broker's books name USD {got['spent_usd']} for its sessions, the trial at "
+                           f"least USD {round(least, 6)}, and other sessions of the reservation are {got['foreign_sessions'] or 'none'}. {NEW_TRIAL}")
 
 
 def zones_deployed() -> bool:
@@ -448,10 +481,8 @@ def evidence_problems(report: Mapping) -> list[str]:
     keys = {(k["identity"], k["project_id"]) for k in signing.get("keys") or () if k.get("status") == "ACTIVE"}
     if signing.get("mode") != DEPLOYED or (CONTROLLER, signing.get("project_id")) not in keys:
         out.append(f"the evidence was not signed by the deployed signer with a key of this project ({signing.get('mode')})")
-    count = signing.get("signatures") or {}
-    if signing.get("mode") == DEPLOYED and (count.get("not_by_this_trial") != 0 or count.get("not_by_this_service") != 0 or
-                                            not count.get("in_own_sessions", 0) <= count.get("by_signer", -1)):
-        out.append(f"this project has evidence that the trial did not ask for, or signatures of another service ({signing.get('signatures')})")
+    if signing.get("mode") == DEPLOYED and (problem := signature_problem(signing.get("signatures") or {})):
+        out.append(problem)
     if (report.get("separation") or {}).get("problems") != []:
         out.append("signer, verification controller and broker were not shown to be separated from the trial's account")
     proof = report.get("sandbox_proof") or {}

@@ -76,7 +76,7 @@ def test_a_shred_leaves_no_key_and_no_content(svc):  # noqa: F811
     shutil.copytree(svc.root / "c/kms", copy)
     got = _ask(svc.look(prj), prj, "shred", env)
     assert got["status"] == "SHREDDED" and got["data_keys_destroyed"] == 2 and got["files_deleted"] >= 4
-    assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}} and svc.now.kms.project_status(prj) == "SHREDDED"
+    assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}, "status": "SHREDDED"} and svc.now.kms.project_status(prj) == "SHREDDED"
     left = [p for p in (svc.root / "c").rglob(f"*{prj}*")]
     assert sorted(left) == [svc.root / f"c/ledger/{prj}.jsonl", svc.root / f"c/ledger/{prj}.jsonl.count"]
     assert not any(b"secret" in p.read_bytes() for p in left)
@@ -173,7 +173,7 @@ def test_a_shred_that_a_crash_cut_off_ends_at_the_next_question_or_session(svc, 
         assert len(svc.look(prj).holdings()["items"]) == 4
         svc.days = 2                                                         # the order is over by now, and it was followed in time
         assert _ask(svc.look(prj), prj, "shred", env)["status"] == "SHREDDED" if how == "question" else O.prepare(svc.now, prj) == "SHREDDED"
-        assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}}
+        assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}, "status": "SHREDDED"}
         svc.days = 0
 
 

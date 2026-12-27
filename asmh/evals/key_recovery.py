@@ -28,15 +28,14 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
 from asmh.evals import away_backup
-from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, key_bytes, key_file
+from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, key_bytes, key_file, \
+    keys_of_the_signer
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/2"
 DEMONSTRATION_FILE = "key-recovery.json"
@@ -248,8 +247,8 @@ def services_part(config: str | os.PathLike, *, checkout: Path | str | None = No
     zoned = service_backup.zones()
     if zoned is None:
         return None
-    doc = _doc(config, checkout)
-    return service_backup.take(zoned, key_bytes(doc)[0], project=doc[OPERATIONS_PROJECT], now=now())
+    custodian = keys_of_the_signer(zoned)[KEY_FILE][1]                    # never by the runner's file, which `doc` is
+    return service_backup.take(zoned, custodian, project=_doc(config, checkout)[OPERATIONS_PROJECT], now=now())
 
 
 def try_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
@@ -328,8 +327,7 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         raise PolicyDenied("there is no backup to restore yet: let one trial without provider calls run on this deployment first")
     drills = Path(doc["drills_root"])
     drills.mkdir(mode=0o700, parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="key-recovery-", dir=drills))
-    try:
+    with workdirs.held_after_sweep("key-recovery", dir=drills) as work:
         copy_database(live, work / "kms.sqlite")
         Kms(work / "kms.sqlite", master=keys[MASTER_KEY_FILE])                       # refuses another wrapping key
         (work / "restored").mkdir(mode=0o700)
@@ -346,8 +344,6 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         if out["content_problems"]:
             raise PolicyDenied("the state was restored, but not everything it needs: " + "; ".join(out["content_problems"][:5]),
                                issues=out["content_problems"])
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     demo = {"format": DEMONSTRATION_FORMAT, "operations_project": doc[OPERATIONS_PROJECT], "keys": names, "copy": _digest(raw),
             "away": {"sha256": away_backup.digest(away), "made_at": head["made_at"]}, "evidence": out["trees"]["evidence"],
             "artifacts": out["trees"].get("artifacts", 0), "at": now().timestamp(), "backup": out["backup"], "backup_taken_at": out["taken_at"], "events": out["events"],
@@ -355,7 +351,7 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     path = Path(config).expanduser().parent / DEMONSTRATION_FILE
     path.unlink(missing_ok=True)                       # an older demonstration; its attestation names it and stops counting
     _write_new(path, json.dumps(demo, indent=1, sort_keys=True).encode() + b"\n")
-    return {**demo, "written": os.fspath(path)}
+    return {**demo, "written": os.fspath(path), "backup made": away_backup.day(head["made_at"]), "newest state in it": away_backup.day(out["taken_at"])}
 
 
 def _foreign(doc: Mapping[str, Any], keys: Mapping[str, bytes], config: Path) -> list[str]:
@@ -399,7 +395,7 @@ def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         raise PolicyDenied("; ".join(bad), issues=bad)
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     head = away_backup.unpack(Path(away).expanduser(), to, keys[KEY_FILE], project=doc[OPERATIONS_PROJECT])
-    return {"written": os.fspath(to), "made_at": head["made_at"],
+    return {"written": os.fspath(to), "backup made": away_backup.day(head["made_at"]),
             "backups": [p.name for p in listing.entries(to / away_backup.BACKUPS, "backup-*")],
             "kms_copies": len(listing.entries(to / away_backup.CUSTODY, "kms-custody-*.bin"))}
 

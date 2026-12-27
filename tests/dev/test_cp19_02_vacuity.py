@@ -124,6 +124,20 @@ def test_the_store_records_the_result_and_answers_the_verdict(tmp_path):
     assert v["status"] == "UNAVAILABLE" and s.vacuity_verified(h)[1].startswith("UNAVAILABLE")
 
 
+@pytest.mark.parametrize("result, why", [
+    ({"service_not_ready": True, "junit": None}, "SERVICE_NOT_READY"), ({"junit": None}, "UNPARSEABLE_OUTPUT"), ({"junit": "<testsuite"}, "UNPARSEABLE_OUTPUT"),
+    ({"junit": '<testsuite><testcase classname="other" name="test_a"/></testsuite>'}, "RESULT_MISMATCH")])
+def test_a_null_run_without_a_result_is_no_failure_of_the_test(result, why, tmp_path):
+    """A test must FAIL on the null candidates. A run that never happened, or whose report does not bind, shows no such failure."""
+    from asmh.verify.service import ExecResult
+
+    class NoResult:
+        def blackbox(self, *a, **k):
+            return ExecResult(exit_code=0, timed_out=False, log_tail="", **result)
+    v = TA.null_candidate_runs(NoResult(), rec_with(NONE_NEW, body=FUNCTIONAL), FUNCTIONAL, port=8080, workdir=tmp_path)
+    assert v["status"] == "UNAVAILABLE" and set(v["runs"].values()) == {f"UNAVAILABLE: {why}"}, v
+
+
 def test_review_facts_name_the_test_mode_so_the_operator_rule_can_call_vacuity_verdict():
     """A's operator rule v6 calls vacuity_verdict(review_facts, vacuity): without the mode it had to assume BLACK_BOX,
     so a valid IN_PROCESS INAPPLICABLE result was refused."""
