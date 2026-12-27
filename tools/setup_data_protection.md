@@ -1,6 +1,7 @@
 # Setup A: encrypted volumes on the runner (NFR-PR-01..04, NFR-PR-07)
 
-Owner decision list 2026-12-23, "Setup A (owner runs)". You run this on the runner **pmgarg** (WSL2, Ubuntu 24.04).
+Owner decision list 2026-12-23, "Setup A (owner runs)". You run this on the computer that runs the paid trials,
+**DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04).
 The builder wrote the script and never runs it, never sees a passphrase and never touches the key it creates.
 
 ## What it makes
@@ -71,5 +72,5 @@ WSL2 kernel still lacks it, use a WSL2 kernel built with `CONFIG_DM_CRYPT` and `
 
 ## What stays open after this
 
-The rows NFR-PR-01..04 and NFR-PR-07 stay BLOCKED on OWNER until the volumes exist, `verify` passes on pmgarg and a run
+The rows NFR-PR-01..04 and NFR-PR-07 stay BLOCKED on OWNER until the volumes exist, `verify` passes there and a run
 composes data protection from this file; whole-state rollback still needs the external-anchor CR (known item K1).
