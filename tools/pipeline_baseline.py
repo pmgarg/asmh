@@ -47,7 +47,8 @@ from asmh.evals.admission import AdmissionAuthority, AdmissionVerifier  # noqa: 
 from asmh.evals.corpus import load_task, materialise_start  # noqa: E402
 from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
                                verify_report_digest)
-from asmh.evals.scoring import interface_breaks, multi_step_scores, project_metrics, public_interface  # noqa: E402
+from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
+from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
 from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
                                  run_repo_suite, run_repo_tests)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
@@ -233,14 +234,14 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
     seq = multi_step_scores(task, outcomes, admitted)
     final_snap = snaps.get(task.steps)
     build_ok = bool(final_snap and final_snap.is_dir() and run_build_check(final_snap, task))
-    interface_ok = None
+    interface_ok, interface = None, None
     if "PUBLIC_INTERFACE_COMPATIBILITY" in task.project_metrics and final_snap and final_snap.is_dir():
         after = public_interface(final_snap)
-        breaks = interface_breaks(public_interface(start), after)
-        for s in range(1, task.steps):
-            if snaps.get(s) and snaps[s].is_dir():
-                breaks += interface_breaks(public_interface(snaps[s]), after)
-        interface_ok = not breaks
+        found = [compare_interfaces(public_interface(d), after)
+                 for d in (start, *(snaps[s] for s in range(1, task.steps) if snaps.get(s) and snaps[s].is_dir()))]
+        breaks, undecided = [sorted({x for one in found for x in one[i]}) for i in (0, 1)]
+        interface_ok = False if breaks else None if undecided else True         # P0A-06: undecided is said, never taken for kept
+        interface = {"breaks": breaks[:20], "undecided": undecided[:20]}
     repo_ok = None
     if (task.brownfield or "REPO_INTEGRATION" in task.project_metrics) and final_snap and final_snap.is_dir():
         # P0EV-01: what passes is said by the original tests judged where the candidate cannot reach; its own whole suite,
@@ -251,7 +252,7 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
         repo_ok = (reported and judged["passed"] == judged["judged"]) if judged["judged"] else None if reported else False
     proj = project_metrics(task, outcomes.get(task.steps, {}), build_ok, interface_ok, repo_ok, admitted)
     return final_out, {"sequence": {**seq, "per_step_success": {str(k): v for k, v in seq["per_step_success"].items()}},
-                       "project": proj, "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
+                       "project": proj, **({"interface": interface} if interface else {}), "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
 
 
 # ------------------------------------------------------------------ executor
