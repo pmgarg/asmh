@@ -25,12 +25,13 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, canonical_json
 from asmh.verify.cli_runtime import CXX_IMAGE, cli_runner
-from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob,
+from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob, every_observation,
                                       job_inputs)
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs)
 from asmh.verify.protected_store import CONTROLLER
-from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native, seen
+from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, RegressionSuite, observations, replay, replay_native, seen,
+                                             with_observations)
 from asmh.verify.testhost_runtime import testhost_runner
 
 PHASE = 2                       # the phase whose deployment activates this module
@@ -86,7 +87,7 @@ class Phase2Product:
         native = native_adapter(manifest) if manifest is not None else None
         return {"exploration": EXPLORATION_FORMAT, "explore_budget": self.explore_budget, "native_budget": self.native_budget,
                 "adapter": native, "native_image": CXX_IMAGE if native else None,
-                **({"withdrawn": sorted(withdrawn)} if withdrawn else {}), **({"no_defects": sorted(no_defects)} if no_defects else {})}
+                **({"withdrawn": sorted(withdrawn)} if withdrawn else {}), **({"no_defects": sorted(set(no_defects))} if no_defects else {})}
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
@@ -131,9 +132,13 @@ class Phase2Product:
                                        "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
                 ex["completed"] = True
         decided = self.no_defects(project_id)
-        for f in ex["findings"]:                          # CR-0077: it stays in the record with who decided what, and decides nothing
-            if f.get("source") != "regression" and (sid := decided.get(seen(f))):
-                f.update(mandatory=False, no_defect=sid)
+        for f in ex["findings"]:                                # CR-0077
+            if f["class"] not in DECIDABLE_FINDINGS or f.get("source") == "regression" or not f.get("reproduction"):
+                continue
+            with_observations(f, () if native else every_observation(f["class"], f.get("where"), job.recorder.entries, job.surfaces))
+            by = [decided.get(seen(f["class"], f.get("where"), o)) for o in observations(f["reproduction"])]
+            if all(by):                                         # it stays in the record with who decided what, and decides nothing
+                f.update(mandatory=False, no_defect=by[0])
 
     def _replays(self, project_id: str, open_tests: set, act, manifest: Mapping) -> dict:
         out: dict[str, dict] = {}

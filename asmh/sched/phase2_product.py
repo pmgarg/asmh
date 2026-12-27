@@ -33,8 +33,8 @@ from asmh.core.api import RUNTIME_PHASE, ReadView, Unavailable, ValidationError,
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
-from asmh.verify.api import (DECIDABLE_FINDINGS, NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
-                             Phase2Product, committed_writes, request_test_review, route_work_item)
+from asmh.verify.api import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
+                             Phase2Product, committed_writes, observations, request_test_review, route_work_item, seen)
 
 ROUTE_RECORD = "defect_route"
 TICKET_REASON = "DEFECT_TICKET"
@@ -98,7 +98,7 @@ class ProductDefects:
 
     # ------------------------------------------------------------------ the human review of a scenario
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None, basis: str | None = None) -> dict:
+               obligation_id: str | None = None, basis: str | None = None, signed: str | None = None) -> dict:
         """A human's decision on a PROPOSED scenario. ACCEPT names the criterion of an APPROVED requirement (its version in force
         is read here, never taken from the caller) and an obligation of the current design that covers it."""
         requirement, no_defect = None, {}
@@ -107,7 +107,8 @@ class ProductDefects:
                 raise ValidationError(f"CR-0077: {why}")
             if basis not in {b["ref"] for b in self.bases()}:
                 raise ValidationError(f"CR-0077: {basis!r} is no criterion of an approved requirement and no interface of the design in force")
-            no_defect = {"versions": self.phase2.versions_of(self.pid), "basis": basis, "observed": self.observed(scenario_id)}
+            no_defect = {"versions": self.phase2.versions_of(self.pid), "basis": basis, "observed": self.observed(scenario_id),
+                         "covers": [o["seen"] for o in self.covers(scenario_id)], "signed": signed}
         if decision == "ACCEPT":
             if criterion not in set(self.cp._approved_criteria(self.pid)):
                 raise ValidationError(f"criterion {criterion!r} is not in an APPROVED requirement of this project")
@@ -133,12 +134,24 @@ class ProductDefects:
         ids = [o["session"] for t in self._of(scenario_id) for o in t["record"]["occurrences"] if o["session"] in records]
         return {"sessions": [{"session": s, "evidence": records[s]["evidence_digest"], "candidate": records[s]["binding"]["artifact"]} for s in dict.fromkeys(ids)]}
 
+    def covers(self, scenario_id: str) -> list[dict]:
+        """Every observation of the finding on record, each once: what a person is shown, and all that their decision covers (CR-0077)."""
+        out: dict[str, dict] = {}
+        for t in self._of(scenario_id):
+            r = t["record"]
+            for o in (o for repro in (r["reproduction"], *(x.get("reproduction") for x in r["occurrences"])) for o in observations(repro)):
+                if o:
+                    out.setdefault(d := seen(r["class"], r.get("where"), o), {"seen": d, "class": r["class"], "where": r.get("where"), "steps": o})
+        return list(out.values())
+
     def not_dismissible(self, scenario_id: str) -> str:
         """Why this finding cannot be called no defect now ('' = it can): while the session that showed it last also failed something mandatory
         (a start, a journey, a check, a comparison), that is repaired first, so no genuine defect is explained away beside it."""
         sessions = self.observed(scenario_id)["sessions"]
         if not sessions:
             return "no recorded session shows this finding"
+        if not 0 < (n := len(self.covers(scenario_id))) <= MAX_OBSERVATIONS:
+            return f"it was observed in {n} different ways, and a person decides about 1 to {MAX_OBSERVATIONS}: the product is repaired"
         last = sessions[-1]["session"]
         bad = sorted({f"{t['record']['class']} {t['record'].get('where')}" for t in self.tickets().values() if t["record"].get("mandatory", True)
                       and t["record"]["class"] not in DECIDABLE_FINDINGS and any(o["session"] == last for o in t["record"]["occurrences"])})

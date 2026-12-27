@@ -41,7 +41,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
 from asmh.core.api import ValidationError, canonical_json
 from asmh.verify.jcs_values import encode
@@ -398,6 +398,11 @@ def plain_name(where: str) -> str:
 
 def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | None:
     """Indices of recorded entries on which the generic oracle of ``cls`` confirms a defect at ``where``; None if it does not."""
+    return next(_evidences(cls, where, log, ix), None)
+
+
+def _evidences(cls: str, where: str, log: list[dict], ix: _Index) -> Iterator[list[int]]:
+    """Every set of recorded entries that confirms it, one after the other."""
     w = plain_name(where)
     acts = [e for e in log if _target(e["action"]) == w]
     nxt = {e["i"]: log[e["i"] + 1] if e["i"] + 1 < len(log) else None for e in log}
@@ -405,33 +410,33 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
         for e in acts:
             if _down(e["observation"]) or _code(e["observation"]) >= 500 or \
                     any((n.get("code") or 0) >= 500 for n in e["observation"].get("network") or [] if isinstance(n, Mapping)):
-                return [e["i"]]
+                yield [e["i"]]
     if cls == "CRASH":
         for e in acts:
             n = nxt[e["i"]]
             if _down(e["observation"]):
-                return [e["i"]]
+                yield [e["i"]]
             if n and n["action"].get("op") == "probe" and n["action"].get("what") == "health" and n["observation"].get("status") != "PASS":
-                return [e["i"], n["i"]]
+                yield [e["i"], n["i"]]
     if cls == "INTERFACE_MISMATCH":
         for e in acts:
             o, b = e["observation"], e["action"].get("body")
             if e["action"].get("op") == "click" and isinstance(b, Mapping) and b and all(v not in ("", None) for v in b.values()) \
                     and 400 <= _code(o) < 500 and o.get("network"):
-                return [e["i"]]
+                yield [e["i"]]
     if cls == "OBSERVATION_FAILED":
         for e in acts:
             op = ix.api.get(e["action"].get("name")) or {}     # a write that refuses an empty body answers as it should
             if (effect_of(op) == "read" and not op.get("required") and 400 <= _code(e["observation"]) and not e["action"].get("body")) or \
                     (e["action"].get("op") == "page" and e["observation"].get("status") == "FAIL"):
-                return [e["i"]]
+                yield [e["i"]]
     if cls == "CONTROL_NO_EFFECT":
         for e in acts:
             o = e["observation"]
             if e["action"].get("op") != "click" or _down(o):
                 continue
             if not o.get("network") and not o.get("ui") and "no such control" not in str(o.get("error") or ""):
-                return [e["i"]]
+                yield [e["i"]]
             ent, eff = ix.write_entity(e)
             if ent and _code(o) and _code(o) < 300:
                 before = after = None
@@ -449,17 +454,17 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                             after = (q, ids)
                             break
                 if before and after and before[2] == after[1] and _same_after(eff, e, before[0], after[0], ix):
-                    return [before[0]["i"], e["i"], after[0]["i"]]
+                    yield [before[0]["i"], e["i"], after[0]["i"]]
     if cls in ("NOT_PERSISTED", "STATE_LOST_ON_RESTART"):
         for e in reversed(log):                                # the last such record: the shortest reproduction
             if ix.made(e) and (w in ("restart", _target(e["action"])) or ix.write_entity(e)[0] == w) and (ev := _lost(cls, e, ix)):
-                return ev
+                yield ev
     if cls == "NOT_PERSISTED":
         for e in acts:
             ent, eff = ix.write_entity(e)
             o = e["observation"]
             if eff == "create" and _code(o) and _code(o) < 300 and _ack_id(o) is None and e["action"].get("body"):
-                return [e["i"]]
+                yield [e["i"]]
     if cls in ("UNEXPECTED_STATE", "VIEW_MISMATCH"):
         acked: dict[str, set] = {}
         known: dict[str, set] = {}                             # every record any view showed
@@ -491,10 +496,10 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 if cls == "VIEW_MISMATCH" and a.get("op") == "api" and one and ix.holds(e, one, rid):
                     single.setdefault(one, {})[rid] = e["i"]
                     if one in last and odd(one, last[one][1], {rid} - last[one][2]) and ix.whole(last[one][1], len(last[one][2])):
-                        return [last[one][0], e["i"]]
+                        yield [last[one][0], e["i"]]
                 continue
             if cls == "VIEW_MISMATCH" and (gone := sorted(odd(qe, qv, set(single.get(qe, ())) - ids))) and ix.whole(qv, len(ids)):
-                return [single[qe][gone[0]], e["i"]]
+                yield [single[qe][gone[0]], e["i"]]
             if qv == "db":                                     # older records a list of some records did not show
                 ids_new = {r for r in ids if not (end.old(qe, r) and any(end.explains(qe, v, r, views.changed(qe, r)) for v in listed.get(qe, ())))}
             else:
@@ -502,16 +507,34 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
             new, before = ids_new - known.setdefault(qe, set()) - acked.get(qe, set()), listed.setdefault(qe, {})
             # an older record that moves into a page is not unexpected: some view must have shown everything before
             if cls == "UNEXPECTED_STATE" and new and any(ix.whole(v, n) for v, n in before.items()):
-                return [e["i"]]
+                yield [e["i"]]
             if cls == "VIEW_MISMATCH" and qe in last and last[qe][1] != qv:
                 pi, pv, seen = last[qe]
                 if (odd(qe, qv, seen - ids) and ix.whole(qv, len(ids))) or (odd(qe, pv, ids - seen) and ix.whole(pv, len(seen))):
-                    return [pi, e["i"]]
+                    yield [pi, e["i"]]
             views.show(qe, qv, ids)
             known[qe] |= ids
             before[qv] = len(ids)
             last[qe] = (e["i"], qv, ids)
-    return None
+
+
+def every_observation(cls: str, where: str, log: list[dict], surfaces: Mapping) -> list[list[dict]]:
+    """CR-0077: the recorded steps of EVERY time the oracle of ``cls`` confirms a defect at ``where``. A finding holds one of them; whoever
+    decides about the finding decides about all, so none may stay unseen behind the first."""
+    ix, w = _Index(surfaces, log), plain_name(where)
+    out = []
+    for ev in _evidences(cls, where, log, ix) if cls in CONFIRMABLE else ():
+        if w.startswith("view ") and w[5:] not in {ix.read_view(log[i])[1] for i in ev}:
+            continue                                            # another view: a finding of its own
+        write = max((e["i"] for e in log[:max(ev)] if gives_input(e["action"])), default=None)
+        out.append([{"action": copy.deepcopy(log[i]["action"]), "observation": copy.deepcopy(log[i]["observation"])}
+                    for i in sorted({*ev, *([] if write is None else [write])}) if log[i]["action"].get("op") != "probe"])
+    return out
+
+
+def gives_input(action: Mapping) -> bool:
+    """Whether a step could change the product or hands it something, other than asking a view."""
+    return action.get("op") in ("click", "restart") or bool(action.get("op") == "api" and action.get("body"))
 
 
 MAX_STEPS = 12                         # recorded steps of one reproduction

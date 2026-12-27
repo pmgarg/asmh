@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
-from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, plain_name, still_there
+from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, gives_input, plain_name, still_there
 from asmh.verify.journeys import effect_of, synth, synth_alt
 from asmh.verify.jcs_values import decode, encode
 from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native
@@ -60,14 +61,78 @@ DECIDABLE_FINDINGS = OWNERS_FINDINGS | {"VIEW_MISMATCH", "CONTROL_NO_EFFECT", "O
 NOT_A_DEFECT = "NOT_A_DEFECT"
 
 
-def seen(finding: Mapping) -> str:
-    """CR-0077: what the exploration observed, for "the same finding in a later candidate": its class and place, the last thing it did there and how
-    the product answered. Not the way there and not the record ids and times in it, which differ from one session to the next."""
-    last = (list(finding.get("reproduction") or ()) or [{}])[-1]
-    a, o = (last.get("action") or last, last.get("observation") or {}) if isinstance(last, Mapping) else ({}, {})
-    return _digest({"class": finding.get("class"), "where": str(finding.get("where") or ""),
-                    "did": {k: str(a[k]) for k in ("op", "control", "page", "name", "command") if a.get(k) is not None},
-                    "got": {k: str(o[k]) for k in ("status", "code", "exit_code") if o.get(k) is not None}})
+MAX_OBSERVATIONS = 60                  # of one finding that a person can decide about; with more the product is repaired instead
+_MEASURED = frozenset({"i", "t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "at", "digest", "host", "screenshot"})
+# what differs between two runs of the same product: ids, times, addresses, ports and scratch directories, wherever they stand in a text
+_RUN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?"
+                  r"|\b0x[0-9a-f]+\b|(?<=[\w.\]]:)\d{4,5}(?=/|\b)|/tmp/[\w./-]+|\b1[5-9]\d{8}(?:\d{3})?(?:\.\d+)?\b", re.I)
+
+
+_ID_KEY = re.compile(r"(?:^|_)ids?$|[a-z]Ids?$")
+
+
+def _made_ids(v, key: str = "") -> set[str]:
+    """The record ids the product gave in ``v``: what stands under an id, and the rows and records a page or the database shows."""
+    if isinstance(v, Mapping):
+        return {i for k, x in v.items() for i in _made_ids(x, str(k))} | ({str(k) for k in v if _server_made(k)} if key == "records" else set())
+    if isinstance(v, (list, tuple)):
+        return {i for x in v for i in _made_ids(x, "id" if key == "rows" else key)}
+    return {str(v)} if _ID_KEY.search(key) and isinstance(v, (str, int)) and not isinstance(v, bool) and _server_made(v) else set()
+
+
+def _same_in_every_run(v, ids: set[str], key: str = ""):
+    """``v`` without what one run of the same product answers differently from the next. The values an exploration makes up are kept, and so is the
+    content of every record: which record was meant is told by that, not by its id."""
+    if isinstance(v, Mapping):
+        if key == "records":
+            return sorted((_same_in_every_run(x, ids) for x in v.values()), key=canonical_json)
+        return {str(k): _same_in_every_run(x, ids, str(k)) for k, x in v.items()
+                if k not in _MEASURED and not (k == "stdout_digest" and "stdout" in v)}
+    if isinstance(v, (list, tuple)):
+        return [_same_in_every_run(x, ids, "id" if key == "rows" else key) for x in v]
+    if _ID_KEY.search(key) and str(v) in ids:
+        return "<id>"
+    if not isinstance(v, str):
+        return v
+    for i in sorted(ids, key=len, reverse=True):
+        v = v.replace(f"'{i}'", "'<id>'") if len(i) < 6 else v.replace(i, "<id>")
+    return _RUN.sub("<run>", v)
+
+
+def observations(reproduction) -> list[list[dict]]:
+    """The recorded steps of every observation of one finding: its own, then the others the exploration made at the same place."""
+    if not isinstance(reproduction, (list, tuple)):
+        return []
+    steps = [{k: x for k, x in s.items() if k != "also"} if isinstance(s, Mapping) else {} for s in reproduction]
+    return [steps, *(o for s in reproduction if isinstance(s, Mapping) for o in s.get("also") or ())]
+
+
+def with_observations(finding: dict, others: Iterable[list[dict]]) -> None:
+    """Write into the finding's last recorded step what the check said and what else the exploration saw go wrong at the same place, each once:
+    the ticket keeps it, and a person who decides is shown it. One more than can be decided is kept, so that a decision never covers the rest."""
+    steps, key = list(finding["reproduction"]), lambda o: seen(finding["class"], finding.get("where"), o)
+    also: dict[str, list[dict]] = {}
+    for o in others:
+        if o and (k := key(o)) != key(steps):
+            also.setdefault(k, o)
+    last = {**steps[-1], **({"said": finding["detail"]} if finding.get("detail") else {}),
+            **({"also": list(also.values())[:MAX_OBSERVATIONS]} if also else {})}
+    finding["reproduction"] = [*steps[:-1], last]
+
+
+def seen(cls, where, steps) -> str:
+    """CR-0077: one observation of the exploration, for "the same finding in a later candidate": its class and place, the last thing it did there with
+    its input, the last input before that when the last step only asked a view, the product's whole answers and what the check said about them.
+    Left out: the rest of the way there, and what differs between two runs of the same product. When the finding is that the answer changes or never
+    comes, the answer itself is no part of it."""
+    last = steps[-1] if steps else {}
+    before = [] if gives_input(last.get("action") or {}) else [s for s in steps[:-1] if gives_input(s.get("action") or {})][-1:]
+    answer = {} if cls in ("NONDETERMINISTIC", "HANG") else {"got": [s.get("observation") for s in (*before, last)], "said": last.get("said")}
+    it = {"class": cls, "where": plain_name(where or ""), "did": [s.get("action") or {k: s[k] for k in s if k not in ("observation", "said")}
+                                                                  for s in (*before, last)], **answer}
+    return _digest(_same_in_every_run(it, _made_ids([steps, it])))
+
+
 ROUTE_OWNERS = {
     "IMPLEMENTATION_REPAIR": ("builder", "repair the implementation; the scenario is the failing check"),
     "ARCHITECTURE_REDESIGN": ("architect", "revise the design (interfaces, state or dependency) before any repair"),
@@ -381,10 +446,11 @@ class RegressionSuite:
 
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
                obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None,
-               basis: str | None = None, observed: Mapping | None = None) -> dict:
+               basis: str | None = None, observed: Mapping | None = None, covers: Iterable[str] = (), signed: str | None = None) -> dict:
         """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage. NOT_A_DEFECT (CR-0077)
         ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same; ``basis`` is the criterion or
-        interface under which the person says the product is right, ``observed`` the candidates and signed sessions that showed the finding."""
+        interface under which the person says the product is right, ``observed`` the candidates and signed sessions that showed the finding, ``covers`` the
+        observations (:func:`seen`) the person was shown, ``signed`` the digest of the decision they signed: without one it is no decision."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
         if e is None or e.status != "PROPOSED":
@@ -407,6 +473,11 @@ class RegressionSuite:
                 raise ValidationError(f"CR-0077: {cls} is not a finding of the exploration: change the journey, check, requirement or design it follows from")
             if cls in OWNERS_FINDINGS and "owner" not in set(self.human_roles(who)):
                 raise PolicyDenied(f"CR-0077: only the owner can say that {cls} is no defect")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(signed or "")):
+                raise PolicyDenied("CR-0077: that a finding is no defect is decided with a signature, in the signed round, not by a statement")
+            covers = sorted(set(covers))
+            if not covers:
+                raise ValidationError("CR-0077: the decision covers no recorded observation")
             if not versions:
                 raise ValidationError("CR-0077: there is no design in force that the decision could hold for")
             if not str(basis or "").strip():
@@ -415,7 +486,7 @@ class RegressionSuite:
                 raise ValidationError("CR-0077: no recorded session shows this finding")
             self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock(),
                                     "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions)),
-                                    "basis": str(basis), "seen": seen(e.ticket), "observed": copy.deepcopy(dict(observed))}, status="REJECTED")
+                                    "basis": str(basis), "covers": covers, "signed": signed, "observed": copy.deepcopy(dict(observed))}, status="REJECTED")
         else:
             raise ValidationError("decision is ACCEPT, REJECT, SPEC_GAP or NOT_A_DEFECT")
         return copy.deepcopy(e.review)
@@ -437,7 +508,7 @@ class RegressionSuite:
 
     def no_defects(self, versions: Mapping | None) -> dict[str, str]:
         """CR-0077: {what was observed (:func:`seen`): scenario} of the findings a person called no defect for exactly these versions."""
-        return {e.review["seen"]: sid for sid, e in self.entries.items()
+        return {o: sid for sid, e in sorted(self.entries.items()) for o in (e.review or {}).get("covers") or ()
                 if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions)}
 
     def triage(self, scenario_id: str) -> dict | None:

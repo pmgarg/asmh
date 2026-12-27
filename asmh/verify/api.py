@@ -271,12 +271,12 @@ __all__ += ["CLAIM_CHECK_ORDER", "ClaimCheckJobService"]
 # phase 2 product validation (S2.8.1, S2.8.3, S2.7.4), composed by asmh.sched.phase2_product
 from asmh.verify.phase2_product import PHASE as PHASE2_PRODUCT, Phase2Product, native_adapter  # noqa: E402
 from asmh.verify.product_validation import SESSION_RECORD, TICKET_RECORD  # noqa: E402
-from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, NOT_A_DEFECT, REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite, committed_writes,  # noqa: E402
-                                               route_work_item)
+from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT, REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite,  # noqa: E402
+                                               committed_writes, observations, route_work_item, seen)
 from asmh.verify.service import CONTROLLER as VERIFICATION_CONTROLLER  # noqa: E402
 from asmh.verify.test_jobs import request_test_review  # noqa: E402
 
-__all__ += ["DECIDABLE_FINDINGS", "NOT_A_DEFECT", "PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
+__all__ += ["DECIDABLE_FINDINGS", "MAX_OBSERVATIONS", "observations", "seen", "NOT_A_DEFECT", "PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
             "REVIEW_ROLES", "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
 
 # phase 2 (S2.7.4, K06): the ABI_API analyzer and its seeded qualification, composed by asmh.sched.phase2_compat

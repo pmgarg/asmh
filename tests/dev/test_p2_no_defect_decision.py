@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import PolicyDenied, ValidationError, new_id
 from asmh.sched import phase2_product as PP
+from asmh.verify import explorer_job as EJ
 from asmh.verify import journeys as J
+from asmh.verify import regression_scenarios as RS
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_p2_product_defects import ENV, REQV, RITA, V1, V2, V3, defect_tasks, service, sq, world  # noqa: F401
 
@@ -16,7 +19,8 @@ FALSE = {"class": "CONTROL_NO_EFFECT", "where": "add-expense", "mandatory": True
     {"action": {"op": "click", "control": "add-expense"}, "observation": {"status": "PASS"}}]}
 
 
-SHOWN = {"basis": "IFC-1", "observed": {"sessions": [{"session": "pvs-1", "evidence": "sha256:" + "1" * 64, "candidate": V1}]}}
+SIGNED = "sha256:" + "5" * 64                # the digest of the signed decision that carries the word
+SHOWN = {"basis": "IFC-1", "signed": SIGNED, "covers": ["sha256:" + "6" * 64], "observed": {"sessions": [{"session": "pvs-1", "evidence": "sha256:" + "1" * 64, "candidate": V1}]}}
 
 
 def stand_in(faults, finding=FALSE):
@@ -63,7 +67,7 @@ def test_a_decided_finding_stays_on_record_and_fails_no_build_while_the_versions
     p, versions = plane
     s, d, first = _dead(p)
     for sid, e in list(d.phase2.suite(p.prj).entries.items()):
-        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="the button is disabled until the form is filled in", basis="req_x.AC1")
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="the button is disabled until the form is filled in", basis="req_x.AC1", signed=SIGNED)
     d.step()
     assert {t["status"] for t in d.tickets().values()} == {"CLOSED"} and {r["status"] for r in d.routes().values()} == {"CLOSED"}
     n = len(defect_tasks(p))
@@ -86,9 +90,9 @@ def test_only_a_person_decides_and_only_the_owner_on_a_severe_one(plane):
     entries = d.phase2.suite(p.prj).entries
     sid = next(iter(sorted(entries)))
     with pytest.raises(PolicyDenied):
-        d.review(sid, {"kind": "agent_role", "id": "builder-1"}, decision="NOT_A_DEFECT", reason="fine", basis="IFC-1")
+        d.review(sid, {"kind": "agent_role", "id": "builder-1"}, decision="NOT_A_DEFECT", reason="fine", basis="IFC-1", signed=SIGNED)
     with pytest.raises(ValidationError, match="reason"):
-        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason=" ", basis="IFC-1")
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason=" ", basis="IFC-1", signed=SIGNED)
     suite = d.phase2.suite(p.prj)
     e = suite.entries[sid]
     for cls, who, want in (("SERVER_ERROR", RITA, PolicyDenied), ("JOURNEY_FAILED", OWNER, ValidationError), ("CHECK_FAILED", OWNER, ValidationError),
@@ -106,7 +110,7 @@ def test_a_decided_finding_hides_no_other_one_and_no_unfinished_exploration(plan
     p, _versions = plane
     s, d, _first = _dead(p)
     for sid in list(d.phase2.suite(p.prj).entries):
-        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1")
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1", signed=SIGNED)
     d.step()
     other = _judge(_svc(p, {V2: ["LOST_ON_RESTART"]}, register=False), V2)
     assert other.verdict == "FAIL" and other.record["defect_tickets"], other.record["reasons"]
@@ -122,8 +126,8 @@ def test_the_decision_names_its_basis_and_the_signed_sessions_and_candidates_it_
     sid = next(iter(sorted(d.phase2.suite(p.prj).entries)))
     for basis in (None, "", "req_y.AC1"):
         with pytest.raises(ValidationError, match="CR-0077"):
-            d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis=basis)
-    got = d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="req_x.AC1")
+            d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis=basis, signed=SIGNED)
+    got = d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="req_x.AC1", signed=SIGNED)
     assert got["basis"] == "req_x.AC1" and got["versions"] == versions
     assert got["observed"]["sessions"] == [{"session": first.id, "evidence": first.record["evidence_digest"], "candidate": V1}]
 
@@ -133,7 +137,7 @@ def test_another_answer_at_the_same_place_is_not_the_decided_finding(plane, got)
     p, _versions = plane
     _s, d, _first = _dead(p)
     for sid in list(d.phase2.suite(p.prj).entries):
-        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1")
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1", signed=SIGNED)
     d.step()
     other = {**FALSE, "reproduction": [{"action": {"op": "click", "control": "add-expense"}, "observation": got}]}
     assert _judge(_svc(p, {V2: ()}, finding=other, register=False), V2).verdict == "FAIL"
@@ -148,6 +152,120 @@ def test_a_finding_beside_a_failed_mandatory_check_cannot_be_called_no_defect(pl
     failed = {"class": "CHECK_FAILED", "where": "add-1", "mandatory": True, "occurrences": [{"session": first.id}], "regression_test": "RT-other"}
     monkeypatch.setattr(PP.ProductDefects, "tickets", lambda self: {**real, "dt-9": {"record": failed, "status": "OPEN"}})
     with pytest.raises(ValidationError, match="repaired first: CHECK_FAILED add-1"):
-        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1")
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1", signed=SIGNED)
     failed["mandatory"] = False
-    assert d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1")["decision"] == "NOT_A_DEFECT"
+    assert d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed", basis="IFC-1", signed=SIGNED)["decision"] == "NOT_A_DEFECT"
+
+
+def _step(action, observation):
+    return {"action": action, "observation": observation}
+
+
+def _found(cls, where, *steps, detail="", **kw):
+    return {"class": cls, "where": where, "mandatory": True, "detail": detail, "reproduction": list(steps), **kw}
+
+
+def _call(args):
+    return _found("CRASH", "call:mean", _step({"op": "call", "fn": "mean", "args": args}, {"outcome": "CRASH", "signal": 11}), source="native")
+
+
+SEARCH, CREATE = {"op": "api", "name": "search", "body": {}}, {"op": "api", "name": "create"}
+WRITE, SEEN = {"op": "api", "name": "create", "body": {"n": "milk"}}, {"op": "api", "name": "list"}
+
+
+@pytest.mark.parametrize("first, second", [
+    pytest.param(_call([None]), _call([[1.0, 2.0]]), id="a crash on other arguments"),
+    pytest.param(_found("CRASH", "cli:tool", _step({"op": "cli", "command": "tool", "args": ["--odd"]}, {"exit_code": 139, "signal": 11})),
+                 _found("CRASH", "cli:tool", _step({"op": "cli", "command": "tool", "args": ["a.csv"]}, {"exit_code": 139, "signal": 11})), id="a command"),
+    pytest.param(_found("SERVER_ERROR", "create", _step({**CREATE, "body": {"n": "x" * 50}}, {"status": "FAIL", "code": 500})),
+                 _found("SERVER_ERROR", "create", _step({**CREATE, "body": {"n": "milk"}}, {"status": "FAIL", "code": 500})), id="another body"),
+    pytest.param(_found("VIEW_MISMATCH", "view search", _step(SEARCH, {"status": "PASS", "code": 200, "body": [{"id": "e1", "amount": 5}]})),
+                 _found("VIEW_MISMATCH", "view search", _step(SEARCH, {"status": "PASS", "code": 200, "body": [{"id": "e1", "amount": -1}]})), id="another content"),
+    pytest.param(_found("VIEW_MISMATCH", "create", _step(SEARCH, {"code": 200}), detail="[('search', 'e1', 'missing')]"),
+                 _found("VIEW_MISMATCH", "create", _step(SEARCH, {"code": 200}), detail="[('search', None, 'every amount is wrong')]"), id="another reason"),
+    pytest.param(_found("NOT_PERSISTED", "create", _step(WRITE, {"code": 201, "id": "e1"}), _step(SEEN, {"code": 200, "body": []})),
+                 _found("NOT_PERSISTED", "create", _step({**WRITE, "body": {"n": "eggs"}}, {"code": 201, "id": "e1"}), _step(SEEN, {"code": 200, "body": []})),
+                 id="another record is lost, and the view that shows it answers the same")])
+def test_another_fault_at_the_same_place_is_never_hidden_by_the_decision(plane, first, second):
+    """V-UE-01: the last action WITH its input, the whole answer and what the check said."""
+    p, _versions = plane
+    d = PP.ProductDefects(p.cp, p.prj)
+    assert _judge(_svc(p, {V1: ()}, finding=first), V1).verdict == "FAIL"
+    d.step()
+    for sid in list(d.phase2.suite(p.prj).entries):
+        d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="as designed for this input", basis="IFC-1", signed=SIGNED)
+    d.step()
+    assert _judge(_svc(p, {V2: ()}, finding=first, register=False), V2).verdict == "PASS"
+    assert _judge(_svc(p, {V3: ()}, finding=second, register=False), V3).verdict == "FAIL"
+
+
+def test_every_observation_the_decision_covers_is_shown_and_no_other_one_is_covered(plane, monkeypatch):
+    """V-UE-01: two crashes of one function in one session are one ticket; the person sees both, and a third one counts."""
+    p, _versions = plane
+    d = PP.ProductDefects(p.cp, p.prj)
+
+    def judge(commit, *calls, **kw):
+        s = _svc(p, {commit: ()}, finding=calls[0], **kw)
+        one = s.runner
+
+        def run(snapshot, m, packaged, extend=None):
+            def more(obs, act, mm):
+                obs["exploration"]["findings"] += [copy.deepcopy(c) for c in calls[1:]]
+                extend(obs, act, mm)
+            return one(snapshot, m, packaged, more)
+        s.runner = run
+        return _judge(s, commit)
+    assert judge(V1, _call([None]), _call([[1.0, 2.0]])).verdict == "FAIL"
+    d.step()
+    (sid,) = d.phase2.suite(p.prj).entries
+    shown = p.cp.phase2.statements._shown(p.prj, sid)["no_defect"]["covers"]
+    assert [o["steps"][-1]["action"]["args"] for o in shown] == [[None], [[1.0, 2.0]]]
+    got = d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="outside the interface", basis="IFC-1", signed=SIGNED)
+    assert got["covers"] == sorted(o["seen"] for o in shown) and got["signed"] == SIGNED
+    d.step()
+    assert judge(V2, _call([None]), _call([[1.0, 2.0]]), register=False).verdict == "PASS"
+    assert judge(V3, _call([None]), _call([[3.0]]), register=False).verdict == "FAIL"
+
+
+def test_the_exploration_hands_over_every_time_it_went_wrong_at_the_place():
+    """V-UE-01: a finding holds one observation per class and place; the others at that place are kept with it, each once."""
+    api = [{"name": "create", "entity": "item", "effect": "create", "required": ["n"], "http": {"method": "POST", "path": "/items"}}]
+    bodies = [{"n": "milk"}, {"n": ""}, {"n": "milk"}, {"n": "x" * 2048}]
+    log = [{"i": i, "action": {**CREATE, "body": b}, "observation": {"status": "FAIL", "code": 500 if b["n"] != "" else 400}, "digest": f"d{i}"}
+           for i, b in enumerate(bodies)]
+    every = EJ.every_observation("SERVER_ERROR", "create", log, {"api": api, "pages": {}})
+    f = _found("SERVER_ERROR", "create", every[0][-1])
+    RS.with_observations(f, every)
+    assert [o[-1]["action"]["body"] for o in RS.observations(f["reproduction"])] == [{"n": "milk"}, {"n": "x" * 2048}]
+    many = _found("SERVER_ERROR", "create", _step(CREATE, {"code": 500}))
+    RS.with_observations(many, [[_step({**CREATE, "body": {"n": str(i)}}, {"code": 500})] for i in range(500)])
+    assert len(RS.observations(many["reproduction"])) == RS.MAX_OBSERVATIONS + 1            # one more than a person can decide about
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ({"id": "9f1c", "at": "2026-12-27T01:02:03Z", "n": "milk"}, {"id": "77ab", "at": "2026-12-28T10:00:00Z", "n": "milk"}, True),
+    ({"rows": ["k3x9q2"], "records": {"k3x9q2": {"id": "k3x9q2", "n": "milk"}}}, {"rows": ["zz81mm"], "records": {"zz81mm": {"id": "zz81mm", "n": "milk"}}}, True),
+    ({"stderr": "fault at 0x7f10 in /tmp/s1/x", "latency_ms": 3}, {"stderr": "fault at 0x9a00 in /tmp/s2/y", "latency_ms": 9}, True),
+    ({"rows": ["k3x9q2"], "records": {"k3x9q2": {"n": "milk"}}}, {"rows": ["k3x9q2"], "records": {"k3x9q2": {"n": "eggs"}}}, False),
+    ({"code": 200, "body": [{"id": 1}]}, {"code": 200, "body": [{"id": 1}, {"id": 2}]}, False), ({"total": 12}, {"total": 13}, False)])
+def test_only_what_two_runs_of_one_product_answer_differently_is_left_out(a, b, same):
+    one, two = (RS.seen("VIEW_MISMATCH", "list", [_step(SEEN, {"status": "PASS", "body": x})]) for x in (a, b))
+    assert (one == two) is same
+
+
+def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):
+    """V-UE-02: a request through the API or the command line carries no signature, whoever wrote it."""
+    p, _versions = plane
+    _s, d, _first = _dead(p)
+    sid = next(iter(sorted(d.phase2.suite(p.prj).entries)))
+    said = {"decision": "NOT_A_DEFECT", "reason": "fine", "basis": "IFC-1"}
+    p.eng.put_record("project_request", new_id("art"), {"project_id": p.prj, "status": "SUBMITTED", "submitted_by": RITA,
+                                                        "change_of": f"regression_scenario/{sid}", "text": json.dumps(said)},
+                     project_id=p.prj, actor=RITA, idempotency_key="u1")
+    out = p.cp.phase2.statements.step(p.prj)
+    assert out[0]["action"] == "STATEMENT_REFUSED" and "with a signature" in out[0]["reason"] and d.phase2.suite(p.prj).entries[sid].status == "PROPOSED"
+    for signed in (None, "", "yes", "sha256:12"):
+        with pytest.raises(PolicyDenied, match="with a signature"):
+            d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="fine", basis="IFC-1", signed=signed)
+    p.cp.phase2.statements.answer(p.prj, {"kind": "REGRESSION_SCENARIO", "id": sid}, said, OWNER, signed=SIGNED)
+    assert d.phase2.suite(p.prj).entries[sid].review["signed"] == SIGNED

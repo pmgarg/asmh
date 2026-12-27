@@ -378,7 +378,7 @@ class RunnerApprovalReviewer:
                     said["reason"] = f"{said['reason']} (signed decision {record_digest(dict(body))})"
                 if q["kind"] == "REGRESSION_SCENARIO":
                     said["decision"] = body["verdict"]
-                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])})
+                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])}, signed=record_digest(dict(body)))
             if self._take(a, self._packet(a, content), apply):
                 out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
         return out

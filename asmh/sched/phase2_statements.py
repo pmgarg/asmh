@@ -148,7 +148,7 @@ class Statements:
         else:
             self.cp.phase2.gates.register_rule_spec(pid, said["ref"], said["kind"], said["spec"], actor=by)
 
-    def _scenario(self, pid: str, sid: str, said: Any, by: Mapping[str, str]) -> None:
+    def _scenario(self, pid: str, sid: str, said: Any, by: Mapping[str, str], signed: str | None = None) -> None:
         if not isinstance(said, Mapping) or set(said) - FIELDS or not isinstance(said.get("reason"), str):
             raise ValidationError(f"the review is an object of {sorted(FIELDS)} with a reason")
         defects = ProductDefects(self.cp, pid)
@@ -157,7 +157,7 @@ class Statements:
         if prior and all(prior.get(k) == said.get(k) for k in FIELDS) and prior["by"]["id"] == by["id"]:
             return                                                           # applied before a crash lost the outcome
         defects.review(sid, by, decision=str(said.get("decision")), reason=said["reason"], criterion=said.get("criterion"),
-                       obligation_id=said.get("obligation_id"), basis=said.get("basis"))
+                       obligation_id=said.get("obligation_id"), basis=said.get("basis"), signed=signed)
 
     def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None,
                 seq: int | None = None) -> dict:
@@ -199,10 +199,11 @@ class Statements:
             p = u.projections.get(f"record:{WAIT_SUBJECT}", str(subj.get("id")))
         return p is not None and p.data.get("key") in STATED
 
-    def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str]) -> None:
-        """Apply the person's answer with the same call, and so the same checks, as a statement made through the API."""
+    def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str], signed: str | None = None) -> None:
+        """Apply the person's answer with the same call, and so the same checks, as a statement made through the API. ``signed``: the digest of the
+        signed decision that carries it; that a finding is no defect is decided in no other way (CR-0077)."""
         if question["kind"] == "REGRESSION_SCENARIO":
-            self._scenario(pid, question["id"], said, by)
+            self._scenario(pid, question["id"], said, by, signed)
             self._ask_scenarios(pid)
         elif question["kind"] == "ENVIRONMENT_REGISTRY":
             self.cp.phase2.trajectory.register_environments(pid, said.get("environments"), actor=by)
@@ -240,7 +241,7 @@ class Statements:
             return None
         approved, defects = set(self.cp._approved_criteria(pid)), ProductDefects(self.cp, pid)
         no_defect = {"possible": not (why := defects.not_dismissible(sid)), **({"why_not": why} if why else {}), "bases": defects.bases(),
-                     "for_versions": defects.phase2.versions_of(pid), **defects.observed(sid)} if e.scenario["class"] in DECIDABLE_FINDINGS else {
+                     "for_versions": defects.phase2.versions_of(pid), "covers": defects.covers(sid), **defects.observed(sid)} if e.scenario["class"] in DECIDABLE_FINDINGS else {
                          "possible": False, "why_not": f"{e.scenario['class']} is not a finding of the exploration"}
         return {"id": sid, "artifact_type": "REGRESSION_SCENARIO", "project_id": pid, "status": e.status, "scenario": thaw(e.scenario),
                 "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None,
