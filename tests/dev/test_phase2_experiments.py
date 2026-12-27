@@ -8,6 +8,7 @@ digest, product snapshot and datasets come from `record:experiment_workspace` (a
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from hashlib import sha256
@@ -447,3 +448,26 @@ def test_the_replay_gives_the_commands_only_files_the_reviewer_is_shown(tmp_path
     got = w.replay(tid, commit, {**CLAIMED, "environment_digest": "d", "commands": [command]})
     assert problem in got["problem"] if problem else got["metrics"] == CLAIMED["metrics"]
     assert {r["path"]: r["holds"] for r in got["inputs"]}[NOTE_FILE] == ["p95_ms/postgres"]
+
+
+ROW = '[{"name": "m", "option": "a", "value": 1.5}]'
+
+
+@pytest.mark.parametrize("put,why", [
+    (None, "wrote no"), ("", "is not a list"), (ROW[:-5], "is not a list"), ("{}", "without a name"), ("[1]", "is not a list"), ("[" * 100_000, "is not a list"),
+    ('[{"name": "m", "option": "a", "value": NaN}]', "finite number"), ('[{"name": "m", "option": "a", "value": true}]', "finite number"),
+    ("dir", "is not a file"), ("link", "cannot be read"), ("fifo", "is not a file"), (b"\xff\xfe", "is not a list"), (ROW, None)])
+def test_a_result_that_cannot_be_read_is_named_and_never_taken(tmp_path, put, why):
+    f = tmp_path / METRICS_FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if put == "dir":
+        f.mkdir()
+    elif put == "link":
+        (tmp_path / "other").write_text(ROW)
+        f.symlink_to(tmp_path / "other")
+    elif put == "fifo":
+        os.mkfifo(f)
+    elif put is not None:
+        f.write_bytes(put if isinstance(put, bytes) else put.encode())
+    rows, said = ExperimentWorkspaces._metrics(tmp_path)
+    assert (rows == [{"name": "m", "option": "a", "value": 1.5}] and said is None) if why is None else (rows == [] and why in said), said

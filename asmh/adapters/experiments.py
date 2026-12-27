@@ -331,13 +331,18 @@ class ExperimentWorkspaces:
     def _metrics(clone: Path) -> tuple[list[dict[str, Any]], str | None]:
         try:
             fd = os.open(clone / METRICS_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
+        except FileNotFoundError:
             return [], f"the reported commands wrote no {METRICS_FILE}"
-        with os.fdopen(fd, "rb") as f:
-            st = os.fstat(f.fileno())
+        except OSError as e:
+            return [], f"{METRICS_FILE} cannot be read: {e.strerror}"
+        try:                                        # a folder of this name opens too, and Python's own file object refuses one with an error
+            st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_METRICS_BYTES:
                 return [], f"{METRICS_FILE} is not a file of at most {MAX_METRICS_BYTES} bytes"
-            raw = f.read(MAX_METRICS_BYTES)
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                raw = f.read(MAX_METRICS_BYTES)
+        finally:
+            os.close(fd)
         try:
             rows = json.loads(raw)
             out = [{"name": r["name"], "option": r["option"], "value": r["value"]} for r in rows]
