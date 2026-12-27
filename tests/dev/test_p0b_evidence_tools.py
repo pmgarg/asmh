@@ -201,3 +201,16 @@ def test_a_malformed_manifest_is_refused_and_logged(env, manifest):  # noqa: F81
     with pytest.raises(ValidationError):
         env["ing"].ingest(env["cred"], buf.getvalue())
     assert [e["granted"] for e in env["log"].entries()] == [False] and env["log"].verify() == []
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-08
+@pytest.mark.parametrize("name, ok", [(None, True), (" ", False), ("two words.rego", False), ("a\nb.rego", False), ("sub dir/a.rego", False), ("extra.rego", False)])
+def test_the_bundle_check_sees_every_file(tmp_path, name, ok):
+    src, b = ROOT / "asmh/policy/bundles/base", tmp_path / "b"
+    shutil.copytree(src, b)
+    shutil.copy(f"{src}.digest", f"{b}.digest")
+    if name:
+        (b / name).parent.mkdir(exist_ok=True)
+        (b / name).write_text("package evil")
+    r = subprocess.run(["sh", str(ROOT / "tools/check_bundle_digest.sh"), str(b)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert (r.returncode == 0) is ok, r.stdout + r.stderr
