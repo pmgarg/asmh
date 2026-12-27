@@ -45,6 +45,7 @@ from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
 from asmh.verify import controller_product as product
 from asmh.verify import wire
+from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import persistent_protected_store
@@ -61,7 +62,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
-                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer}
+                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512

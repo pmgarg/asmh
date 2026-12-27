@@ -43,6 +43,7 @@ from typing import Callable, Mapping
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
 from asmh.core.api import bounded
+from asmh.verify import leftovers
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
@@ -218,7 +219,8 @@ class ProductSandbox:
                 self.browser_image = self._run_on.image(self.browser_image, "browser adapter image")
             self._work = Path(workdirs.make("pv"))
             self._net = f"asmh-pv-{self.session}"
-            self._docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
+            self._docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", *leftovers.labels(),
+                         self._net, check=True)
             self._adapter = self._run_idle("adapter", [])
             if self.browser_image:
                 self._browser = self._run_idle("browser", [], image=self.browser_image, extra=BROWSER_LIMITS)
@@ -267,7 +269,7 @@ class ProductSandbox:
                   extra: tuple[str, ...] = ()) -> str:
         name = f"asmh-pv-{self.session}-{role}"
         args = ["run", "-d", "--name", name, "--network", self._net, "--label", f"asmh.product-session={self.session}",
-                "--label", f"asmh.role={role}", *HARDENING, *extra, *mounts]
+                "--label", f"asmh.role={role}", *leftovers.labels(), *HARDENING, *extra, *mounts]
         if alias:
             args += ["--network-alias", alias]
         for k, v in (env or {}).items():
