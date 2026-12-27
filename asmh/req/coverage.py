@@ -1273,16 +1273,28 @@ def project_findings(view: Any, project_id: str) -> list[str]:
     return [f["message"] for f in rep["findings"]] if rep else []
 
 
-def report_stale(view: Any, project_id: str, report: Mapping[str, Any]) -> str | None:
+def requirements_in_force(view: Any, project_id: str) -> list[dict[str, Any]]:
+    """`project_requirements` as if no change of an approved requirement were pending: until its next version is approved the approved
+    one stays in force (CR-0083 clause 3), so the next version is left out and the one it would replace is not."""
+    reqs = project_requirements(view, project_id, replaced_by=("APPROVED",))
+    approved = {p.entity_id for p in view.projections("requirement") if p.state == "APPROVED"}
+    return [r for r in reqs if r["id"] in approved or r.get("supersedes") not in approved]
+
+
+def report_stale(view: Any, project_id: str, report: Mapping[str, Any], *, of_approved: bool = False) -> str | None:
     """Why a coverage report no longer describes committed state (CR-0021 section 10), or None: the accepted request
-    changed, a requirement it read changed or left, one it did not read appeared, or the resolutions changed."""
+    changed, a requirement it read changed or left, one it did not read appeared, or the resolutions changed.
+    `of_approved`: the report is bound by the approval of an APPROVED requirement; a pending change of one is then no change of
+    what is in force (V-TA-03, CR-0083 clauses 3 and 5), as long as it is not approved."""
     got = accepted_request(view, project_id)
     if got is None:
         return "the project has no accepted request"
     if report.get("request_digest") != request_digest(got[1]):
         return "the accepted request changed since the coverage report"
     reqs = sorted((requirement_reading(r) for r in project_requirements(view, project_id)), key=lambda x: x["id"])
-    if reqs != list(thaw(report.get("requirements")) or []):
+    read = list(thaw(report.get("requirements")) or [])
+    if reqs != read and not (of_approved and read == sorted((requirement_reading(r) for r in requirements_in_force(view, project_id)),
+                                                            key=lambda x: x["id"])):
         return "the requirements changed since the coverage report"
     if resolutions_of(view, project_id, got[1], current=RESOLUTION_CURRENT) != dict(thaw(report.get("resolutions")) or {}):
         return "the owner resolutions changed since the coverage report"
