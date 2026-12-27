@@ -54,9 +54,9 @@ SCRIPTED_MODEL = "scripted-double"
 # AWAITING_HUMAN at the first one, so no checkpoint, resume reservation or merge is needed per review. If the wait is
 # used up the generation suspends as before (a resume then continues it). Durable: counted over all generations.
 HUMAN_WAIT_S = 5400.0
-# the stop and the resume this run has to show: its first generation waits only this long for people (time for the signed data
-# admission), so it stops at a review the owner leaves open, and the later one still has most of the wait for its reviews
-FIRST_WAIT_S = 1200.0
+# the stop and the resume this run has to show: its first generation waits only this long for a review (the signed data admission
+# comes before it, with a wait of its own), so it stops at one the owner leaves open, and the later one still has most of the time
+FIRST_WAIT_S = 600.0
 POLL_S = 10.0       # every poll uses one of the trial's 1500 rounds: the whole wall time stays well below it
 # the machine's own part: one protected test per criterion (E2E-04), each run against five null candidates in its own microVM
 CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 3000.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S,
