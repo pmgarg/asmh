@@ -55,7 +55,7 @@ from asmh.core.api import workdirs
 from asmh.verify.test_capacity import not_exceeded
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/12"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03
+ANALYSIS_VERSION = "cr0024-test-analysis/13"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -659,6 +659,19 @@ class _Written:
             if isinstance(up, ast.Attribute) and up.attr == "format" or isinstance(up, ast.Call) and any(k.arg == "params" for k in up.keywords):
                 cut = True
             (self.parts if cut else self.whole).add(v)
+        self.templates = [t for x in nodes if isinstance(x, ast.JoinedStr) or isinstance(x, ast.BinOp) and isinstance(x.op, ast.Add)
+                          if not isinstance(parent.get(id(x)), (ast.BinOp, ast.JoinedStr, ast.FormattedValue)) and any(t := _segments(x))]
+        self.bare_target = _sends_the_bare_target(nodes)
+        # {"email": "", "age": 7} written out: the body as a whole; not when the test makes or changes such a body from parts
+        self.bodies, self.made = [], any(isinstance(x, ast.Subscript) and isinstance(x.ctx, ast.Store) or isinstance(x, ast.Dict) and None in x.keys
+                                         or isinstance(x, ast.Attribute) and x.attr in ("update", "setdefault", "pop")
+                                         or isinstance(x, ast.Call) and call_name(x.func) == "dict" or isinstance(x, ast.BinOp) and isinstance(x.op, ast.BitOr)
+                                         for x in nodes)
+        for x in (x for x in nodes if isinstance(x, ast.Dict) and x.keys):
+            try:
+                self.bodies.append(ast.literal_eval(x))
+            except (ValueError, TypeError, SyntaxError):
+                self.made |= True
 
     def has(self, text: str) -> bool:
         from urllib.parse import unquote_plus
@@ -676,8 +689,13 @@ class _Written:
     def _target(self, target: str) -> bool:
         from urllib.parse import parse_qsl
         path, _q, query = target.partition("?")
-        if target == "/":                                                                    # urlopen(os.environ["ASMH_TARGET"])
+        if target == "/" and (self.bare_target or "" in self.whole):                         # urlopen(os.environ["ASMH_TARGET"])
             return True
+        for t in self.templates:                                                             # f"/add?a={a}&b={c}", "/area?" + w + "h=2"
+            for parts in ([t] if t[0] is not None else [t, t[1:]]):                          # what stands first can be the address of the service
+                m = re.fullmatch("".join("(.*?)" if x is None else re.escape(x) for x in parts), target, re.S)
+                if m and any(x and re.search(r"[/?]", x) for x in parts) and all(map(self.has, m.groups())):
+                    return True
         said = lambda q: sorted((k, f"{float(v):g}" if re.fullmatch(r"-?\d+\.\d+", v) else v) for k, v in parse_qsl(q, keep_blank_values=True))   # -300.0 is -300    # noqa: E731
         pairs = said(query)
         ends = lambda v, t: v == t or v.endswith(t) and "?" not in v[:-len(t)] and re.fullmatch(r"(?:https?://[^/]*)?", v[:-len(t)]) is not None      # noqa: E731
@@ -717,12 +735,92 @@ class _Written:
                 pass
         if body in ({}, []):
             return self.no_fields if body == {} else self.no_items
+        if isinstance(body, dict) and not self.made and any(isinstance(b, dict) and set(b) == set(body) for b in self.bodies):
+            return any(_said(b) == _said(body) for b in self.bodies)
 
         def leaves(v: Any) -> Any:
             for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
                 yield from leaves(x) if isinstance(x, (dict, list)) and x else (x,)
         return all((type(v).__name__, v) in self.values if isinstance(v, bool) or v is None else (self.no_fields if v == {} else self.no_items) if v in ({}, [])
                    else self.has(str(v)) for v in leaves(body))
+
+
+def _said(v: Any) -> Any:
+    """A JSON value as the checks compare it: true is no 1, and a number is its text (whether the test may send "5" is the review's)."""
+    if isinstance(v, dict):
+        return {str(k): _said(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_said(x) for x in v]
+    return v if v is None or isinstance(v, bool) else f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _segments(node: ast.AST) -> list[str | None]:
+    """A text that is put together, in its order: what the test writes, and None for what it fills in."""
+    if isinstance(node, ast.Constant):
+        return [node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value if isinstance(node.value, str) else None]
+    parts = node.values if isinstance(node, ast.JoinedStr) else [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) else None
+    out: list[str | None] = []
+    for x in (y for p in parts for y in _segments(p)) if parts is not None else [None]:
+        if out and isinstance(out[-1], str) and isinstance(x, str):
+            out[-1] += x
+        else:
+            out.append(x)
+    return out
+
+
+def _sends_the_bare_target(nodes: list[ast.AST]) -> bool:
+    """Whether a call gets the address of the service with nothing after it: urlopen(BASE), Request(os.environ["ASMH_TARGET"])."""
+    def is_target(x: ast.AST) -> bool:
+        while isinstance(x, ast.JoinedStr) and len(x.values) == 1 or isinstance(x, ast.FormattedValue):
+            x = x.values[0] if isinstance(x, ast.JoinedStr) else x.value
+        return isinstance(x, (ast.Name, ast.Attribute)) and getattr(x, "id", getattr(x, "attr", None)) in named or not isinstance(x, (ast.Name, ast.Attribute, ast.Constant)) \
+            and not isinstance(x, (ast.BinOp, ast.JoinedStr)) and any(isinstance(y, ast.Constant) and y.value == "ASMH_TARGET" for y in ast.walk(x)) \
+            and not any(isinstance(y, (ast.BinOp, ast.JoinedStr)) for y in ast.walk(x))
+    named: set = set()
+    named = {getattr(t, "id", getattr(t, "attr", None)) for x in nodes if isinstance(x, ast.Assign) and is_target(x.value) for t in x.targets}
+    return any(is_target(a) for x in nodes if isinstance(x, ast.Call) and call_name(x.func).split(".")[-1] not in ("getenv", "get", "urljoin", "urlsplit", "urlparse")
+               or isinstance(x, ast.Call) and call_name(x.func) == "requests.get" for a in (*x.args, *(k.value for k in x.keywords)))
+
+
+def _loops_cut_short(tree: ast.Module) -> list[str]:
+    """V-TB-03: a loop over requests that does not reach the answer of each: it leaves some out, stops early, or only what the last turn
+    left behind is asserted. A loop over range() waits for something, and what it asks is one request."""
+    def own(body: list, kind: Any, before: tuple = ()) -> Any:                 # (statement, the statements before it in the loop)
+        for i, x in enumerate(body):
+            so_far = (*before, *body[:i])
+            if isinstance(x, kind):
+                yield x, so_far
+            if not isinstance(x, (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for name in ("body", "orelse", "finalbody"):
+                    yield from own(getattr(x, name, []), kind, so_far)
+                for h in getattr(x, "handlers", []):
+                    yield from own(h.body, kind, so_far)
+
+    def names(nodes: Any, ctx: Any) -> set[str]:
+        return {y.id for x in nodes for y in ast.walk(x) if isinstance(y, ast.Name) and isinstance(y.ctx, ctx)}
+
+    asserts = lambda nodes: any(isinstance(y, ast.Assert) for x in nodes for y in ast.walk(x))                                       # noqa: E731
+    out, whole = [], False
+    for f in (f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        for loop in (x for x in ast.walk(f) if isinstance(x, ast.For)):
+            if any(isinstance(y, ast.Call) and call_name(y.func) in ("range", "count", "itertools.count") for y in ast.walk(loop.iter)):
+                continue
+            if not any(isinstance(y, ast.Call) and names([y], ast.Load) & names([loop.target], ast.Store) for x in loop.body for y in ast.walk(x)):
+                continue                                                        # asks nothing with what it loops over
+            line, known = f"the loop in line {loop.lineno}", len(out)
+            if isinstance(loop.iter, ast.Subscript) and isinstance(loop.iter.slice, ast.Slice):
+                out.append(f"{line} takes only a part of its list")
+            if any(True for _ in own(loop.body, ast.Break)):
+                out.append(f"{line} ends before its last request (break)")
+            if any(not asserts(before) for _x, before in own(loop.body, ast.Continue)):
+                out.append(f"{line} leaves requests out (continue)")
+            left = names([x.targets[0] for x in loop.body if isinstance(x, ast.Assign) and any(isinstance(y, ast.Call) for y in ast.walk(x.value))], ast.Store) \
+                - names(loop.body, ast.Load)
+            after = [x for x in ast.walk(f) if isinstance(x, ast.Assert) and x.lineno > (loop.end_lineno or loop.lineno)]
+            if left and not asserts(loop.body) and any(left & names([a.test], ast.Load) for a in after):
+                out.append(f"after {line} only the answer to its last request is asserted")
+            whole |= len(out) == known
+    return [] if whole else out                                                 # another loop does it: one that waits first, say
 
 
 def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> list[str]:
@@ -808,9 +906,12 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                             if miss else unread}
         sent = _unsent(str(crit.get("when") or ""), tree, flow, extra)
         left = _requests_not_sent(str(crit.get("when") or ""), then, tree, flow)
-        checks["request"] = {"ok": not sent and not left, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
+        many = len(explicit_requests(str(crit.get("when") or ""))) > 1 and re.search(r"\b(?:every|each|all|both|any|none|no)\b", then, re.I)
+        cut = _loops_cut_short(tree) if many and not sent and not left else []
+        checks["request"] = {"ok": not sent and not left and not cut, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
                              "request the criterion states, with these fields and values" if sent else
-                             f"requests of the When that the test does not send: {left}: send each of them as the criterion writes it, and assert its answer" if left else ""}
+                             f"requests of the When that the test does not send: {left}: send each of them as the criterion writes it, and assert its answer" if left else
+                             f"not the answer to every request of the When is asserted: {'; '.join(cut)}: assert each answer inside the loop" if cut else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
         followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(states))}

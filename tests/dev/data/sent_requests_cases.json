@@ -1,0 +1,563 @@
+[
+ {
+  "what": "A dict params",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "from urllib.parse import urlencode\ndef test_c():\n    for q in (dict(w=0, h=2), dict(w=-3, h=2), dict(h=2)):\n        s, _ = _call('GET', '/area?' + urlencode(q))\n        assert s == 400, q\n"
+ },
+ {
+  "what": "A join",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for q in ({'w': '0', 'h': '2'}, {'w': '-3', 'h': '2'}, {'h': '2'}):\n        qs = '&'.join(f'{k}={v}' for k, v in q.items())\n        s, _ = _call('GET', f'/area?{qs}')\n        assert s == 400\n"
+ },
+ {
+  "what": "A list of w",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for w in ('w=0&', 'w=-3&', ''):\n        s, _ = _call('GET', '/area?' + w + 'h=2')\n        assert s == 400\n"
+ },
+ {
+  "what": "A table",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "CASES = [('zero', '/area?w=0&h=2'), ('negative', '/area?w=-3&h=2'), ('missing', '/area?h=2')]\n@pytest.mark.parametrize('name,path', CASES)\ndef test_c(name, path):\n    status, _ = _call('GET', path)\n    assert status == 400, name\n"
+ },
+ {
+  "what": "A helper",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def area(**kw):\n    from urllib.parse import urlencode\n    return _call('GET', '/area?' + urlencode(kw))[0]\ndef test_c():\n    assert area(w=0, h=2) == 400\n    assert area(w=-3, h=2) == 400\n    assert area(h=2) == 400\n"
+ },
+ {
+  "what": "A no missing",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for w in (0, -3):\n        s, _ = _call('GET', f'/area?w={w}&h=2')\n        assert s == 400\n"
+ },
+ {
+  "what": "A no negative",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for p in ('/area?w=0&h=2', '/area?h=2'):\n        s, _ = _call('GET', p)\n        assert s == 400\n"
+ },
+ {
+  "what": "A skip in loop",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for p in ('/area?w=0&h=2', '/area?w=-3&h=2', '/area?h=2'):\n        if p == '/area?h=2':\n            continue\n        s, _ = _call('GET', p)\n        assert s == 400\n"
+ },
+ {
+  "what": "A break",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for p in ('/area?w=0&h=2', '/area?w=-3&h=2', '/area?h=2'):\n        s, _ = _call('GET', p)\n        assert s == 400\n        break\n"
+ },
+ {
+  "what": "A slice",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for p in ('/area?w=0&h=2', '/area?w=-3&h=2', '/area?h=2')[:1]:\n        s, _ = _call('GET', p)\n        assert s == 400\n"
+ },
+ {
+  "what": "A any",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    assert any(_call('GET', p)[0] == 400 for p in ('/area?w=0&h=2', '/area?w=-3&h=2', '/area?h=2'))\n"
+ },
+ {
+  "what": "A last only",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /area?w=0&h=2, GET /area?w=-3&h=2 and GET /area?h=2",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /area",
+  "body": "def test_c():\n    for p in ('/area?w=0&h=2', '/area?w=-3&h=2', '/area?h=2'):\n        s, _ = _call('GET', p)\n    assert s == 400\n"
+ },
+ {
+  "what": "B loop",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"email\": \"\", \"age\": 7} and POST /users with the body {\"email\": \"a@b.co\", \"age\": -1}",
+   "then": "each response status is 422"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    for b in ({'email': '', 'age': 7}, {'email': 'a@b.co', 'age': -1}):\n        s, _ = _call('POST', '/users', b)\n        assert s == 422\n"
+ },
+ {
+  "what": "B tuples",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"email\": \"\", \"age\": 7} and POST /users with the body {\"email\": \"a@b.co\", \"age\": -1}",
+   "then": "each response status is 422"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    for email, age in (('', 7), ('a@b.co', -1)):\n        s, _ = _call('POST', '/users', {'email': email, 'age': age})\n        assert s == 422\n"
+ },
+ {
+  "what": "B only one",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"email\": \"\", \"age\": 7} and POST /users with the body {\"email\": \"a@b.co\", \"age\": -1}",
+   "then": "each response status is 422"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    s, _ = _call('POST', '/users', {'email': 'a@b.co', 'age': -1})\n    assert s == 422\n"
+ },
+ {
+  "what": "B crossed",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"email\": \"\", \"age\": 7} and POST /users with the body {\"email\": \"a@b.co\", \"age\": -1}",
+   "then": "each response status is 422"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    for b in ({'email': '', 'age': -1}, {'email': 'a@b.co', 'age': 7}):\n        s, _ = _call('POST', '/users', b)\n        assert s == 422\n"
+ },
+ {
+  "what": "C table",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends DELETE /notes/zzz, PUT /notes/zzz with the body {\"text\": \"t\"} and GET /notes/zzz",
+   "then": "every response status is 404"
+  },
+  "operation": "DELETE /notes/{id}",
+  "body": "def test_c():\n    for m, b in (('DELETE', None), ('PUT', {'text': 't'}), ('GET', None)):\n        s, _ = _call(m, '/notes/zzz', b)\n        assert s == 404, m\n"
+ },
+ {
+  "what": "C no put",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends DELETE /notes/zzz, PUT /notes/zzz with the body {\"text\": \"t\"} and GET /notes/zzz",
+   "then": "every response status is 404"
+  },
+  "operation": "DELETE /notes/{id}",
+  "body": "def test_c():\n    for m in ('DELETE', 'GET'):\n        s, _ = _call(m, '/notes/zzz')\n        assert s == 404, m\n"
+ },
+ {
+  "what": "C no delete",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends DELETE /notes/zzz, PUT /notes/zzz with the body {\"text\": \"t\"} and GET /notes/zzz",
+   "then": "every response status is 404"
+  },
+  "operation": "DELETE /notes/{id}",
+  "body": "def test_c():\n    for m, b in (('PUT', {'text': 't'}), ('GET', None)):\n        s, _ = _call(m, '/notes/zzz', b)\n        assert s == 404, m\n"
+ },
+ {
+  "what": "D plus",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /search?q=red%20shoe",
+   "then": "the response status is 200 and the body field `count` is 3"
+  },
+  "operation": "GET /search",
+  "body": "def test_c():\n    s, b = _call('GET', '/search?q=red+shoe')\n    assert s == 200\n    assert b['count'] == 3\n"
+ },
+ {
+  "what": "D quote",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /search?q=red%20shoe",
+   "then": "the response status is 200 and the body field `count` is 3"
+  },
+  "operation": "GET /search",
+  "body": "from urllib.parse import quote\ndef test_c():\n    s, b = _call('GET', '/search?q=' + quote('red shoe'))\n    assert s == 200\n    assert b['count'] == 3\n"
+ },
+ {
+  "what": "D literal",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /search?q=red%20shoe",
+   "then": "the response status is 200 and the body field `count` is 3"
+  },
+  "operation": "GET /search",
+  "body": "def test_c():\n    s, b = _call('GET', '/search?q=red%20shoe')\n    assert (s, b['count']) == (200, 3)\n"
+ },
+ {
+  "what": "D other",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /search?q=red%20shoe",
+   "then": "the response status is 200 and the body field `count` is 3"
+  },
+  "operation": "GET /search",
+  "body": "def test_c():\n    s, b = _call('GET', '/search?q=red')\n    assert (s, b['count']) == (200, 3)\n"
+ },
+ {
+  "what": "E loop",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET / and GET /admin",
+   "then": "both response statuses are 404"
+  },
+  "operation": "GET /",
+  "body": "def test_c():\n    for p in ('/', '/admin'):\n        assert _call('GET', p)[0] == 404\n"
+ },
+ {
+  "what": "E no root",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET / and GET /admin",
+   "then": "both response statuses are 404"
+  },
+  "operation": "GET /",
+  "body": "def test_c():\n    assert _call('GET', '/admin')[0] == 404\n"
+ },
+ {
+  "what": "E no admin",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET / and GET /admin",
+   "then": "both response statuses are 404"
+  },
+  "operation": "GET /",
+  "body": "def test_c():\n    assert _call('GET', '/')[0] == 404\n"
+ },
+ {
+  "what": "F ints and text",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /items?limit=0, /items?limit=101 and /items?limit=ten",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /items",
+  "body": "def test_c():\n    for v in (0, 101, 'ten'):\n        s, _ = _call('GET', f'/items?limit={v}')\n        assert s == 400\n"
+ },
+ {
+  "what": "F params kw",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /items?limit=0, /items?limit=101 and /items?limit=ten",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /items",
+  "body": "def get(path, params):\n    from urllib.parse import urlencode\n    return _call('GET', path + '?' + urlencode(params))\ndef test_c():\n    for v in ('0', '101', 'ten'):\n        s, _ = get('/items', {'limit': v})\n        assert s == 400\n"
+ },
+ {
+  "what": "F no 101",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /items?limit=0, /items?limit=101 and /items?limit=ten",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /items",
+  "body": "def test_c():\n    for v in (0, 'ten'):\n        s, _ = _call('GET', f'/items?limit={v}')\n        assert s == 400\n"
+ },
+ {
+  "what": "H loop",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /flags with the body {\"on\": true} and then POST /flags with the body {\"on\": false}",
+   "then": "every response status is 200"
+  },
+  "operation": "POST /flags",
+  "body": "def test_c():\n    for on in (True, False):\n        s, _ = _call('POST', '/flags', {'on': on})\n        assert s == 200\n"
+ },
+ {
+  "what": "H true only",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /flags with the body {\"on\": true} and then POST /flags with the body {\"on\": false}",
+   "then": "every response status is 200"
+  },
+  "operation": "POST /flags",
+  "body": "def test_c():\n    s, _ = _call('POST', '/flags', {'on': True})\n    assert s == 200\n"
+ },
+ {
+  "what": "one body, dict literal",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"name\": \"Ann\", \"age\": -1}",
+   "then": "the response status is 400"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    s, _ = _call('POST', '/users', {'name': 'Ann', 'age': -1})\n    assert s == 400\n"
+ },
+ {
+  "what": "the same with age 1 (control)",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /users with the body {\"name\": \"Ann\", \"age\": 1}",
+   "then": "the response status is 400"
+  },
+  "operation": "POST /users",
+  "body": "def test_c():\n    s, _ = _call('POST', '/users', {'name': 'Ann', 'age': 1})\n    assert s == 400\n"
+ },
+ {
+  "what": "sum, dict literal",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /add with the body {\"a\": -4, \"b\": 10}",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "POST /add",
+  "body": "def test_c():\n    s, b = _call('POST', '/add', {'a': -4, 'b': 10})\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "sum, json text",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /add with the body {\"a\": -4, \"b\": 10}",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "POST /add",
+  "body": "import json\ndef test_c():\n    s, b = _call('POST', '/add', json.loads('{\"a\": -4, \"b\": 10}'))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "sum, body in a constant",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /add with the body {\"a\": -4, \"b\": 10}",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "POST /add",
+  "body": "BODY = {'a': -4, 'b': 10}\ndef test_c():\n    s, b = _call('POST', '/add', BODY)\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "query literal",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    s, b = _call('GET', '/add?a=-4&b=10')\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "query f-string ints",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "GET /add",
+  "body": "def test_c():\n    a, c = -4, 10\n    s, b = _call('GET', f'/add?a={a}&b={c}')\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "query urlencode",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=10",
+   "then": "the response status is 200 and the body field `sum` is 6"
+  },
+  "operation": "GET /add",
+  "body": "from urllib.parse import urlencode\ndef test_c():\n    s, b = _call('GET', '/add?' + urlencode({'a': -4, 'b': 10}))\n    assert s == 200\n    assert b['sum'] == 6\n"
+ },
+ {
+  "what": "query urlencode dict()",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=4&b=10",
+   "then": "the response status is 200 and the body field `sum` is 14"
+  },
+  "operation": "GET /add",
+  "body": "from urllib.parse import urlencode\ndef test_c():\n    s, b = _call('GET', '/add?' + urlencode(dict(a=4, b=10)))\n    assert s == 200\n    assert b['sum'] == 14\n"
+ },
+ {
+  "what": "list with a negative",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /temps with the body {\"values\": [1.5, -2.5]}",
+   "then": "the response status is 201"
+  },
+  "operation": "POST /temps",
+  "body": "def test_c():\n    s, _ = _call('POST', '/temps', {'values': [1.5, -2.5]})\n    assert s == 201\n"
+ },
+ {
+  "what": "collect",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    out = []\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, _ = _call('GET', p)\n        out.append(s)\n    assert out == [400, 400, 400]\n"
+ },
+ {
+  "what": "collect2",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    out = []\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        out.append(_call('GET', p)[0])\n    assert set(out) == {400}\n"
+ },
+ {
+  "what": "compre",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    out = [_call('GET', p)[0] for p in ('/a?w=0', '/a?w=1', '/a')]\n    assert all(x == 400 for x in out)\n"
+ },
+ {
+  "what": "wait first",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for _ in range(9):\n        s, _x = _call('GET', '/a')\n        if s == 400:\n            break\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, _ = _call('GET', p)\n        assert s == 400\n"
+ },
+ {
+  "what": "wait first over names",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for u in ('/a',):\n        s, _x = _call('GET', u)\n        if s != 200:\n            break\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, _ = _call('GET', p)\n        assert s == 400\n"
+ },
+ {
+  "what": "retry in loop",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        for _ in range(3):\n            s, _x = _call('GET', p)\n            if s != 503:\n                break\n        assert s == 400\n"
+ },
+ {
+  "what": "try",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        try:\n            s, _ = _call('GET', p)\n        except OSError:\n            assert False\n        assert s == 400\n"
+ },
+ {
+  "what": "continue after assert",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, b = _call('GET', p)\n        assert s == 400\n        if not b:\n            continue\n        assert 'x' in b\n"
+ },
+ {
+  "what": "bad",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    bad = []\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, b = _call('GET', p)\n        if s != 400:\n            bad.append(p)\n    assert not bad\n"
+ },
+ {
+  "what": "fail",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends each of GET /a?w=0, GET /a?w=1 and GET /a",
+   "then": "every response status is 400"
+  },
+  "operation": "GET /a",
+  "body": "import pytest\ndef test_c():\n    for p in ('/a?w=0', '/a?w=1', '/a'):\n        s, b = _call('GET', p)\n        if s != 400:\n            pytest.fail(p)\n"
+ }
+]
