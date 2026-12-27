@@ -38,10 +38,9 @@ def output_tokens(events: list[dict[str, Any]]) -> int:
     return max(5, -(-n // TYPICAL_BYTES_PER_TOKEN))
 
 
-def turn_events(turn: dict[str, Any], n: int, model: str = "scripted", max_tokens: Any = None) -> list[dict[str, Any]]:
+def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
     """`model`: the model the answer names; a provider names the request's (checkpoint 25 CP24-02), so the server
-    below passes it. `max_tokens`: the request's; no provider bills more output than that, whatever size a test scripts (the scale
-    preflight's 650 KB file was billed as 163,000 tokens of 64,000, and a paid run on USD 5 was refused for it)."""
+    below passes it."""
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
                                                 "model": model, "content": [], "stop_reason": None,
                                                 "stop_sequence": None,
@@ -62,8 +61,7 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted", max_token
                {"type": "content_block_stop", "index": i}]
     stop = turn.get("stop") or ("tool_use" if turn.get("tools") else "end_turn")   # "stop": e.g. max_tokens
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
-            "usage": {"output_tokens": min(output_tokens(ev), max_tokens if type(max_tokens) is int and max_tokens > 0 else 1 << 60)}},
-           {"type": "message_stop"}]
+            "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
     return ev
 
 
@@ -90,8 +88,7 @@ class ScriptedModel:
                     outer.requests.append(body)
                     turn, n = outer._next(body)
                 m = body.get("model") if isinstance(body, dict) else None
-                events = turn_events(turn, n, m if isinstance(m, str) and m else "scripted",
-                                     body.get("max_tokens") if isinstance(body, dict) else None)
+                events = turn_events(turn, n, m if isinstance(m, str) and m else "scripted")
                 if turn.get("broken"):              # the provider's stream ends on an error event, the answer unfinished
                     events = [*events[:-2], {"type": "error", "error": {"type": turn["broken"], "message": "scripted"}}]
                 data = _sse(events)
