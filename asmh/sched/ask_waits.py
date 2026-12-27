@@ -27,7 +27,8 @@ RUNNING task of the project and its current run, independently of any decision o
    (`stopped`, RejectionLimitSuspension.suspend). A refused T07 is logged by the engine and tried again at the next
    tick (the condition is read from the durable log, never from memory).
 
-A GRANTED request is not an outcome here: the run's next request of the scope is ALLOW (PEP). A run that went on with
+A GRANTED request is not an outcome here: the run's next request of the scope is ALLOW (PEP). Nor is a REVOKED one: the run may have acted
+under the grant already, so only its next request is refused (PEP). A run that went on with
 other decisions after its ASK is not waiting: it is not suspended, but the expiry still counts as its DENY at once.
 """
 from __future__ import annotations

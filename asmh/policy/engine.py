@@ -1002,7 +1002,7 @@ class PolicyEngine:
                      lookup: Callable[..., Any]) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
         """CR-0033 / CP27-03: an ASK whose approval scope has a known outcome is decided by it, in this decision: a
         grant is ALLOW (reason ask_approval_granted, the ASK's obligations kept), a refusal or expiry is DENY (reasons
-        ask_approval_denied|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
+        ask_approval_denied|revoked|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
         outcome: the ASK. A lookup that fails raises (the caller fails closed; nothing is logged as granted). The
         lookup (PolicyEnforcementPoint.known_ask_outcome) answers GRANTED only for a grant whose binds digest equals
         the ASK's current binds digest (approvals.find_grant), so the grant this ALLOW rests on is bound to it.
@@ -1017,7 +1017,7 @@ class PolicyEngine:
         if state == "GRANTED":
             return {**base, "decision": "ALLOW", "reasons": list(out["reasons"]) + ["ask_approval_granted"]}, \
                 "ask_outcome", ref
-        if state in ("DENIED", "EXPIRED"):
+        if state in ("DENIED", "REVOKED", "EXPIRED"):
             return {**base, "decision": "DENY", "obligations": [],
                     "reasons": list(out["reasons"]) + [f"ask_approval_{state.lower()}",
                                                        "ask_approval_denied_or_expired"]}, "ask_outcome", ref
