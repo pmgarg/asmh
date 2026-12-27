@@ -263,6 +263,7 @@ from asmh.verify.product_vm import PlaneEngine, engine_for  # noqa: E402
 from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
 PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE)
 __all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]
+from asmh.verify.acceptance_suite import ANSWER_FORMAT, SUITE_FORMAT, load_suite, suite_checks, suite_problems  # noqa: F401,E402
 from asmh.verify.controller_client import RemoteProduct, RemotePublisher, RemoteStore, RemoteVerifier, VerificationService  # noqa: F401,E402
 
-__all__ += ["RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
+__all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suite_problems", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]

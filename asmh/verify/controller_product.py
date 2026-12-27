@@ -3,6 +3,8 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
 
 * :func:`run` (job "product"): one sandboxed run of a candidate under a runtime manifest. Where the deployment names a QA signer register, only a
   manifest that an ACTIVE key of that register signed for this project is run. A check that a person judges is asked of the control plane.
+  The control plane may hold an outline of the manifest only (asmh/verify/acceptance_suite.py); what shows a withheld request or answer is
+  then in the service's sealed log and goes out by digest.
 * :func:`publish_journey`: the signed record of one criterion. Everything it states about a run is read from the service's ledger: the newest run
   of the candidate's own tree and of the merge tree, both PASS in the environment named, with every mandatory journey of the criterion passed.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
@@ -11,12 +13,15 @@ What the control plane says and the service cannot check: which criterion an obl
 check, the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
 from __future__ import annotations
 
+import json
 import secrets
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, record_digest, thaw, workdirs
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import wire
+from asmh.verify.acceptance_suite import without_answers, withheld_ids
+from asmh.verify.controller_acceptance import full
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.product_loop import docker_image_id, product_environment
 from asmh.verify.product_runtime import BROWSER_IMAGE
@@ -77,6 +82,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     manifest that anybody signed, and no evidence ever comes of it."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
+    record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
     env = digest(environment(session, browser=browser))
     with workdirs.held("product", session._sub("product")) as d:
@@ -87,11 +93,14 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     if job.stop.is_set():
         raise VerificationStopped("product validation stopped by the controller")
     obs, verdict = got[0], got[1]
+    number = "prun_" + secrets.token_hex(12)
+    if hidden:
+        session.service.details.append(session.project, {"run": number, "candidate": candidate.commit, "product": json.loads(wire.encode(got))})
     session.service.ledger(session.project, {
-        "kind": "PRODUCT", "session": session.id, "run": "prun_" + secrets.token_hex(12), "candidate": candidate.commit, "tree": candidate.tree,
+        "kind": "PRODUCT", "session": session.id, "run": number, "candidate": candidate.commit, "tree": candidate.tree,
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got))})
-    return got
+    return without_answers(got, record["manifest"], hidden)
 
 
 # ------------------------------------------------------------------------------------------------------ evidence
@@ -103,11 +112,11 @@ def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, re
                     suite: Mapping[str, str], environment_digest: str, obligation_id: str, attempt_id: str, policy_bundle: Mapping[str, str],
                     created_at: str) -> dict:
     """The signed PASS record of one CLI-only criterion for ``candidate`` (its verified commit), validated in the merge tree ``merged``."""
-    entries, crit, manifest = session.service.entries(session.project), str(requirement.get("criterion_id")), record.get("manifest") or {}
+    entries, crit, manifest = session.service.entries(session.project), str(requirement.get("criterion_id")), full(session, record["manifest"])
     facts = next((e for e in reversed(entries) if e["kind"] == "COMMIT" and e["commit"] == candidate), None)
     if facts is None:
         raise NotFound(f"this service was not shown the commit {str(candidate)[:12]}")
-    use, key = signed_use(session, record, signed), f"{obligation_id}#{crit}"
+    use, key = signed_use(session, {**record, "manifest": manifest}, signed), f"{obligation_id}#{crit}"
     journeys = sorted(str(j.get("id")) for j in manifest.get("journeys") or [] if j.get("mandatory", True) and crit in (j.get("criteria") or ())
                       and runs_cli_then_file(j, manifest))
     problems = [] if journeys else [f"no mandatory journey of the manifest runs a command and then checks its file for {crit}"]

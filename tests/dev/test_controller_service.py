@@ -294,3 +294,136 @@ def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
     path.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": QA.register("REVOKED").entries}))
     with pytest.raises(PolicyDenied, match="not an ACTIVE QA key"):            # a key that was revoked since signs no more evidence
         product.publish()
+
+
+# ---------------------------------------------------------------------------------------------- the QA person's checks (controller_acceptance.py)
+SECRET = ("SENTINEL", "/add?a=2", '"equals"')
+
+
+@pytest.fixture
+def qa(zone, tmp_path):
+    """The owner gave the synthetic suite of test_cp33_independent_qa to the service; its QA key is registered there."""
+    from asmh.evals import qa_review as Q
+    from asmh.verify import controller_acceptance as A
+    from asmh.verify.qa_signers import REGISTER_FORMAT
+    from tests.dev import test_cp33_independent_qa as QA
+    zone.controller.qa_signers = tmp_path / "qa-signers.json"
+    zone.controller.qa_signers.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": QA.register().entries}))
+    entry = zones.deployment(zone.path)["controller"]
+    f = QA.write_zip(tmp_path / "suite.zip")
+    A.give(f, entry)
+    suite = Q.load_suite(f)
+    packet = {"format": "asmh-qa-packet/1", "project_id": PRJ, "requirements_digest": "sha256:r", "criteria": {
+        c: {"given": "g", "when": "w", "then": "t"} for c in (TVS.C1, TVS.C2)}, "mandatory_criteria": [TVS.C1, TVS.C2], "cli_only_criteria": [],
+        "prohibitions": {}, "design_state": "STATELESS", "interfaces": []}
+
+    def answer(to=None, change=None, **kw):
+        a = Q.answer(to or packet, suite, ask=QA.typed("", "1", "2"), **{**QA.signer(), **kw})
+        if change:
+            change(a)
+        g = tmp_path / "decision.json"
+        g.write_text(json.dumps(a))
+        A.give(g, entry)
+        return a
+
+    def take():
+        return zone.service.ask("qa_answer", packet=packet, sha256=suite["file_sha256"])
+    return SimpleNamespace(suite=suite, packet=packet, answer=answer, take=take, dir=zone.root / "c" / "acceptance")
+
+
+def test_the_control_plane_gets_the_task_and_never_a_check(zone, qa):
+    from asmh.core.api import NotFound
+    got = PC.look("acceptance", sha256=qa.suite["file_sha256"])
+    assert got == {k: v for k, v in qa.suite.items() if k != "suite"} and got["checks"] == 2 and "SENTINEL-TASK" in got["task"]
+    with pytest.raises(NotFound, match="was not given this acceptance suite"):
+        PC.look("acceptance", sha256="0" * 64)
+    with pytest.raises(PolicyDenied, match="asks for the executor's identity"):
+        PC.look("store", method="suite_digest")
+    assert qa.take() is None
+    whole = qa.answer()
+    got = qa.take()
+    assert [c["id"] for c in got["manifest"]["checks"]] == [c["id"] for c in whole["manifest"]["checks"]] and len(got["manifest"]["checks"]) == 3
+    assert [c["criteria"] for c in got["manifest"]["checks"]] == [c["criteria"] for c in whole["manifest"]["checks"]]
+    assert "SENTINEL" in json.dumps(qa.suite) and not [s for s in SECRET if s in json.dumps(got)] and '"expected"' not in json.dumps(got)
+    assert qa.take() is None and [p.name.split("-")[0] for p in sorted(qa.dir.iterdir())] == ["suite", "taken"]        # taken once
+    assert b"a=2" not in b"".join(p.read_bytes() for p in (zone.root / "c" / "qa").iterdir())
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda a: a["manifest"]["checks"][0]["oracle"].update(expected=201), "independent check a-1.code was changed"),
+    (lambda a: a["manifest"]["checks"].pop(0), "independent check a-1.code is missing"),
+    (lambda a: a["manifest"].update(resource_budgets={"x": 1}), "another manifest"),
+    (lambda a: a["signed"].update(signature=a["signed"]["signature"][::-1]), "does not verify"),
+    (lambda a: a.update(manifest={"checks": "SENTINEL"}), "refused")])
+def test_a_bad_answer_is_refused_without_repeating_it(qa, change, why):
+    qa.answer(change=change)
+    with pytest.raises(AsmhError, match=why) as e:
+        qa.take()
+    assert not [s for s in SECRET if s in str(e.value)] and qa.take() is None
+
+
+def test_an_answer_to_another_packet_is_refused(qa):
+    qa.answer(to={**qa.packet, "design_state": "STATEFUL"})
+    with pytest.raises(PolicyDenied, match="answers another QA packet"):
+        qa.take()
+
+
+def test_a_product_runs_the_whole_manifest_and_says_only_verdicts(zone, qa, product, monkeypatch):
+    from asmh.verify import controller_product as P
+    whole = qa.answer()["manifest"]
+    got = qa.take()
+    ran = []
+
+    def run(candidate, manifest, packaged, replay, **kw):
+        ran.append(manifest)
+        secret = manifest["checks"][1]
+        obs = {"journeys": [], "logs": ["GET /add?a=2&b=3 200"], "checks": [
+            {"id": secret["id"], "verdict": "FAIL", "reason": "body.result: expected 5, observed 6", "trace": [{"action": secret["actions"][0]}]}]}
+        log = [{"action": {**secret["actions"][0], "timed": True}, "observation": {"code": 200}}, {"action": {"op": "sitemap"}, "observation": {}}]
+        return obs, {"verdict": "FAIL", "reasons": ["check a-1.body.result: FAIL body.result: expected 5, observed 6"]}, {}, None, log
+    monkeypatch.setattr(P, "run_product", run)
+    product.record, product.signed = {**product.record, "manifest": got["manifest"]}, got["signed"]
+    obs, verdict, _, _, log = said = product.run(product.alone)
+    assert ran == [whole] and verdict["verdict"] == "FAIL" and obs["checks"][0]["verdict"] == "FAIL"
+    assert not [s for s in ("a=2", "expected 5", "observed 6") if s in json.dumps(said)] and log[1] == {"action": {"op": "sitemap"}, "observation": {}}
+    assert "expected 5, observed 6" in json.dumps(list(zone.controller.details.read(PRJ))[-1])
+    lied = json.loads(json.dumps(got["manifest"]))
+    lied["checks"][1]["mandatory"] = False                                    # the digest of a check does not hold its flag; the signature does
+    product.record["manifest"] = lied
+    with pytest.raises(PolicyDenied, match="another manifest"):
+        product.run(product.alone)
+
+
+def test_a_protected_trial_takes_its_suite_from_the_service_only(qa, tmp_path, monkeypatch):
+    """The runner's account gets the task and the digests, and is refused while the file still lies with it."""
+    from tests.dev import acceptance_run as AR
+    home = tmp_path / "private"
+    home.mkdir()
+    monkeypatch.setenv("ASMH_ACCEPTANCE_DIR", str(home))
+    row = {"name": "s", "file": "s.zip", "sha256": qa.suite["file_sha256"], "reservations": ["r"]}
+    ask = dict(suites=json.dumps({"format": AR.SUITES_FORMAT, "suites": [row]}).encode(), signers=lambda: None)
+    got = AR.acceptance_for("r", **ask)
+    assert "suite" not in got["loaded"] and got["loaded"]["digest"] == qa.suite["digest"] and AR.identity_of(got)["checks"] == 2
+    channel = AR.channel_of(got, tmp_path / "review", lambda: SimpleNamespace(ask=lambda name, **kw: (name, kw)))
+    assert channel.answers("P") == ("qa_answer", {"packet": "P", "sha256": qa.suite["file_sha256"]})
+    (home / "s.zip").touch()
+    with pytest.raises(AR.AcceptanceRefused, match="still lies with the runner's account"):
+        AR.acceptance_for("r", **ask)
+    (home / "s.zip").unlink()
+    row["sha256"] = "0" * 64
+    with pytest.raises(AR.AcceptanceRefused, match="was not given this acceptance suite"):
+        AR.acceptance_for("r", **{**ask, "suites": json.dumps({"format": AR.SUITES_FORMAT, "suites": [row]}).encode()})
+
+
+def test_the_owner_gives_only_a_suite_or_an_answer(zone, tmp_path):
+    from asmh.verify import controller_acceptance as A
+    entry, bad = zones.deployment(zone.path)["controller"], tmp_path / "x.json"
+    for content, why in (('{"format": "asmh-e07-acceptance/1", "checks": []}', "not an acceptance suite"),
+                         ('{"format": "asmh-qa-manifest-answer/1", "signed": {"body": {"project_id": "../x"}}}', "names no project")):
+        bad.write_text(content)
+        with pytest.raises(ValidationError, match=why):
+            A.give(bad, entry)
+    (tmp_path / "link").symlink_to(bad)
+    with pytest.raises(OSError):
+        A.give(tmp_path / "link", entry)
+    assert list((zone.root / "c" / "acceptance").iterdir()) == []

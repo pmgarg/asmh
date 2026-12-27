@@ -11,6 +11,7 @@ asks over it (asmh/verify/controller_client.py):
 * **verify**: a candidate commit that is handed over as a git pack and frozen here. The answer is the run without the free text of protected
   results (their digests stay; the text lies in this service's sealed log) and the number under which this service keeps it.
 * **product**, **publish_journey**: whole-product sessions and their evidence (asmh/verify/controller_product.py).
+* **acceptance**, **qa_answer**: the task of the independent suite and the outline of the signed manifest (asmh/verify/controller_acceptance.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -41,6 +42,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
+from asmh.verify import controller_acceptance as acceptance
 from asmh.verify import controller_product as product
 from asmh.verify import wire
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
@@ -58,7 +60,8 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
                 "inventory", "manifest", "record_qualification_evidence"}
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
-CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey}
+CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
+                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
@@ -407,15 +410,16 @@ def without_test_text(run: VerificationRun) -> VerificationRun:
 
 
 class _Look:
-    """A session without a project: where candidates would run, and nothing else."""
+    """A session without a project: where candidates would run, and what the task of an acceptance suite is."""
 
     def __init__(self, service: "ControllerService"):
         self.service = service
 
     def call(self, name: str, body: bytes) -> bytes:
-        if name != "identity" or wire.decode(body) != {}:
-            raise PolicyDenied("a session without a project asks for the executor's identity only")
-        return wire.encode(self.service.executor_identity())
+        fn = {"identity": lambda: self.service.executor_identity(), "acceptance": partial(acceptance.suite, self)}.get(name)
+        if fn is None:
+            raise PolicyDenied("a session without a project asks for the executor's identity or an acceptance suite's task only")
+        return wire.encode(fn(**_named(wire.decode(body))))
 
     def status(self) -> dict[str, Any]:
         return {}
@@ -431,7 +435,7 @@ class ControllerService:
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
                  host: str = "127.0.0.1"):
         self.state = S.own_state(entry["state"])
-        for d in ("stores", "kms", "ca", "work", "ledger", "log"):
+        for d in ("stores", "kms", "ca", "work", "ledger", "log", "acceptance", "qa"):
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
         workdirs.sweep(self.state / "work")                          # of a service that was killed
         self.stores, self.open_signer, self.executor, self.lockfile = self.state / "stores", open_signer, executor, Path(lockfile)
@@ -440,6 +444,8 @@ class ControllerService:
         self.seal_key = self._key("seal.key")
         self.cipher = S.ProjectCipher(S.Kms(self.state / "kms" / "kms.sqlite"))
         self.details = S.SealedLog(self.state / "log", self.cipher, name="verification")
+        self.qa = S.SealedLog(self.state / "qa", self.cipher, name="manifests")
+        self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
         self._held: dict[str, str] = {}
         self._live: dict[str, ControllerSession | _Look] = {}

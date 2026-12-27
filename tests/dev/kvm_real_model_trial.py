@@ -1168,7 +1168,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         if acceptance is not None:
             from tests.dev.acceptance_run import channel_of
             monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": acceptance["loaded"]["task"]})
-            qa = channel_of(acceptance, state / REQUIREMENT_REVIEW_DIR)
+            qa = channel_of(acceptance, state / REQUIREMENT_REVIEW_DIR, lambda: controller.service)
         report["request"] = F.TRIAL_REQUEST["text"]
         if resume:
             prev = meta["history"][-1]

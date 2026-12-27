@@ -64,8 +64,28 @@ def digest(obj) -> str:
     return bytes_digest(canonical_json(obj))
 
 
+# In an outline of a manifest whose checks lie with the verification controller's service (asmh/verify/acceptance_suite.py): the digests of what is
+# not here. Taken at its word only where that service runs the product, which knows the whole; refused in every other manifest (:meth:`problems`).
+WITHHELD = "withheld"
+
+
+def withheld(o: Any) -> Mapping[str, str] | None:
+    """{obligation, content}: the digests of a check whose content is not here."""
+    oracle = o.get("oracle") if isinstance(o, Mapping) else None
+    return oracle.get(WITHHELD) if isinstance(oracle, Mapping) else None
+
+
+def obligation_content(o: Mapping) -> str:
+    """The digest of an obligation without the criteria it names and its flag."""
+    if (kept := withheld(o)) is not None:
+        return str(kept["content"])
+    return digest({k: v for k, v in o.items() if k not in ("criteria", "mandatory")})
+
+
 def obligation_digest(o: Mapping) -> str:
     """What a QA human attests: the obligation (criteria included) without its source label and mandatory flag."""
+    if (kept := withheld(o)) is not None:
+        return str(kept["obligation"])
     return digest({k: v for k, v in (o or {}).items() if k not in ("source", "mandatory")})
 
 
@@ -76,7 +96,7 @@ def obligation_facts(version: int, kind: str, o: Mapping) -> dict:
     bans = [i.get("prohibition") if isinstance(i, Mapping) else None for i in items]
     return {"version": version, "kind": kind, "id": o.get("id"), "mandatory": bool(o.get("mandatory", True)),
             "criteria": sorted(o.get("criteria") or []),
-            "content": digest({k: v for k, v in o.items() if k not in ("criteria", "mandatory")}),
+            "content": obligation_content(o),
             "only_prohibitions": sorted(bans) if bans and all(bans) and not o.get("criteria") else []}
 
 
@@ -443,17 +463,20 @@ class RuntimeManifestRegistry:
     # ------------------------------------------------------------------ registration
     def problems(self, manifest, req: RequirementsView, *, decided_by: Mapping | None = None, reason: str = "",
                  open_defect_obligations: Iterable[str] = (),
-                 attested: Callable[[Mapping], bool] | None = None, signed_by_qa: bool = False
+                 attested: Callable[[Mapping], bool] | None = None, signed_by_qa: bool = False, outlined: bool = False
                  ) -> tuple[list[str], dict | None]:
         """All rule violations of registering ``manifest`` now (empty list -> registrable) and the normalised manifest.
         ``attested``: which obligations count as QA-attested (default: this project's human attestations). ``signed_by_qa``:
         ``decided_by`` signed this manifest with an ACTIVE key of the QA signer register, verified by the caller just now.
         ``open_defect_obligations``: the journeys and checks an open defect ticket is about; one of them never leaves the manifest
-        without a listed replacement, also when no mandatory criterion needs it any more (its ticket could never be replayed)."""
+        without a listed replacement, also when no mandatory criterion needs it any more (its ticket could never be replayed).
+        ``outlined``: checks may name their content by digest (:data:`WITHHELD`)."""
         is_attested = attested or self.attested
         if not isinstance(manifest, Mapping):
             return ["FR-VR-36: the runtime manifest must be an object"], None
         m = copy.deepcopy(dict(manifest))
+        if not outlined and any(withheld(o) is not None for k in ("journeys", "checks") for o in m.get(k) or []):
+            return ["FR-VR-36: the manifest withholds a part of itself, and no service of the verification controller holds that part"], None
         E = [f"runtime manifest section {k!r} missing" for k in MANIFEST_KEYS if k not in m]
         if E:
             return E, None
@@ -677,7 +700,7 @@ class RuntimeManifestRegistry:
     # ------------------------------------------------------------------ CP33-IR04: signed live for this project
     def register_signed(self, manifest: Mapping, signed: Mapping, packet: Mapping, req: RequirementsView, *,
                         registrar: Mapping, signers: QaSignerRegister | None, require_use: str | None = None,
-                        open_defect_obligations: Iterable[str] = ()) -> RegisteredManifest:
+                        open_defect_obligations: Iterable[str] = (), outlined: bool = False) -> RegisteredManifest:
         """Register the runtime manifest a human QA wrote and SIGNED for exactly this project, its requirements and its
         design in force now (``packet``: ProductValidation.qa_packet recomputed by the caller from committed state, never
         the caller's copy). The registrar is the verification controller, which attests nothing: the obligations count
@@ -699,7 +722,8 @@ class RuntimeManifestRegistry:
             why.append("it was signed for other requirements than the ones in force (stale)")
         if body.get("packet_digest") != record_digest(thaw(dict(packet))):
             why.append("it answers another QA packet: the criteria, prohibitions or design in force are not the ones reviewed")
-        if body.get("manifest_digest") != template_digest(manifest):
+        if body.get("manifest_digest") != template_digest(manifest) and not (outlined and any(map(withheld, manifest.get("checks") or []))):
+            # an outline has another digest: the service that holds the whole compared it, and compares it again before every run
             why.append("the manifest differs from the one QA signed")
         obl = {o.get("id"): obligation_digest(dict(o)) for o in template_obligations(manifest)}
         if obl != dict(body.get("obligations") or {}):
@@ -714,7 +738,7 @@ class RuntimeManifestRegistry:
                                      if isinstance(r, Mapping)))
         E, m = self.problems(manifest, req, decided_by={"kind": "human", "id": str(body["qa"]["identity"])}, signed_by_qa=True,
                              reason="; ".join(x for x in reasons if x), attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
-                             and obligation_digest(dict(o)) in att, open_defect_obligations=open_defect_obligations)
+                             and obligation_digest(dict(o)) in att, open_defect_obligations=open_defect_obligations, outlined=outlined)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
         attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],

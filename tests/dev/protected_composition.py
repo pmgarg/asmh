@@ -298,6 +298,17 @@ def look_at_controller() -> Any:
                                 checkout=ROOT)
 
 
+def look(name: str, **what: Any) -> Any:
+    """One question to the verification controller's service that needs no project."""
+    from asmh.security.api import CallClient
+    from asmh.verify.api import VerificationService
+    session = look_at_controller()
+    try:
+        return VerificationService(CallClient(session), "").ask(name, **what)
+    finally:
+        session.close()
+
+
 class ServiceExecutor:
     """Where the verification controller's service runs candidates, as the service itself says it over its real connection."""
 

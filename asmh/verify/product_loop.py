@@ -297,7 +297,8 @@ class ProductValidation:
         return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
                                                          registrar=registrar, signers=self._register_now(),
                                                          require_use=require_use,
-                                                         open_defect_obligations=self._open_obligations(project_id))
+                                                         open_defect_obligations=self._open_obligations(project_id),
+                                                         outlined=self.remote is not None)
 
     def _open_obligations(self, project_id: str) -> set[str]:
         return self.service(project_id).open_defect_obligations()
