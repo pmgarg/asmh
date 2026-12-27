@@ -87,6 +87,7 @@ BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
                  "renews", "decision_notes", "asked_for", "reask_reason")
 MAX_ASK_ATTEMPTS = 3                 # CR-0081: how often one exact question may be asked in all when nobody answered it
+WAITER_RECORD = "approval_waiter"    # V-TA-02: a run that waited for a request another run had opened (`wait_for`)
 MAX_DECISION_NOTES = 2000            # characters of the approver's words kept with a denial (as the signed reviews keep)
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
 # records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
@@ -1146,6 +1147,32 @@ class ApprovalService:
             self._get("approval", new)
         return new
 
+    def wait_for(self, rid: str, asked_for: str, author: str) -> str:
+        """Record that the action of `asked_for` waits for the open request ``rid`` which another run made, so its expiry is the
+        DENY of this run too (CR-0081 clause 1, V-TA-02). The control plane writes it before it answers "waiting"; once per run
+        and request. Returns ``rid``."""
+        d = self._get("approval", rid).data
+        if d.get("asked_for") == asked_for:
+            return rid
+        wid = new_id("apr", ms=int(_parse(d["created_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"waits\x00{rid}\x00{asked_for}".encode()).digest()[:10])
+        with self.engine.store.read() as u:
+            if u.projections.get(f"record:{WAITER_RECORD}", wid) is not None:
+                return rid
+        self.engine.put_record(WAITER_RECORD, wid, {"approval_id": rid, "asked_for": asked_for, "author": author,
+                                                    "project_id": d["project_id"]},
+                               project_id=d["project_id"], actor=dict(CONTROL_PLANE), idempotency_key=f"{WAITER_RECORD}:{wid}")
+        return rid
+
+    @staticmethod
+    def _waiters(u: Any, rid: str) -> list[Mapping[str, Any]]:
+        return [w.data for w in u.projections.list(f"record:{WAITER_RECORD}") if w.data.get("approval_id") == rid]
+
+    @classmethod
+    def _waited(cls, u: Any, p: Any, asked_for: str) -> bool:
+        """Whether this run opened the request or waited for it."""
+        return p.data.get("asked_for") == asked_for or any(w.get("asked_for") == asked_for for w in cls._waiters(u, p.entity_id))
+
     def may_ask_again(self, rid: str, asked_for: str) -> bool:
         """CR-0081 (FR-POL-05): whether the action of `asked_for` may ask the expired request ``rid`` again. The expiry stays the
         DENY of every run that asked it before, so only another run may; MAX_ASK_ATTEMPTS requests of the exact scope and
@@ -1156,9 +1183,9 @@ class ApprovalService:
                 return False
             same = [q for q in u.projections.list("approval") if q.data.get("project_id") == p.data.get("project_id")
                     and thaw(q.data.get("scope")) == thaw(p.data["scope"])]
-        asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
-        return (not any(q.state == "DENIED" for q in same) and len(asked) < MAX_ASK_ATTEMPTS
-                and asked_for not in {q.data.get("asked_for") for q in asked})
+            asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
+            return (not any(q.state == "DENIED" for q in same) and len(asked) < MAX_ASK_ATTEMPTS
+                    and not any(self._waited(u, q, asked_for) for q in asked))
 
     def expired_for(self, asked_for: str, project_id: str, action: str, target: str, params_digest: str | None,
                     current_binds_digest: str) -> tuple[str, str] | None:
@@ -1166,9 +1193,9 @@ class ApprovalService:
         with self.engine.store.read() as u:
             for p in u.projections.list("approval"):
                 s = p.data.get("scope") or {}
-                if (p.state == "EXPIRED" and p.data.get("asked_for") == asked_for and p.data.get("project_id") == project_id
+                if (p.state == "EXPIRED" and p.data.get("project_id") == project_id
                         and (s.get("action"), s.get("target"), s.get("params_digest")) == (action, target, params_digest)
-                        and p.data.get("binds_digest") == current_binds_digest):
+                        and p.data.get("binds_digest") == current_binds_digest and self._waited(u, p, asked_for)):
                     return p.entity_id, "EXPIRED"
         return None
 
@@ -1178,14 +1205,17 @@ class ApprovalService:
         d, now = thaw(self._get("approval", rid).data), self.clock()
         new = new_id("apr", ms=int(_parse(d["expires_at"]).timestamp() * 1000),
                      rand=hashlib.sha256(f"asked again\x00{rid}".encode()).digest()[:10])
+        author = next(iter(authors := list(authors)), "unknown")
         with self.engine.store.read() as u:
-            if u.projections.get("approval", new) is not None:
-                return new
+            there, waited = u.projections.get("approval", new) is not None, [w["author"] for w in self._waiters(u, rid)]
+        if there:
+            return self.wait_for(new, asked_for, author)
         if not self.may_ask_again(rid, asked_for):
             raise Conflict(f"approval {rid} may not be asked again for {asked_for}")
-        d["authors"] = sorted({*(d.get("authors") or []), *authors})
-        return self._create_again(rid, new, {**d, "created_by": dict(requested_by)}, now, asked_for=asked_for,
+        d["authors"] = sorted({*(d.get("authors") or []), *waited, *authors})
+        self._create_again(rid, new, {**d, "created_by": dict(requested_by)}, now, asked_for=asked_for,
                                   reask_reason=f"{rid} expired unanswered at {d['expires_at']}; needed again by {asked_for}")
+        return self.wait_for(new, asked_for, author)         # another run's concurrent request may have won
 
     def find_grant(self, project_id: str, action: str, target: str, params_digest: str | None,
                    current_binds_digest: str) -> str | None:

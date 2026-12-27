@@ -3,7 +3,7 @@
 reconciliation; no model call). Each sample of each trial left <run>/<config>/<task>/trial-<k>/sample-<n>/usage.jsonl,
 one record per gateway request (asmh.security.gateway.UsageRecord). Every sample is cross-checked against the run's
 report.json (call count and charged spend must match the trial record), so the summary is bound to that report;
-a mismatch is listed, never silently included.
+a mismatch is listed, never silently included, and so is a trial whose record does not name its samples (P0A-01).
 
   usage_summary.py --run-dir DIR --run-id ID --source R1 --out usage.json
 """
@@ -24,20 +24,33 @@ def summarise(run_dir: Path, report: dict) -> dict:
     for c in report["configurations"]:
         agg = {f: 0 for f in FIELDS} | {"requests": 0, "refused": 0, "charged_usd": 0.0, "usage_missing": 0}
         for t in c["trials"]:
-            d = t.get("detail") or ""
-            samples = json.loads(d).get("samples", []) if d.startswith("{") else []
+            at = f"{c['id']}/{t['task']}/trial-{t['trial']}"
+            try:
+                samples = json.loads(t.get("detail") or "")["samples"]
+            except (ValueError, KeyError, TypeError):
+                samples = []
+                if t.get("status") != "BUDGET_EXHAUSTED":      # that one never started
+                    problems.append(f"{at}: the report does not name its samples ({t.get('status')}, spend {t.get('spend_usd')})")
+            for p in sorted((run_dir / at).glob("sample-*/usage.jsonl")):
+                if p.parent.name not in {f"sample-{n}" for n in range(1, len(samples) + 1)}:
+                    problems.append(f"{at}/{p.parent.name}: a usage log the report does not name")
             for n, s in enumerate(samples, start=1):
                 log = run_dir / c["id"] / t["task"] / f"trial-{t['trial']}" / f"sample-{n}" / "usage.jsonl"
                 if not log.exists():
                     problems.append(f"{c['id']}/{t['task']}/trial-{t['trial']}/sample-{n}: no usage log")
                     continue
-                recs = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
+                recs = []
+                for x in log.read_text().splitlines():
+                    try:
+                        recs.append(json.loads(x))
+                    except ValueError:
+                        problems.append(f"{at}/sample-{n}: a line of the usage log is cut off")
                 charged = sum(r.get("charged_usd", 0.0) for r in recs)
                 served = [r for r in recs if not r.get("refused")]
                 if len(recs) != s.get("calls") and len(served) != s.get("calls"):
                     problems.append(f"{c['id']}/{t['task']}/trial-{t['trial']}/sample-{n}: {len(recs)} records, "
                                     f"report says {s.get('calls')} calls")
-                if abs(charged - s.get("spend", -1.0)) > 1e-9:
+                if abs(charged - (-1.0 if s.get("spend") is None else s["spend"])) > 1e-9:
                     problems.append(f"{c['id']}/{t['task']}/trial-{t['trial']}/sample-{n}: charged {charged}, "
                                     f"report says {s.get('spend')}")
                 for r in recs:

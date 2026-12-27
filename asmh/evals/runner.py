@@ -30,12 +30,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from statistics import fmean
 from typing import Any, Mapping, Protocol
 
 from asmh.core.api import (SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
 from asmh.evals.admission import AdmissionVerifier, SignedAdmission, TaskAdmission
+from asmh.evals.trial_journal import TrialJournal
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, DEFAULT_SEED, MIN_TRIALS, bootstrap_mean_interval,
                               compare_paired)
 
@@ -260,27 +262,36 @@ def _sealed_set(spec: ComparisonSpec, admitted: Mapping[str, TaskAdmission], set
 
 
 def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None, *,
-                   sets=None, set_credential: str | None = None, parallel: int = 1) -> dict:
+                   sets=None, set_credential: str | None = None, parallel: int = 1, journal: Path | None = None) -> dict:
     """`parallel` > 1 runs up to that many trials at once (the executor must be thread-safe). Reservations are taken
     before a trial starts and released at settlement, so concurrent trials never hold more than the matched budget;
     the first rule violation stops new trials (trials already running are still recorded, with their spend); results
-    are recorded in the canonical configuration/task/trial order, so the report does not depend on timing."""
+    are recorded in the canonical configuration/task/trial order, so the report does not depend on timing. `journal`: a file that
+    keeps each finished trial (trial_journal.py); the same comparison started again with it runs only the trials it does not hold."""
     if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= MAX_PARALLEL_TRIALS:
         raise ValidationError(f"parallel must be an integer 1..{MAX_PARALLEL_TRIALS}")
     admitted_by_task = preflight(spec, verifier)
     sealed_id = _sealed_set(spec, admitted_by_task, sets, set_credential)
-    reservation = None
+    if sealed_id and journal is not None:
+        raise ValidationError("a comparison on a sealed set is run once: it has no journal to resume from")
+    reservation, held = None, None
+    if journal is not None:
+        held = TrialJournal(journal, {"spec": replace(spec, admissions=()).digest(), "tasks": {
+            t: [a.task_digest, a.set, a.admission, sorted(a.admitted_tests), a.manifest_digest] for t, a in admitted_by_task.items()}})
     if sealed_id:
         reservation = sets.reserve_final(set_credential, sealed_id, spec.id, [c.id for c in spec.configurations])
         if set(reservation.tasks) != set(spec.tasks):          # changed between the check and the reservation
             sets.abort_final(set_credential, reservation, "reserved tasks differ from the comparison")
             raise PolicyDenied(f"{sealed_id} tasks changed; reservation aborted (set retired)")
     try:
-        report = _run_reserved(spec, executor, admitted_by_task, reservation, parallel)
+        report = _run_reserved(spec, executor, admitted_by_task, reservation, parallel, held)
     except BaseException as e:
         if reservation is not None:
             sets.abort_final(set_credential, reservation, f"run failed: {type(e).__name__}: {e}")
         raise
+    finally:
+        if held is not None:
+            held.close()
     if reservation is not None:
         sets.complete_final(set_credential, reservation, report["report_digest"])
     # outside report_digest (which stays reproducible); the set registry binds the reservation to that digest
@@ -305,14 +316,23 @@ def _breaks_rule(spec: ComparisonSpec, tr: TrialResult, allocation: float, admit
         return True
     if tr.status == "OK" and (_graded_score(tr, admitted)[1] or tr.grading != spec.grading):
         return True
-    return spec.environment_digest is not None and tr.environment_digest != spec.environment_digest
+    return _other_environment(spec, tr)
+
+
+def _other_environment(spec: ComparisonSpec, tr: TrialResult) -> bool:
+    """A trial that ran elsewhere than the spec says, or does not say where it was graded. One the infrastructure lost before an
+    environment was established names none: it scores zero as a failure of the infrastructure, which is no evidence of another one."""
+    if spec.environment_digest is None or (tr.status == "INFRA_FAILURE" and tr.environment_digest is None):
+        return False
+    return tr.environment_digest != spec.environment_digest
 
 
 def _execute_trials(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_task: Mapping[str, TaskAdmission],
-                    n_trials: int, parallel: int) -> dict:
+                    n_trials: int, parallel: int, journal: TrialJournal | None = None) -> dict:
     """Start the trials in canonical order, at most `parallel` at once. A trial starts only if its configuration's
     matched budget still covers its allocation after the spend settled so far AND the allocations of its running
-    trials; otherwise it is recorded as BUDGET_EXHAUSTED without running. After the first rule violation or executor
+    trials; otherwise it is recorded as BUDGET_EXHAUSTED without running. A trial of the journal is settled first and not run again;
+    one that ends is in the journal before anything else counts on it. After the first rule violation or executor
     error no trial starts; running ones finish and are returned (an error is re-raised after they finish)."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
@@ -336,6 +356,20 @@ def _execute_trials(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_t
         if _breaks_rule(spec, tr, allocation, admitted):
             state["stop"] = True
 
+    def trial(key, c, allocation, admitted):
+        tr = executor.run(c, key[1], key[2], allocation, admitted)
+        if journal is not None and isinstance(tr, TrialResult):
+            journal.add(key, tr)
+        return tr
+
+    if journal is not None:
+        for c in spec.configurations:
+            for key in [(c.id, t, k) for t in spec.tasks for k in range(1, spec.trials + 1)]:
+                if key in journal.done:
+                    held[c.id] += c.trial_budget_usd / n_trials
+                    settle(key, c, c.trial_budget_usd / n_trials, admitted_by_task[key[1]].admitted_tests,
+                           lambda: TrialResult(**journal.done[key]))
+
     pool = ThreadPoolExecutor(max_workers=parallel) if parallel > 1 else None
     running: dict = {}
     try:
@@ -351,15 +385,16 @@ def _execute_trials(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_t
                     if state["stop"]:
                         raise StopIteration
                     key = (c.id, task, k)
+                    if key in out:
+                        continue
                     if c.total_budget_usd - settled[c.id] - held[c.id] + _EPS < allocation:
                         out[key] = _NO_RESERVATION
                         continue
                     held[c.id] += allocation
                     if pool is None:
-                        settle(key, c, allocation, admitted,
-                               lambda: executor.run(c, task, k, allocation, admitted))
+                        settle(key, c, allocation, admitted, lambda: trial(key, c, allocation, admitted))
                     else:
-                        running[pool.submit(executor.run, c, task, k, allocation, admitted)] = \
+                        running[pool.submit(trial, key, c, allocation, admitted)] = \
                             (key, c, allocation, admitted)
     except StopIteration:
         pass
@@ -374,13 +409,13 @@ def _execute_trials(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_t
     return out
 
 def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_task: Mapping[str, TaskAdmission],
-                  reservation=None, parallel: int = 1) -> dict:
+                  reservation=None, parallel: int = 1, journal: TrialJournal | None = None) -> dict:
     spec_digest = spec.digest()
     n_trials = len(spec.tasks) * spec.trials
     results: dict[str, ConfigurationResult] = {}
     violations: list[dict] = []
     env_violations: list[dict] = []
-    ran = _execute_trials(spec, executor, admitted_by_task, n_trials, parallel)
+    ran = _execute_trials(spec, executor, admitted_by_task, n_trials, parallel, journal)
     for c in spec.configurations:
         r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
         allocation = c.trial_budget_usd / n_trials
@@ -412,7 +447,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                     if tr.status == "OK" and tr.grading != spec.grading:
                         violations.append({"configuration": c.id, "task": task, "trial": k,
                                            "reason": f"trial graded by {tr.grading!r}, spec requires {spec.grading!r}"})
-                    if spec.environment_digest is not None and tr.environment_digest != spec.environment_digest:
+                    if _other_environment(spec, tr):
                         env_violations.append({"configuration": c.id, "task": task, "trial": k,
                                                "reason": f"trial ran in environment {tr.environment_digest!r}, "
                                                          f"spec requires {spec.environment_digest}"})
@@ -470,7 +505,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "n_tasks": len(r.per_task), "n_trials": len(r.trials), "mean": fmean(vals) if vals else None,
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
             "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
-            "metrics_summary": metrics_summary(r.trials)})
+            "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials])})
     report["report_digest"] = record_digest(report)
     return report
 
@@ -479,23 +514,39 @@ _RATE_KEYS = ("strict_sequence_success", "final_state_success", "recovered")
 _PROJECT_KEYS = ("BUILD_SUCCESS", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION", "COMPLETE_PRODUCT_SUCCESS")
 
 
-def metrics_summary(trials: list[dict]) -> dict | None:
+def _applies(trials: list[dict]) -> set[tuple[str, str]]:
+    """(task, project metric) that some trial of the comparison shows to apply: a task's obligations are the same in every trial."""
+    out = set()
+    for t in trials:
+        p = (t.get("metrics") or {}).get("project") or {}
+        out |= {(t.get("task", ""), k) for k in _PROJECT_KEYS if p.get(k) is not None or k in p.get("required_obligations", ())}
+    return out
+
+
+def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) -> dict | None:
     """Review 05 IR19: per configuration, the share of trials with strict whole-sequence success, final-state
     success and recovery; mean per-step success and cumulative-regression rates; the five project metrics (share
-    of trials where an applicable obligation held; trials where it does not apply are not counted)."""
-    ms = [t["metrics"] for t in trials if t.get("metrics")]
-    if not ms:
+    of trials where an applicable obligation held; trials where it does not apply are not counted).
+
+    P0A-05: a trial that did not finish (budget, wall clock, infrastructure) has no metrics and succeeded in nothing: it counts in every
+    success rate, as it counts zero in the score (C17.3). An obligation that applies and was not established did not hold. The regression
+    rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no regression and no absence of one.
+    `comparison`: the trials of every configuration, which show what applies to a task that no trial of this one finished."""
+    comparison = trials if comparison is None else comparison
+    if not any(t.get("metrics") for t in comparison):
         return None
-    out: dict[str, Any] = {"n_trials_with_metrics": len(ms)}
+    ms, n = [t["metrics"] for t in trials if t.get("metrics")], len(trials)
+    out: dict[str, Any] = {"n_trials": n, "n_trials_with_metrics": len(ms)}
     for k in _RATE_KEYS:
-        out[k + "_rate"] = fmean(1.0 if m["sequence"][k] else 0.0 for m in ms)
-    out["per_step_success_rate"] = fmean(m["sequence"]["per_step_success_rate"] for m in ms)
-    out["cumulative_regression_rate"] = fmean(m["sequence"]["cumulative_regression_rate"] for m in ms)
+        out[k + "_rate"] = sum(1.0 for m in ms if m["sequence"][k]) / n if n else 0.0
+    out["per_step_success_rate"] = math.fsum(m["sequence"]["per_step_success_rate"] for m in ms) / n if n else 0.0
+    out["cumulative_regression_rate"] = fmean(m["sequence"]["cumulative_regression_rate"] for m in ms) if ms else None
     out["trials_with_regression"] = sum(1 for m in ms if m["sequence"]["cumulative_regression"])
-    out["REQUIREMENT_COVERAGE"] = fmean(m["project"]["REQUIREMENT_COVERAGE"] for m in ms)
+    out["REQUIREMENT_COVERAGE"] = math.fsum(m["project"]["REQUIREMENT_COVERAGE"] for m in ms) / n if n else 0.0
+    applies = _applies(comparison)
     for k in _PROJECT_KEYS:
-        vals = [m["project"][k] for m in ms if m["project"][k] is not None]
-        out[k] = {"rate": fmean(1.0 if v else 0.0 for v in vals) if vals else None, "applicable": len(vals)}
+        held = [(t.get("metrics") or {}).get("project", {}).get(k) is True for t in trials if (t.get("task", ""), k) in applies]
+        out[k] = {"rate": sum(held) / len(held) if held else None, "applicable": len(held)}
     return out
 
 
@@ -543,17 +594,20 @@ def render_markdown(report: dict) -> str:
         lines.append(f"| {c['id']} | {c['role']} | {c['n_tasks']} | {c['n_trials']} | {mean} | {ci} | "
                      f"{c['spend_usd']:.2f} | {c['infra_failures']} |")
     if any(c.get("metrics_summary") for c in report["configurations"]):
-        lines += ["", "Multi-step and project metrics (share of trials; review 05 IR19):", "",
-                  "| Configuration | Strict sequence | Final state | Recovered | Per-step | Regression rate | "
-                  "Build | Interface | Repo integration | Complete product |", "|---|---|---|---|---|---|---|---|---|---|"]
+        lines += ["", "Multi-step and project metrics (share of all trials, one that did not finish counts as not successful; "
+                  "regression rate: of the measured trials; review 05 IR19):", "",
+                  "| Configuration | Measured trials | Strict sequence | Final state | Recovered | Per-step | Regression rate | "
+                  "Build | Interface | Repo integration | Complete product |", "|---|---|---|---|---|---|---|---|---|---|---|"]
         for c in report["configurations"]:
             m = c.get("metrics_summary")
             if not m:
                 continue
             f = lambda k: "-" if m[k]["rate"] is None else f"{m[k]['rate']:.2f} ({m[k]['applicable']})"  # noqa: E731
-            lines.append(f"| {c['id']} | {m['strict_sequence_success_rate']:.2f} | {m['final_state_success_rate']:.2f} "
+            regression = "-" if m["cumulative_regression_rate"] is None else f"{m['cumulative_regression_rate']:.2f}"
+            measured = f"{m['n_trials_with_metrics']} of {m.get('n_trials', c['n_trials'])}"
+            lines.append(f"| {c['id']} | {measured} | {m['strict_sequence_success_rate']:.2f} | {m['final_state_success_rate']:.2f} "
                          f"| {m['recovered_rate']:.2f} | {m['per_step_success_rate']:.2f} | "
-                         f"{m['cumulative_regression_rate']:.2f} | {f('BUILD_SUCCESS')} | "
+                         f"{regression} | {f('BUILD_SUCCESS')} | "
                          f"{f('PUBLIC_INTERFACE_COMPATIBILITY')} | {f('REPO_INTEGRATION')} | "
                          f"{f('COMPLETE_PRODUCT_SUCCESS')} |")
     lines += ["", f"Paired comparisons ({report['test_method']}):", "",

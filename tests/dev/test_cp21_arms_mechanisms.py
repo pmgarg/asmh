@@ -246,3 +246,15 @@ def test_baseline_arms_inherit_no_asmh_orchestration_planning_recovery_or_contex
         assert {i for i in imported if i.startswith("asmh.")} <= {
             "asmh.core.api", "asmh.evals", "asmh.evals.arms", "asmh.evals.protocol", "asmh.evals.arm_runner",
             "asmh.evals.arm_guest", "asmh.policy.api", "asmh.security.api", "asmh.evals.protected_roots"}, mod.__name__
+
+
+def test_an_arm_does_not_start_on_a_grader_that_does_not_name_the_separated_method(tmp_path, policy_trust, policy_keys, monkeypatch):
+    from asmh.core.api import PolicyDenied
+    w = World(tmp_path, policy_trust, policy_keys, lambda key, role, turn, req: {"text": "done"})
+    monkeypatch.setattr(type(w.grader), "grading", "IN_PROCESS/1")
+    try:
+        with pytest.raises(PolicyDenied, match="names the method"):
+            w.run("C", BestOfN(samples=2, max_samples=3))
+        assert not w.grader.calls
+    finally:
+        w.close()

@@ -204,6 +204,19 @@ def test_the_owner_accepts_an_unclear_charge_and_its_amount_stays(tmp_path, monk
     assert O.pending(tmp_path / "state", tmp_path / "reviews") == {}
 
 
+def test_a_charge_above_its_reservation_is_shown_as_such(tmp_path, monkeypatch):
+    """V-UA-02: its amount is known; what the owner accepts is that it was more than was set aside."""
+    d = tmp_path / "state/owner-operations/prj_1"
+    d.mkdir(parents=True)
+    charge = {**CHARGE, "charged_usd": 0.7, "problem": "COMPLETE", "over_reservation": True}
+    (d / "questions.json").write_text(json.dumps({"project": "prj_1", "questions": [], "charges": [charge]}))
+    _, said, signed, out = _round(tmp_path, monkeypatch, "ACCEPT the answer was longer than planned")
+    shown = "\n".join(said)
+    assert out["delivered"] == signed["signed"] == [f"{O.CHARGE}/prj_1/usg_1"]
+    assert "cost more than was reserved: booked USD 0.7, reserved USD 0.5" in shown and "keeps the amount as booked" in shown
+    assert "not known" not in shown and "maximum" not in shown and "highest" not in shown
+
+
 # ------------------------------------------------------------------------------------- a task its own budget stopped (CR-0082)
 def test_a_budget_stop_is_one_item_and_its_new_amount_lets_the_task_go_on(tmp_path, monkeypatch):
     (tmp_path / "w").mkdir()
@@ -227,14 +240,20 @@ def test_a_budget_stop_is_one_item_and_its_new_amount_lets_the_task_go_on(tmp_pa
     assert w.p.state("task", w.task) != "SUSPENDED" and _offered(tmp_path) == []
 
 
-@pytest.mark.parametrize("original, says", [("FAIL", "IT STILL FAILS on the new build"), ("PASS", "passes on the new build too"),
-                                            ("NOT_RUN", "nothing shows that the defect is gone")])
-def test_a_ticket_of_a_replaced_check_says_how_the_replaced_check_does_now(tmp_path, monkeypatch, original, says):
+NO_DEFECT, GONE = "this was no defect of the product", "the defect is gone"
+
+
+@pytest.mark.parametrize("original, seen, says, closing", [
+    ("FAIL", True, "IT STILL FAILS on the new build", NO_DEFECT), ("NOT_RUN", False, "nothing shows that the defect is gone", NO_DEFECT),
+    ("PASS", True, "passes on the new build too", GONE), ("PASS", False, "the replacement was never seen finding this defect", GONE)])
+def test_a_ticket_of_a_replaced_check_says_how_the_replaced_check_does_now(tmp_path, monkeypatch, original, seen, says, closing):
     d = tmp_path / "state/owner-operations/prj_1"
     d.mkdir(parents=True)
     ticket = {"ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1",
-              "replacement": {"by": ["C1b"], "reason": "the check asked for a wrong total", "replacement": "PASS", "original": original}}
+              "replacement": {"by": ["C1b"], "reason": "the check asked for a wrong total", "replacement": "PASS", "original": original, "shown": seen}}
     (d / "questions.json").write_text(json.dumps({"project": "prj_1", "questions": [], "tickets": [ticket]}))
     _, said, signed, out = _round(tmp_path, monkeypatch, "CLOSE the total was wrong")
     shown = "\n".join(said)
     assert out["delivered"] == signed["signed"] and says in shown and "the check asked for a wrong total" in shown and "C1b" in shown
+    assert f"Closing it says that {closing}" in shown and ("good enough to find it again" in shown) is (original == "PASS" and not seen)
+    assert ("never seen finding" in shown) is (original == "PASS" and not seen)

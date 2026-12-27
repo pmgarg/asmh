@@ -187,6 +187,7 @@ class Owner:
     def __init__(self, p, w, tmp_path):
         self.p, self.w, self.dir = p, w, tmp_path / "ops" / PRJ
         self.dir.mkdir(parents=True)
+        p.cp.directory = type(p.cp.directory)({**p.cp.directory.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})  # P0B-01
         self.ops = OwnerOperations(p.cp, tmp_path / "ops", trust_of=owner_register)
 
     def unmeasured(self):
@@ -230,3 +231,36 @@ def test_a_resolution_counts_only_for_the_unmeasured_record_it_names(tmp_path):
         assert "refused" in (line := o.sign(**target)[0]) and why in line, line
     with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\]"):
         _paid_build(p, tmp_path)({"run_id": NEXT})
+
+
+def above(kind):
+    """An answer whose figures show far more than was reserved: with complete usage, or cut off after the first event."""
+    n = 90_000_000
+    if kind == "MEASURED":
+        return usage(inp=n)
+    start = {"id": "m", "type": "message", "role": "assistant", "content": [], "model": json.loads(body())["model"], "stop_reason": None,
+             "stop_sequence": None, "usage": {"input_tokens": n, "output_tokens": 1}}
+    return 200, "text/event-stream", b"event: message_start\ndata: " + json.dumps({"type": "message_start", "message": start}).encode() + b"\n\n"
+
+
+@pytest.mark.parametrize("kind", ["MEASURED", "MAXIMUM"])
+def test_a_charge_above_its_reservation_is_held_and_shown_and_resolved_with_one_signature(tmp_path, kind):
+    """V-UA-02 (CR-0028: "an uncertain or overrun charge ... until resolved by the owner"): after the owner's resolution every paid run
+    stayed refused for the overrun, tasks were leased all the same, and nobody was asked."""
+    p, w, run = world_after([above(kind)])
+    o, build = Owner(p, w, tmp_path), _paid_build(p, tmp_path)
+    before = records(w, run)
+    st = before[0]["settlement"]
+    assert st["basis"] == kind and st["over_reservation"] and st["charged_usd"] > st["reserved_usd"]
+    (need,) = p.cp.charge_needs(PRJ)
+    assert need["over_reservation"] and need["charged_usd"] == st["charged_usd"] and p.cp.scheduler(PRJ).hold()
+    with pytest.raises(PolicyDenied, match="no further paid call"):
+        p.cp.require_no_uncertain_charge()
+    with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\].*overrun.*USAGE_RESOLUTION"):
+        build({"run_id": NEXT})
+    assert ": applied (" in o.sign(usage_record=need["usage_record"], digest=need["digest"], reason="seen on the invoice")[0]
+    assert build({"run_id": NEXT}).paid() and not p.cp.charge_needs(PRJ) and not p.cp.scheduler(PRJ).hold()
+    assert records(w, run) == before
+    with w.store.read() as u:
+        rep = U.run_cost_report(ReadView(u), [run], profiles=p.cp.model_profiles)
+    assert not rep["ok"] and any("overrun" in x for x in rep["problems"])

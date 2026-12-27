@@ -245,6 +245,15 @@ CREDENTIAL_ENV = "ASMH_REVIEWER_CREDENTIAL_FILE"     # tools/reviewer_cli.py rea
 CREDENTIAL_PLACEHOLDER = f'"${CREDENTIAL_ENV}"'     # shell-safe: the owner exports the path of their credential
 
 
+def register_owners(trust: Any) -> dict[str, dict[str, Any]]:
+    """The owners a plane's directory gets from the owner's reviewer register: whose OWNER_APPROVER key counts now. No
+    register gives no owner."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    register = getattr(trust, "register", None)
+    return {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]} for e in getattr(register, "entries", ())
+            if e["role"] == OWNER_APPROVER and key_counts(e)}
+
+
 class RequirementReviewChannel:
     """What a runner's development trial composes for the owner's requirement review (checkpoint 23 TB-2), in the
     pattern of the source review (:class:`asmh.evals.source_review.SourceReviewPort`):
@@ -262,13 +271,10 @@ class RequirementReviewChannel:
     the project waits at REQUIREMENTS (the conductor reports AWAITING_HUMAN, the trial is kept resumable)."""
 
     def __init__(self, review_dir: Any, trust: Any):
-        from asmh.evals.reviewers import OWNER_APPROVER
         if trust is None or getattr(trust, "register", None) is None:
             raise ValueError("a requirement review channel needs the owner's reviewer register (fail closed)")
         self.review_dir, self.trust = Path(review_dir), trust
-        self.principals = {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]}
-                           for e in trust.register.entries
-                           if e["role"] == OWNER_APPROVER and key_counts(e)}
+        self.principals = register_owners(trust)
 
     def owner_steps(self, project_id: str | None) -> list[dict]:
         return owner_steps(self.review_dir, project_id)

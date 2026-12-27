@@ -27,6 +27,7 @@ from asmh.core.api import TRIAL_RUNNER, InMemoryStateStore, TransitionEngine, ne
 from asmh.evals.arm_mechanisms import arm_mechanism
 from asmh.evals.arm_runner import (ArmRunner, GitCandidateStore, ModelConfiguration, NamespaceIsolation,
                                    SharedControls, TaskSpec, TrialSpec)
+from asmh.evals.runner import GRADING
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.security.api import GatewayConfig, ModelRoute, Price, RunRequirements
 from tests.dev.policy_fixtures import PRJ, copy_base, set_meta, sign
@@ -79,6 +80,8 @@ class ScriptedProvider:
 
 
 class HiddenGrader:
+    grading = GRADING                    # P0EV-01: the stand-in names the method a real port must use
+
     def __init__(self, store: Path, hidden: Path):
         self.store, self.hidden, self.calls = store, hidden, []
 
