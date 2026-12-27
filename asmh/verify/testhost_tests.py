@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.verify import oracles as O
@@ -486,8 +487,8 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
 
 
 def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
-    """Every amount in ``values``: of things (items of one list, lines or words of one text), of characters (one line, one text), and the
-    numbers themselves."""
+    """Every amount in ``values``: of things (items of one list, lines, words or parts between equal signs of one text, "a,b,c"), of
+    characters (one line, one text), and the numbers themselves."""
     out: dict[str, list[float]] = {"THINGS": [], "SIZE": [], "AMOUNT": []}
     todo = list(values)
     while todo:
@@ -499,7 +500,8 @@ def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
             todo += v
         elif isinstance(v, str):
             lines = v.splitlines()
-            out["THINGS"] += [len(lines), len(v.split())]
+            signs = Counter(x for x in v if not x.isalnum() and not x.isspace())
+            out["THINGS"] += [len(lines), len(v.split()), *(n + 1 for n in signs.values())]
             out["SIZE"] += [len(v), *map(len, lines)]
             out["AMOUNT"] += [float(x) for x in re.findall(r"(?<![\w.])\d{1,15}(?:\.\d{1,9})?(?![\w.])", v)]
         elif isinstance(v, (int, float)) and not isinstance(v, bool):
@@ -509,7 +511,8 @@ def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
 
 def _reach(sent: list[list[Any]], kind: str) -> float:
     """The most that a product could make of what one check sends (one entry per call): the counts of all calls together, the sum or the
-    product of its numbers, for a bound on characters also their number. Only a bound beyond all of these is certainly never reached."""
+    product of its numbers, for a bound on characters also their number. A bound beyond all of these is taken as never reached; the letters
+    of a word are not counted as things."""
     each = [_amounts(x) for x in sent]
     numbers = [abs(n) for a in each for n in a["AMOUNT"]]
     return max(len(sent), sum(numbers), math.prod(n for n in numbers if n > 1) if numbers else 0,
