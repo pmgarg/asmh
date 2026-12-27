@@ -17,7 +17,7 @@ from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, 
 from asmh.evals import qa_review as Q
 from asmh.sched.api import OwnerOperations
 from asmh.verify.api import register_entry, replacement_approval_body, sign_attestation
-from asmh.verify.manifest import RuntimeManifestRegistry
+from asmh.verify.manifest import RuntimeManifestRegistry, manifest_obligations, view_obligations
 from tests.dev import test_cp33_independent_qa as T
 from tests.dev import test_product_validation as TPV
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
@@ -285,3 +285,75 @@ def test_with_the_verification_service_the_approver_reads_the_checks_in_the_auth
     (d / Q.APPROVAL_FILE).write_text(json.dumps(Q.approve(whole, ask=T.typed("it shows the same"), **T.approver())))
     assert "registered" in w.ch.step(w.pv, w.prj)[-1] and not (d / Q.REPLACEMENT_FILE).exists() and not (d / Q.APPROVAL_FILE).exists()
     assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.step(w.pv, w.prj) == []
+
+
+# ---------------------------------------------------------------------------------------------- what a view may leave out
+def views(settle=(), back=(), more=()):
+    """A manifest whose settling operation is declared to take an expense out of the views ``settle``."""
+    m = manifest()
+    m["interfaces"]["api"] += [{"name": "settle_expense", "kind": "update", "entity": "expense", "required": ["id"], "takes_out_of": list(settle),
+                                **({"puts_back_into": list(back)} if back else {})}, *more]
+    return m
+
+
+PAGE, ALWAYS = "page:expenses", [{"obligation": "view:page:expenses", "by": ["view:page:expenses"], "reason": "the page shows open expenses"}]
+PAID = {"view": PAGE, "when": {"status": ["paid"]}}
+
+
+def registry(first):
+    reg = RuntimeManifestRegistry(TPV.PROJECT, TPV.CLOCK, human_roles=lambda i: TPV.ROLES.get(i, ()))
+    reg.attest_obligations(first["journeys"], QA)
+    reg.register(first, REQV, produced_by=QA)
+    return reg
+
+
+@pytest.mark.parametrize("before, after", [
+    (views(), views([PAGE])), (views([PAID]), views([PAGE])), (views([PAID]), views([{"view": PAGE, "when": {"status": ["paid", "open"]}}])),
+    (views([PAGE], [PAID]), views([PAGE])),
+    (views(), views(more=[{"name": "hide_expense", "kind": "update", "entity": "expense", "required": ["id"], "takes_out_of": [PAGE]}]))],
+    ids=["none to all", "some to all", "one value more", "no longer brought back", "a new operation"])
+def test_a_view_that_may_leave_out_more_than_before_needs_another_person(before, after):
+    """The verifier's note on V-ZE-01: a declaration excuses what an earlier version called a fault, so it is replaced like a check."""
+    reg = registry(before)
+    with pytest.raises(ValidationError, match="changes or drops view view:page:expenses of v1 without a listed replacement"):
+        reg.register(after, REQV, produced_by=QA)
+    listed = {**after, "replacements": ALWAYS}
+    with pytest.raises(ValidationError, match="FR-POL-06"):
+        reg.register(listed, REQV, produced_by=QA, decided_by=QA, reason="the page shows open expenses")
+    assert reg.register(listed, REQV, produced_by=QA, decided_by=QB, reason="checked with the design").version == 2
+
+
+def test_the_same_declaration_in_other_words_order_or_with_a_new_view_needs_nobody():
+    two = {"view": PAGE, "when": {"status": ["paid", "void"]}}
+    reg = registry(views([two, "list_expenses"]))
+    after = views(["list_expenses", {"view": PAGE, "when": {"status": ["void", "paid"]}}],
+                  more=[{"name": "list_open_expenses", "kind": "list", "entity": "expense"}])
+    assert reg.register(after, REQV, produced_by=QA).version == 2
+
+
+def test_the_author_and_the_approver_read_what_the_views_may_leave_out(c, monkeypatch):
+    """Both sign the digest of the manifest, so both are shown the declaration in plain words before they type the phrase."""
+    said = "after settle_expense when status is paid, page:expenses may leave out the expense, and that is no fault"
+    real = Q.build_manifest
+
+    def declared(packet, *a):
+        m = real({**packet, "previous": [o for o in packet["previous"] if o["kind"] != "view"]}, *a)         # its own has no list
+        m["interfaces"] = {**m["interfaces"], "api": views([PAID])["interfaces"]["api"], "page_views": {"expenses": "expense"}}
+        return {**m, "replacements": Q.replacements(packet, m, a[-1])}
+    monkeypatch.setattr(Q, "build_manifest", declared)
+    packet = json.loads((c.d / Q.CORRECTION_FILE).read_text())
+    packet["previous"].append(next(o for o in manifest_obligations(views(), 1) if o["id"] == "view:page:expenses"))
+    shown, ask = [], T.typed("", "2")
+    a = Q.answer(packet, c.loaded, ask=lambda t: (shown.append(t), ask(t))[1], **T.signer(), replaced=WHY)
+    assert said in shown[-1] and "view:page:expenses is replaced by view:page:expenses" in shown[-1]
+    now = {o["id"]: o for o in [*a["manifest"]["checks"], *view_obligations(a["manifest"])]}
+    old = {o["id"]: o for o in [*c.request["manifest"]["checks"], *view_obligations(views())]}
+    first = {r["obligation"]: r["before"] for r in c.request["replaced"]}
+    request = {**c.request, "manifest": a["manifest"], "packet": packet, "signed_body": a["signed"]["body"], "author": a["signed"]["body"]["qa"],
+               "signed_manifest": record_digest(a["signed"]["body"]),
+               "replaced": [{**r, "before": first.get(r["obligation"], [{"version": 1, "obligation": old.get(r["obligation"])}]),
+                             "after": [now[b] for b in r["by"]]} for r in a["manifest"]["replacements"]]}
+    assert Q.request_problems(request) == []
+    shown.clear()
+    Q.approve(request, ask=lambda t: (shown.append(t), T.typed("the design says so")(t) if len(shown) == 1 else T.typed()(t))[1], **T.approver())
+    assert said in shown[0] and said in shown[-1]

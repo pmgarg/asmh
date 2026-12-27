@@ -401,7 +401,8 @@ def test_signature_and_part_verdicts_match_reference():
 
 def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed():
     """DEV-AR-1, CR-0076: every required key of every kind with every value; the reference refuses each falsy one. Only an empty list or
-    object of a key that may be none is an answer, and the tolerance 0; a missing key is missing for every kind."""
+    object of a key that may be none is an answer (units only of a routine without inputs), and the tolerance 0; `true` is no tolerance. A
+    missing key is missing for every kind."""
     RS, _ = _ref()
     assert S.SIGNATURE_KEYS == RS.SIGNATURE_KEYS
     may = {("UI_VIEW", "events_out"), ("UI_VIEW", "events_in"), ("PROTOCOL_MESSAGE", "fields"), ("NUMERIC_ROUTINE", "inputs"),
@@ -411,7 +412,7 @@ def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed
     for kind, keys in S.SIGNATURE_KEYS.items():
         for key in keys:
             for v in ("x", ["x"], {"x": 1}, 1, True, None, "", [], {}, 0, 0.0, False, "ABSENT"):
-                sig = {**{k: "x" for k in keys}, key: v}
+                sig = {**{k: "x" for k in keys}, **({"inputs": []} if key == "units" and v in ([], {}) else {}), key: v}
                 if v == "ABSENT":
                     del sig[key]
                 i = {"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()}
@@ -419,6 +420,8 @@ def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed
                 if v in ([], {}) and (kind, key) in may or key == "tolerance" and v == 0 and v is not False:
                     assert (mine, len(ref)) == ([], 1), (kind, key, v)
                     deviations.add((kind, key))
+                elif key == "tolerance" and v is True:
+                    assert ref == [] and "0 or more and finite" in mine[0]
                 else:
                     assert [m.split(" (if there are none")[0] for m in mine] == ref, (kind, key, v)
                     assert ("empty list" in " ".join(mine)) == (bool(ref) and (kind, key) in may and v in (None, "", "ABSENT")), (kind, key, v)
@@ -634,7 +637,8 @@ def test_an_assertion_within_a_tolerance_states_it_or_the_design_is_refused(stat
     res = C.compile_design(g, profile("SCIENTIFIC_COMPUTING"), C.ProposedSynthesizer({"RN-1": [routine]}), project_id=new_id("prj"))
     (o,) = [o for o in res.compilation["test_obligations"] if o["tier"] == 2]
     assert o["contract"]["assertions"][0]["tolerance"] == (want or {})
-    assert [p for p in res.problems if p.startswith("C10.14")] == res.problems and bool(res.problems) is (want is None), res.problems
+    said = [p for p in res.problems if not p.startswith("SR-08: IF-MEAN signature lacks ['tolerance']")]        # one that bounds nothing is refused twice
+    assert [p for p in said if p.startswith("C10.14")] == said and bool(said) is (want is None), res.problems
 
 
 def test_a_blank_postcondition_gives_no_expected_value():

@@ -101,22 +101,55 @@ MAY_BE_NONE: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
     "UI_VIEW": ("events_out", "events_in"), "PROTOCOL_MESSAGE": ("fields",), "NUMERIC_ROUTINE": ("inputs", "units"),
     "CLI_COMMAND": ("arguments",), "LIBRARY_API": ("parameters", "returns"), "HARDWARE_INTERFACE": ("registers",),
     "DATA_PIPELINE_STAGE": ("inputs", "outputs")}.items()}
-_TAKES = re.compile(r"<[^<>]+>|\{[^{}]+\}|\[[^\[\]]+\]|\((?!\s*(?:void\s*)?\))[^()]*\)")      # "wc <file>", "mean(values)": it takes something
+# What shows that it takes something. In a command: <file>, {file}, [file], (file), $FILE and a word all in capitals after the first word ("cp SRC DST").
+# In a symbol: the round brackets that hold something, "mean(values)" (Map<String, Int> names types). Any other form is not recognised.
+_TAKES = {"arguments": ("command", re.compile(r"<[^<>]+>|\{[^{}]+\}|\[[^\[\]]+\]|\([^()]*[^()\s][^()]*\)|\$\w+|(?<=\s)[A-Z][A-Z0-9_]+(?=\s|$)")),
+          "parameters": ("symbol", re.compile(r"\((?!\s*(?:void|cls|&?(?:mut\s+)?self)?\s*\))[^()]*\)"))}
 SUBJECT_KEY = {"LIBRARY_API": "symbol", "DATA_ENTITY": "entity", "PROTOCOL_MESSAGE": "message", "EVENT_MESSAGE": "name"}
+
+
+def _said(v: Any) -> set[str]:
+    """Every word of an `outputs` value, whatever its form: ["result: number"], [{"name": "v"}], {"v": "m/s"}."""
+    return set(re.findall(r"\w+", str(v)))
+
+
+def _shown(sig: Mapping[str, Any], key: str) -> str | None:
+    """What in the same signature contradicts that `key` is none (CR-0076 clauses 1 and 3)."""
+    if key in _TAKES:
+        where, takes = _TAKES[key]
+        found = takes.search(sig[where]) if isinstance(sig.get(where), str) else None
+        return found and f"{where} {sig[where]!r} shows {found.group().strip()!r}"
+    if key == "units" and sig.get("inputs"):
+        return "units may be empty only where there are no inputs"
+    units = sig.get("units")
+    if key == "inputs" and isinstance(units, Mapping) and (other := sorted(u for u in map(str, units) if not _said(u) <= _said(sig.get("outputs")))):
+        return f"units name {other}, which is no output"
+    return None
+
+
+def _no_bound(v: Any) -> bool:
+    """Whether a tolerance holds a number that bounds nothing: negative, infinite, not a number, or true and false."""
+    if isinstance(v, (Mapping, list, tuple)):
+        return any(map(_no_bound, v.values() if isinstance(v, Mapping) else v))
+    if isinstance(v, str):
+        try:
+            v = float(v)
+        except ValueError:
+            return False                                        # "1e-6 relative": words, for the reader
+    return isinstance(v, bool) or isinstance(v, (int, float)) and not 0 <= v < float("inf")
 
 
 def _absent(kind: str, sig: Mapping[str, Any], key: str) -> bool:
     v = sig.get(key)
-    if key == "tolerance" and type(v) in (int, float):
-        return False                                            # 0 is a tolerance
+    if key == "tolerance" and v not in (None, "", [], {}):
+        return _no_bound(v)                                     # 0 is a tolerance
     if v:
         return False
     if not isinstance(v, (list, tuple, Mapping)) or key not in MAY_BE_NONE.get(kind, ()):
         return True
     if kind == "DATA_PIPELINE_STAGE":
         return not (sig.get("inputs") or sig.get("outputs"))    # a stage reads or writes something
-    named = sig.get({"arguments": "command", "parameters": "symbol"}.get(key, ""))
-    return isinstance(named, str) and bool(_TAKES.search(named))
+    return _shown(sig, key) is not None
 
 
 def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = None,
@@ -128,8 +161,10 @@ def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = N
     missing = [k for k in SIGNATURE_KEYS.get(iface["kind"], []) if _absent(iface["kind"], sig, k)]
     if missing:
         none = [k for k in missing if k in MAY_BE_NONE.get(iface["kind"], ()) and sig.get(k) in (None, "")]
+        why = [w for k in missing if k in MAY_BE_NONE.get(iface["kind"], ()) and isinstance(sig.get(k), (list, tuple, Mapping)) and (w := _shown(sig, k))]
+        why += ["a tolerance is 0 or more and finite"] if "tolerance" in missing and sig.get("tolerance") else []
         E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}"
-                 + (f" (if there are none, say so with an empty list: {none})" if none else ""))
+                 + (f" (if there are none, say so with an empty list: {none})" if none else "") + (f" ({'; '.join(why)})" if why else ""))
     sem = iface.get("semantics") or {}
     if not sem.get("postconditions"):
         E.append(f"SR-08: {iface['id']} has no postconditions")

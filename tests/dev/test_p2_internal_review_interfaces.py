@@ -8,6 +8,7 @@ import pytest
 
 from asmh.arch import compiler as C
 from asmh.arch.profiles import profile
+from asmh.arch.semantic import sr08_interface
 from asmh.core.api import ValidationError, new_id, thaw
 from tests.dev.phase2_trial import iface, submission
 from tests.dev.test_phase2_design import current, designing, problem, submit
@@ -133,7 +134,15 @@ def test_p2a_02_the_author_is_told_in_the_run():
     ("CLI_COMMAND", {"command": "hello", "arguments": [], "exit_codes": [0]}),
     ("LIBRARY_API", {"symbol": "pkg.version", "parameters": {}, "returns": "string"}),
     ("UI_VIEW", {"layout_ref": "about.html", "events_out": [], "events_in": []}),
-    ("NUMERIC_ROUTINE", {**NUMERIC, "tolerance": 0})])
+    ("NUMERIC_ROUTINE", {**NUMERIC, "tolerance": 0}),
+    ("LIBRARY_API", {"symbol": "Map<String, Int>.clear()", "parameters": [], "returns": []}),                          # types, no argument (V-ZA-07)
+    ("LIBRARY_API", {"symbol": "Stack::pop(&mut self)", "parameters": [], "returns": "item"}),
+    ("LIBRARY_API", {"symbol": "tick(void)", "parameters": [], "returns": []}),
+    ("CLI_COMMAND", {"command": "python -m app status", "arguments": [], "exit_codes": [0]}),
+    ("CLI_COMMAND", {"command": "PORT=80 app export csv", "arguments": [], "exit_codes": [0]}),
+    ("NUMERIC_ROUTINE", {"inputs": [], "outputs": ["pi"], "units": [], "tolerance": 0}),
+    ("NUMERIC_ROUTINE", {"inputs": [], "outputs": ["v: number"], "units": {"v": "m/s"}, "tolerance": {"relative": 1e-6}}),
+    ("NUMERIC_ROUTINE", {"inputs": [], "outputs": [{"name": "v"}], "units": {"v": "m/s"}, "tolerance": "1e-6 relative"})])
 def test_p2a_03_an_ordinary_signature_is_complete(kind, sig):
     assert compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems == []
 
@@ -150,6 +159,21 @@ def test_p2a_03_an_ordinary_signature_is_complete(kind, sig):
 def test_p2a_03_a_signature_that_says_nothing_is_still_refused(kind, sig, lacks):
     said = f"SR-08: IF-X signature lacks {[lacks]} for kind {kind}"
     assert [x for x in compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems if x.split(" (if there are none")[0] == said]
+
+
+@pytest.mark.parametrize("kind,sig,lacks,why", [
+    *(("CLI_COMMAND", {"command": c, "arguments": [], "exit_codes": [0]}, "arguments", f"shows '{piece}'") for c, piece in (
+        ("wc <file>", "<file>"), ("cp SRC DST", "SRC"), ("export --format=csv --out FILE", "FILE"), ("kill $PID", "$PID"), ("rm [paths]", "[paths]"))),
+    *(("LIBRARY_API", {"symbol": s, "parameters": [], "returns": "x"}, "parameters", f"shows '{piece}'") for s, piece in (
+        ("mean(values)", "(values)"), ("vector<int>::push_back(const T& v)", "(const T& v)"))),
+    ("NUMERIC_ROUTINE", {**NUMERIC, "units": {}}, "units", "only where there are no inputs"),
+    ("NUMERIC_ROUTINE", {**NUMERIC, "inputs": [], "units": {"mass": "kg", "result": "m"}}, "inputs", "units name ['mass']"),
+    *(("NUMERIC_ROUTINE", {**NUMERIC, "tolerance": t}, "tolerance", "0 or more and finite") for t in (
+        float("nan"), float("inf"), -1, "-1", "nan", {"absolute": -1e-9}))])
+def test_none_is_refused_where_the_signature_itself_shows_something(kind, sig, lacks, why):
+    """V-ZA-07, the owner's condition on CR-0076: a declared absence does not leave out what is needed. The refusal says what it read."""
+    (said,) = sr08_interface(iface("IF-X", kind, sig, ["C1", "C2"]))
+    assert said.startswith(f"SR-08: IF-X signature lacks {[lacks]} for kind {kind}") and why in said, said
 
 
 @pytest.mark.parametrize("kind,sig", [

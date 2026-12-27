@@ -147,8 +147,9 @@ __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation
             "project_attestation_body", "register_entry", "replacement_approval_body", "template_digest", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
 # owner point 8: QA use of the active manifest; CR-0091: a replacement waits for an independent person
 from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation, withheld,  # noqa: E402
-                                  manifest_obligations, replaced_obligations)
-__all__ += ["REPLACEMENT_REQUEST_FORMAT", "ReplacementApprovalNeeded", "withheld", "manifest_attestation", "manifest_obligations", "replaced_obligations"]
+                                  manifest_obligations, obligation_content, replaced_obligations, view_obligations)
+__all__ += ["REPLACEMENT_REQUEST_FORMAT", "ReplacementApprovalNeeded", "withheld", "manifest_attestation", "manifest_obligations", "obligation_content", "replaced_obligations",
+            "view_obligations"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import (PersistentProtectedTestStore, persistent_protected_store, retire_store,  # noqa: E402
                                            store_path, stored_content, unsealed_content)

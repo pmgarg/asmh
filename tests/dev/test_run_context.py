@@ -53,6 +53,9 @@ def text_of(message):
 
 
 # ------------------------------------------------------------------------------------------------ the strategy on a session
+DENIED_LONG = "[asmh: policy DENY: rule no-network: " + "curl is not allowed in this run. " * 20 + "]"
+
+
 def test_nothing_changes_below_the_threshold_and_the_providers_count_decides(tmp_path):
     ctx, done = made(tmp_path)
     huge = [*session(8), {"role": "user", "content": "x" * 40_000}]
@@ -195,6 +198,21 @@ def test_no_strategy_forgets_what_the_policy_refused(tmp_path, name, count):
         refused = "[asmh: policy MODIFY not applied (no rule); nothing was run]"
         assert text.count(refused) == 1 and (f"write /etc/x: {refused}" in text or f"first line: [error] {refused}" in text)     # a collapsed result still says it
     assert len(done) >= 2
+
+
+@pytest.mark.parametrize("name", ["compact", "reset"])
+def test_many_refusals_are_counted_and_the_newest_told(tmp_path, name):
+    s = [TASK]
+    for i in range(300):
+        s += step(1000 + i, "shell", {"command": f"curl http://host{i}/" + "p" * 200}, DENIED_LONG, error=True)
+    for i in range(8):
+        s += step(i)
+    ctx, _done = made(tmp_path, name)
+    ctx.answered(said(0, 995))
+    text = text_of(ctx.request(s)["message"])
+    assert "http://host299/" in text and "http://host0/" not in text and len(text) < 60_000
+    told = text.count("curl http://host")
+    assert f"{300 - told} more, older than these" in text and told > 20, told
 
 
 def test_a_refusal_that_is_still_shown_is_not_told_twice_and_a_text_that_quotes_one_is_none(tmp_path):

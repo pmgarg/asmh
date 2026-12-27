@@ -25,7 +25,7 @@ from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists
+from asmh.verify.partial_views import ShownSoFar, entity_of_controls, narrowed_lists
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -45,6 +45,7 @@ DEFECT_ROUTES = {
     "EXPECTATION_UNCLEAR": "REQUIREMENT_CLARIFICATION", "UNKNOWN_TECHNOLOGY_BEHAVIOUR": "RESEARCH",
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
+MAX_MORE = 12                         # bodies tried to get one more record (more_bodies)
 MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
 
@@ -88,6 +89,16 @@ def synth(field):
 def synth_alt(field):
     f = str(field).lower()
     return 37.5 if any(k in f for k in ("amount", "price", "qty", "quantity", "total", "count")) else f"synthetic-{f}-edited"
+
+
+def more_bodies(body, examples=()) -> list[dict]:
+    """Bodies for one more record like the one `body` made: the same again, the examples, then with one field after another changed (a name may
+    have to be unique, another field may be one of a few values), then with all of them changed."""
+    def other(v):
+        return f"{v}-2" if isinstance(v, str) else v + 1 if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    b = dict(body or {})
+    return [b, *(copy.deepcopy(x) for x in examples if isinstance(x, dict) and x != b), *({**b, f: other(v)} for f, v in b.items()),
+            {f: other(v) for f, v in b.items()}][:MAX_MORE]
 
 
 def _controls(manifest) -> dict:
@@ -235,8 +246,7 @@ class ShadowModel:
     def page_entity(self, page, controls):
         if page in self.page_views:
             return self.page_views[page]
-        ents = {(self.ops.get(c.get("op")) or {}).get("entity") for c in controls or [] if isinstance(c, dict)} - {None}
-        return next(iter(ents)) if len(ents) == 1 else None
+        return entity_of_controls(controls, {n: o.get("entity") for n, o in self.ops.items()})
 
     def _cmp_set(self, v, exp, got, out, exact=True):
         for rid, vals in exp.items():
@@ -283,7 +293,7 @@ class ShadowModel:
                         else:
                             self.unverified.add((v, "detail answer without a record"))
                         continue
-                    if r.get("id", rid) != rid or not values_kept(vals, r):
+                    if str(r.get("id", rid)) != str(rid) or not values_kept(vals, r):
                         out.append((v, rid, "values differ"))
         for p in self.pages:
             o = do({"op": "page", "page": p})
@@ -431,6 +441,7 @@ class Explorer:
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
         self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
         self._wents: dict[str, str] = {}                        # write -> its entity
+        self._makers: dict[str, tuple] = {}                     # entity -> the action, its operation and the body that made a record of it
         self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
         self._later: list[tuple] = []                           # what a view that never showed an unchanged record leaves out: judged at the end
 
@@ -460,6 +471,29 @@ class Explorer:
             self.complete = False
         self._judge_later()
         return self
+
+    def _subject(self, name, ent, examples):
+        """The record operation `name` is tried on: one no change took out of a list or page, or nobody would see what this change does to
+        them (V-ZE-01). A new one is made when there is none, as long as the product accepts one of :func:`more_bodies`. An operation that puts
+        records back is tried on one that is out."""
+        shown, ids = self.M.shown, self.M.state.get(ent) or {}
+        shown.know(self.M.ops.values())
+
+        def seen(rid):
+            return shown.showing(ent, rid), str(rid)
+
+        def fit():
+            out = {r for r in ids if shown.out(ent, r)}
+            return max((out if name in shown.returns else ()) or ids.keys() - out, key=seen, default=None)
+        action, maker, body = self._makers.get(ent) or (None, None, None)
+        for b in more_bodies(body, examples.get(maker) or ()) if ids and maker else ():
+            if fit() is not None:
+                break
+            r = self._do({**action, "body": b})
+            r = r if action["op"] == "api" else r.get("response") or {}
+            if (r.get("code") or 500) < 300 and self.M.apply(maker, b, r) not in (None, "NO_ID"):
+                self._check(ent, maker)
+        return fit() if fit() is not None else max(ids, key=seen, default=None)
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
         d = self._explained(ent, where, self.M.diff(self._do, ent, durable=durable), durable)
@@ -506,7 +540,6 @@ class Explorer:
         lists = [v for v in views if v.startswith("page:") or self.M.ops[v].get("kind") == "list"]
         rest = self._beyond_pages(ent, d)
         later, pages = [], self._pages_of(ent)
-        whole = [v for v in views if v in pages or (not v.startswith("page:") and self.M.ops[v].get("kind") != "search")]
         listed = [v for v in lists if not v.startswith("page:") or v in pages]
         gone = [x for x in rest if x[2] == "missing" and x[0] in lists]
         if gone:
@@ -516,8 +549,9 @@ class Explorer:
             held = {x[1] for x in gone if x[1] in rows or any(v not in failed and x[1] not in short.get(v, ()) for v in full - {x[0]})}
             for x in [x for x in gone if x[1] in held]:
                 if x[0] in narrow or shown.left(ent, x[0], x[1], any(v != x[0] and x[1] not in short.get(v, ()) for v in listed)):
-                    self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
-                               + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
+                    if not shown.declares(ent, x[0], x[1]):            # what the approved interface says needs no remark
+                        self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
+                                   + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
                     rest.remove(x)
                 elif shown.old(ent, x[1]) or (x[0].startswith("page:") and not shown.seen_unchanged(ent, x[0])):
                     later.append(x)
@@ -607,7 +641,8 @@ class Explorer:
         ex_bodies = self.surfaces.get("examples") or {}
         self._wents, wrote_by = {}, {}
         order = {"read": 0, "pure": 0, "create": 1, "upsert": 1, "merge": 2, "delete": 3, None: 4}
-        for name in sorted(apis, key=lambda n: (order[effect_of(apis[n])], n)):
+        # what puts a record back comes after what takes it out
+        for name in sorted(apis, key=lambda n: (order[effect_of(apis[n])], n in self.M.shown.returns, n)):
             o = apis[name]
             req, eff, ent = list(o.get("required") or []), effect_of(o), o.get("entity")
             if eff not in ("read", "pure") and self.stateful:
@@ -615,8 +650,8 @@ class Explorer:
             if eff is None and self.stateful:
                 self.unclassified.add(name)
             if eff in ("merge", "delete") or (eff is None and "id" in req):
-                ids = sorted(self.M.state.get(ent, {})) if ent else []
-                cands = [dict({f: synth_alt(f) for f in req if f != "id"}, id=ids[-1])] if ids else []
+                rid = self._subject(name, ent, ex_bodies) if ent else None
+                cands = [dict({f: synth_alt(f) for f in req if f != "id"}, id=rid)] if rid is not None else []
             else:
                 cands = [{f: synth(f) for f in req}] + [b for b in ex_bodies.get(name, []) if isinstance(b, dict)]
             if not cands:
@@ -642,6 +677,8 @@ class Explorer:
                 elif t is not None:
                     self._wents[name] = ent
                     wrote_by[ent] = name
+                    if eff in ("create", "upsert"):
+                        self._makers.setdefault(ent, ({"op": "api", "name": name}, name, copy.deepcopy(body)))
                     if self._check(ent, name):
                         self.verified_writes.add(name)
             if eff != "read" and not bad:
@@ -666,7 +703,7 @@ class Explorer:
                 fields = list(c.get("fields", []))
                 body = {f: synth(f) for f in fields}
                 if "id" in fields and ent and self.M.state.get(ent):
-                    body = dict({f: synth_alt(f) for f in fields if f != "id"}, id=sorted(self.M.state[ent])[-1])
+                    body = dict({f: synth_alt(f) for f in fields if f != "id"}, id=self._subject(c.get("op"), ent, ex_bodies))
                 snap = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists} if self.stateful else {}
                 r = self._do({"op": "click", "control": c["id"], "body": body})
                 if r.get("status") == "DOWN" or (r.get("response") or {}).get("code") == 502 and \
@@ -705,6 +742,8 @@ class Explorer:
                     self._clicks.update({k: said for k in range(aside, len(self._later))})     # judged with what was put aside
                 self._wents[c["id"]] = ent
                 wrote_by[ent] = c["id"]
+                if eff in ("create", "upsert"):
+                    self._makers.setdefault(ent, ({"op": "click", "control": c["id"]}, c.get("op"), body))
                 e = self._do({"op": "click", "control": c["id"], "body": {}})
                 if e.get("status") == "DOWN" or ((e.get("response") or {}).get("code") or 0) >= 500:
                     self._find("SERVER_ERROR", c["id"] + " (invalid input)", self.trajectory[-1:])

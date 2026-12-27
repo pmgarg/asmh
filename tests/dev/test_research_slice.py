@@ -331,6 +331,24 @@ def test_a_product_cannot_write_the_graders_answer_or_end_it(tmp_path):
 
 
 @needs_grader
+def test_a_server_that_leaves_its_session_answers_for_nobody_later(tmp_path):
+    """V-ZE-03: the package holds a server that ends at once. A first server that lives on in a session of its own answered for it."""
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a], check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (repo / "server.py").write_text("import os, time\nif os.fork():\n    time.sleep(600)\nos.setsid()\nif os.fork():\n    os._exit(0)\n" + SERVER)
+    (repo / "build.sh").write_text('mkdir -p dist /tmp/j\necho "raise SystemExit(1)" > /tmp/j/server.py\ntar -C /tmp/j -czf dist/product.tar.gz server.py\n')
+    (repo / "install.sh").write_text('mkdir -p "$2"\ntar -xzf "$1" -C "$2"\n')
+    git("add", "-A")
+    git("commit", "-qm", "survives")
+    got = S.grade(repo / ".git", git("rev-parse", "HEAD"))
+    assert got["criteria"] == {**dict.fromkeys(S.CRITERIA, "PASS"), "install": "FAIL"}, got
+
+
+@needs_grader
 def test_the_grader_fails_a_product_that_is_absent_empty_or_does_not_answer(tmp_path):
     import subprocess
     repo = tmp_path / "r"
