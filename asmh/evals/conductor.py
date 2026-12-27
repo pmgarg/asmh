@@ -61,7 +61,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
 from asmh.evals.open_requests import needless, put_otherwise
-from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, maintenance_questions
+from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, left_behind, maintenance_questions
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
@@ -1273,7 +1273,9 @@ class Conductor:
         for tid in STALL_PROBES.get(p.state, ()):
             cmd = Command("project", self.project_id, tid, p.version, CONDUCTOR, f"probe:{tid}:{p.version}",
                           self.project_id)
-            out.append({"transition": tid, "failed": [str(f) for f in (self.cp.engine.check(cmd) or [])]})
+            waits = [f"{t.data.get('kind')} task {t.entity_id} is {t.state} and could not run after it"
+                     for t in left_behind(self.cp.engine.k2, tasks, self.project_id, p.state, tid)]
+            out.append({"transition": tid, "failed": [str(f) for f in (self.cp.engine.check(cmd) or [])] + waits})
         for a in self.open_approvals():
             out.append({"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                         "subject": thaw(a.get("subject"))})

@@ -146,3 +146,33 @@ def test_a_refusal_no_person_can_lift_is_met_again_and_escalated(producer, verif
     (act,) = pl.vc.work(pl.p.prj)
     assert act["action"] == "WAIT_ESCALATED", act                                            # the owner is asked; before, it stood still unseen
     assert [a for a in pl.p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+
+
+def test_a_discovery_whose_run_was_lost_after_the_owners_yes_runs_again_before_the_project_moves_on(pl):
+    """KVM run 52094790818: the plane stopped between the owner's yes and the end of the run. The project moved on, DISCOVERY is no work
+    of REQUIREMENTS, so the task stood BLOCKED and the finished trial ended STALLED."""
+    p = pl.p
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    p.clock.advance(days=30)                                   # outbox rows are stamped with wall time
+    p.prj = IF.new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=IF.SVC, idempotency_key="c",
+                 data=IF.k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                                       "budget": IF.PROJECT_BUDGET, "request_ref": IF.accept_request(p.eng, p.prj)}))
+    IF.admit_synthetic(p.cp, p.prj, by=IF.OWNER)
+    IF.fire_project(p.eng, p.prj, "P01", actor=IF.SVC, key="p01")
+    p.tick()
+    disc = p.task_of("DISCOVERY")
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, IF.discovery_report(p.prj), brownfield=False)
+    t = disc.entity_id
+    IF.run_task(p, t)
+    p.grant(apr)
+    p.clock.advance(hours=1)
+    p.leases.reap()
+    assert p.state("task", t) == "READY" and adv() == [] and p.state("project", p.prj) == "DISCOVERY"
+    p.tick()                                                   # a new run
+    assert p.state("task", t) == "LEASED" and adv() == []
+    p.fire("task", t, "T06", IF.RUNTIME, token=IF.run_task(p, t))
+    p.cp.dispatcher.drain()
+    assert p.state("task", t) == "VERIFYING" and adv() == []
+    assert pl.vc.work(p.prj) == [{"task": t, "action": "T12"}]
+    assert adv() == ["P02"] and p.state("project", p.prj) == "REQUIREMENTS"

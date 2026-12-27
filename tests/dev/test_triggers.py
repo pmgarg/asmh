@@ -130,6 +130,22 @@ def test_a_lost_race_is_skipped_and_the_rest_still_advance():
     assert TriggerRouter(eng).advance("prj_1") == [("task", "tsk_1", "T11")]
 
 
+@pytest.mark.parametrize("state, transition, kind", [("DISCOVERY", "P02", "DISCOVERY"), ("IMPLEMENTATION", "P10", "DESIGN"),
+                                                    ("IMPLEMENTATION", "P10", "ELICITATION")])
+def test_the_project_waits_for_a_task_that_could_not_run_after_it_moved_on(state, transition, kind):
+    """KVM run 52094790818: the plane stopped after the discovery report was approved and before its run ended. The project moved on, the
+    task whose run was lost could not run in REQUIREMENTS, and the finished trial ended STALLED."""
+    def fired(task_state, kind=kind, prj="prj_1"):
+        ents = project(state)
+        ents[("task", "tsk_1")] = P(entity_id="tsk_1", state=task_state, version=1, data={"project_id": prj, "kind": kind})
+        return [f[2] for f in TriggerRouter(FakeEngine(ents, enabled={transition})).advance("prj_1")]
+    for s in ("PENDING", "BLOCKED", "READY", "LEASED", "RUNNING", "VERIFYING", "FAILED_RETRYABLE", "FAILED_TERMINAL"):
+        assert fired(s) == [], s
+    for s in ("SUCCEEDED", "CANCELLED", "INVALIDATED"):
+        assert fired(s) == [transition], s
+    assert fired("READY", kind="RESEARCH") == [transition] == fired("READY", prj="prj_other")      # it can go on there; not ours
+
+
 @pytest.mark.parametrize("state", ["INTAKE", "RELEASE", "OPERATIONS", "RETIRING", "RETIRED"])
 def test_states_left_to_acts_or_later_phases_are_never_advanced(state):
     eng = FakeEngine(project(state), enabled={t for t in K2.transitions if t.startswith("P")})

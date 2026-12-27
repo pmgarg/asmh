@@ -1727,6 +1727,11 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
     assert adv() == []                                                       # not granted yet
     p.grant(apr)
+    assert p.state("task", disc.entity_id) == "LEASED" and adv() == []       # the run that wrote the report is still at work
+    p.clock.advance(hours=1)
+    p.leases.reap()                                                          # lost: in REQUIREMENTS its task could never run again
+    assert p.state("task", disc.entity_id) == "READY" and adv() == []
+    p.fire("task", disc.entity_id, "T18")
     assert adv() == ["P02"] and p.state("project", p.prj) == "REQUIREMENTS"
     p.tick()
     rid, spec = approved_requirement(p, p.task_of("ELICITATION"))
