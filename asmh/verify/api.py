@@ -139,11 +139,11 @@ from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E4
 __all__ += ["MONITOR_AUDIT", "design_compilation", "monitor_open"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
 from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegister, attestation_body,  # noqa: E402
-                                    independence_problem, parse_public_key, project_attestation_body, register_entry, replacement_approval_body,
+                                    parse_public_key, persons_problem, project_attestation_body, register_entry, replacement_approval_body,
                                     sign_attestation, template_digest, template_digests,
                                     verdict_body, verify_attestation)
 
-__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "independence_problem", "parse_public_key",
+__all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key", "persons_problem",
             "project_attestation_body", "register_entry", "replacement_approval_body", "template_digest", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
 # owner point 8: QA use of the active manifest; CR-0091: a replacement waits for an independent person
 from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation, withheld,  # noqa: E402

@@ -95,7 +95,7 @@ def test_a_signed_correction_waits_and_another_qa_reviewer_lets_it_through(c):
 def test_the_author_never_approves_their_own_replacement(c):
     with pytest.raises(PolicyDenied, match="author never approves"):
         Q.approve(c.request, ask=T.typed("fine"), **T.signer())
-    c.refused(c.approve(T.signer()), "quinn wrote the replacement")
+    c.refused(c.approve(T.signer()), "quinn wrote it")
     assert "registered" in c.give(c.approve())[0]                                   # the refused one spoiled nothing
 
 
@@ -181,15 +181,78 @@ def test_a_manifest_registered_before_the_rule_counts_no_more(c, monkeypatch):
     assert not ok and "no independent person approved that" in why
 
 
+def _sign_again(c, who, why=WHY):
+    """``who`` answers the same packet and signs it: the same checks under another signature."""
+    packet = json.loads((c.d / Q.CORRECTION_FILE).read_text())
+    return c.deliver(Q.answer(packet, c.loaded, ask=T.typed("", "2"), **who, replaced=why))
+
+
+def _third():
+    key, pub = T.second_key("thea")
+    return (register_entry(pub, "thea", use="DEVELOPMENT", registered_by="owner", person="Thea Four"),
+            {"identity": "thea", "key_id": register_entry(pub, "thea", use="DEVELOPMENT", registered_by="x")["key_id"], "use": "DEVELOPMENT",
+             "sign": lambda b: sign_attestation(b, key)})
+
+
+def test_the_first_author_stays_the_author_when_a_colleague_signs_the_same_content(c):
+    """V-ZA-03: rhea wrote it, quinn signs the same checks (with other words for the reason): rhea does not approve, nor does quinn."""
+    _sign_again(c, T.approver())
+    _sign_again(c, T.signer(), [{**r, "reason": "said otherwise"} for r in WHY])
+    assert c.request["author"]["identity"] == "quinn" and c.request["replaced"][0]["reason"] == "said otherwise"
+    c.refused(c.approve(), "rhea wrote it")
+    c.refused(c.approve(T.signer()), "quinn wrote it")
+    entry, thea = _third()                                                          # the way on: somebody who signed none of it
+    real = c.pv.qa_signers
+    c.pv.qa_signers = c.ch.signers = lambda: type(real())([*real().entries, entry])
+    assert "registered" in c.give(c.approve(thea))[0] and c.pv.manifest_ready(c.prj) == (True, "")
+
+
+def test_the_person_of_an_earlier_author_is_asked_too(c):
+    """ALTERNATE PATH: rhea wrote it first; her other identity approves what quinn signed. Her first key has ended since."""
+    _sign_again(c, T.approver())
+    _sign_again(c, T.signer())
+    entry, thea = _third()
+    c.people = {"second": {"status": "REVOKED"}}
+    real = c.pv.qa_signers
+    c.pv.qa_signers = c.ch.signers = lambda: type(real())([*real().entries, {**entry, "person": T.register().entries[1]["person"]}])
+    c.refused(c.approve(thea), "rhea and thea are the same person")
+
+
+def test_a_request_from_before_its_checks_were_kept_bars_its_author_by_their_names(c):
+    reg = c.pv.registry(c.prj)
+    row = {**reg._records("replacement_request")[0], "author": {"identity": "rhea"}, "signed_manifest": "sha256:" + "1" * 64}
+    old = {k: v for k, v in row.items() if k not in ("holds", "record")}
+    real = reg._records
+    reg._records = lambda name: real(name) + ([old] if name == "replacement_request" else [])
+    assert reg._replacement_authors(c.answer["manifest"], ["a-1.code"], 2, "quinn") == ["quinn", "rhea"]
+    old["replaced"] = [{"obligation": "a-1.code", "by": ["something.else"]}]
+    assert reg._replacement_authors(c.answer["manifest"], ["a-1.code"], 2, "quinn") == ["quinn"]
+    old["replaced"] = row["replaced"]
+    old["version"] = 3                                                              # signed after the version that is asked about
+    assert reg._replacement_authors(c.answer["manifest"], ["a-1.code"], 2, "quinn") == ["quinn"]
+
+
+def test_who_signed_the_version_that_first_held_the_check_wrote_it(c):
+    """rhea lets a check of quinn's first version take over: quinn wrote it, so quinn does not approve that."""
+    reg = c.pv.registry(c.prj)
+    m = copy.deepcopy(reg.latest_active().manifest)
+    other = next(o["id"] for o in [*m["journeys"], *m["checks"]] if not o["id"].startswith("a-1"))
+    m["replacements"] = [{"obligation": "a-1.code", "by": [other], "reason": "r"}]
+    assert reg._replacement_authors(m, ["a-1.code"], 2, "rhea") == ["quinn", "rhea"]
+
+
 # ---------------------------------------------------------------------------------------------- the owner approves
 class Owner:
     def __init__(self, c, tmp_path, person="Olivia Three"):
-        self.c = c
-        entry = {**owner_key("olivia")[0], **({"person": person} if person else {})}
+        self.c, self.person = c, person
         c.p.cp.products[c.prj] = c.pv
-        self.ops = OwnerOperations(c.p.cp, tmp_path / "ops", trust_of=lambda: owner_register(entry), clock=lambda: datetime.now(timezone.utc))
+        self.ops = c.p.cp.owner_operations = OwnerOperations(c.p.cp, tmp_path / "ops", trust_of=self.register, clock=lambda: datetime.now(timezone.utc))
+        c.pv.owner_entries = c.p.cp.owner_entries                                   # as the plane composes it
         self.d = tmp_path / "ops" / c.prj
         self.ops.step(c.prj)
+
+    def register(self):
+        return owner_register({**owner_key("olivia")[0], **({"person": self.person} if self.person else {})})
 
     def waiting(self):
         return json.loads((self.d / "questions.json").read_text()).get("replacements")
@@ -221,6 +284,38 @@ def test_an_owner_who_is_the_author_or_may_be_is_refused(c, tmp_path, person, wh
     o = Owner(c, tmp_path, person)
     out = o.sign(c.request["signed_manifest"])
     assert "refused" in out and why in out and c.ch.step(c.pv, c.prj) == [] and c.versions() == [1]
+
+
+@pytest.mark.parametrize("person, why", [("Rhea Two", "rhea and olivia are the same person"), ("Quinn One", "quinn and olivia are the same person")])
+def test_an_owner_who_is_an_earlier_author_is_refused(c, tmp_path, person, why):
+    people = {e["identity"]: e["person"] for e in T.register().entries}
+    assert person in people.values()
+    _sign_again(c, T.approver())
+    _sign_again(c, T.signer())
+    o = Owner(c, tmp_path, person)
+    out = o.sign(c.request["signed_manifest"])
+    assert "refused" in out and why in out and c.versions() == [1]
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_the_register_is_asked_who_the_owner_is_whenever_the_approval_counts(c, tmp_path, registered):
+    """V-ZA-02 for CR-0091: the register is corrected after the owner's approval, before or after the manifest is registered."""
+    o = Owner(c, tmp_path)
+    assert "applied" in o.sign(c.request["signed_manifest"])
+    if registered:
+        assert "registered" in c.ch.step(c.pv, c.prj)[0] and c.pv.manifest_ready(c.prj) == (True, "")
+    o.person = "Quinn One"
+    if registered:
+        ok, why = c.pv.manifest_ready(c.prj)
+        assert not ok and "quinn and olivia are the same person" in why
+        o.person = "Olivia Three"                                                   # a slip of the register, put right
+        assert c.pv.manifest_ready(c.prj) == (True, "")
+    else:
+        assert "does not count" in c.ch.step(c.pv, c.prj)[0] and c.ch.step(c.pv, c.prj) == [] and c.versions() == [1]
+        assert "quinn and olivia are the same person" in (c.d / Q.APPROVAL_REFUSAL_FILE).read_text()
+        o.ops.step(c.prj)
+        assert o.waiting()                                                          # it is asked for again
+        assert "registered" in c.give(c.approve())[0]                               # rhea still can
 
 
 def test_the_owner_approves_only_what_waits(c, tmp_path):

@@ -32,7 +32,12 @@ def _repo(tmp_path, *states):
     ({"m.py": "def f(): return 2\n"}, 1, "changes no test"),
     ({"tests/test_m.py": GOOD.replace("== 2", "== 1")}, 0, "no fix to take out"),
     ({"m.py": "def f(): return 2\ndef h(): return 2\n", "tests/test_m.py": "from m import h\ndef test_h(): assert h() == 2\n"}, 1, "NOT LOADED"),
-    ({"new.py": "X = 1\n", "tests/test_new.py": "def test_x():\n    import new\n    assert new.X == 1\n"}, 0, "shown"),
+    ({"new.py": "X = 1\n", "tests/test_new.py": "def test_x():\n    import new\n    assert new.X == 1\n"}, 0, "no earlier state"),
+    # V-YCC-03: the name is new, and nothing is shown of what it does
+    ({"m.py": "def f(): return 2\ndef h(): return 0\n", "tests/test_m.py": "def test_h():\n    from m import h\n    assert True\n"}, 1, "NOT LOADED"),
+    ({"m.py": "def f(): return 2\ndef h(): return 0\n", "tests/test_m.py": "import m\ndef test_h(): assert m.h() == 0\n"}, 1, "NOT LOADED"),
+    ({"m.py": "def f(): return 2\ndef h(): return 0\n", "tests/test_m.py": "import m\ndef test_h(): m.h()\ndef test_f(): assert m.f() == 2\n"}, 0, "shown"),
+    ({"m.py": "def f(): return 'a'\n", "tests/test_m.py": "import m\ndef test_f(): m.f().upper()\n"}, 0, "shown"),
     ({"new.py": "X = 1\n", "tests/test_new.py": "import new\ndef test_x(): assert new.X == 1\n"}, 0, "no earlier state"),
     ({"n.py": None, "tests/test_n.py": "import os\nclass TestN:\n    def test_gone(self): assert not os.path.exists('n.py')\n"}, 0,
      "fails without the fix tests/test_n.py::TestN::test_gone"),

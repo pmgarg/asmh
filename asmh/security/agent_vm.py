@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw, workdirs
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, holes, record_digest, thaw, workdirs
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -102,20 +102,25 @@ def _now() -> str:
 WORK_SPARE_MIB = 4096
 
 
+MAX_CLAIMED_MIB = 4096                 # of what the files of a folder only claim: a drive does not grow with their holes session by session
+
+
 def _tree_mib(root: Path) -> int:
-    n = 0
+    """Room for the folder's files: twice what they take of the disk, and what they claim up to ``MAX_CLAIMED_MIB``."""
+    real = claimed = 0
     for dp, _dn, fn in os.walk(root):
         for f in fn:
             try:
-                n += os.lstat(os.path.join(dp, f)).st_size
+                st = os.lstat(os.path.join(dp, f))
             except OSError:
-                pass
-    return n // (1 << 20)
+                continue
+            real, claimed = real + holes.on_disk(st), claimed + st.st_size
+    return max(2 * real >> 20, min(2 * claimed >> 20, MAX_CLAIMED_MIB))
 
 
 def make_drive(path: Path, seed: Path | None, *, spare_mib: int = 64) -> None:
     """ext4 image of `seed` (or empty) without root (mke2fs -d)."""
-    size = max(16, (_tree_mib(seed) if seed else 0) * 2 + spare_mib)
+    size = max(16, (_tree_mib(seed) if seed else 0) + spare_mib)
     cmd = ["mkfs.ext4", "-q", "-F", "-E", "root_owner=%d:%d" % (os.getuid(), os.getgid())]
     if seed is not None:
         cmd += ["-d", str(seed)]
@@ -915,7 +920,7 @@ def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
     incoming.mkdir()
     try:
         for p in scratch.iterdir():
-            shutil.move(p, incoming / p.name)
+            shutil.move(p, incoming / p.name, copy_function=holes.copy_file)
     except BaseException:
         workdirs.remove_tree(incoming)
         raise

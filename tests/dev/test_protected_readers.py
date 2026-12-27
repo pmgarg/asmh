@@ -5,8 +5,9 @@ Rules: a good file is taken (so the refusals below are not those of a reader tha
 told with the file's name; "could not be read" never looks like "nothing there"; one bad item never hides the good ones without a word.
 
 ``test_every_reader_has_a_row_or_a_reason`` scans the package: a new function that opens a file and parses it fails until it has a row
-here or a line in ELSEWHERE that says why it needs none. A function whose reading and parsing lie in two functions is not found by the
-scan; the readers of the sealed backup away from the computer are such ones (tests/dev/test_choice_a_key_service.py)."""
+here or a line in ELSEWHERE that says why it needs none. What the scan does not find: reading and parsing that lie in two functions (the
+sealed backup away from the computer, tests/dev/test_choice_a_key_service.py; the acceptance suite, tests/dev/test_controller_service.py;
+key files, which are not parsed), a parser other than json, yaml, toml and pickle, and a file opened through a name made at run time."""
 from __future__ import annotations
 
 import ast
@@ -689,6 +690,17 @@ def _(tmp, mp):
     return f, read
 
 
+@row("sealed log", "security/project_crypto:SealedLog.read", absent="nothing", other="x", quiet=("empty", "cut off"))
+def _(tmp, mp):                                                      # cut inside its first line: that line was never acknowledged
+    import base64
+    from asmh.security.project_crypto import SealedLog
+    cipher = SimpleNamespace(scope_of=lambda blob: "s", expired=lambda project, scope: False, open=lambda project, aad, blob: blob)
+    log = SealedLog(tmp / "log", cipher)
+    f = log.path("prj_a")
+    f.write_bytes(base64.b64encode(b'{"n": 1}') + b"\n")
+    return f, lambda: list(log.read("prj_a"))
+
+
 @row("signed QA answer held by the verification service", "verify/controller_acceptance:answer", absent="nothing", names="the signed QA manifest was refused")
 def _(tmp, mp):
     from asmh.core.api import record_digest
@@ -880,6 +892,17 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    **dict.fromkeys(("adapters/middleware:baseline", "adapters/proposal_tool:_contract", "core/intents:operations", "core/statemachines:guard_predicates",
+                     "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
+                     "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi", "req/records:proposal_kinds",
+                     "sched/admission:proposal_kinds", "sched/scheduler:_k2_doc", "security/sandbox:trust_zones", "thread/trace:edge_rules",
+                     "verify/jobs:trust_zones"), PACKAGED),
+    "policy/autonomy:load_matrix": "the author's own unsigned source; the signed bundle holds what it compiles to",
+    "evals/decision_acks:_read_doc": "names the file in every refusal: tests/dev/test_cp25_offline_import_durable.py",
+    "evals/sealed:AccessLog.append": "the last line, under the lock; the whole file is read by AccessLog.entries (its row)",
+    "evals/trials:TrialRegister._write": "the last line, under the lock; the whole file is read by TrialRegister.load (its row)",
+    "security/project_crypto:ProjectCipher.open_json": "opens a sealed value, no file", "verify/controller_acceptance:give": CLI,
+    "verify/product_vm:saved_configs": "the archive that this machine's engine wrote in the same call",
     "core/documents:read": "test_the_shared_reader, and every row that reads through it",
     "adapters/pi/runtime:main": "a program inside the container, on the spec its own supervisor wrote a moment before",
     "adapters/proposal_tool:_overlay": PACKAGED, "adapters/stages:_schema": PACKAGED,
@@ -943,23 +966,28 @@ def readers(root: Path) -> set[str]:
     """`<module>:<qualified name>` of every function that itself opens a file and parses it, or reads one through the shared readers."""
     out = set()
 
-    def walk(node, where: str, names: tuple[str, ...]):
+    def walk(node, where: str, names: tuple[str, ...], shared: set[str], parsers: set[str]):
         for c in ast.iter_child_nodes(node):
             if not isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                walk(c, where, names)
+                walk(c, where, names, shared, parsers)
                 continue
             here = (*names, c.name)
             if not isinstance(c, ast.ClassDef):
                 attrs = {(getattr(x.func.value, "id", ""), x.func.attr) for x in _calls(c) if isinstance(x.func, ast.Attribute)}
                 plain = {x.func.id for x in _calls(c) if isinstance(x.func, ast.Name)}
-                opens = plain & {"open"} or {a for _, a in attrs} & {"read_text", "read_bytes"}
-                if opens and {a for _, a in attrs} & {"loads", "load"} or ("documents", "read") in attrs or "placed" in plain:
+                opens = plain & {"open", "fdopen"} or {a for _, a in attrs} & {"open", "fdopen", "read_text", "read_bytes"}
+                parses = plain & parsers or {a for _, a in attrs} & {"loads", "load", "safe_load"}
+                if opens and parses or {(s, "read") for s in shared} & attrs or "placed" in plain:
                     out.add(f"{where}:{'.'.join(here)}")
-            walk(c, where, here)
+            walk(c, where, here, shared, parsers)
     for f in sorted(root.rglob("*.py")):
         rel = f.relative_to(root)
         if not {"probes", "guest"} & set(rel.parts):              # programs of the guest: they read what the controller handed in
-            walk(ast.parse(f.read_text(encoding="utf-8")), rel.with_suffix("").as_posix(), ())
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+            named = [(n, a) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
+            walk(tree, rel.with_suffix("").as_posix(), (), {a.asname or a.name for _, a in named if a.name == "documents"},
+                 {a.asname or a.name for n, a in named if getattr(n, "module", "") in ("json", "yaml", "tomllib", "pickle") and
+                  a.name in ("loads", "load", "safe_load")})
     return out
 
 
@@ -972,7 +1000,13 @@ def test_every_reader_has_a_row_or_a_reason():
 def test_the_scan_finds_a_planted_reader(tmp_path):
     (tmp_path / "m.py").write_text("class A:\n    def b(self, p):\n        return json.loads(p.read_text())\n"
                                    "def c(p):\n    return documents.read(p, 'x')\ndef d(p):\n    return p.read_text()\n")
-    assert readers(tmp_path) == {"m:A.b", "m:c"}
+    assert readers(tmp_path) == {"m:A.b"}                          # `documents` is nothing here: it is imported by nobody
+    for n, text in enumerate(("from asmh.core.api import documents\ndef f(p): return documents.read(p, 'x')", "def f(p): return json.load(p.open())",
+                              "from asmh.core.api import documents as D\ndef f(p): return D.read(p, 'x')", "def f(p): return json.loads(os.open(p))",
+                              "from json import loads\ndef f(p): return loads(p.read_text())", "def f(p): return json.load(os.fdopen(3))",
+                              "from json import loads as L\ndef f(p): return L(open(p).read())")):
+        (tmp_path / "m.py").write_text(text)                           # V-YCC-04
+        assert readers(tmp_path) == {"m:f"}, text
 
 
 # ------------------------------------------------------------------------------------------------ the table's test

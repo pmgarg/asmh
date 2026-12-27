@@ -327,6 +327,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     product2 = phase2_product.compose(cp)                                # S2.8.x (None before phase 2)
     pv = ProductValidation(cp.engine, cp.clock.iso, services_of=services_of, human_roles=human_roles,
                            workdir=work / "product", qa_signers=qa_signers,
+                           owner_entries=cp.owner_entries,               # CR-0091: whether an owner is another person than a check's author
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
                            dependencies=dependencies,                    # B section 9: PV installs admitted deps too

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
@@ -293,7 +293,7 @@ SPEC_CONTENT = ("id", "version", "data_class", "title", "statement", "kind", "pr
 # ambiguity flag, reviews, scope) and what follows an approval
 SPEC_NOT_CONTENT = ("project_id", "created_at", "created_by", "elicitation_report", "lint_errors", "blocking_ambiguity",
                     "needs_spec_approval", "scope_review", "derivation_scope", "review", "review_set", "review_binding", "quality_defects",
-                    "quality_review", "returned_with_set", "spec_submitted_by", "same_person", "pending_change", "approver", "stale", "state",
+                    "quality_review", "returned_with_set", "spec_submitted_by", "pending_change", "approver", "stale", "state",
                     "digest")
 
 
@@ -426,13 +426,15 @@ def requirement_review_binds(view: Any, review_id: str) -> dict[str, Any] | None
     return {"artifact_digests": [RV.review_binding(rec)]}
 
 
-def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = None) -> str | None:
+def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = None, *,
+                         other_person: Callable[[str, str], str | None] | None = None) -> str | None:
     """Why SPEC approval of this requirement is blocked by the independent requirement-quality review (C06.7,
     FR-RQ-13; cp22 F-runtime-02), or None. Needed: the review the requirement names (`quality_review`) is the
     recorded one, made for the project's CURRENT requirement set and stakeholder map, covering this requirement at its
     current content, with a verdict on every item and every verdict PASS, decided by a human who is no author of the
     set and no simulated stakeholder, whose REVIEW approval of exactly that record is GRANTED by that same human. A
-    simulated stakeholder never grants the SPEC approval either (`approver`)."""
+    simulated stakeholder never grants the SPEC approval either (`approver`). `other_person(who, author)`: why the owner's register does not show
+    them to be two people now (V-ZA-02); without it nobody is shown to be another person than a human author."""
     from asmh.req import review as RV
     p = view.projection("requirement", requirement_id)
     if p is None:
@@ -444,7 +446,10 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     if approver is not None and named_in(approver, RV.simulated_stakeholders(smap)):
         return f"{approver} is a simulated stakeholder: a simulated persona never approves anything (C06.7)"
     if approver is not None and named_in(approver, RV.requirement_authors(d)):
-        return f"{approver} wrote {requirement_id} (or is not shown to be another person than its author): an author never approves it (FR-POL-06)"
+        return f"{approver} wrote {requirement_id}: an author never approves it (FR-POL-06)"
+    author = RV.human_author(d)
+    if author and approver is not None and (why := not_shown(other_person, approver, author)):
+        return f"{why} (FR-POL-06, CR-0083)"
     ptr = d.get("quality_review")
     if not isinstance(ptr, Mapping) or not isinstance(ptr.get("review_id"), str):
         return f"no independent requirement-quality review (REQUIREMENT_REVIEW) of {requirement_id} (C06.7)"
@@ -474,10 +479,12 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     if defects:
         return f"requirement-quality defects block SPEC approval: {dict(list(defects.items())[:3])}"
     reviewer = rec.get("reviewer") or {}
-    authors = {a for e in rec.get("set") or () for a in e.get("authors") or ()}
+    authors = RV.barred(rec)
     if reviewer.get("kind") != "human" or not reviewer.get("id") or named_in(reviewer["id"], authors) \
             or named_in(reviewer["id"], RV.simulated_stakeholders(smap)):
         return "the requirement-quality reviewer is not a human independent of the authors"
+    if author and (why := not_shown(other_person, reviewer["id"], author)):
+        return f"the requirement-quality reviewer is not shown to be independent now: {why} (CR-0083)"
     want = RV.review_binding(rec)
     for a in view.projections("approval"):
         ad = a.data
@@ -488,6 +495,10 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
                 and (ad.get("approver") or {}).get("id") == reviewer["id"]):
             return None
     return "the requirement-quality review is not GRANTED (REVIEW approval) by its reviewer for the current binding"
+
+
+def not_shown(other_person: Callable[[str, str], str | None] | None, who: str, author: str) -> str | None:
+    return f"no register says whether {who} is another person than {author}" if other_person is None else other_person(who, author)
 
 
 def review_binding_problem(data: Mapping[str, Any]) -> str | None:

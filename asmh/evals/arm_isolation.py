@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
-from asmh.core.api import workdirs
+from asmh.core.api import holes, open_to_owner, workdirs
 from asmh.evals import arm_guest
 from asmh.evals.arm_guest import IsolationRefused, recv_frame, send_frame
 from asmh.evals.arm_runner import IsolationUnavailable, SessionEnded, _special, drop_holes
@@ -61,7 +61,8 @@ class MicrovmSessionIsolation:
         dest = self.root / "ws" / key
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
-        shutil.copytree(source, dest, symlinks=True, ignore=_special)
+        open_to_owner(source)                               # what an agent closed against its own user (V-YDD-03)
+        shutil.copytree(source, dest, symlinks=True, ignore=_special, copy_function=holes.copy_file)
         return dest
 
     def open(self, key: str, workspace: Path, *, masked: Sequence[str]) -> "SessionVm":

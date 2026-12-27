@@ -133,9 +133,10 @@ def test_every_use_of_the_time_of_day_names_its_clock():
 
 @pytest.mark.parametrize("line", [
     "time.time()", "datetime.now(timezone.utc)", "dt.datetime.now()", "_dt.datetime.utcnow()", "datetime.date.today()", "time.strftime('%Y')", "time.gmtime()",
-    "clock or time.time", "wall()", "t.time_ns()"])
+    "clock or time.time", "wall()", "t.time_ns()", "time.asctime()", "DT.now()", "T.time()", "db.execute('SELECT unixepoch()')",
+    "db.execute(\"SELECT strftime('%s', 'now')\")", "db.execute('INSERT INTO t VALUES (CURRENT_TIMESTAMP)')"])
 def test_the_scan_catches_a_planted_use(tmp_path, line):
-    head = "import time\nimport time as t\nimport datetime as dt\nimport datetime as _dt\nfrom time import time as wall\n"
+    head = "import time\nimport time as t\nimport datetime as dt\nimport datetime as _dt\nfrom time import time as wall\nDT = dt.datetime\nT = time\n"
     head += "import datetime\n" if "datetime.date" in line else "from datetime import datetime, timezone\n"
     (tmp_path / "asmh").mkdir()
     (tmp_path / "asmh" / "m.py").write_text(head + f"class A:\n    def b(self, clock=None):\n        return {line}\n")
