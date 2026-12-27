@@ -119,3 +119,28 @@ def test_every_measured_artefact_has_to_be_right(monkeypatch, paths, refused):
           "artefacts": [{"kind": "MEASURED_DATA", "path": p} for p in paths]}
     reasons = [r for r in RC._assess_at(at, {}, {}, False, root=ROOT, composition_roots=[])[1] if "measured data artefact" in r]
     assert bool(reasons) is refused and ("bad.json" in paths) == any("bad.json was altered" in r for r in reasons)
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-06
+@pytest.mark.parametrize("role, kind, ok", [("RELEVANCE_REVIEWER", "RELEVANCE_REVIEW", True), ("HELDOUT_TASK_AUTHOR", "RELEVANCE_REVIEW", False),
+                                            ("INDEPENDENT_VERIFIER", "RELEVANCE_REVIEW", False), ("OWNER_APPROVER", "RELEVANCE_REVIEW", False),
+                                            ("RELEVANCE_REVIEWER", "OTHER_REVIEW", False)])
+def test_only_a_relevance_reviewer_signs_a_relevance_review(role, kind, ok):
+    from asmh.evals import reviewers as RV
+    from asmh.evals.admission import ReviewerCredential
+    reg = {"tasks": [{"task_id": "T1", "task_digest": "sha256:" + "1" * 64, "admitted_tests": ["a", "b"]}]}
+    entry, c, _ = owner_key("id-" + role.lower(), role)
+    rec = RV.prepare_record(reg, "T1", verdict="RELEVANT_ALL", review_author="x", review_ref="x", signer_identity=c.identity, signer_key_id=c.key_id)
+    phrase = RV.confirmation_phrase({**rec, "signer": {**rec["signer"], "role": role}})
+    rec["signer"]["role"], rec["kind"] = role, kind
+    out = {**rec, "owner_confirmation": {"confirmed": True, "method": "interactive", "phrase": phrase,
+                                         "record_body_digest": RV.record_body_digest(rec), "confirmed_at": "2026-12-20T00:00:00Z"}}
+    out["owner_confirmation"]["phrase"] = RV.confirmation_phrase(rec)
+    att = ReviewerCredential(c.identity, None, role=role, key_id=c.key_id, signer=c.sign).attest(
+        rec["task_digest"], ("a", "b"), verdict="RELEVANT_ALL", review_author="x", record_digest=RV.record_digest(out))
+    out["attestation"] = {**att.__dict__, "tests": list(att.tests)}
+    if ok:
+        assert RV.verify_record(out, reg, owner_register(entry)).verdict == "RELEVANT_ALL"
+    else:
+        with pytest.raises(PolicyDenied, match="RELEVANCE_REVIEWER"):
+            RV.verify_record(out, reg, owner_register(entry))
