@@ -152,6 +152,8 @@ PLAIN_COPIES = {
     "evals/corpus.py": "the benchmark's own start and test files",
     "evals/late_recovery.py": "the controller's own state files",
     "evals/validity.py": "the benchmark's own start, hidden and reference files",
+    "evals/away_backup.py:part_of": "the owner's sealed backup, whose archive holds every byte it writes",
+    "evals/service_backup.py:_write": "the same: the services' own records from that backup",
     "policy/bundle.py": "the signed policy bundle",
     "security/agent_vm.py": "the console of the VM, bounded; the owner's own files for the guest",
     "security/dep_install.py": "admitted wheels",

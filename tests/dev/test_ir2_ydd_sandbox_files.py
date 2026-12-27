@@ -175,6 +175,38 @@ def test_a_removal_that_meets_a_link_in_place_of_a_folder_changes_no_mode_behind
     assert stat.S_IMODE((tmp_path / "host").stat().st_mode) == 0o700
 
 
+def test_a_repository_folder_that_became_a_link_changes_nothing_behind_it(tmp_path):
+    """V-TAA-01: the program swaps .git itself, after a look at it or between the two calls."""
+    ws, host = _repo(tmp_path / "ws"), tmp_path / "host"
+    host.mkdir()
+    (host / "frozen").write_text("f")
+    (host / "frozen").chmod(0o400)
+    (ws / ".git" / "HEAD").chmod(0)
+    was = open_to_owner(ws / ".git", write=True)
+    assert [o.parts for o in was] == [("HEAD",)]
+    (ws / ".git").rename(ws / "g")
+    (ws / ".git").symlink_to(host)
+    (host / "HEAD").write_text("h")
+    (host / "HEAD").chmod(0o600)
+    assert open_to_owner(ws / ".git", write=True) == [] and stat.S_IMODE((host / "frozen").stat().st_mode) == 0o400
+    close_again(was)
+    assert stat.S_IMODE((host / "HEAD").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("kind", ["pipe", "folder", "bytes"])
+def test_what_an_agent_makes_of_the_exclude_file_never_holds_or_crashes_the_run(tmp_path, kind):
+    ws = _repo(tmp_path / "ws")
+    (ws / "new.py").write_text("n = 1\n")
+    at = ws / ".git" / "info" / "exclude"
+    at.unlink(missing_ok=True)
+    {"pipe": lambda: os.mkfifo(at), "folder": at.mkdir, "bytes": lambda: at.write_bytes(b"\xff\xfe\n")}[kind]()
+    if kind == "bytes":
+        assert "new.py" in _listed(ws, R.commit_workspace(ws, "run"))
+    else:
+        with pytest.raises(R.CommitRefused, match="exclude"):
+            R.commit_workspace(ws, "run")
+
+
 def test_folders_deep_inside_each_other_are_opened_in_a_moment(tmp_path):
     at = os.open(tmp_path, os.O_RDONLY)
     for _ in range(3000):

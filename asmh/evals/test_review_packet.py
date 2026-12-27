@@ -167,7 +167,7 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             raise ValidationError(f"protected test {h}: criterion {row['criterion']} is not APPROVED now")
         if not evidence:
             raise ValidationError(f"protected test {h}: no candidate evidence named for it (condition 8)")
-        ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
+        ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"), analysis=facts.get("analysis"))
         if not ok and vacuity_executor is not None:
             # cold review 4 N4-01: the plane's ONE vacuity helper (asmh.sched turns.vacuity_run, the composition's
             # too): D's access, then the null candidates in sandboxes with NO store call open and, in `unlocked()`
@@ -176,7 +176,7 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             # it while holding the plane lock, and every other live run's heartbeat waited behind that
             vacuity_run(store, controller, h, vacuity_executor, port=vacuity_port, released=unlocked)
             facts = store.review_facts(controller, h, purpose=PURPOSE)
-            ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
+            ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"), analysis=facts.get("analysis"))
         if not ok:
             unverified.append(f"{h}: {why}")
             continue

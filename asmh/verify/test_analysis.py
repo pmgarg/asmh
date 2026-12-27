@@ -19,9 +19,10 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
 * ``negative_case`` - for a criterion whose polarity is a refusal or error, the body asserts an error: the status the Then
   names (``==`` or ``in``), any 4xx/5xx when it names none, ``pytest.raises``, a non-zero exit status or an error word. A
   condition that only excludes something (``!= 500``) is not one. Not applicable otherwise.
-* ``capacity`` - for a criterion that caps an output ("the list has at most 20 notes"; asmh/req/constraints.output_capacities), the
-  body creates what would exceed the cap (21 notes) in the one form that makes it certain (asmh/verify/test_capacity.py); any other
-  form is a question. The cap itself is a value of ``values``. It demands no refusal. Not applicable otherwise: a refused input has its ``negative_case``.
+* ``capacity`` - not decided here: ``capacities`` of the result lists the bounds that the criterion puts on an output ("the list has at
+  most 20 notes"; asmh/req/constraints.output_capacities), and the vacuity run below tries the test on servers with and without them (what a
+  test that is data sends and expects is read: testhost_tests.bounds_seen). It
+  demands no refusal: a refused input has its ``negative_case``.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
 Vacuity (condition 4; checkpoint 19 CP19-02): :func:`null_candidate_runs` runs the test through the controller's own
@@ -34,6 +35,9 @@ executor against NULL candidates the controller writes, which implement no behav
 * IN_PROCESS: the modules the test imports that are not the standard library or pytest are replaced by null modules
   whose every name is a function that returns None, returns 0, or raises; the test runs in the trusted in-process
   runner with canaries, as at level 2.
+
+* For a criterion with such a bound, also the controller's reference servers with and without it (asmh/verify/reference_run.py): a test
+  that passes without the bound is VACUOUS, and what the servers cannot tell is a question in ``review``.
 
 ``status``: OK (every null candidate made the test fail), VACUOUS (it PASSED against at least one: it passes regardless
 of the candidate), UNAVAILABLE (a null run could not be executed), INAPPLICABLE (no null candidate can be defined, with
@@ -51,11 +55,11 @@ from typing import Any, Iterable, Mapping
 
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
-from asmh.verify.testhost_tests import analyse_checks, is_testhost, null_library_runs, spec_amounts
-from asmh.verify.test_capacity import not_exceeded, not_exceeded_by
+from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
+from asmh.verify.testhost_tests import analyse_checks, bounds_seen, is_testhost, null_library_runs
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/17"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16 V-ZD-01
+ANALYSIS_VERSION = "cr0024-test-analysis/18"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -955,9 +959,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     if is_testhost(record):                     # S2.7.4: the body is data, judged by its own reader
         checks = analyse_checks(body, obligation, compilation, values=values,
                                 negative=polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES)
-        if "parse" not in checks:
-            checks["capacity"] = _capacity(caps, not_exceeded_by(spec_amounts(body), caps))
-        return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing)
+        return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing, caps)
     try:
         tree = ast.parse(body.decode("utf-8"))
     except (SyntaxError, UnicodeDecodeError, ValueError) as e:
@@ -1033,26 +1035,19 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    + (f" (the status {' or '.join(states)}, compared with == or in)" if states else "")}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
-    unread: list[str] = []
-    checks["capacity"] = _capacity(caps, not_exceeded(tree, caps, unread), unread)
-    return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing)
-
-
-def _capacity(caps: list, under: list[str], unread: Iterable[str] = ()) -> dict:
-    return {"ok": not under if caps else None, "detail": "not applicable" if not caps else
-            f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else
-            f"{_QUESTION}: {'; '.join(unread)}; does it exceed the bound?" if unread else ""}
+    return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing, caps)
 
 
 def _with_route(checks: dict[str, dict], record: Mapping, obligation: Mapping, compilation: Mapping | None,
-                criteria_texts: Mapping, phase: int, timing: Any = None) -> dict:
+                criteria_texts: Mapping, phase: int, timing: Any, caps: list) -> dict:
     from asmh.verify.capabilities import route_problem_for_test
+    checks["capacity"] = {"ok": None, "detail": "not applicable" if not caps else "decided by running the test (null_candidate_runs)"}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts, phase=phase, timing=timing)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
     # V-WA-01: a check that passed with a question passed only for a person who answers it; a rule must send the test back
     open_ = [f"{k}: {c['detail']}" for k, c in checks.items() if c["ok"] and str(c["detail"]).startswith(_QUESTION)]
-    return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks, "review": open_}
+    return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks, "review": open_, "capacities": caps}
 
 
 def candidate_modules(body: bytes) -> list[str]:
@@ -1120,20 +1115,24 @@ def _opens_connection(body: bytes) -> bool:
 
 def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: int = 8080, timeout_s: int = 60,
                         launch_env: Mapping[str, str] | None = None, workdir: Path | None = None,
-                        pythonpath: Iterable[str] = (".",)) -> dict:
+                        pythonpath: Iterable[str] = (".",), capacities: Iterable[Mapping] = ()) -> dict:
     """Run the test against the controller's NULL candidates (module doc) through ``executor``:
     ``{"version", "status": OK | VACUOUS | UNAVAILABLE | INAPPLICABLE, "passed_on": [...], "runs": {name: outcome},
-    "detail"}``. UNAVAILABLE and INAPPLICABLE are never an OK."""
+    "detail"}``. UNAVAILABLE and INAPPLICABLE are never an OK. ``capacities``: the bounds the criterion puts on an output (the
+    analysis' ``capacities``); the test is then also run against the reference servers (asmh/verify/reference_run.py), and the result
+    has ``bounds``, one entry each, and ``review``, the questions that are left for a person."""
     from asmh.verify.service import (ExecutorUnavailable, _canary_outcome, _suite_outcome, canary_source,
                                      declared_tests, expected_test_ids)
     import secrets
     if is_testhost(record):
-        return null_library_runs(body)
+        return _with_bounds(null_library_runs(body), [dict(c) for c in capacities], body)
     black = record.get("mode") == "BLACK_BOX"
     mods = [] if black else candidate_modules(body)
+    caps = [dict(c) for c in capacities]
+    bounds: dict[str, Any] = _bounds(caps, None, None) if not black else {"capacities": caps} if caps else {}
     if not black and not mods:
         return {"version": ANALYSIS_VERSION, "status": "INAPPLICABLE", "passed_on": [], "runs": {},
-                "detail": "the IN_PROCESS test imports no candidate module"}
+                "detail": "the IN_PROCESS test imports no candidate module", **_bounds(caps, None, None)}
     base = Path(workdirs.make("null", dir=workdir))
     runs: dict[str, str] = {}
     passed: list[str] = []
@@ -1183,27 +1182,74 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
             runs[name] = o
             if o == "PASS":
                 passed.append(name)
+        if caps and black and not passed and not any(str(v).startswith("UNAVAILABLE") for v in runs.values()):
+            nonce = secrets.token_hex(8)
+
+            def against(name: str, config: Mapping[str, Any]) -> tuple[str, set[str], str]:
+                ws = base / f"reference-{len(list(base.iterdir()))}"
+                ws.mkdir()
+                (ws / "reference_server.py").write_text(server_source({**config, "nonce": nonce}), encoding="utf-8")
+                for p in (ws, *ws.iterdir()):
+                    p.chmod(0o755)
+                res = executor.blackbox(ws, ["python", "-I", "/ws/reference_server.py", str(int(port))], int(port), prot, ["/protected/test_null.py"],
+                                        int(timeout_s), **({"launch_env": dict(launch_env)} if launch_env else {}))
+                o, _c, _d = _suite_outcome(res, declared_tests(src), expected=expected)
+                stops = re.findall(r"test_null\.py:(\d+): (\w+)", res.junit or "")
+                return "TIMEOUT" if _c == "TIMEOUT" else o, set(re.findall(rf"{nonce} ([A-Z]+)", res.log_tail)), "line {} ({})".format(*stops[-1]) if stops else ""
+            try:
+                bounds = _bounds(caps, ast.parse(src), against)
+            except (ExecutorUnavailable, OSError) as e:
+                runs["reference"] = f"UNAVAILABLE: {type(e).__name__}"
+            else:
+                passed += [f"server_without_the_bound ({b['text']})" for b in bounds["bounds"] if b["status"] == BLIND]
     finally:
         workdirs.remove_tree(base)
     unavailable = [k for k, v in runs.items() if str(v).startswith("UNAVAILABLE")]
     status = "VACUOUS" if passed else "UNAVAILABLE" if unavailable or not runs else "OK"
     return {"version": ANALYSIS_VERSION, "status": status, "passed_on": passed, "runs": runs,
-            "detail": f"the test PASSES against null candidates {passed}: it passes regardless of the candidate's "
+            **bounds,
+            "detail": "; ".join(b["detail"] for b in bounds.get("bounds", ()) if b["status"] == BLIND) or
+                      f"the test PASSES against null candidates {passed}: it passes regardless of the candidate's "
                       "behaviour" if passed else f"null runs {unavailable} could not be executed" if unavailable else ""}
 
 
-def vacuity_verdict(record: Mapping, vacuity: Mapping | None, body: bytes | None = None) -> tuple[bool, str]:
+def _with_bounds(result: dict, caps: list[dict], body: bytes) -> dict:
+    """The same for a test that is data: no server of ours speaks its library or command, so what it sends and expects is read."""
+    if not caps or result["status"] == "UNAVAILABLE":
+        return result
+    seen = _bounds(caps, None, None, bounds_seen(body, caps))
+    blind = [b for b in seen["bounds"] if b["status"] == BLIND]
+    if blind:
+        result = {**result, "status": "VACUOUS", "passed_on": [*result["passed_on"], *(f"library_without_the_bound ({b['text']})" for b in blind)],
+                  "detail": "; ".join(b["detail"] for b in blind)}
+    return {**result, **seen}
+
+
+def _bounds(caps: list[dict], tree: ast.Module | None, run: Any, read: list[dict] | None = None) -> dict[str, Any]:
+    """What a result says of the bounds of the criterion: {} when it has none, so that a result is as it always was."""
+    if not caps:
+        return {}
+    bounds, runs = reference_runs(caps, tree, run) if read is None else (read, {})
+    return {"capacities": caps, "bounds": bounds, "reference_runs": runs,
+            "review": [f"capacity: {_QUESTION}: {b['detail']}" for b in bounds if b["status"] == OPEN]}
+
+
+def vacuity_verdict(record: Mapping, vacuity: Mapping | None, body: bytes | None = None, *,
+                    analysis: Mapping | None = None) -> tuple[bool, str]:
     """CP19-02: whether a protected test's vacuity is VERIFIED (the operator's and the qualification packet's one rule).
     ``vacuity`` is what the store recorded (``review_facts()["vacuity"]``) or None. NOT_RUN (nothing recorded, or a
     result for another body), UNAVAILABLE and VACUOUS are refusals whatever the test's disk expectation; INAPPLICABLE
     only for the reasons in ``VALID_INAPPLICABLE`` and only for an IN_PROCESS test; OK passes. A result of an older
-    analysis version than this one is NOT_RUN (re-run it)."""
+    analysis version than this one is NOT_RUN (re-run it). ``analysis``: the recorded analysis; a result that was not run for the
+    bounds it found in the criterion is NOT_RUN."""
     if not vacuity:
         return False, "NOT_RUN: no vacuity result is recorded for this test"
     if body is not None and vacuity.get("body_digest") not in (None, bytes_digest(body)):
         return False, "NOT_RUN: the recorded vacuity result is for another test body"
     if vacuity.get("version") != ANALYSIS_VERSION:
         return False, f"NOT_RUN: vacuity result of {vacuity.get('version')!r}, current is {ANALYSIS_VERSION}"
+    if list(vacuity.get("capacities") or ()) != list((analysis or {}).get("capacities") or vacuity.get("capacities") or ()):
+        return False, "NOT_RUN: the recorded vacuity result is not for the bounds of this criterion"
     st = vacuity.get("status")
     if st == "OK":
         return True, ""

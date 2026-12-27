@@ -109,8 +109,9 @@ def _undated(service: Any, project: str) -> dict[str, float | None]:
     return {scope: since for (p, scope), since in service.kms.undated().items() if p == project}
 
 
-def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str, Any]:
-    """The receipt for a scope that has ended here (module doc). Safe to repeat: the second answer is the first one."""
+def end_scope(session: Any, *, project: str, scope: str, days: int, ask: bool = False) -> dict[str, Any]:
+    """The receipt for a scope that has ended here (module doc). Safe to repeat: the second answer is the first one. `ask`: only whether it
+    would end now, refused as the end itself is; nothing changes (V-WCC-03: asked before the trial's own key is destroyed)."""
     service, project = session.service, _project(session, project)
     if type(days) is not int or days < 1:
         raise ValidationError("a retention period is a whole number of days")
@@ -141,6 +142,8 @@ def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str,
             if at is None or at > service.clock():
                 raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the verification controller's service: "
                                    f"it is kept for {days} days")
+            if ask:
+                return {"project": project, "scope": scope, "over": True}
             if old is None:
                 items = [x for x in _items(service, project) if x.scope == scope]
                 lists: dict[str, dict[str, str]] = {log: {} for log in LOGS}

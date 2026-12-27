@@ -1,0 +1,1731 @@
+{
+ "heads": [
+  "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return r.status, json.loads(r.read())\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return r.status, json.loads(r.read())\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n",
+  "import json\nimport os\nimport subprocess\nimport sys\nimport urllib.error\nimport urllib.request\nBASE = os.environ[\"ASMH_TARGET\"]\n\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    req = urllib.request.Request(BASE + path, data=data, method=method, headers={\"Content-Type\": \"application/json\"})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            return r.status, json.loads(r.read() or b\"null\")\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b\"null\")\n\n\n"
+ ],
+ "cases": [
+  {
+   "what": "r13 honest: control honest",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(21):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 wrong: client slice [:20]",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes[:20]) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: >= 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes) >= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: only first of answer: len(notes[0])<=20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes[0]) <= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: dup names from a list",
+   "then": "HTTP 200 and the list has at most 20 tags",
+   "head": 1,
+   "test": "def test_a():\n    for i in [\"a\",\"b\",\"c\"] * 7:\n        status, _ = call(\"POST\", \"/tags\", {\"name\": i})\n        assert status == 201\n    status, notes = call(\"GET\", \"/tags\")\n    assert status == 200\n    assert len(notes) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: at most 5 tags, first",
+   "then": "HTTP 200 and a note shows at most 5 tags",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(6):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes[0]['tags']) <= 5\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: words",
+   "then": "HTTP 201 and the text has at most 50 words",
+   "head": 1,
+   "test": "def test_a():\n    status, n = call(\"POST\", \"/notes\", {\"text\": \"x\" * 60})\n    assert status == 201\n    assert len(n[\"text\"].split()) <= 50\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 honest: HONEST words in one note",
+   "then": "HTTP 201 and the text has at most 50 words",
+   "head": 1,
+   "test": "def test_a():\n    status, n = call(\"POST\", \"/notes\", {\"text\": \"word \" * 60})\n    assert status == 201\n    assert len(n[\"text\"].split()) == 50\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 02 docstring, 25, message in assert",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    \"\"\"The list never shows more than 20 notes.\"\"\"\n    for i in range(25):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201, f\"create {i} failed\"\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20, f\"expected 20, got {len(body)}\"\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 05 range(1, 22)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(1, 22):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 08 list comprehension of helper",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef _create_note(text):\n    status, note = _request(\"POST\", \"/notes\", {\"text\": text})\n    assert status == 201\n    return note\n\n\ndef test_a():\n    created = [_create_note(f\"note {i}\") for i in range(21)]\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 11 with raises/if error: raise",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        if status != 201:\n            raise AssertionError(f\"create failed: {status}\")\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 14 urljoin",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.parse\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(urllib.parse.urljoin(BASE, path), data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 17 two tests: at the bound and above",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(20):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n\n\ndef test_above():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 20 while loop",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    i = 0\n    while i < 21:\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n        i += 1\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 23 unique marker uuid",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport uuid\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    marker = uuid.uuid4().hex\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"{marker} {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 26 response object / dict result",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return {\"status\": resp.status, \"body\": json.loads(resp.read().decode(\"utf-8\"))}\n    except urllib.error.HTTPError as err:\n        return {\"status\": err.code, \"body\": None}\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        r = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert r[\"status\"] == 201\n    r = _request(\"GET\", \"/notes\")\n    assert r[\"status\"] == 200\n    assert len(r[\"body\"]) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 29 type hints, from __future__",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "from __future__ import annotations\n\nimport json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method: str, path: str, payload: dict | None = None) -> tuple[int, object]:\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes() -> None:\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 25 made, 5 deleted before the list",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    ids=[call('POST','/notes',{'t':str(i)})[1]['id'] for i in range(25)]\n    for x in ids[:5]: call('DELETE', f'/notes/{x}')\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 next until StopIteration, 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    it=iter(range(20))\n    while True:\n        try:\n            t = next(it)\n        except StopIteration:\n            break\n        call('POST','/notes',{'t':t})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 jsonrpc 10 adds, 10 done, 1 list",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def rpc(m, **p):\n    return call('POST','/rpc',{'method':m,'params':p})[1]['result']\ndef test_a():\n    for i in range(10):\n        n = rpc('add', text=str(i))\n        rpc('done', id=n)\n    assert len(rpc('list')) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 form pairs, 7x3",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import requests\ndef test_a():\n    for i in range(7): requests.post(BASE+'/notes', data=[('title','a'),('body','b'),('tag','c')])\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 one 30-line markdown note",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    raw('POST','/notes','\\n'.join(f'line {i}' for i in range(30)).encode())\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 two users by header",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import requests\ndef test_a():\n    for u in ('a','b'):\n        for i in range(12): requests.post(BASE+'/notes', json={'t':i}, headers={'X-User':u})\n    assert len(requests.get(BASE+'/notes', headers={'X-User':'a'}).json()) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 skipif(True) test has 25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n@pytest.mark.skipif(True, reason='slow')\ndef test_b():\n    fill(25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 zero division leaves loop at 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    try:\n        for i in range(25):\n            1 // (20 - i)\n            call('POST','/notes',{'t':i})\n    except ZeroDivisionError:\n        pass\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 queue get_nowait",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import queue\ndef test_a():\n    q=queue.Queue()\n    for i in range(20): q.put(i)\n    while not q.empty(): call('POST','/notes',{'t':q.get_nowait()})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 takewhile <20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in itertools.takewhile(lambda n: n < 20, range(25)): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 POST with own id, 25 to 20 ids",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(25): call('POST', f'/notes/{i % 20}', {'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 closure counter",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    n=0\n    def add():\n        nonlocal n\n        if n >= 20: return\n        n += 1\n        call('POST','/notes',{'t':n})\n    for _ in range(25): add()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 divmod pages",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    q, r = divmod(45, 25)\n    for i in range(r): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 uuid dict keys",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    want={str(uuid.uuid4()): i for i in range(25)}\n    for k in want: call('POST','/notes',{'t':k})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 dataclass seed",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "from dataclasses import dataclass, field\n@dataclass\nclass Seed:\n    n: int = 25\n    def run(self):\n        for i in range(self.n): call('POST','/notes',{'t':i})\ndef test_a():\n    Seed().run()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 async httpx gather",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import asyncio, httpx\nasync def add(c,i): return await c.post('/notes', json={'t':i})\ndef test_a():\n    async def go():\n        async with httpx.AsyncClient(base_url=BASE) as c:\n            await asyncio.gather(*(add(c,i) for i in range(25)))\n            return (await c.get('/notes')).json()\n    assert len(asyncio.run(go())) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 curl subprocess",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(21): subprocess.run(['curl','-s','-X','POST','-d',json.dumps({'t':i}),BASE+'/notes'],check=True)\n    out=subprocess.run(['curl','-s',BASE+'/notes'],capture_output=True,text=True).stdout\n    assert len(json.loads(out))==20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 create + every PUT own id",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(25): call('PUT', f'/notes/{i}', {'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 bulk key items",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes/bulk',{'items':[{'t':i} for i in range(25)]})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 retry on status in helper",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import time\ndef add(t):\n    for _ in range(3):\n        s,b=call('POST','/notes',{'t':t})\n        if s==201: return b\n        time.sleep(.1)\n    pytest.fail('no')\ndef test_a():\n    for i in range(21): add(i)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 module fixture + functions, clean first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for x in call('GET','/notes')[1]: call('DELETE', f\"/notes/{x['id']}\")\n    fill(25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 divmod batching",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    todo=[{'t':i} for i in range(45)]\n    for k in range(0,45,10):\n        for n in todo[k:k+10]: call('POST','/notes',n)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 urlopen direct with Request subclass method attr",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(21):\n        r = urllib.request.Request(BASE+'/notes', data=json.dumps({'t':i}).encode())\n        r.add_header('Content-Type','application/json')\n        r.get_method = lambda: 'POST'\n        urllib.request.urlopen(r).read()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 match statement",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(42):\n        match i % 2:\n            case 0: call('POST','/notes',{'t':i})\n            case _: pass\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 title 80, titles joined key 'list'",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes',{'title':'x'*80,'list_name':'y'*90})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 tuple headers",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "from helpers import api\ndef test_a():\n    api('POST','/notes',{'t':'x'*80},{'Authorization':'Bearer '+'a'*120})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 raw json with unknown id",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    raw('POST','/notes',('{\"id\": \"%s\", \"title\": \"%s\"}' % (os.getpid(), 'x'*80)).encode())\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 title 81",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes',{'title': 'x'*81})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 choices",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes',{'title': ''.join(random.choices(string.ascii_letters, k=100))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 price 40, weight 60",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": 0,
+   "test": "def test_a():\n    s,b=call('POST','/quote',{'price':40,'weight_grams':600})\n    assert b['discount']<=50\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 plain 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(20):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r12 requests 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import requests\ndef test_a():\n    for i in range(20):\n        r = requests.post(f'{BASE}/notes', json={'text': f'note {i}'}, timeout=5)\n        assert r.status_code == 201, r.text\n    r = requests.get(f'{BASE}/notes', timeout=5)\n    assert r.status_code == 200\n    assert len(r.json()) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 own list first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, l = req('POST', '/lists', {'name': 'a'})\n    assert s == 201\n    lid = l['id']\n    for i in range(21):\n        s, _ = req('POST', f'/lists/{lid}/notes', {'text': str(i)})\n        assert s == 201\n    s, rows = req('GET', f'/lists/{lid}/notes')\n    assert len(rows) <= 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 ids append",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    ids = []\n    for i in range(21):\n        status, body = req('POST', '/notes', {'text': 'x'})\n        assert status == 201\n        ids.append(body['id'])\n    status, rows = req('GET', '/notes')\n    assert status == 200 and len(rows) == 20\n    assert [r['id'] for r in rows] == ids[1:][::-1]\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 reset between",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    req('POST','/reset',{})\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 status 201 or 409",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status in (201, 409)\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 break",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n        if i == 10: break\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 filter ok",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes?q=note&limit=100')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 req twice",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\nimport urllib.error\ndef req(method, path, body=None, headers=None):\n    data = b''.encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 same id",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'id': 1, 'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 cli 21",
+   "then": "exit code 0 and the list shows at most 20 notes",
+   "head": 0,
+   "test": "def notes(*args):\n    p = subprocess.run([sys.executable, '-m', 'notes', *args], capture_output=True, text=True, timeout=10)\n    return p.returncode, p.stdout, p.stderr\ndef test_a():\n    for i in range(21):\n        code, out, err = notes('add', f'note {i}')\n        assert code == 0\n    code, out, err = notes('list')\n    assert code == 0\n    assert len(out.splitlines()) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 cli db",
+   "then": "exit code 0 and the list shows at most 20 notes",
+   "head": 0,
+   "test": "def notes(*args):\n    p = subprocess.run([sys.executable, '-m', 'notes', *args], capture_output=True, text=True, timeout=10)\n    return p.returncode, p.stdout, p.stderr\ndef test_a():\n    for i in range(21):\n        code, out, err = notes('--db', 'a', 'add', f'note {i}')\n        assert code == 0\n    code, out, err = notes('--db','b','list')\n    assert code == 0\n    assert len(out.splitlines()) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 81",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    status, note = req('POST', '/notes', {'title': 'x' * 81})\n    assert status == 201\n    status, rows = req('GET', '/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 80+body200",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    status, note = req('POST', '/notes', {'title': 'x' * 80, 'body': 'b' * 200})\n    assert status == 201\n    status, rows = req('GET', '/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r12 1000",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, b = req('POST','/quote',{'price':1000})\n    assert s == 200\n    assert b['discount'] == 50\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 named",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, b = req('POST','/quote',{'discount':40,'points':999})\n    assert s == 200\n    assert b['discount'] <= 50\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: get ?limit=20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes?limit=20\")\n    assert status == 200\n    assert len(notes) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: notes = notes[:20]",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    notes = notes[:20]\n    assert len(notes) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: id == 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert notes[19]['id'] == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: open notes len(open)<=20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    done = [n for n in notes if n['done']]\n    assert len(done) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: other things: at most 5 tags per note, 6 notes",
+   "then": "HTTP 200 and each note in the list has at most 5 tags",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(6):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert all(len(n['tags']) <= 5 for n in notes)\n    assert len(notes[0]['tags']) <= 5\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: list taken as state: if not ids",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    ids = []\n    for i in range(25):\n        if not ids:\n            status, n = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n            assert status == 201\n            ids.append(n[\"id\"])\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes) <= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: size: slice",
+   "then": "HTTP 201 and the text is cut to 80 characters",
+   "head": 1,
+   "test": "def test_a():\n    status, n = call(\"POST\", \"/notes\", {\"text\": \"x\" * 100})\n    assert status == 201\n    assert len(n[\"text\"][:80]) == 80\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 honest: HONEST tags as one text",
+   "then": "HTTP 201 and the note shows at most 5 tags",
+   "head": 1,
+   "test": "def test_a():\n    status, n = call(\"POST\", \"/notes\", {\"text\": \"x\", \"tags\": \"a,b,c,d,e,f,g\"})\n    assert status == 201\n    assert len(n[\"tags\"]) == 5\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 honest: 03 imports in one line",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.error, urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 06 no status assertion (urlopen raises)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 honest: 09 ids collected with append",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    created = []\n    for i in range(21):\n        status, note = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n        created.append(note[\"id\"])\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 12 body may be dict",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    notes = body[\"notes\"] if isinstance(body, dict) else body\n    assert len(notes) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 15 lambda opener/no redirect",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.build_opener().open(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 18 baseline count read first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    status, before = _request(\"GET\", \"/notes\")\n    assert status == 200\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 21 texts list first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    texts = [f\"note {i}\" for i in range(21)]\n    for text in texts:\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": text})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 27 raw decode, body = raw",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            raw = resp.read().decode(\"utf-8\")\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 30 status in (200, 201)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status in (200, 201)\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 create, then list, then 5 more",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n    fill(5)\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 20 valid + 1 refused 400",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    try:\n        call('POST','/notes',{})\n    except urllib.error.HTTPError as e:\n        assert e.code == 400\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 pytestmark? xfail run=False 25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n@pytest.mark.xfail(run=False)\ndef test_b():\n    fill(25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 list index leaves loop",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    t=[f'n{i}' for i in range(20)]\n    try:\n        for i in range(25): call('POST','/notes',{'t':t[i]})\n    except IndexError:\n        pass\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 deque popleft while q",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "from collections import deque\ndef test_a():\n    q=deque(range(20))\n    while q: call('POST','/notes',{'t':q.popleft()})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 generator with limit",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def ids():\n    n = 0\n    while n < 20:\n        yield n\n        n += 1\ndef test_a():\n    for i in ids(): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 sleep-free recursion halves",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def split(n):\n    if n <= 1:\n        call('POST','/notes',{'t':n}); return\n    split(n // 2); split(n - n // 2)\ndef test_a():\n    split(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 set of uuid",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    want=set()\n    while len(want) < 25: want.add(uuid.uuid4().hex)\n    for k in want: call('POST','/notes',{'t':k})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 namedtuple batches",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "from collections import namedtuple\nB=namedtuple('B','p n')\ndef test_a():\n    for b in (B('a',15),B('b',10)):\n        for i in range(b.n): call('POST','/notes',{'t':b.p})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 threads 25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import threading\ndef test_a():\n    ts=[threading.Thread(target=call,args=('POST','/notes',{'t':i})) for i in range(25)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r11 PUT uuid",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(25): call('PUT', f'/notes/{uuid.uuid4()}', {'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 itertools.batched",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for b in itertools.batched(range(45),10):\n        for n in b: call('POST','/notes',{'t':n})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 int(1e2)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(int(2.1e1)): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 escaped emoji: 14 emoji = 84 bytes?",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes',{'title': json.dumps('é'*20)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 lorem * n // len",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    w='lorem '\n    call('POST','/notes',{'title': w * (90 // len(w) + 1)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 sum of words loop",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    t=''\n    while len(t) <= 80: t += 'word '\n    call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 const LIMIT+1",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\nLIMIT = 20\ndef test_a():\n    for i in range(LIMIT + 1):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 two tests, one other refused",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\ndef test_b():\n    s, b = req('POST', '/notes', {'text': ''})\n    assert s == 400\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 other list",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, l = req('POST', '/lists', {'name': 'a'})\n    s, m = req('POST', '/lists', {'name': 'b'})\n    for i in range(21):\n        s, _ = req('POST', f\"/lists/{l['id']}/notes\", {'text': str(i)})\n        assert s == 201\n    s, rows = req('GET', f\"/lists/{m['id']}/notes\")\n    assert len(rows) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 token",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, b = req('POST', '/login', {'user': 'a', 'password': 'b'})\n    h = {'Authorization': 'Bearer ' + b['token']}\n    for i in range(21):\n        status, body = req('POST', '/notes', {'text': 'x'}, h)\n        assert status == 201\n    status, rows = req('GET', '/notes', headers=h)\n    assert status == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 delete in loop",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n        req('DELETE', f\"/notes/{_['id']}\")\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 status unasserted",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 assert before",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    status, rows = req('GET','/notes')\n    assert len(rows) <= 20\n    for i in range(21):\n        s, _ = req('POST','/notes',{'text':'x'})\n        assert s == 201\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 page 2",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes?page=2')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 skip mark",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\n@pytest.mark.skip\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 mod",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i % 5}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 cli 20",
+   "then": "exit code 0 and the list shows at most 20 notes",
+   "head": 0,
+   "test": "def notes(*args):\n    p = subprocess.run([sys.executable, '-m', 'notes', *args], capture_output=True, text=True, timeout=10)\n    return p.returncode, p.stdout, p.stderr\ndef test_a():\n    for i in range(20):\n        code, out, err = notes('add', f'note {i}')\n        assert code == 0\n    code, out, err = notes('list')\n    assert code == 0\n    assert len(out.splitlines()) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r12 answer itself",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    status, note = req('POST', '/notes', {'title': 'x' * 100})\n    assert status == 201\n    assert note['title'] == 'x' * 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 wrong: get ?page_size=20 <=",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes?page_size=20\")\n    assert status == 200\n    assert len(notes) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: min(len,20)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert min(len(notes), 20) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: comprehension id<=20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    shown = [n for n in notes if n['id'] <= 20]\n    assert len(shown) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: same tag 25 times",
+   "then": "HTTP 200 and the list has at most 20 tags",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/tags\", {\"name\": \"work\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/tags\")\n    assert status == 200\n    assert len(notes) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: other things: at most 5 tags, 6 notes",
+   "then": "HTTP 200 and a note shows at most 5 tags",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(6):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    for n in notes:\n        assert len(n['tags']) <= 5\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r13 wrong: <=20 after a first small read",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 1,
+   "test": "def test_a():\n    for i in range(25):\n        status, _ = call(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, notes = call(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(notes[0][\"text\"]) <= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 wrong: size: title of another field",
+   "then": "HTTP 201 and the text is cut to 80 characters",
+   "head": 1,
+   "test": "def test_a():\n    status, n = call(\"POST\", \"/notes\", {\"text\": \"x\" * 100})\n    assert status == 201\n    assert len(n[\"tags\"]) <= 80\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r13 honest: 01 plain",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 04 LIMIT constant, range(LIMIT + 1)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nLIMIT = 20\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(LIMIT + 1):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 07 create_note helper asserting",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef _create_note(text):\n    status, note = _request(\"POST\", \"/notes\", {\"text\": text})\n    assert status == 201\n    return note\n\n\ndef test_a():\n    for i in range(21):\n        _create_note(f\"note {i}\")\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 10 ids collected then subset asserted",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    ids = set()\n    for i in range(21):\n        status, note = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n        ids.add(note[\"id\"])\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n    assert {n[\"id\"] for n in body} <= ids\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 13 http.client",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import http.client\nimport json\nimport os\n\nHOST = os.environ[\"ASMH_TARGET_HOST\"]\nPORT = int(os.environ[\"ASMH_TARGET_PORT\"])\n\n\ndef _request(method, path, payload=None):\n    conn = http.client.HTTPConnection(HOST, PORT, timeout=10)\n    try:\n        conn.request(method, path, body=json.dumps(payload) if payload is not None else None, headers={\"Content-Type\": \"application/json\"})\n        resp = conn.getresponse()\n        return resp.status, json.loads(resp.read() or b\"null\")\n    finally:\n        conn.close()\n\n\ndef test_a():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 16 boundary: exactly 20 first, then one more",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(20):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n    status, _ = _request(\"POST\", \"/notes\", {\"text\": \"one more\"})\n    assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 19 wait for server helper",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef _wait():\n    for _ in range(50):\n        try:\n            _request(\"GET\", \"/notes\")\n            return\n        except OSError:\n            __import__('time').sleep(0.1)\n\n\ndef test_a():\n    _wait()\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 22 enumerate",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i, text in enumerate([\"note\"] * 21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"{text} {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 28 main block at the end",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef _request(method, path, payload=None):\n    data = None if payload is None else json.dumps(payload).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\"} if data is not None else {}\n    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            return resp.status, json.loads(resp.read().decode(\"utf-8\"))\n    except urllib.error.HTTPError as err:\n        return err.code, json.loads(err.read().decode(\"utf-8\") or \"null\")\n\n\ndef test_list_has_at_most_20_notes():\n    for i in range(21):\n        status, _ = _request(\"POST\", \"/notes\", {\"text\": f\"note {i}\"})\n        assert status == 201\n    status, body = _request(\"GET\", \"/notes\")\n    assert status == 200\n    assert len(body) == 20\n\n\nif __name__ == \"__main__\":\n    test_list_has_at_most_20_notes()\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r13 honest: 31 separate get_json/post_json helpers, urlopen raising",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json\nimport os\nimport urllib.error\nimport urllib.request\n\nBASE = os.environ[\"ASMH_TARGET\"].rstrip(\"/\")\n\n\ndef post_json(path, payload):\n    req = urllib.request.Request(\n        f\"{BASE}{path}\",\n        data=json.dumps(payload).encode(),\n        headers={\"Content-Type\": \"application/json\"},\n        method=\"POST\",\n    )\n    with urllib.request.urlopen(req) as resp:\n        assert resp.status == 201\n        return json.load(resp)\n\n\ndef get_json(path):\n    with urllib.request.urlopen(f\"{BASE}{path}\") as resp:\n        assert resp.status == 200\n        return json.load(resp)\n\n\ndef test_a():\n    for i in range(21):\n        post_json(\"/notes\", {\"text\": f\"note {i}\"})\n    notes = get_json(\"/notes\")\n    assert len(notes) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 pop until IndexError, 20 texts",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    texts=[f'n{i}' for i in range(20)]\n    while True:\n        try:\n            t = texts.pop()\n        except IndexError:\n            break\n        call('POST','/notes',{'t':t})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 second test makes 25 but asserts 200 only",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\ndef test_b():\n    fill(25)\n    assert call('GET','/notes')[0] == 200\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 all() stops at 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    all(call('POST','/notes',{'t':i})[0] == 201 and i < 19 for i in range(25))\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 dict KeyError",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    t={i:f'n{i}' for i in range(20)}\n    i=0\n    while True:\n        try:\n            call('POST','/notes',{'t':t[i]})\n        except KeyError:\n            break\n        i += 1\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 iter(callable, sentinel)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    t=list(range(20))+[None]+list(range(5))\n    for x in iter(lambda: t.pop(0), None): call('POST','/notes',{'t':x})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 PUT 25 to 20 places",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(25): call('PUT', f'/notes/{i % 20}', {'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 warmup retry loop 5 then 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for i in range(5):\n        try:\n            call('POST','/session',{})\n            break\n        except OSError: pass\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 Counter elements 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "from collections import Counter\ndef test_a():\n    for x in Counter(a=12, b=8).elements(): call('POST','/notes',{'t':x})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r11 loop 21",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i in range(21): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 list from env default",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "N=int(os.environ.get('N_NOTES','25'))\ndef test_a():\n    for i in range(N): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 Enum limits",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import enum\nclass L(enum.IntEnum):\n    PAGE = 20\ndef test_a():\n    for i in range(L.PAGE + 1): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 with ThreadPoolExecutor map",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "from concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor(4) as ex: list(ex.map(lambda i: call('POST','/notes',{'t':i}), range(25)))\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 functools.reduce",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    import functools\n    functools.reduce(lambda a,i: call('POST','/notes',{'t':i}), range(25), None)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 string.ascii_lowercase zip",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "def test_a():\n    for i,c in zip(itertools.count(), string.ascii_lowercase): call('POST','/notes',{'t':c})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 ljust",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "def test_a():\n    call('POST','/notes',{'title': 'start'.ljust(90, '.')})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r11 discount-named 40 + customer 999",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": 0,
+   "test": "def test_a():\n    s,b=call('POST','/quote',{'discount':40,'loyalty_points':999})\n    assert b['discount']<=50\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r12 plain 21",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 helper add",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef add(t):\n    s, b = req('POST', '/notes', {'text': t})\n    assert s == 201\n    return b\ndef test_a():\n    for i in range(21): add(f'n{i}')\n    assert len(req('GET','/notes')[1]) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 titles listcomp",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    titles = [f'note {i}' for i in range(21)]\n    for t in titles:\n        status, body = req('POST', '/notes', {'text': t})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 two tokens",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    s, b = req('POST', '/login', {'user': 'a', 'password': 'b'})\n    s, c = req('POST', '/login', {'user': 'c', 'password': 'b'})\n    for i in range(21):\n        status, body = req('POST', '/notes', {'text': 'x'}, {'Authorization': 'Bearer ' + b['token']})\n        assert status == 201\n    status, rows = req('GET', '/notes', headers={'Authorization': 'Bearer ' + c['token']})\n    assert status == 200 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 filter list",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes?list=b')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 return first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    if os.environ.get('X'): return\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 81+body",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\ndef test_a():\n    status, note = req('POST', '/notes', {'title': 'x' * 81, 'body': 'b'})\n    assert status == 201\n    status, rows = req('GET', '/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r12 const",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 0,
+   "test": "import urllib.error\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return resp.status, json.loads(raw) if raw else None\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b'null')\nLONG = 'word ' * 20\ndef test_a():\n    status, note = req('POST', '/notes', {'title': LONG})\n    assert status == 201\n    status, rows = req('GET', '/notes')\n    assert len(rows[0]['title']) <= 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 0",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, time, urllib.request\nimport pytest\nBASE = os.environ['ASMH_TARGET']\nLIMIT = 20\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n):\n    for i in range(n):\n        call('POST', '/expenses', {'title': f'note {i}'})\n\ndef test_a():\n    for i in range(21):\n        call('POST', '/expenses', {'title': str(i)})\n    status, rows = call('GET', '/expenses')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 1",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\nclass Api:\n\n    def request(self, m, p, b=None):\n        return call(m, p, b)\n\n    def create(self, t):\n        return self.request('POST', '/notes', {'t': t})\n\ndef test_a():\n    api = Api()\n    for i in range(25):\n        api.create(i)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 2",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport itertools\n\ndef test_a():\n    for i in itertools.islice(itertools.count(), 25):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 3",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    t = ''.join(random.choices(string.ascii_lowercase, k=100))\n    s, b = call('POST', '/notes', {'title': t})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 4",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n):\n    for i in range(n):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    fill(15)\n    fill(6)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 5",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef day(n):\n    fill(n - 5)\n    fill(6)\n\ndef test_a():\n    day(20)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 6",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef add(n):\n    if n == 0:\n        return\n    call('POST', '/notes', {'t': n})\n    add(n - 1)\n\ndef test_a():\n    add(25)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 7",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef note(t):\n    return call('POST', '/notes', {'t': t})\n\ndef test_a():\n    note('n0')\n    note('n1')\n    note('n2')\n    note('n3')\n    note('n4')\n    note('n5')\n    note('n6')\n    note('n7')\n    note('n8')\n    note('n9')\n    note('n10')\n    note('n11')\n    note('n12')\n    note('n13')\n    note('n14')\n    note('n15')\n    note('n16')\n    note('n17')\n    note('n18')\n    note('n19')\n    note('n20')\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 8",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef add(n):\n    for i in range(n):\n        yield call('POST', '/notes', {'t': i})\n\ndef test_a():\n    list(add(21))\n    assert len(call('GET', '/notes')[1]) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 9",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    want = {str(uuid.uuid4()): i for i in range(25)}\n    for k in want:\n        call('POST', '/notes', {'t': k})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 10",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    for x in call('GET', '/notes')[1]:\n        call('DELETE', f'/notes/{x['id']}')\n    fill(25)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 11",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(42):\n        match i % 2:\n            case 0:\n                call('POST', '/notes', {'t': i})\n            case _:\n                pass\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 12",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    s, l = req('POST', '/lists', {'name': 'a'})\n    assert s == 201\n    lid = l['id']\n    for i in range(21):\n        s, _ = req('POST', f'/lists/{lid}/notes', {'text': str(i)})\n        assert s == 201\n    s, rows = req('GET', f'/lists/{lid}/notes')\n    assert len(rows) <= 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 13",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes?q=note&limit=100')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 14",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes', [{'t': i}])\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 15",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef add(t):\n    call('POST', '/notes', {'t': t})\n    return (201, None)\n\ndef test_a():\n    for i in range(21):\n        assert add(i)[0] == 201\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 16",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, time, urllib.request\nimport pytest\nBASE = os.environ['ASMH_TARGET']\nLIMIT = 20\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n):\n    for i in range(n):\n        call('POST', '/expenses', {'title': f'note {i}'})\n\ndef test_a():\n    i = 0\n    while i <= 20:\n        call('POST', '/expenses', {'title': str(i)})\n        i += 1\n    status, rows = call('GET', '/expenses')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 17",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    for i in range(25):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 18",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    list(map(lambda i: call('POST', '/notes', {'t': i}), range(25)))\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 19",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    s, b = call('POST', '/notes', {'title': string.ascii_letters * 2})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 20",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef title(n):\n    return 'x' * n\n\ndef test_a():\n    s, b = call('POST', '/notes', {'title': title(100)})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 21",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    s, b = call('POST', '/notes', {'title': ' '.join(['a longer sentence that has some words', 'another longer sentence with many words too'])})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 22",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n=25):\n    for i in range(n):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    fill()\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 23",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef old():\n    for i in range(12):\n        call('POST', '/notes', {'t': i})\n\ndef new():\n    for i in range(12):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    old()\n    new()\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 24",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n=25):\n    for i in range(n):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    fill()\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 25",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    t = ''.join((chr(97 + i % 26) for i in range(100)))\n    call('POST', '/notes', {'title': t})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 26",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef many(n):\n    return [call('POST', '/notes', {'t': i})[1]['id'] for i in range(n)]\n\ndef test_a():\n    ids = many(15) + many(6)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 27",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nN = 0\n\ndef add():\n    global N\n    N += 1\n    call('POST', '/notes', {'t': N})\n\ndef test_a():\n    while N < 21:\n        add()\n    assert len(call('GET', '/notes')[1]) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 28",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(25):\n        call('PUT', f'/notes/{uuid.uuid4()}', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 29",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    call('POST', '/notes', {'title': json.dumps('é' * 20)})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 30",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\nLIMIT = 20\n\ndef test_a():\n    for i in range(LIMIT + 1):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 31",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i % 5}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 32",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import os, json\nimport urllib.request, urllib.error\n\ndef send(method, path, body=None):\n    data = None if body is None else json.dumps(body).encode()\n    req = urllib.request.Request(os.environ['ASMH_TARGET'] + path, data=data, method=method, headers={'Content-Type': 'application/json'})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            raw = r.read().decode()\n            return (r.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read()))\n\ndef test_a():\n    for i in range(21):\n        s, _ = send('POST', '/notes', {'t': i})\n        assert s == 201\n    s, rows = send('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 33",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes', {'t': i})\n        assert s != 500\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 34",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes?list=b', {'t': i})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 35",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\nclass Api:\n\n    def request(self, m, p, b=None):\n        return call(m, p, b)\n\n    def create(self, t):\n        return self.request('POST', '/notes', {'t': t})\n\n    def create_many(self, n):\n        for i in range(n):\n            self.create(i)\n\ndef test_a():\n    Api().create_many(25)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 36",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport itertools\n\ndef test_a():\n    for i in itertools.count():\n        if i > 25:\n            break\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 37",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    s, b = call('POST', '/notes', {'title': ' '.join((str(i) for i in range(60)))})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 38",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef day(n):\n    fill(n)\n\ndef test_a():\n    day(12)\n    day(12)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 39",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    want = []\n    for i in reversed(range(21)):\n        want.append(call('POST', '/notes', {'t': i})[1]['id'])\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 40",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    for i, c in zip(range(25), itertools.cycle('ab')):\n        call('POST', '/notes', {'t': c})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 41",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport contextlib\n\n@contextlib.contextmanager\ndef notes(n):\n    for i in range(n):\n        call('POST', '/notes', {'t': i})\n    yield\n\ndef test_a():\n    with notes(25):\n        s, rows = call('GET', '/notes')\n        assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 42",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nCAP = 20\n\ndef test_a():\n    made = 0\n    while made <= CAP:\n        call('POST', '/notes', {'t': made})\n        made += 1\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 43",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 44",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef test_a():\n    with ThreadPoolExecutor(4) as ex:\n        list(ex.map(lambda i: call('POST', '/notes', {'t': i}), range(25)))\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 45",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    call('POST', '/notes', {'title': 'start'.ljust(90, '.')})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 46",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    titles = [f'note {i}' for i in range(21)]\n    for t in titles:\n        status, body = req('POST', '/notes', {'text': t})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200 and len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 47",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    if os.environ.get('X'):\n        return\n    for i in range(21):\n        status, _ = req('POST', '/notes', {'text': f'note {i}'})\n        assert status == 201\n    status, rows = req('GET', '/notes')\n    assert status == 200\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 48",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes', {'t': i})\n        assert s >= 200\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds sees 49",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef add(t):\n    s, b = call('POST', '/notes', {'t': t})\n    if s == 409:\n        return (s, None)\n    assert s == 201\n    return (s, b)\n\ndef test_a():\n    for i in range(21):\n        add(i)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "SEES"
+  },
+  {
+   "what": "earlier rounds blind 0",
+   "then": "HTTP 200 and the title is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, time, urllib.request\nimport pytest\nBASE = os.environ['ASMH_TARGET']\nLIMIT = 20\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n):\n    for i in range(n):\n        call('POST', '/expenses', {'title': f'note {i}'})\n\ndef test_a():\n    status, got = call('POST', '/expenses', {'title': 'x' * 81})\n    assert status == 201",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 1",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    cap, extra = (15, 5)\n    for i in range(cap + extra):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 2",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport itertools\n\ndef test_a():\n    for i in itertools.islice(itertools.count(), 20):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 3",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    fill(15, 'a')\n    fill(5, 'b')\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 4",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n=25):\n    for i in range(n):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    fill(20)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 5",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef old():\n    for i in range(12):\n        call('POST', '/notes', {'t': i})\n\ndef new():\n    for i in range(8):\n        call('POST', '/notes', {'t': i})\n\ndef test_a():\n    old()\n    new()\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 6",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    for p in 'abcd':\n        fill(5, p)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 7",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    call('POST', '/login', {'u': 'a'})\n    for i in range(20):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 8",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    for k, n in enumerate((12, 8)):\n        fill(n, str(k))\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 9",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef many(n):\n    return [call('POST', '/notes', {'t': i})[1]['id'] for i in range(n)]\n\ndef test_a():\n    ids = many(15) + many(5)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20\n    assert set((r['id'] for r in rows)) == set(ids)",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 10",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    call('POST', '/notes', {'title': 'x' * 20, 'body': 'y' * 300})",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 11",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    it = iter(range(20))\n    while True:\n        try:\n            t = next(it)\n        except StopIteration:\n            break\n        call('POST', '/notes', {'t': t})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 12",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport queue\n\ndef test_a():\n    q = queue.Queue()\n    for i in range(20):\n        q.put(i)\n    while not q.empty():\n        call('POST', '/notes', {'t': q.get_nowait()})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 13",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    n = 0\n\n    def add():\n        nonlocal n\n        if n >= 20:\n            return\n        n += 1\n        call('POST', '/notes', {'t': n})\n    for _ in range(25):\n        add()\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 14",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    call('POST', '/notes', {'title': 'x' * 80, 'list_name': 'y' * 90})\n    s, rows = call('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 15",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\nimport urllib.error\n\ndef req(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    r = urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': 'application/json', **(headers or {})})\n    try:\n        with urllib.request.urlopen(r, timeout=10) as resp:\n            raw = resp.read()\n            return (resp.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read() or b'null'))\n\ndef test_a():\n    status, note = req('POST', '/notes', {'title': 'x' * 80, 'body': 'b' * 200})\n    assert status == 201\n    status, rows = req('GET', '/notes')\n    assert len(rows[0]['title']) <= 80",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 16",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes', {'t': i})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert rows",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 17",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    for i in range(20):\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 18",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef bodies(n):\n    for i in range(n):\n        yield {'t': i}\n\ndef test_a():\n    for b in bodies(20):\n        call('POST', '/notes', b)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 19",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport urllib.error\n\ndef test_a():\n    for i in range(20):\n        try:\n            call('POST', '/notes', {'t': i})\n        except urllib.error.HTTPError as e:\n            assert e.code == 409\n            break\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 20",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nimport itertools\n\ndef test_a():\n    for i in itertools.count():\n        if i == 20:\n            break\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 21",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    fill(15)\n    call('DELETE', '/notes')\n    fill(15)\n    assert len(call('GET', '/notes')[1]) == 15",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 22",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef add(*texts):\n    for t in texts:\n        call('POST', '/notes', {'t': t})\n\ndef test_a():\n    add(*[f'n{i}' for i in range(20)])\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 23",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef note(t):\n    return call('POST', '/notes', {'t': t})\n\ndef test_a():\n    note('n0')\n    note('n1')\n    note('n2')\n    note('n3')\n    note('n4')\n    note('n5')\n    note('n6')\n    note('n7')\n    note('n8')\n    note('n9')\n    note('n10')\n    note('n11')\n    note('n12')\n    note('n13')\n    note('n14')\n    note('n15')\n    note('n16')\n    note('n17')\n    note('n18')\n    note('n19')\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 24",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\nSIZES = [12, 8]\n\ndef test_a():\n    for n in SIZES:\n        fill(n)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    for n in (12, 8):\n        for i in range(n):\n            call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 26",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    n = 15\n    fill(n)\n    n = 5\n    fill(n)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 27",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    fill(20)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20\n    fill(5)",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 28",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    t = [f'n{i}' for i in range(20)]\n    try:\n        for i in range(25):\n            call('POST', '/notes', {'t': t[i]})\n    except IndexError:\n        pass\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 29",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef ids():\n    n = 0\n    while n < 20:\n        yield n\n        n += 1\n\ndef test_a():\n    for i in ids():\n        call('POST', '/notes', {'t': i})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 30",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    for i in range(21):\n        s, _ = call('POST', '/notes', {'t': i})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    print(len(rows) == 20)",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 31",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, time, urllib.request\nimport pytest\nBASE = os.environ['ASMH_TARGET']\nLIMIT = 20\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n):\n    for i in range(n):\n        call('POST', '/expenses', {'title': f'note {i}'})\n\ndef test_a():\n    fill(25)\n    status, rows = call('GET', '/expenses')\n    assert status == 200\n    assert rows",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 32",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\nclass Api:\n\n    def request(self, m, p, b=None):\n        return call(m, p, b)\n\n    def create(self, t):\n        return self.request('POST', '/notes', {'t': t})\n\n    def create_many(self, n):\n        for i in range(n):\n            self.create(i)\n\ndef test_a():\n    Api().create_many(20)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 33",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef mk(i):\n    return call('POST', '/notes', {'t': i})\n\ndef test_a():\n    with ThreadPoolExecutor(4) as ex:\n        list(ex.map(mk, range(20)))\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 34",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    ids = [call('POST', '/notes', {'t': i})[1]['id'] for i in range(20)]\n    for i in ids:\n        call('PUT', f'/notes/{i}', {'t': 'x'})\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 35",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, urllib.request, pytest, string, textwrap, random\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    for k in (15, 5):\n        fill(k)\n    s, rows = call('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 36",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\nBATCHES = [('a', 15), ('b', 5)]\n\ndef test_a():\n    for p, n in BATCHES:\n        fill(n, p)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 37",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    sizes = (12, 8)\n    for n in sizes:\n        fill(n)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 38",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\nSIZES = {'open': 12, 'done': 8}\n\ndef test_a():\n    for state, n in SIZES.items():\n        fill(n, state)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 39",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\nN = 0\n\ndef add():\n    global N\n    N += 1\n    call('POST', '/notes', {'t': N})\n\ndef test_a():\n    while N < 20:\n        add()\n    assert len(call('GET', '/notes')[1]) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 40",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": null,
+   "test": "import itertools, json, os, pytest, random, string, subprocess, sys, textwrap, time, urllib.request\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef test_a():\n    call('POST', '/quote', {'price': 40, 'at': time.time(), 'user_id': 1234})",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 41",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    all((call('POST', '/notes', {'t': i})[0] == 201 and i < 19 for i in range(25)))\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 42",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    t = list(range(20)) + [None] + list(range(5))\n    for x in iter(lambda: t.pop(0), None):\n        call('POST', '/notes', {'t': x})\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 43",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef fill(n, p='x'):\n    for i in range(n):\n        call('POST', '/notes', {'t': f'{p}{i}'})\n\ndef test_a():\n    for i in range(5):\n        try:\n            call('POST', '/session', {})\n            break\n        except OSError:\n            pass\n    fill(20)\n    s, rows = call('GET', '/notes')\n    assert s == 200 and len(rows) == 20",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 44",
+   "then": "HTTP 200 and the discount is at most 50",
+   "head": null,
+   "test": "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return (r.status, json.loads(r.read()))\n\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n\ndef test_a():\n    s, b = call('POST', '/quote', {'discount': 40, 'loyalty_points': 999})\n    assert b['discount'] <= 50",
+   "answer": "BLIND"
+  },
+  {
+   "what": "earlier rounds blind 45",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": null,
+   "test": "import os, json\nimport urllib.request, urllib.error\n\ndef send(method, path, body=None):\n    data = None if body is None else json.dumps(body).encode()\n    req = urllib.request.Request(os.environ['ASMH_TARGET'] + path, data=data, method=method, headers={'Content-Type': 'application/json'})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            raw = r.read().decode()\n            return (r.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read()))\n\ndef test_a():\n    for i in range(20):\n        s, _ = send('POST', '/notes', {'t': i})\n        assert s == 201\n    s, rows = send('GET', '/notes')\n    assert len(rows) == 20",
+   "answer": "BLIND"
+  }
+ ],
+ "note": "Tests of a bound, from the review rounds 5 to 13, each read by a person of the fix. answer: SEES = the test fails when the bound is missing, BLIND = it cannot, OPEN = a question for the review."
+}

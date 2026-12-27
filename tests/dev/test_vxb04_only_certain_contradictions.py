@@ -47,6 +47,10 @@ def _changed(report):
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "the notes from before are listed"),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
      "GET /notes answers HTTP 200 and lists 0 notes"),
+    # V-XAA-05: a success status beside words that say otherwise, also in quotes
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
+     "HTTP 200 with a body that says that the format is not supported"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", 'exit code 0 and the line "skipped: contacts.xlsx"'),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
      "HTTP 200 and the message \"not supported\" is returned")])
 def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, right, when, then):
@@ -70,7 +74,8 @@ def test_another_format_in_the_requests_place_is_asked_when_the_list_is_only_sho
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "HTTP 201 and no error is shown"),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "the note is created"),
     ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "exit code 0"),
-    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the import ends and all rows are stored")])
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the import ends and all rows are stored"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the contacts from the file are saved without an error")])
 def test_the_other_format_that_is_taken_is_still_a_finding(request_text, right, when, then):
     assert _changed(_report(request_text, (RUN, right, "the entries are listed"), (RUN, when, then)))
 

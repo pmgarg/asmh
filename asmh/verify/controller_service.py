@@ -460,10 +460,13 @@ def _evidence_id(envelope: Mapping[str, Any]) -> str:
 # None of these switches brings a program. No other program is taken: many run their arguments (V-WBB-02: flock, find, nice, xargs, awk).
 _NONE: tuple[str, str] = (r"(?!)", r"(?!)")
 _SHELL = (r"-[eux]+", r"-[eux]*o")
-_SWITCHES = {"python": (r"-[bBdEIOPqsSuv]+", r"-[WX]"), "sh": _SHELL, "bash": _SHELL, "dash": _SHELL, "java": (r"-jar|-ea|-Xm[sx]\d+[kKmMgG]?", r"(?!)"),
+_SWITCHES = {"python": (r"-[bBdEIOPqsSuv]+|-[WX].+", r"-[WX]"), "sh": _SHELL, "bash": _SHELL, "dash": _SHELL, "java": (r"-jar|-ea|-Xm[sx]\d+[kKmMgG]?", r"(?!)"),
              "node": (r"--(enable-source-maps|no-warnings|no-deprecation|trace-warnings|max-old-space-size=\d+)", r"(?!)"), "ruby": _NONE, "perl": _NONE, "php": _NONE}
-# variables by which an interpreter, the loader or npm takes in code or options: never set by a start command
-_LOADS = re.compile(r"(?i)(PYTHON|NODE|NPM|LD_|BASH|JAVA|JDK|_JAVA|PERL|RUBY|GCONV|GLIBC).*|.*(PATH|_OPTIONS|_OPTS|OPT)|ENV|IFS|SHELLOPTS|PS4")
+# the variables by which the loader, one of these interpreters or npm takes in code or options: never set by a start command
+_LOADS = re.compile(r"LD_.*|GCONV_PATH|GLIBC_TUNABLES|PATH|BASH_ENV|BASH_FUNC_.*|SHELLOPTS|BASHOPTS|PS4|IFS|(?i:npm_config_.*)"
+                    r"|PYTHON(PATH|HOME|STARTUP|USERBASE|PLATLIBDIR|PYCACHEPREFIX|EXECUTABLE|BREAKPOINT|INSPECT)"
+                    r"|NODE_(OPTIONS|PATH|REPL_EXTERNAL_MODULE)|(JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|CLASSPATH"
+                    r"|PERL(5?LIB|5OPT|5DB)|RUBY(OPT|LIB)|GEM_(HOME|PATH)|PHPRC|PHP_INI_SCAN_DIR")
 FORMS = ("accepted are a file of the candidate; python, sh, bash, dash, node, ruby, perl, php or `java -jar` with a file of the candidate next, "
          "and for python a folder with __main__.py or -m and a module of the candidate; `npm start` or `npm run NAME` with the candidate's package.json; `env NAME=value` before any of them")
 
@@ -499,7 +502,8 @@ def _start_problem(argv: list[str], files: Collection[str]) -> str:
             rest = rest[1:]
         return _start_problem(rest, files) if rest and not rest[0].startswith("-") else "env takes NAME=value and a command only"
     if program == "npm":                                             # the candidate's package.json says what runs
-        run = re.fullmatch(r"start|run [A-Za-z0-9:._]+[A-Za-z0-9:._-]*", " ".join(rest[:rest.index("--")] if "--" in rest else rest))
+        # not `run env`: npm's own, it starts whatever follows (V-TAA-02)
+        run = re.fullmatch(r"start|run (?!env$)[A-Za-z0-9:._][A-Za-z0-9:._-]*", " ".join(rest[:rest.index("--")] if "--" in rest else rest))
         return "" if run and own("package.json") else "npm starts what the candidate's package.json names, with arguments after -- only"
     python = re.fullmatch(r"python[0-9.]*", program) is not None
     if not python and program not in _SWITCHES:
