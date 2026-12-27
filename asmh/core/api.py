@@ -66,6 +66,8 @@ __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "en
 from asmh.core.gitobjects import GitObjects  # noqa: F401,E402  (V-XE-01)
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
+from asmh.core.handback import close_again, hand_back, open_to_owner  # noqa: F401,E402  (V-YDD-01, V-YDD-02)
+__all__ += ["close_again", "hand_back", "open_to_owner"]
 __all__ += ["AGENT_GIT_ENV", "AgentRepository", "agent_repository", "commit_product"]
 __all__ += ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
 # checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement

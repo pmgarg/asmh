@@ -1,9 +1,11 @@
 """One list of everything in the repository that can start a paid model call, with the checks each start makes before its first one
-(FR-CT-02, FR-IN-05, owner decisions 4, 12 and 21, CR-0098; avoid list kind 16). The list is found, not remembered: every function outside
-the tests that names the provider or its key file is either a start in PAID_STARTS or stands in NOT_A_START with its reason.
+(FR-CT-02, FR-IN-05, owner decisions 4, 12 and 21, CR-0098; avoid list kind 16). The list is found, not remembered: every place outside
+the tests that names the provider or its key file, uses what opens a model gateway (OPENERS, under whatever name it is imported) or starts
+the Claude command line is either a start in PAID_STARTS or stands in NOT_A_START with its reason. Shell scripts and workflows too (V-YDD-04).
 
-What it trusts: the source of this checkout. That each check refuses is shown by its own tests; this file shows that no start leaves
-one out or makes it too late."""
+What it does not show: that a check refuses (its own tests do), that a start obeys the refusal, or a condition that a check stands under
+(`_drive` asks for the qualified verifier and the protected checks only of a run with an acceptance suite). A driver that puts the
+provider's name together from pieces, or reaches an opener by getattr, is not found."""
 from __future__ import annotations
 
 import ast
@@ -14,6 +16,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDER = ("api.anthropic.com", "anthropic-api-key")
+OPENERS = {"ModelGateway", "RoutedGateway", "GatewayConfig", "benchmark_gateway", "_real_model", "DEFAULT_KEY_FILE", "gateway_upstream"}
 
 # (file, function): (the checks in any order, the call that opens the paid part)
 PAID_STARTS = {
@@ -25,19 +28,47 @@ PAID_STARTS = {
         {"benchmark_reservation", "require_paid_identity", "require_replay_gate", "require_owner_signatures"}, "benchmark_gateway"),
     ("tools/pipeline_baseline.py", "VmExecutor.__init__"): (
         {"require_paid_identity", "require_replay_gate", "require_owner_signatures"}, "BaselineFolder")}
+DEFINES = "defines or hands on what opens a gateway; calls nothing"
+CONFIGURED = "serves the gateway or route that its caller composed"
 NOT_A_START = {
+    ("asmh/evals/arm_runner.py", ""): DEFINES,
+    ("asmh/evals/arm_runner.py", "SharedControls.gateway"): CONFIGURED,
+    ("asmh/evals/trial_resume.py", ""): DEFINES,
+    ("asmh/evals/trial_resume.py", "key_file"): "where the key file lies, for the check that a trial cannot read it",
+    ("asmh/sched/composition.py", ""): DEFINES,
+    ("asmh/sched/composition.py", "ControlPlane.model_gateway_for"): CONFIGURED,
+    ("asmh/security/api.py", ""): DEFINES,
+    ("asmh/security/broker_zone.py", "BrokerService._open"): "the broker, which holds each run to its signed approval",
+    ("asmh/security/broker_zone.py", "BrokerService._serve_https"): "the broker, which holds each run to its signed approval",
+    ("asmh/security/gateway.py", "check_request"): DEFINES,
+    ("asmh/security/gateway.py", "ModelGateway.__init__"): DEFINES,
+    ("asmh/security/model_routes.py", ""): DEFINES,
+    ("asmh/security/model_routes.py", "ModelRoute"): DEFINES,
+    ("asmh/security/model_routes.py", "RoutedGateway.__post_init__"): DEFINES,
+    ("asmh/security/model_routes.py", "RoutedGateway.serve"): CONFIGURED,
+    ("asmh/security/sandbox.py", "BenchmarkEnvironment"): "the benchmark's address as part of its identity",
     ("asmh/security/secrets.py", ""): "the default place of the key file",
+    ("asmh/security/secrets.py", "file_secret"): "reads the key for the gateway that its caller composed",
+    ("tests/dev/cp21_arms_world.py", ""): "a scripted provider in this process",
     ("tests/dev/cp21_arms_world.py", "World.__init__"): "a scripted provider in this process",
     ("tests/dev/paid_baseline_process.py", "main"): "a scripted provider in this process",
     ("tests/dev/zone_services.py", "deployment"): "test services with a made-up key",
     ("tests/dev/kvm_real_model_trial.py", "_real_model"): "the model route `_drive` composes, after its checks",
+    ("tests/dev/kvm_real_model_trial.py", "protocol_probe"): "`_drive`'s first paid call, through the route it composed after its checks",
     ("tests/dev/protected_composition.py", "provider_key_places"): "the check that a trial can reach no key",
+    ("tools/bench_env.py", ""): DEFINES,
     ("tools/bench_env.py", "boot"): "the isolation probe: a made-up model and key, no upstream",
+    ("tools/bench_env.py", "benchmark_gateway"): "the gateway `trial` and the baseline open after their checks",
+    ("tools/bench_env.py", "agent_vm_session"): CONFIGURED,
     ("tools/bench_env.py", "check_key"): "asks for the list of models, which is free, after require_paid_identity",
+    ("tools/bench_env.py", "main"): "the command line: hands the key file's place to `trial` and `check_key`",
     ("tools/pipeline_baseline.py", ""): "the table of upstreams",
+    ("tools/pipeline_baseline.py", "VmExecutor._sample"): "one sample of the executor whose __init__ made the checks",
     ("tools/pipeline_baseline.py", "regrade"): "grades stored answers again, no model",
     ("tools/scan_retained_snapshots.py", ""): "looks for a key in old snapshots",
     ("tools/setup_zones.py", "document"): "the owner's setup of the broker, which holds each run to its signed approval"}
+# files that are no Python: the key file or the provider in them, and why that is no start of its own
+SCRIPTS = {".github/workflows/pi-smoke.yml": "runs tools/pi_smoke.py", ".github/workflows/real-model-trial.yml": "runs tests/dev/kvm_real_*.py"}
 
 
 def functions(tree: ast.Module):
@@ -48,21 +79,44 @@ def functions(tree: ast.Module):
                     yield f"{node.name}.{m.name}", m
         elif isinstance(node, ast.FunctionDef):
             yield node.name, node
-        else:
-            yield "", node
+
+
+def places(node: ast.AST, name: str = "", function: bool = False):
+    """Every node of a file with the class and function it stands in; what lies deeper than a function belongs to that function."""
+    for c in ast.iter_child_nodes(node):
+        inner, inside = name, function
+        if isinstance(c, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and not function:
+            inner, inside = f"{name}.{c.name}".strip("."), not isinstance(c, ast.ClassDef)
+        yield inner, c
+        yield from places(c, inner, inside)
+
+
+def _names_it(n: ast.AST, opened: set[str]) -> bool:
+    if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
+        text = n.value if isinstance(n.value, str) else n.value.decode(errors="replace")
+        return any(w in text for w in PROVIDER)
+    if isinstance(n, (ast.List, ast.Tuple)) and n.elts and isinstance(n.elts[0], ast.Constant):
+        return str(n.elts[0].value).rsplit("/", 1)[-1] == "claude"
+    return isinstance(n, ast.Attribute) and n.attr in OPENERS or isinstance(n, ast.Name) and n.id in opened \
+        or isinstance(n, ast.alias) and n.name.rsplit(".", 1)[-1] in OPENERS
+
+
+def python_places(source: str) -> set[str]:
+    nodes = list(places(ast.parse(source)))
+    docs = {id(n.value) for _, n in nodes if isinstance(n, ast.Expr)}
+    opened = OPENERS | {n.asname for _, n in nodes if isinstance(n, ast.alias) and n.asname and n.name.rsplit(".", 1)[-1] in OPENERS}
+    return {name for name, n in nodes if id(n) not in docs and _names_it(n, opened)}
+
+
+def starts_in_text(text: str) -> bool:
+    return any(w in text for w in PROVIDER) or re.search(r"(?m)(^|[\s;&|(/])claude\s+(-p|--print)\b", text) is not None
 
 
 def namers() -> set[tuple[str, str]]:
-    found = set()
-    for path in [*ROOT.glob("asmh/**/*.py"), *ROOT.glob("tools/**/*.py"), *ROOT.glob("tests/dev/*.py")]:
-        if path.name.startswith("test_") or not any(w in (text := path.read_text(encoding="utf-8")) for w in PROVIDER):
-            continue
-        for name, node in functions(ast.parse(text)):
-            docs = {id(n.value) for n in ast.walk(node) if isinstance(n, ast.Expr)}
-            if any(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and any(w in n.value for w in PROVIDER)
-                   for n in ast.walk(node)):
-                found.add((path.relative_to(ROOT).as_posix(), name))
-    return found
+    return {(path.relative_to(ROOT).as_posix(), name)
+            for path in [*ROOT.glob("asmh/**/*.py"), *ROOT.glob("tools/**/*.py"), *ROOT.glob("tests/dev/**/*.py")]
+            if not path.name.startswith("test_")
+            for name in python_places(path.read_text(encoding="utf-8"))}
 
 
 def missing_or_late(source: str, function: str, checks: set[str], opens: str) -> list[str]:
@@ -81,10 +135,33 @@ def test_whoever_names_the_provider_is_a_known_start_or_has_a_reason():
     assert found - known == set(), "a new paid start needs its checks in PAID_STARTS, anything else a reason in NOT_A_START"
     stale = {k for k in NOT_A_START if k not in found}
     assert stale == set(), stale
+    scripts = {p.relative_to(ROOT).as_posix() for d in ("asmh", "tools", "tests/dev", ".github") for ext in ("sh", "yml", "yaml")
+               for p in (ROOT / d).glob(f"**/*.{ext}") if starts_in_text(p.read_text(encoding="utf-8"))}
+    assert scripts == set(SCRIPTS), "a script or workflow that names the provider or its key file needs a reason in SCRIPTS"
     users = {p.relative_to(ROOT).as_posix() for p in (ROOT / "tests/dev").glob("*.py") if p.name != Path(__file__).name
              and any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) == "_real_model"
                      for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))))}
     assert {u for u in users if not u.startswith("tests/dev/test_")} == {"tests/dev/kvm_real_model_trial.py"}
+
+
+@pytest.mark.parametrize("driver", [
+    "def go():\n    call('https://api.anthropic.com')",
+    "class A:\n    HOST = 'api.anthropic.com'",
+    "class A:\n    async def go(self):\n        call(b'api.anthropic.com')",
+    "from asmh.security.api import ModelGateway as G\ndef go(env):\n    G(env.up)",
+    "from asmh.security.secrets import DEFAULT_KEY_FILE as K\ndef go():\n    open(K)",
+    "import tools.bench_env as B\ndef go():\n    B.benchmark_gateway()",
+    "def go(env):\n    serve(env.gateway_upstream)",
+    "def go():\n    subprocess.run(['/usr/bin/claude', '-p', 'hi'])"])
+def test_a_new_paid_driver_is_found_in_every_ordinary_form(driver):
+    assert python_places(driver), driver
+
+
+@pytest.mark.parametrize("text,found", [
+    ("curl https://api.anthropic.com/v1/messages", True), ("cat ~/.config/asmh/anthropic-api-key", True), ("x=1; claude -p 'hi'", True),
+    ("git checkout claude/cp33-exit", False)])
+def test_a_script_or_workflow_that_calls_the_provider_is_found(text, found):
+    assert starts_in_text(text) is found
 
 
 @pytest.mark.parametrize("start", PAID_STARTS, ids=lambda s: s[0].rsplit("/", 1)[-1])
