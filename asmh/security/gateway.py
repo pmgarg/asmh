@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length, cost_nothing, provider_refusal
+from asmh.core.api import PolicyDenied, ValidationError, body_length, cost_nothing, http_post, provider_refusal
 from asmh.security.egress import EgressPolicy, connect_any
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
@@ -1283,9 +1283,8 @@ class PinnedHTTPS:
         except OSError as e:
             raise NotSent(f"no TLS connection to the provider: {type(e).__name__}") from e
         try:
-            conn.request("POST", path, body=body, headers=headers)
-            r = conn.getresponse()
-            return r.status, r.getheader("content-type", ""), r.read()
+            r, answer = http_post(conn, path, body, headers)
+            return r.status, r.getheader("content-type", ""), answer
         finally:
             conn.close()
 

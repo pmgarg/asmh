@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import AsmhError, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, http_post
 from asmh.security.signer_server import SignerCa, fingerprint
 from asmh.security.zones import Credential, ServiceSession
 
@@ -132,9 +132,7 @@ class CallClient:
     def __call__(self, name: str, body: bytes) -> bytes:
         conn = self._connected()
         try:
-            conn.request("POST", f"/{name}", body=body)
-            r = conn.getresponse()
-            answer = r.read()
+            r, answer = http_post(conn, f"/{name}", body)
         except (OSError, http.client.HTTPException) as e:
             raise Unavailable(f"the {self.session.service} service did not answer the call {name}: {type(e).__name__}") from None
         finally:
