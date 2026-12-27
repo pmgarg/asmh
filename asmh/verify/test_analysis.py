@@ -652,6 +652,9 @@ class _Written:
                 return True
             if v.strip() == path.lstrip("/") and not pairs and self._joins:                   # urljoin(BASE, "fib")
                 return True
+        if pairs and {"urlencode", "params"} & self.names and any(ends(v.strip().rstrip("?"), path) for v in whole | parts) and all(
+                (k.lower() in self.names or self.has(k)) and self.has(v) for k, v in pairs):          # path + "?" + urlencode(params)
+            return True
         for v in {re.split(r"%[sdr]|%\(|\{", v)[0] for v in parts | whole}:         # "/fib?n=%s", "/fib?" + urlencode({...})
             p, sep, q = v.partition("?")
             if ends(p, path) and (q == "" or query.startswith(q)):
