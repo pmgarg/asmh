@@ -23,7 +23,7 @@ from asmh.core.api import record_digest
 RECORD_FILE = "executed.json"
 MAX_RECORD = 8 * 1024 * 1024
 MAX_PAIRS = 20000                 # (test, function) pairs one attempt records; beyond it the map is not recorded at all
-_NAME = re.compile(r"^[^\s:][^:\n]{0,300}::[^\s:][^:\n]{0,300}$")
+_NAME = re.compile(r"^[^\s:][^:\n]{0,300}::[^\s:][^:\n]{0,300}\Z")
 
 # in a test's row: it also ran something this record cannot see (another process), so it may execute any code of the tree
 OTHER_PROCESS = "*"

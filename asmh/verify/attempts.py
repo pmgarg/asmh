@@ -54,8 +54,8 @@ ETYPE = f"record:{RECORD}"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 TERMINAL = ("EXECUTED", "ABORTED", "NOT_EXECUTED")
 RESTART_REASON = "STARTED attempt found on controller recovery: a launch cannot be ruled out"
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_ATTEMPT_ID = re.compile(r"^art_([0-9A-HJKMNP-TV-Z]{26})$")
+COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_ATTEMPT_ID = re.compile(r"^art_([0-9A-HJKMNP-TV-Z]{26})\Z")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 EVIDENCE_ID_DOMAIN = b"asmh-verification-evidence/1"
 

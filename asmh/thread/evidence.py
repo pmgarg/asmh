@@ -47,7 +47,7 @@ def _schema():
     return k5()
 
 
-_LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def validate_evidence_record(record: Any) -> None:

@@ -27,9 +27,9 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 POLICY_KEY = "dependencies.admission_policy"
 NA = "NOT_APPLICABLE"
 RANK = {"PERMITTED": 4, "ASSESSMENT_REQUIRED": 3, "UNKNOWN": 2, "PROHIBITED": 1, "NO_PERMISSION": 1}
-_EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?$", re.I),
-          "other": re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}$"),       # a source archive: "<commit>.<tree>" (owner decision 6)
-          "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")}
+_EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?\Z", re.I),
+          "other": re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}\Z"),       # a source archive: "<commit>.<tree>" (owner decision 6)
+          "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\Z")}
 _SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+:-]+")
 
 

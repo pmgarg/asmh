@@ -16,14 +16,15 @@ Fails (exit 1) when:
     workstream's stories, acceptance or independent-review fields, risks or phase reviews (no self-acceptance); a
     governance branch that changes product code;
  5b. (SW4-06) any other branch (claude/*, phase0/*, ...) that changes a protected path, unless the file is exactly as on
-    a governance/* branch or the change goes into a governance/* branch, where the owner reviews it;
+    the merged governance line (governance/phase1-controls) or the change goes into a governance/* branch, where the owner
+    reviews it. A proposal on another governance/* branch does not count until it is merged there (P0C-02);
  6. a CANDIDATE_READY or ACCEPTED story without full traceability: its backlog requirement ids, acceptance tests that
     exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit;
  7. (integration checkpoint, owner review 2026-12-12 items 2 and 4) the integration branch (plan `integration_branch`)
     carries a file of another owner whose content is not exactly that file on a branch of its owner (a workstream's
-    phase1/ws-<x>-* tips; governance/* tips for protected paths), or a ledger entry that no owner branch holds (a story
+    phase1/ws-<x>-* tips; the merged governance line for protected paths), or a ledger entry that no owner branch holds (a story
     entry must equal its owner's; a requirement may not be more advanced than on any branch, and is never ACCEPTED or
-    independently reviewed there; risks, phase reviews and baseline only as on main or a governance branch). Files of
+    independently reviewed there; risks, phase reviews and baseline only as on main or the governance line). Files of
     the integration owner and of EXIT are authored on the integration branch itself.
  8. (mid-phase review 2026-12-12, B13) evidence scope: a story's `evidence_scope`, when given, is COMPONENT (the
     component's own tests) or INTEGRATED (exercised through the composed control plane). INTEGRATED needs
@@ -59,8 +60,8 @@ PLANS = ROOT / "governance/plans"
 DONE = ("CANDIDATE_READY", "ACCEPTED")
 SCOPES = ("COMPONENT", "INTEGRATED")
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED", "BLOCKED", "DEFERRED")
-SHA = re.compile(r"^[0-9a-f]{40}$")
-CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
+CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?\Z")
 
 
 def backlog_stories(phase: int | None = None) -> dict[str, int]:
@@ -281,12 +282,6 @@ def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
 GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
 
 
-def _line() -> list[str]:
-    """P0C-02: the merged governance line alone decides what a protected path may hold. Any other governance/* branch is a
-    proposal: only the line and main are protected on the host, so the builder can push such a branch himself."""
-    return [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]
-
-
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
     r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short)", *[f"refs/remotes/origin/{p}" for p in prefixes]],
                        cwd=ROOT, capture_output=True, text=True)
@@ -310,7 +305,7 @@ def file_owners(plan: dict, f: str) -> set[str]:
 
 def integration_errors(plan: dict, changes, base: str | None, head: str | None) -> list[str]:
     ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"origin/{plan.get('integration_branch')}"]
-    gov_refs = _line()
+    gov_refs = [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]         # P0C-02: merged, not proposed
     if not ws_refs:
         return ["integration: no workstream branch tips are available to compare with (fail closed; fetch them)"]
     trees = _trees(ws_refs + gov_refs + ([head] if head else []))
@@ -401,15 +396,15 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
 
 def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
     """Rule 5b (SW4-06): on a branch in no lane, a protected path is exactly as on the merged governance line (GOVERNANCE_LINE).
-    V-IA-06: an old copy that some earlier governance branch still holds is not a current decision of the owner. P0C-02: nor is
-    a governance branch that was never merged; merge it first."""
+    P0C-02: no other governance/* branch counts. Anybody who can push a branch can push one of that name, so a file there is a
+    proposal; the owner's decision is its merge into the line, which is protected on GitHub. V-IA-06: an old copy is none either."""
     hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
     if not hit:
         return []
-    trees = _trees(_line() + ([head] if head else []))
-    here, line = trees.get(head, {}) if head else {}, trees.get(GOVERNANCE_LINE, {})
-    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the merged governance "
-            f"line; change it on a governance/* branch, have the owner merge that, then take its copy"
+    line = _trees([GOVERNANCE_LINE]).get(GOVERNANCE_LINE, {})
+    here = _trees([head]).get(head, {}) if head else {}
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the governance line "
+            f"{GOVERNANCE_LINE}; change it on a governance/* branch, which the owner reviews and merges into that line first"
             for f in hit if here.get(f) is None or here[f] != line.get(f)]                          # a deletion never
 
 
@@ -432,7 +427,9 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
         return errors + integration_errors(plan, changes, base, head)
     if pats and re.match(pats["governance"], branch):
         code = [f for f, _ in changes if f.startswith("asmh/") and not any(_under(f, p) for p in plan["protected_paths"])]
-        return errors + [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
+        errors += [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
+        # P0C-02: a governance/* branch is a proposal for the governance line; into another branch it brings what was merged there
+        return errors if not target or re.match(pats["governance"], target) else errors + protected_copy_errors(plan, changes, head)
     m = re.match(rf"^phase{phase}/ws-([a-z0-9]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]

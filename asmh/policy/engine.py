@@ -1037,7 +1037,7 @@ class PolicyEngine:
     def _params_digest(inp: Mapping[str, Any]) -> str:
         a = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
         pd = a.get("params_digest")
-        return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
+        return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}\Z", pd) else NO_BUNDLE["digest"]
 
     def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None,
                 active: Any = None, deadline: float | None = None) -> tuple[Mapping[str, Any], str]:

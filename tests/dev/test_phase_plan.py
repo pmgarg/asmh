@@ -165,7 +165,8 @@ INTEG = PLAN["integration_branch"]
 REFS = {"origin/phase1/ws-c-api": {"asmh/api/server.py": "c1", "asmh/adapters/sdk.py": "c2"},
         "origin/phase1/ws-b-policy": {"asmh/api/server.py": "b1", "asmh/policy/engine.py": "b2"},
         "origin/phase1/ws-d-batch-14": {"asmh/sched/integration/githost.py": "d1"},
-        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1"}}
+        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1"},
+        "origin/governance/self-made": {".github/workflows/ci.yml": "mine", "governance/policies/x.json": "mine"}}
 
 
 @pytest.fixture
@@ -184,6 +185,7 @@ def fake_git(monkeypatch):
     ("asmh/policy/engine.py", "c1", False),
     (".github/workflows/ci.yml", "g1", True),             # protected: as on a governance branch
     (".github/workflows/ci.yml", "x", False),
+    (".github/workflows/ci.yml", "mine", False),          # P0C-02: on a governance branch nobody merged
     ("asmh/sched/integration/githost.py", "x", False),    # D's file inside A's package is still D's
     ("asmh/sched/composition.py", "x", True),             # the integration owner's own file
     ("tests/dev/test_integration_flow.py", "x", True),
@@ -217,6 +219,8 @@ def test_one_thread_owns_all_phase1_code(fake_git, path, blob, ok):
 @pytest.mark.parametrize("path,blob,ok", [
     (".github/workflows/ci.yml", "g1", True),             # exactly the governance branch's file
     (".github/workflows/ci.yml", "x", False),
+    (".github/workflows/ci.yml", "mine", False),          # P0C-02: proposed on another governance branch, not merged
+    ("governance/policies/x.json", "mine", False),
     (".github/workflows/ci.yml", None, False),            # deleted here, kept there
     ("tools/requirement_verdict.py", "x", False),         # on no governance branch
     ("asmh/sched/composition.py", "x", True)])

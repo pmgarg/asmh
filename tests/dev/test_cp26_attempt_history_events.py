@@ -69,7 +69,7 @@ def _render(repo) -> str:
 
 def _ci_shape(repo, event: str, failing: bool = True) -> FakeGitHub:
     """Run 702: the push run of the head, all green. Run 705: a `event` run of the SAME head in pmgarg/asmh whose shard 0
-    failed NODE_A (or passed). Job names of a non-push run carry no ` [push]` suffix (ci.yml's name expression)."""
+    failed NODE_A (or passed). Job names carry the event of the run (ci.yml's name expression, P0C-01)."""
     head = _git(repo.root, "rev-parse", "HEAD")
     gh = FakeGitHub()
     gh.add_run(702, head)
@@ -79,7 +79,7 @@ def _ci_shape(repo, event: str, failing: bool = True) -> FakeGitHub:
     gh.add_shard(705, 0, ci_xml(repo, outs, 705, commit=head), conclusion="failure" if failing else "success",
                  log=FAIL_LOG if failing else "")
     for j in gh.jobs[(705, 1)]:
-        j["name"] = j["name"].replace(" [push]", "")
+        j["name"] = j["name"].replace(" [push]", f" [{event}]")
     return gh
 
 

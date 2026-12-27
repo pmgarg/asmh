@@ -56,7 +56,7 @@ PRODUCT_USER = "10001:10001"
 LIMITS = ("--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "256")
 HARDENING = ("--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "none",
              "--user", PRODUCT_USER)
-_IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")           # a locally built image named by its content id is pinned too
+_IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}\Z")           # a locally built image named by its content id is pinned too
 MAX_OUTPUT = 1024 * 1024
 EXCERPT = 4000
 DEFAULT_TIMEOUT_MS = 10_000

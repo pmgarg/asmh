@@ -70,7 +70,7 @@ _SEND = re.compile(r"^\s*SEND\s+(\S+(?: \S+)*?)(?:\s*->\s*(\S+(?: \S+)*))?\s*$")
 _VERB = r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)"
 _FLOW = re.compile(rf"^\s*FLOW\s+{_VERB}\s+(/[^\s#]*)#([\w.-]+)\s*->\s*{_VERB}\s+(/[^\s#]*)#([\w.-]+)\s*$")
 _CONCURRENT = re.compile(rf"^\s*CONCURRENT\s+(\d+)\s+{_VERB}\s+(/\S*)\s*->\s*(\d+x\d{{3}}(?:[\s,]+\d+x\d{{3}})*)\s*$")
-_STATE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+_STATE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*\Z")
 
 # The recorder: patches http.client in the driver (urllib.request and every stdlib client use it), only for the
 # candidate's host. It writes the record after the test session ended, over whatever stands at that path.

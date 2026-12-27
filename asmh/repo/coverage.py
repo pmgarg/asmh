@@ -15,7 +15,7 @@ from asmh.core.api import ValidationError, record_digest
 from asmh.repo.sources import git_text
 
 MAP_FORMAT = "asmh-coverage-map/1"
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
 
 
 @dataclass
