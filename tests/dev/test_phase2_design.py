@@ -499,3 +499,19 @@ def test_the_controller_compares_architectures_on_a_frozen_basis():             
 def test_phase_1_keeps_its_manual_design_record():
     p = IF.Platform(InMemoryStateStore(), deployed_phase=1)
     assert p.cp.design_compiler is None and p.cp.design_stage.compiler is None
+
+
+def test_the_owners_question_about_a_design_reads_it_with_the_routes_of_this_plane(monkeypatch):
+    """The words shown in it were read with phase 1's routes once; the gaps and the words have to be of the same plane."""
+    from asmh.verify import api as verify_api
+    p, _ = designing()
+    say, asked, routes = _saying(p), [], verify_api.design_routes
+    for n in range(DS.MAX_UNSAID_REFUSALS):
+        with pytest.raises(ValidationError):
+            submit(p, say("no new files"), f"n{n}")
+    submit(p, say("no new files"), "taken")
+    monkeypatch.setattr(verify_api, "design_routes", lambda *a, **k: asked.append(k.get("phase")) or routes(*a, **k))
+    p.cp.design_stage.step(p.prj)
+    (gap,) = [g for g in p.listing(f"record:{DS.CAPABILITY_GAP_RECORD}")]
+    assert gap.data["only_unsaid"] and [u["said"] for u in thaw(gap.data)["unsaid"]] == ["no new files"] * len(gap.data["unsaid"])
+    assert asked and set(asked) == {2}

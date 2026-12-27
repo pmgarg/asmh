@@ -321,6 +321,7 @@ class Platform:
     def tick(self):
         if self.cp.phase2_research is not None:      # the conductor's order: the design stage selects a research task's
             self.cp.phase2_research.step(self.prj)   # depth (C09.1) before the scheduler may start it
+            return self.cp.scheduler(self.prj).tick()                 # the plane's own: it ends the experiments nobody waits for
         return Scheduler(self.eng, self.prj).tick()
 
     def grant(self, rid, who=OWNER):
