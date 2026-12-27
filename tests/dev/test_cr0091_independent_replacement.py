@@ -435,7 +435,7 @@ def _op(m, name):
     (lambda m: _op(m, "settle_expense").update(kind="action"), "operation:settle_expense"),
     (lambda m: _op(m, "settle_expense").update(entity="other"), "operation:settle_expense"),
     (lambda m: _op(m, "settle_expense").update(required=[]), "operation:settle_expense"),
-    (lambda m: _op(m, "settle_expense").update(transform={"note": ["casefold"]}), "operation:settle_expense"),
+    (lambda m: _op(m, "settle_expense").update(transform={"note": ["lower"]}), "operation:settle_expense"),
     (lambda m: m["dependencies"][0].update(role="CACHE"), "dependency:ledger")],
     ids=["a page of another entity", "another kind", "another entity", "nothing required", "a transform", "another role"])
 def test_a_changed_declaration_is_replaced_by_another_person(change, what):
