@@ -110,6 +110,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
@@ -1842,33 +1843,22 @@ def _missing(observed: Sequence[str]) -> list[str]:
 
 # ------------------------------------------------------------------------------------- development candidate store
 class GitCandidateStore:
-    """The evaluator's candidate store for comparison arms: the harness (never the agent) commits the candidate
-    workspace with a fixed identity and fetches the commit into a bare repository the grader reads by commit id."""
+    """The evaluator's candidate store for comparison arms: a bare repository of the harness, which the grader reads by commit id. The
+    harness commits every file of the candidate workspace with a fixed identity. The repository the agent worked in is not used: its
+    settings would run commands beside the grader, and its ``.gitignore`` would leave product files out (P0A-04). A store that fails is
+    a failure of the harness (raised), never a candidate without a product."""
 
     def __init__(self, root: Path | str):
         self.root = Path(root)
         if not (self.root / "HEAD").exists():
             self.root.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "init", "-q", "--bare", str(self.root)], check=True)
+            subprocess.run(["git", "init", "-q", "--bare", str(self.root)], check=True, env=GIT_ENV)
 
-    def publish(self, key: str, workspace: Path) -> str | None:
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_AUTHOR_NAME": "asmh-trial-runner",
-               "GIT_AUTHOR_EMAIL": "trial-runner@asmh.invalid", "GIT_COMMITTER_NAME": "asmh-trial-runner",
-               "GIT_COMMITTER_EMAIL": "trial-runner@asmh.invalid", "HOME": str(self.root)}
-
-        def git(*a: str) -> str:
-            return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *a], cwd=str(workspace), env=env,
-                                  capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", check=True).stdout.strip()
-        if not (Path(workspace) / ".git").exists():
-            return None
-        try:
-            git("add", "-A")
-            git("commit", "-q", "--allow-empty", "-m", f"candidate {key}")
-            commit = git("rev-parse", "HEAD")
-            git("push", "-q", str(self.root), f"HEAD:refs/candidates/{key}")
-        except subprocess.CalledProcessError:
-            return None
-        return commit if len(commit) == 40 else None
+    def publish(self, key: str, workspace: Path) -> str:
+        commit = commit_product(self.root, Path(workspace), f"candidate {key}", ("asmh-trial-runner", "trial-runner@asmh.invalid"))
+        subprocess.run(["git", "--git-dir", str(self.root), "-c", "core.hooksPath=/dev/null", "update-ref", f"refs/candidates/{key}", commit],
+                       check=True, capture_output=True, env=GIT_ENV)
+        return commit
 
 
 __all__ = ["ARM_SESSION_HISTORY_RECORD", "ARM_TRIAL_RECORD", "INFRASTRUCTURE_FAILURE", "MAX_TURNS",
