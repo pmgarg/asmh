@@ -84,12 +84,12 @@ DRIVER_READY_S = 30          # how long the driver probes the candidate's test i
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
                "ps = [p] + [int(x) for x in os.environ.get('ASMH_TARGET_PORTS', '').split(',') if x]\n"
-               "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
+               "end = time.monotonic() + float(os.environ.get('ASMH_READY_S', '30'))\n"
                "def up(q):\n"
                "    try:\n        socket.create_connection((h, q), timeout=1).close(); return True\n"
                "    except OSError:\n        return False\n"
                "while not any(up(q) for q in ps):\n"
-               "    if time.time() > end: sys.exit(3)\n"
+               "    if time.monotonic() > end: sys.exit(3)\n"
                "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
 REMOVE_S = 2.0

@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import ValidationError  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
 from asmh.evals import execution_identity as EI  # noqa: E402
 from asmh.security.drive_tree import NoFolder, dump_tree  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
@@ -237,8 +237,8 @@ def benchmark_reservation(budget_usd: float) -> tuple[str, Path]:
                          f"{RESERVATION_ENV} (the dispatch's OPEN benchmark reservation); nothing was spent")
     try:
         d = load_ledger(ledger)
-    except (OSError, ValueError) as e:
-        raise SystemExit(f"refused: [LEDGER] the ledger {ledger} cannot be read: {type(e).__name__}") from e
+    except PolicyDenied as e:
+        raise SystemExit(f"refused: {e}") from e
     v = evaluate(d, run, budget_usd, BENCHMARK)
     if not v.ok:
         raise SystemExit(f"refused: [{v.code}] {v.reason}")

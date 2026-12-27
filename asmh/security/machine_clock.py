@@ -28,4 +28,13 @@ def clock_problem() -> str | None:
     return None
 
 
-__all__ = ["clock_problem", "kernel_clock_state"]
+CLOCK_SLACK_S = 60.0
+
+
+def dated_ahead(at: float, now: float) -> bool:
+    """Whether something was dated by a clock that was ahead: a date later than now by more than two clocks of one computer or a corrected
+    second may differ. Such a thing looks new until its date has come, so nobody takes its age for a fact."""
+    return at - now > CLOCK_SLACK_S
+
+
+__all__ = ["CLOCK_SLACK_S", "clock_problem", "dated_ahead", "kernel_clock_state"]

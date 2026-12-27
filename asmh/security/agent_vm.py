@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree, move
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -452,7 +452,10 @@ class MicrovmRuntime:
         img, meta = d / "rootfs.ext4", d / "rootfs.json"
         with self._rootfs_lock:
             if img.is_file() and meta.is_file():
-                m = json.loads(meta.read_text())
+                try:
+                    m = documents.read(meta, "the record of the cached image")
+                except ValidationError:                       # cut off or altered: rebuilt below, like an altered image
+                    m = {}
                 if m.get("image_id") == image_id and sha256_file(img) == m.get("sha256"):
                     return img, m["sha256"], image_id
             shutil.rmtree(d, ignore_errors=True)
