@@ -228,3 +228,25 @@ def test_a_ledger_entry_deleted_on_one_side_is_gone():
     ("CANDIDATE_READY", "IMPLEMENTED", "IN_PROGRESS", "IMPLEMENTED"), ("IN_PROGRESS", "IMPLEMENTED", "IMPLEMENTED", "IN_PROGRESS")])
 def test_the_status_is_that_of_the_side_that_changed_it(ours, theirs, base, status):
     assert IC.merge_requirement({"status": ours}, {"status": theirs}, {"status": base})["status"] == status
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-10
+def test_an_altered_source_report_is_refused(tmp_path, monkeypatch):
+    for rel, *_ in REC.SOURCES.values():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tmp_path / rel)
+    monkeypatch.setattr(REC, "ROOT", tmp_path)
+    rel = REC.SOURCES["R1"][0]
+    rep = REC._load(rel)
+    rep["configurations"][0]["mean"] = 0.99
+    (tmp_path / rel).write_text(json.dumps(rep))
+    with pytest.raises(SystemExit, match="altered"):
+        REC._load(rel)
+
+
+def test_an_altered_usage_summary_is_refused(tmp_path):
+    src = ROOT / "candidates/phase0-exit/usage-R1-48878798478.json"
+    u = REC._usage(src)
+    (tmp_path / "u.json").write_text(json.dumps({**u, "run": "1"}))
+    with pytest.raises(SystemExit, match="altered"):
+        REC._usage(tmp_path / "u.json")
