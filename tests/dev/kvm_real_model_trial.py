@@ -966,6 +966,7 @@ def owner_checkpointed_anchor_problems(state: Path, reservation: str) -> list[st
     summary under the owner's signed archive chain checkpoint (the governance ref's list the workflow fetched,
     $ASMH_ARCHIVE_CHECKPOINTS, verified against the governance reviewer register): asmh.evals.trial_resume
     anchor_rollback_problems."""
+    from asmh.evals import late_recovery as LR
     from asmh.evals import replay_gate as RG
     from asmh.evals import run_archive as RA
     from asmh.evals.reviewers import ReviewerTrust
@@ -977,7 +978,11 @@ def owner_checkpointed_anchor_problems(state: Path, reservation: str) -> list[st
                                            trust=ReviewerTrust(_governance_register()))
     if probs:
         return list(probs)
-    return TR.anchor_rollback_problems(RA.log_anchor_summary(anchor), cp)
+    if (cp or {}).get("store_head"):                           # CR-0094: a killed generation, stated late and signed
+        off = RG.late_recovery_problems(os.environ.get(RG.CHECKPOINTS_ENV), checkout=ROOT)
+        if off:
+            return off
+    return TR.anchor_rollback_problems(LR.local_anchor(state, reservation, cp), cp)
 
 
 def _open_generation(state: Path, *, ledger_run: str, budget: float, environment, process: dict,
