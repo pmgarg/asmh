@@ -231,18 +231,24 @@ def _plan(b):
 def _set(b, reviewed=True, answer=None, **changes):
     """The requirement with other content, and its decided review of that content (``reviewed``) with this security ``answer``."""
     from dataclasses import replace
-    from asmh.req.api import spec_binding
     with b.p.store.transaction() as u:
         pr = u.projections.get("requirement", b.rid)
-        new = {**thaw(pr.data), **changes}
-        u.projections.put(replace(pr, data=new))
+        u.projections.put(replace(pr, data={**thaw(pr.data), **changes}))
         if reviewed:
-            r = u.projections.get("record:requirement_review", new["quality_review"]["review_id"])
-            rec = thaw(r.data)
-            rec["set"] = [{**e, "spec_binding": spec_binding(new)} if e["id"] == b.rid else e for e in rec["set"]]
-            if answer is not None:
-                rec["security"][b.rid], rec["security_by"] = {"relevant": answer, "why": "read by a person"}, "PERSON"
-            u.projections.put(replace(r, data=rec))
+            _reviewed(u, b.rid, answer)
+
+
+def _reviewed(u, rid, answer=None):
+    """The decided requirement review covers the requirement as it is now."""
+    from dataclasses import replace
+    from asmh.req.api import spec_binding
+    data = u.projections.get("requirement", rid).data
+    r = u.projections.get("record:requirement_review", data["quality_review"]["review_id"])
+    rec = thaw(r.data)
+    rec["set"] = [{**e, "spec_binding": spec_binding(data)} if e["id"] == rid else e for e in rec["set"]]
+    if answer is not None:
+        rec["security"][rid], rec["security_by"] = {"relevant": answer, "why": "read by a person"}, "PERSON"
+    u.projections.put(replace(r, data=rec))
 
 
 def _security_model(b, tm, *, seq=1, id="art_tm", reviewed_by=None):
