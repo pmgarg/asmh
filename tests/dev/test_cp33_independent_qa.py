@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import zipfile
+from functools import lru_cache
+from pathlib import Path
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, PolicyDenied, ReadView, ValidationError, thaw
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ReadView, ValidationError, thaw, workdirs
 from asmh.evals import qa_review as Q
 from asmh.verify.api import CONTROLLER, QaSignerRegister, manifest_attestation, register_entry, sign_attestation
 from tests.dev import test_integration_flow as IF
@@ -35,14 +38,30 @@ def loaded(tmp_path):
     return Q.load_suite(write_zip(tmp_path / "suite.zip"))
 
 
-def register(status="ACTIVE", use="DEVELOPMENT"):
-    e = register_entry(IF._qa_key()[1], IF.QA_HUMAN["id"], use=use, registered_by="owner", now="2026-12-13T10:00:00Z")
-    return QaSignerRegister([{**e, "status": status}])
+@lru_cache(maxsize=None)
+def second_key(name="rhea"):
+    d = Path(workdirs.make("qa-key"))
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(d / name)], check=True)
+    return d / name, (d / f"{name}.pub").read_text()
+
+
+def register(status="ACTIVE", use="DEVELOPMENT", second=None, author=None):
+    """Two people of QA (CR-0091): Quinn, who writes the manifests here, and Rhea. ``second``, ``author``: changed fields of an entry."""
+    def entry(key, who, name, **kw):
+        e = {**register_entry(key, who, use=use, registered_by="owner", now="2026-12-13T10:00:00Z", person=name), **kw}
+        return {k: v for k, v in e.items() if v is not None}
+    return QaSignerRegister([entry(IF._qa_key()[1], IF.QA_HUMAN["id"], "Quinn One", status=status, **(author or {})),
+                             entry(second_key()[1], "rhea", "Rhea Two", **(second or {}))])
 
 
 def signer(use="DEVELOPMENT", key=None):
     return {"identity": IF.QA_HUMAN["id"], "key_id": register().entries[0]["key_id"], "use": use,
             "sign": lambda body: sign_attestation(body, key or IF._qa_key()[0])}
+
+
+def approver(use="DEVELOPMENT"):
+    return {"identity": "rhea", "key_id": register().entries[1]["key_id"], "use": use,
+            "sign": lambda body: sign_attestation(body, second_key()[0])}
 
 
 def typed(*answers):
@@ -183,9 +202,15 @@ def test_a_qa_corrects_their_registered_manifest_with_their_own_replacements(w, 
     assert "a-1.code is replaced by a-2.code: check 1 does not show it" in shown[-1]
     w.deliver(first)
     assert "another QA packet" in w.refusal()
-    assert "registered, signed by quinn" in w.deliver(right)[0]
+    assert "waits for an independent approval of 2 replacements" in w.deliver(right)[0]
+    assert [n["kind"] for n in w.ch.needs(w.pv, w.prj)] == ["QA_REPLACEMENT"] and w.ch.step(w.pv, w.prj) == []
+    d = w.ch.folder(w.prj)
+    ok = Q.approve(json.loads((d / Q.REPLACEMENT_FILE).read_text()), ask=typed("check 2 shows the refusal, check 1 never did"), **approver())
+    (d / Q.APPROVAL_FILE).write_text(json.dumps(ok))
+    assert "registered, signed by quinn" in w.ch.step(w.pv, w.prj)[0]
+    assert not (d / Q.REPLACEMENT_FILE).exists() and not (d / Q.APPROVAL_FILE).exists()
     m = max((x.data["record"] for x in w.p.listing("record:runtime_manifest")), key=lambda x: x["manifest_version"])["manifest"]
-    assert m["replacement_decision"] == {"by": {"kind": "human", "id": "quinn"}, "replaced": ("a-1.body.result", "a-1.code"),
+    assert m["replacement_decision"] == {"by": {"kind": "human", "id": "rhea"}, "replaced": ("a-1.body.result", "a-1.code"),
                                          "reason": "check 1 does not show it"}
     assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.needs(w.pv, w.prj) == []
 

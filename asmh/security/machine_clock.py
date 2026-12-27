@@ -1,0 +1,31 @@
+"""Whether the machine's time may be believed (review finding V-XE-03).
+
+Deleting content at the end of its retention period cannot be undone, and a clock that is ahead ends periods that still run. The newest
+event of a store proves nothing: after one round with a wrong clock it is wrong too. The trusted source is the kernel's own state of
+the time synchronisation: it is "synchronised" only while a time service (NTP) corrects the clock, and setting the clock by hand ends
+that state until the service has corrected it. Where nothing synchronises the clock, nothing is deleted, and the operator is told."""
+from __future__ import annotations
+
+import ctypes
+
+TIME_ERROR = 5                    # adjtimex(2): the clock is not synchronised
+
+
+def kernel_clock_state() -> int:
+    """The return value of adjtimex(2), which only reads here; -1: it cannot be asked."""
+    try:
+        return int(ctypes.CDLL(None, use_errno=True).adjtimex(ctypes.byref((ctypes.c_long * 64)())))
+    except (AttributeError, OSError):
+        return -1
+
+
+def clock_problem() -> str | None:
+    """Why nothing may be destroyed on this machine's word for the time, or None."""
+    state = kernel_clock_state()
+    if state in (-1, TIME_ERROR):
+        return ("the machine's clock is not synchronised with a time server, so nobody can say that a retention period is over: switch the "
+                "time synchronisation on (`timedatectl set-ntp true`; `timedatectl` shows \"System clock synchronized: yes\")")
+    return None
+
+
+__all__ = ["clock_problem", "kernel_clock_state"]

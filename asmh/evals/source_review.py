@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, shown_path, tar_tree_id, tree_archive
-from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
+from asmh.evals.review_files import DECISION_SETTLE_S, settling, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
 PACKET_FORMAT = "asmh-source-review-packet/1"
@@ -260,7 +260,7 @@ class RunnerSourceReviewer:
         except (ValueError, UnicodeDecodeError):
             # the CLI renames a complete file into place; a file written in place by another tool may be read
             # half-written, so it is refused as malformed only once it has stayed unchanged for a while
-            if time.time() - mtime < DECISION_SETTLE_S:
+            if settling(f, raw, mtime):
                 return None
             self._refuse(rid, f, raw, "ValidationError: the decision file is not a complete JSON decision "
                                       f"(malformed, unchanged for {DECISION_SETTLE_S:g}s)")

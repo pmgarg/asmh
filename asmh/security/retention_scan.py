@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple
 
+from asmh.core.api import listing
 from asmh.security.project_crypto import ProjectCipher, is_sealed, is_sealed_bytes, scope_begins
 
 _CROCKFORD = {c: i for i, c in enumerate("0123456789ABCDEFGHJKMNPQRSTVWXYZ")}
@@ -73,7 +75,7 @@ def _state(path: Path) -> Iterator[Item]:
 
 
 def _evidence(root: Path) -> Iterator[Item]:
-    for f in sorted(root.glob("prj_*.sqlite")):
+    for f in listing.entries(root, "prj_*.sqlite"):
         for rid, kind, eid, envelope in _rows(f, "SELECT record_id, kind, evidence_id, envelope FROM evidence ORDER BY seq"):
             scope = _scope(json.loads(envelope))
             if scope is not None or kind == "EVIDENCE":
@@ -81,7 +83,7 @@ def _evidence(root: Path) -> Iterator[Item]:
 
 
 def _artifacts(root: Path) -> Iterator[Item]:
-    for tag in sorted(root.glob("prj_*/??/*.class")):
+    for tag in listing.entries(root, "prj_*", "??", "*.class"):
         obj = tag.with_suffix("")
         if obj.is_file():
             with open(obj, "rb") as f:
@@ -91,14 +93,14 @@ def _artifacts(root: Path) -> Iterator[Item]:
 
 def _protected_tests(root: Path) -> Iterator[Item]:
     from asmh.verify.api import stored_content
-    for f in sorted(root.glob("prj_*.protected-tests.sqlite")):
+    for f in listing.entries(root, "prj_*.protected-tests.sqlite"):
         project = f.name.split(".", 1)[0]
         yield from sorted({Item("protected tests", project, "TEST_DATA", _scope(v), None, h) for h, v in stored_content(f)},
                           key=str)
 
 
 def _logs(root: Path) -> Iterator[Item]:
-    for f in sorted(root.glob("prj_*.sealed.log")):
+    for f in listing.entries(root, "prj_*.sealed.log"):
         for n, line in enumerate(f.read_bytes().splitlines()):
             scope = _scope(base64.b64decode(line[:1024]))
             yield Item("logs", f.name.split(".", 1)[0], "EVIDENCE_AUDIT" if scope is None else scope.split("/")[0], scope,
@@ -107,8 +109,8 @@ def _logs(root: Path) -> Iterator[Item]:
 
 def _run_archives(root: Path, owner: str) -> Iterator[Item]:
     """Archived runs name no project and hold only synthetic data (a protected plane writes none): test data of `owner`."""
-    for f in root.rglob("*"):
-        if f.is_file() and not f.is_symlink():
+    for d, _dirs, names in os.walk(root, onerror=listing.unread):
+        for f in (Path(d) / n for n in names if not (Path(d) / n).is_symlink()):
             yield Item("run archive", owner, "TEST_DATA", None, f.stat().st_mtime, f.relative_to(root).as_posix())
 
 

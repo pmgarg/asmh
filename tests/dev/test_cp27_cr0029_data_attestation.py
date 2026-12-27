@@ -197,7 +197,7 @@ def test_wrong_role_and_wrong_identity_are_refused(tmp_path, identity_keys):
     as_iv = {"body": {**good["body"], "attested_by": {"identity": OWNER["id"], "role": "INDEPENDENT_VERIFIER",
                                                       "key_id": iv_entry["key_id"]}}}
     as_iv["signature"] = iv.sign(as_iv["body"])                   # a valid signature of the owner's verifier key
-    _trust(p, iv_entry, m_entry, pat_entry)                      # one name never holds both roles in one register
+    _trust(p, m_entry, pat_entry, iv_entry)                        # one identity never holds both roles in one register (decision H)
     with pytest.raises(PolicyDenied, match="OWNER_APPROVER"):  # AT-NFR-PR-06: NEGATIVE wrong-signer-role-refused
         p.cp.admit_project_data(p.prj, as_iv)
     _trust(p, m_entry, pat_entry, o_entry)

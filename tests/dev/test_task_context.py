@@ -1248,6 +1248,40 @@ def test_v_wc_03_a_common_number_is_common_only_as_a_status(said, shown):
     assert words_reveal(said, [test], ["A POST to /orders returns the total."]) is not shown
 
 
+@pytest.mark.parametrize("line, common", [
+    ("assert (r.status_code, r.json()['total']) == (200, 500)", False), ("assert r.status_code == 200 and r.json()['total'] == 500", False),
+    ("assert r.status_code == 500 and r.json()['total'] == 500", False), ("assert sum(codes) == 500", False), ("assert x.status_count == 500", False),
+    ("assert barcode == 500", False), ("assert total == 500  # status", False), ("assert error_code == 500", False),
+    ("assert r.json() == {'status': 'open', 'total': 500}", False), ("f(r.status_code, total, 500)", False),
+    ("assert client.get('http://x/y').json()['n'] == 500", False), ("assert r.status_code == 200, 500", False),
+    ("assert r.status_code == 500, r.text", True), ("assert r.status == 500 and r.json()['total'] == 7", True), ("assert r['status'] == '500'", True),
+    ("assert r.status_code in (200, 500)", True), ("assert r.status_code not in [500, 502]", True), ("assert 500 == r.status_code", True),
+    ("self.assertEqual(r.status_code, 500)", True), ("self.assertEqual(500, r.status_code)", True), ("assert_status(r, 500)", True),
+    ("abort(500)", True), ("raise HTTPException(500)", True), ("expect(res.status).toBe(500)", True), ('[ "$code" -eq 500 ]', True),
+    ("assert line == b'HTTP/1.1 500 Internal'", True), ("respx.get('/x').respond(status_code=500)", True), ("assert exc.value.code == 500", True)])
+def test_v_xc_05_only_the_number_that_is_compared_with_a_status_is_common(line, common):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal("The hidden test expects 500.", [f"def test_x(client):\n    {line}\n"], ["Orders page."]) is not common
+
+
+def test_v_xc_05_a_value_over_the_end_of_a_line_whatever_ends_it():
+    from asmh.context.task_context import words_reveal
+    for end in ("\n", "\r\n", "\r", "\u2028"):
+        assert words_reveal(f"The reference is INV-{end}7731.", ["assert ref == 'INV-7731'"])
+        assert words_reveal(f"It says 'order not{end} found here'.", ["assert m == 'order not found here'"])
+
+
+def test_v_xc_05_long_material_is_read_in_a_moment():
+    import time
+
+    from asmh.context.task_context import words_reveal
+    t0 = time.monotonic()
+    for text in ("status" + "'" * 40_000, "status == (" + "200, " * 20_000, "200" + " " * 40_000 + "x", "200 == " + "a." * 20_000,
+                 "HTTP" * 10_000 + "(", "a status " * 5_000):
+        words_reveal("The page is slow.", [text])
+    assert time.monotonic() - t0 < 10
+
+
 def test_v_uc_07_only_the_sentence_that_tells_something_is_withheld():
     from asmh.context.task_context import WITHHELD_SENTENCE as W, without_revealing, words_reveal
 

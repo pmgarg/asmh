@@ -212,17 +212,13 @@ def test_the_job_is_derived_from_committed_state(b):
 
 
 def test_the_plan_names_the_commit_the_task_began_with(b):
-    """CR-0088: the redaction check looks at the task's own change: from its recorded checkout or, in a project that never
-    integrated, from what the project's first run was given."""
+    """CR-0088: the redaction check looks at the task's own change, from its recorded checkout. A project that never integrated:
+    test_vwb_data_protection.py."""
     from asmh.adapters.workspaces import ACTOR, RECORD
     from asmh.verify.build_jobs import start_commit
     b.design()
     assert start_commit(b.p.eng, b.task, b.p.prj, b.sha) is None
-    first = "1" * 40
-    for n, commit in enumerate((first, "2" * 40)):
-        b.p.eng.put_record("run_result", new_id("run"), {"project_id": b.p.prj, "commit": commit}, project_id=b.p.prj, actor=ACTOR,
-                           idempotency_key=f"result-{n}")
-    assert _plan(b).start_commit == first
+    assert _plan(b).start_commit is None
     b.p.eng.put_record(RECORD, b.task, {"task_id": b.task, "ref": f"inc/{b.task}", "workspace_commit": "3" * 40}, project_id=b.p.prj,
                        actor=ACTOR, idempotency_key="checkout")
     assert _plan(b).start_commit == "3" * 40

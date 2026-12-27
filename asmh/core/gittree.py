@@ -138,8 +138,9 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
     the exact bytes and mode of its blob, every symlink as a link, every submodule as an empty directory. No
     ``.gitattributes`` (export-ignore, export-subst, eol, filters) of the tree, the repository or the user applies."""
     repo = Path(repo)
-    tree = _git(repo, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{tree}}",
-                timeout=timeout).decode().strip()
+    from asmh.core.gitobjects import GitObjects
+    with GitObjects(repo) as g:                      # V-XE-01: git itself takes a commit's tree from a commit-graph file if there is one
+        tree = g.tree_of(g.resolve(rev))
     listing: list[tuple[bytes, str, str]] = []
     for rec in _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, timeout=timeout).split(b"\0"):
         if not rec:
