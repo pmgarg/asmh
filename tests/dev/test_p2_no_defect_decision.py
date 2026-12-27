@@ -11,6 +11,7 @@ from asmh.sched import phase2_product as PP
 from asmh.verify import explorer_job as EJ
 from asmh.verify import journeys as J
 from asmh.verify import regression_scenarios as RS
+from asmh.verify.phase2_product import session_identity, session_verdict
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_p2_product_defects import ENV, REQV, RITA, V1, V2, V3, defect_tasks, service, sq, world  # noqa: F401
 
@@ -75,6 +76,8 @@ def test_a_decided_finding_stays_on_record_and_fails_no_build_while_the_versions
     second = _judge(s2, V2)
     assert second.verdict == "PASS" and not second.record["defect_tickets"], second.record["reasons"]
     assert second.record["binding"]["environment"] != first.record["binding"]["environment"]
+    said, plan = s2.phase2.no_defects(p.prj), json.loads(json.dumps(s2.phase2.plan(p.prj, ())))           # the verification service has the plan only
+    assert said and session_identity(None, plan) == s2.phase2.identity(None, (), said.values()) != s2.phase2.identity(None)
     d.step()
     assert len(defect_tasks(p)) == n and {t["status"] for t in d.tickets().values()} == {"CLOSED"}
     versions["design"] = 2                                            # another design: the finding counts again, and a person is asked again
@@ -114,10 +117,9 @@ def test_a_decided_finding_hides_no_other_one_and_no_unfinished_exploration(plan
     d.step()
     other = _judge(_svc(p, {V2: ["LOST_ON_RESTART"]}, register=False), V2)
     assert other.verdict == "FAIL" and other.record["defect_tickets"], other.record["reasons"]
-    part = s.phase2
     obs = {"phases": {"START": "PASS"}, "exploration": {"job": {"format": "x"}, "incomplete": True, "findings": [
         {"class": "CONTROL_NO_EFFECT", "where": "add", "mandatory": False, "no_defect": "RT-1"}]}}
-    assert any("NOT_RUN to completion" in r for r in part.verdict(obs, {"verdict": "PASS", "reasons": []})["reasons"])
+    assert any("NOT_RUN to completion" in r for r in session_verdict(obs, {"verdict": "PASS", "reasons": []})["reasons"])
 
 
 def test_the_decision_names_its_basis_and_the_signed_sessions_and_candidates_it_is_about(plane):
