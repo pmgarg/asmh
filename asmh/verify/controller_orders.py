@@ -13,7 +13,9 @@ reinstates a revoked key nor revokes a reinstated one. The same file again gets 
 
 What it takes from the control plane: that the signer owns this very project and that no legal hold is on it (both are in the plane's log), and,
 for a revocation or a shred that was ordered while this service did not run, when the plane verified the order. That time lies within the
-24 hours for which the owner signed, or the order is refused."""
+24 hours for which the owner signed, or the order is refused. Nothing here proves it, so by this service's own clock an order to shred ends
+SHRED_DAYS after the owner signed it (V-YBB-03): then the owner signs a new one. A revocation has no such end: it destroys nothing, the owner
+can take it back, and one that the plane follows must also count here after the service was away for long."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -29,6 +31,7 @@ from asmh.verify.protected_persist import store_path
 KEY, REVOCATION = "PROJECT_KEY", "REVOCATION"
 STATUS = {"revoke": "REVOKED", "reinstate": "ACTIVE", "shred": "SHREDDED"}
 WHILE_WITHHELD = frozenset({"project_key", "holdings", "end_scope", "identity"})       # what a revoked project's session still answers
+SHRED_DAYS = 30                                                      # how long an order to shred that nobody carried out here can be used
 STOP_S = 60.0                                                        # how long work that was told to stop may take to end
 
 
@@ -161,6 +164,9 @@ def _ordered(service: Any, last: Mapping[str, Any] | None, project: str, operati
             raise PolicyDenied("a key is reinstated only while the owner's order is in force")
         request["decided_at"] = verified_at
     grant = project_key_authorizer(_trust(service), clock=_now(service))(envelope, request)
+    if operation == "shred" and service.clock() > grant["granted_at"] + SHRED_DAYS * 86400:
+        raise PolicyDenied(f"OWNER: the order to shred {project} was signed more than {SHRED_DAYS} days ago and was never carried out by the "
+                           f"verification controller's service: sign a new one (tools/reviewer_cli.py owner-operation)")
     _new(service, project, grant)
     if last is not None and grant["granted_at"] <= last["granted_at"]:
         raise PolicyDenied("the owner signed this order before the one that this service followed last: a new one is needed")
