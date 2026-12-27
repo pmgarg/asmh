@@ -228,6 +228,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::reask_lapsed": (
         "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
                          "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/lapsed.py::needless": (
+        "NON_AUTHORITY", "V-SEE-03 report only: a newer escalation of the same stop, REQUESTED or GRANTED on the digest that "
+                         "is current now, makes an older open one nobody's pending work; nothing is authorised by it"),
     "asmh/sched/lapsed.py::due": (
         "NON_AUTHORITY", "SW3-01 trigger only: a question that lapsed (EXPIRED, STALE, or GRANTED past expires_at) is asked "
                          "again as a new REQUESTED approval; the sweep grants nothing"),
