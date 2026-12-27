@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail a change that touches paths the implementation role may not modify (AGENTS.md; bootstrap step 3).
 
-Usage: check_protected_paths.py <base-ref> <head-ref>. Protected: the frozen baseline and its lock, the approved overlays, the
+Usage: check_protected_paths.py <base: refs/remotes/origin/... or a commit id> <head-ref>. Protected: the frozen baseline and its lock, the approved overlays, the
 implementation kit, protected acceptance tests, evidence, the owner's and reviewers' governance records and the tools that check
 them (P0C-08: the same paths as `protected_paths` of governance/plans/phase1-workstreams.json, a test compares the two).
 
@@ -18,7 +18,8 @@ import os
 import subprocess
 import sys
 
-GOVERNANCE_LINE = "origin/governance/phase1-controls"           # where the owner merges approved governance changes
+# where the owner merges approved governance changes. The full name: git takes a TAG called origin/governance/... before the branch (V-VB-02)
+GOVERNANCE_LINE = "refs/remotes/origin/governance/phase1-controls"
 PROTECTED = ("design/baseline/", "design/baseline.lock.json", "design/overlays/", "implementation/", "acceptance/", "evidence/",
              ".github/", "asmh/core/contracts/approved-policies.json",
              "governance/plans/", "governance/change-requests/", "governance/policies/", "governance/reviewers/",
@@ -41,6 +42,9 @@ def files(ref, paths):
 
 
 def main(base, head):
+    if base.startswith("origin/"):
+        print(f"protected paths: the base {base!r} is no full name (refs/remotes/{base}): a tag of the same name could stand for it")
+        return 1
     # P0EV-03: --no-renames lists a moved file under its old name too (a protected test moved out is a removal), and -z
     # gives every name unquoted (a non-ASCII name is otherwise printed in quotes and matches no prefix)
     out = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"], capture_output=True,

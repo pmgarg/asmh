@@ -34,7 +34,7 @@ from asmh.security import reservation_rules as R
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/model_budget.py"
 WORKFLOW = ROOT / ".github/workflows/real-model-trial.yml"
-GOV_REF = "origin/governance/phase1-controls"
+GOV_REF = "refs/remotes/origin/governance/phase1-controls"
 _spec = importlib.util.spec_from_file_location("model_budget_cp21", TOOL)
 mb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mb)
@@ -459,7 +459,7 @@ def paid_steps(text: str) -> list[tuple[int, str, dict]]:
 
 def workflow_problems(text: str, purpose: str = "trial") -> list[str]:
     """Why a paid workflow does not bind its paid steps to the governance ref's ledger: the ledger must be written
-    from `git show origin/governance/phase1-controls:governance/budget/model-spend.json` (after a fetch of that ref)
+    from `git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json` (after a fetch of that ref)
     to a runner path, and that path must reach `model_budget.py check --reservation ... --purpose <purpose> --ledger`
     and every paid step (ASMH_MODEL_LEDGER, with the reservation id), which runs after the gate; no step may hand the
     checkout's ledger to either, and no unbound check remains."""
@@ -545,7 +545,7 @@ jobs:
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
-          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+          git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
       - name: gate
         env:
           LEDGER_RUN: ${{ inputs.ledger_run }}
@@ -656,13 +656,13 @@ def test_the_trial_workflow_on_the_candidate_reads_the_reviewer_register_from_th
     assert register_problems(WORKFLOW.read_text()) == []
 
 
-GOOD_REGISTER = GOOD.replace('''          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
-''', '''          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+GOOD_REGISTER = GOOD.replace('''          git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+''', '''          git show refs/remotes/origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
       - name: register
         env:
           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: |
-          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          git show refs/remotes/origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
 ''').replace('''          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: uv run --frozen python -m pytest''', '''          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json

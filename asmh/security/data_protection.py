@@ -89,6 +89,8 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 _EVIDENCE_AUDIT += ("runtime_rejection",)
 # V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)
 _EVIDENCE_AUDIT += ("approval_waiter",)
+# V-VB-03: the limits an owner stated for a failed task before granting its escalation (asmh.sched.lapsed)
+_EVIDENCE_AUDIT += ("reopen_limits",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

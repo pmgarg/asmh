@@ -45,6 +45,10 @@ _ENV_LINE = re.compile(r"(?m)^(?P<head>[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9_]*
 _SAMPLE = re.compile(r"pass|passw0rd|pwd|word|secret|test|example|demo|sample|dummy|fake|change|your|placeholder|abcd|1234|xxx|redacted", re.I)
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{1,256}+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+# V-VE-06: what looks like an address and is none. `https://me@github.com/...` names a user at a host, and `pip download name@place` a
+# package. The trajectory audit reads the host and the package, so only the user's name is taken out of the first, nothing of the second.
+_IN_URL = re.compile(r"(?<![A-Za-z])[a-z][a-z0-9+.-]{1,20}://[^\s/?#@\"'<>]{0,300}$", re.I)
+_PACKAGE = re.compile(r"\b(?:pip3?|npm|yarn|pnpm)[ \t]+(?:download|install|view|pack|add)\b(?:[ \t]+[^\s;|&=]+)*[ \t]+$", re.I)
 _PHONE = re.compile(r"(?<![\w.+])(\+[1-9]\d{0,2}[\s.-]?\d{1,4}[\s.-]?\d{3,4}[\s.-]?\d{3,4}|\(\d{3}\)\s?\d{3}-\d{4})(?![\w.])")
 _SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,3})?\b")
@@ -196,10 +200,18 @@ class Redactor:
             n += 1
             return "[REDACTED_IBAN]" + m.group(0)[end:]
 
+        def address(m: re.Match[str]) -> str:
+            nonlocal n
+            line = m.string[max(m.string.rfind("\n", 0, m.start()) + 1, m.start() - 400):m.start()]
+            if _PACKAGE.search(line):
+                return m.group(0)
+            n += 1
+            return "[REDACTED_USER]" + m.group(0)[m.group(0).index("@"):] if _IN_URL.search(line) else "[REDACTED_EMAIL]"
+
         s = _SECRET.sub(secret, s)
         for rx in (_ENV_LINE, _USERINFO, _NAMED):
             s = rx.sub(named, s)
-        s = sub(_EMAIL, "[REDACTED_EMAIL]", s)
+        s = _EMAIL.sub(address, s)
         parts, last = [], 0
         for m in _HEX_DIGEST.finditer(s):          # card search runs only outside hex digests
             if re.search(r"[a-f]", m.group(0)):

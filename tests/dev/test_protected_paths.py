@@ -97,9 +97,9 @@ def test_a_protected_change_counts_once_the_owner_merged_it_and_only_as_merged(r
     (repo / "acceptance/t.py").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
     _ref(repo, "governance/self-made")
     assert _check(repo).returncode == 1                                        # proposed by the builder, not merged
-    into = _check(repo, f"origin/{line}")
+    into = _check(repo, f"refs/remotes/origin/{line}")
     assert into.returncode == 0 and "FOR THE OWNER TO REVIEW IN THIS PULL REQUEST: acceptance/t.py" in into.stdout
-    assert _check(repo, "origin/governance/self-made~1").returncode == 1       # another base is not the line
+    assert _check(repo, "refs/remotes/origin/governance/self-made~1").returncode == 1       # another base is not the line
     _ref(repo, line)
     assert _check(repo).returncode == 0
     (repo / "acceptance/t.py").write_text("3\n"); _git(repo, "commit", "-qam", "more")
@@ -108,6 +108,25 @@ def test_a_protected_change_counts_once_the_owner_merged_it_and_only_as_merged(r
     assert _check(repo).returncode == 1
     _git(repo, "rm", "-qf", "acceptance/t.py"); _git(repo, "commit", "-qm", "gone"); _ref(repo, line)
     assert _check(repo).returncode == 1                                        # a deletion never, even as on the line
+
+
+def test_a_tag_named_like_the_governance_line_or_like_main_stands_for_neither(repo):
+    """V-VB-02: git takes refs/tags/origin/x before refs/remotes/origin/x, and the CI checkout fetches every tag."""
+    line = "governance/phase1-controls"
+    _ref(repo, line); _ref(repo, "main")
+    (repo / "acceptance/t.py").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
+    _git(repo, "tag", f"origin/{line}"); _git(repo, "tag", "origin/main")
+    r = _check(repo, "refs/remotes/origin/main")
+    assert r.returncode == 1 and "PROTECTED PATH CHANGED: acceptance/t.py" in r.stdout
+    short = _check(repo, "origin/main")
+    assert short.returncode == 1 and "no full name" in short.stdout
+
+
+def test_a_pull_request_into_another_governance_branch_is_checked(repo):
+    """V-VE-05: only the line itself is where the owner reviews."""
+    _ref(repo, "governance/phase1-controls"); _ref(repo, "governance/x")
+    (repo / "evidence/e.json").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
+    assert _check(repo, "refs/remotes/origin/governance/x").returncode == 1
 
 
 def test_the_signed_records_and_the_check_tools_are_protected_by_both_checks():
