@@ -147,11 +147,12 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
         inner = dest / name
         if not inner.is_dir():
             raise ValidationError(f"{path} was not copied")
+        inner.chmod(0o700)                              # it goes; its mode on the drive may keep its owner from emptying it
         for p in list(inner.iterdir()):
-            p.rename(dest / p.name) if p.name != name else p.rename(dest / f"{name}.asmh-tmp")
+            move(p, dest / (p.name if p.name != name else f"{name}.asmh-tmp"))
         inner.rmdir()
         if (dest / f"{name}.asmh-tmp").exists():
-            (dest / f"{name}.asmh-tmp").rename(dest / name)
+            move(dest / f"{name}.asmh-tmp", dest / name)
     have = _on_host(dest)
     if have != want:
         wrong = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))

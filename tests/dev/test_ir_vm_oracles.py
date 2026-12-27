@@ -59,6 +59,20 @@ def test_every_name_comes_back_as_it_was(drive):
 
 
 @needs_ext4
+def test_a_folder_that_a_run_closed_is_replaced_by_the_next_run(drive):
+    """Not only for root: the controller is an ordinary user on the runner (CI is one too), and a closed folder is not emptied or
+    moved without its owner's write bit. Before, the second run stopped half way through the workspace."""
+    image, seed, host, out = drive
+    (host / "closed" / "a" / "b").mkdir(parents=True)
+    (host / "closed" / "a" / "b" / "f").write_text("1")
+    for d in ("closed/a/b", "closed/a", "closed"):
+        (host / d).chmod(0o555)
+    AV._copy_back(image, host, out)
+    AV._copy_back(image, host, out)
+    assert tree(host) == tree(seed) and not out.exists()
+
+
+@needs_ext4
 def test_a_drive_that_cannot_be_read_leaves_the_host_folder_as_it_was(drive):
     image, _seed, host, out = drive
     before = tree(host)
@@ -91,13 +105,13 @@ def test_a_copy_that_differs_from_the_drive_replaces_nothing(drive, monkeypatch,
 @needs_ext4
 def test_the_hosts_disk_filling_up_leaves_the_host_folder_as_it_was(drive, monkeypatch):
     image, _seed, host, out = drive
-    before, n = tree(host), []
+    before, n, move = tree(host), [], AV.move
 
     def full(src, dst):
         n.append(src)
         if len(n) == 3:
             raise OSError(28, "No space left on device")
-        shutil.move(str(src), dst)
+        move(src, dst)
     monkeypatch.setattr(AV, "move", full)
     with pytest.raises(OSError, match="No space"):
         AV._copy_back(image, host, out)
@@ -112,6 +126,10 @@ def test_a_build_is_collected_completely_or_not_a_finished_build(tmp_path):
     AV.make_drive(tmp_path / "job.ext4", job, spare_mib=16)
     MV.collect_build(tmp_path / "job.ext4", tmp_path / "o", tmp_path / "s")
     assert tree(tmp_path / "o") == tree(job / ".asmh/out/io/build")
+    (job / ".asmh/out/io/build").chmod(0o555)                           # the build closed its own output folder
+    AV.make_drive(tmp_path / "shut.ext4", job, spare_mib=16)
+    MV.collect_build(tmp_path / "shut.ext4", tmp_path / "o1", tmp_path / "s1")
+    assert tree(tmp_path / "o1") == tree(tmp_path / "o")
     (tmp_path / "none").mkdir()
     AV.make_drive(tmp_path / "none.ext4", tmp_path / "none", spare_mib=16)
     MV.collect_build(tmp_path / "none.ext4", tmp_path / "o2", tmp_path / "s2")

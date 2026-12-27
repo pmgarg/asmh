@@ -26,6 +26,9 @@ def key_service(doc: dict, status, projects=None):
             return True
     handle = wrapping_service(keys_of_files({n: doc[n] for n in KR.KEY_FILES}, master=D.MASTER_KEY_FILE, custodian=D.KEY_FILE, status=status))
     keys = RemoteWrappingKeys(lambda name, body: handle(name, body, projects=Every() if projects is None else frozenset(projects)))
+    if os.geteuid():                                  # that service has a user of its own; where the tests are not root, these files are theirs
+        said = keys.facts
+        keys.facts = lambda: {**(got := said()), "keys": {n: {**f, "uid": f["uid"] + 1} for n, f in got["keys"].items()}}
     if projects is None:
         keys.serves = lambda _project: True
     return keys
