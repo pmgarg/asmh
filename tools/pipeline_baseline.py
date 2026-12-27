@@ -24,7 +24,9 @@ admission authority is an ephemeral pipeline key (descriptive only).
   pipeline_baseline.py plan  --tasks ... [--trials 5]          print trials and per-trial budget, spend nothing
   pipeline_baseline.py run   --artefacts DIR --rootfs F --out DIR --model M --budget-usd X [--upstream anthropic]
                              every finished trial is in DIR/trials.jsonl at once; the same command again after an interruption runs
-                             only the others (one that was interrupted after a model call counts as INFRA_FAILURE with its spend).
+                             only the others. A trial that was cut off after a model call, and one that was lost while the run went on,
+                             stays INFRA_FAILURE with score 0 and is named beside the score (P08#03). When the run stopped itself because
+                             of lost trials (three in a row, or one that shows every later call would fail), those are run again.
                              It needs a NEW reservation: the first belongs to the process that died, and is refused before any trial.
                              From the workflow (a new dispatch has a new folder): add `--continue-run RUN_ID` to baseline_args, the
                              id of the interrupted run; its folder `baseline-RUN_ID` beside --out goes on, and --out gets the report
@@ -359,7 +361,7 @@ class VmExecutor:
         self.session = session or be.agent_vm_session       # injectable for builder tests (no KVM)
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
-        self._started, self._faults = False, 0
+        self._started, self._faults = False, []
 
     def start(self) -> None:
         """Claims the reservation, once, when the first trial that is not finished yet is about to begin: a start that the grader, the folder
@@ -408,11 +410,13 @@ class VmExecutor:
             fault = f"{type(e).__name__}: {e}"[:300]
         why = next((r for r in [*refused, *(r.refused for r in gw.records)] if r and _NO_AUTHORITY.match(r)), None)
         if why and not leaked:                           # the agent could not work: what it left is no result (V-VC-01)
+            self._give_up(f"{c.id}/{task.id}/trial-{k}", f"the reservation refused its model calls: {why}")
             raise SystemExit(f"stopped: the reservation refuses the model calls of {c.id}/{task.id}/trial-{k}: {why}"[:900])
         if self.session is be.agent_vm_session and not (provider or fault or leaked) and not any(r.status == 200 for r in gw.records):
             said = next((r.refused for r in gw.records if r.refused), "none reached the gateway")       # the agent never worked
             provider = f"no call of the agent got a model answer ({said})"[:500], False
         if provider and provider[1] and not leaked:      # a leaked key is written down first (`run`)
+            self._give_up(f"{c.id}/{task.id}/trial-{k}", provider[0])
             raise SystemExit(f"stopped in {c.id}/{task.id}/trial-{k}: {provider[0]}. Correct it, then go on with a NEW reservation and the "
                              f"first command's budget, {CONTINUES}")
         (d / "snapshot-digests.json").write_text(json.dumps(digests, indent=1, sort_keys=True))
@@ -505,6 +509,9 @@ class VmExecutor:
         if why is None:
             try:
                 outcomes, metrics, _ = self._grade(task, samples, admitted)
+            except GraderUnavailable as e:
+                self._give_up(f"{c.id}/{task_id}/trial-{trial}", f"it could not be graded: {e}")
+                raise
             except HOST_FAULTS as e:
                 why = f"grading: {type(e).__name__}: {e}"[:300]
         detail = {"samples": [{k: s.get(k) for k in ("visible_passed", "spend", "calls", "refused", "vms", "timed_out")}
@@ -513,11 +520,21 @@ class VmExecutor:
             return TrialResult({}, spend, "INFRA_FAILURE", json.dumps(detail), env)
         return TrialResult(outcomes, spend, "OK", json.dumps(detail), env, metrics, GRADING)
 
+    def _give_up(self, trial: str, why: str) -> None:
+        """The run ends because of this trial, and of those lost to the provider just before it: they are run again when it goes on."""
+        with self._lock:
+            self.folder.gave_up([*self._faults, trial], why[:500])
+
+    def not_run(self) -> dict[tuple[str, str, int], str]:
+        """For run_comparison: the trials whose loss ended an earlier start."""
+        return {(c, t, int(k.removeprefix("trial-"))): why for x, why in self.folder.not_run().items() for c, t, k in [x.split("/")]}
+
     def _count_faults(self, trial: str, why: str | None) -> None:
         with self._lock:
-            self._faults = self._faults + 1 if why else 0
-            if self._faults >= FAULTS_IN_A_ROW:
-                raise SystemExit(f"stopped: {self._faults} trials in a row were lost, the last {trial}: {why}. When the provider answers again, "
+            self._faults = [*self._faults, trial] if why else []
+            if len(self._faults) >= FAULTS_IN_A_ROW:
+                self.folder.gave_up(self._faults, why)
+                raise SystemExit(f"stopped: {len(self._faults)} trials in a row were lost, the last {trial}: {why}. When the provider answers again, "
                                  f"go on with a NEW reservation and the first command's budget, {CONTINUES}")
 
     def _grade(self, task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
@@ -793,7 +810,7 @@ def main(argv=None) -> int:
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
     ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,
                     reservation=a.reservation, ledger_path=a.ledger_path, budget_usd=a.budget_usd)
-    report = run_comparison(spec, ex, verifier, parallel=a.parallel, journal=resumed(a.out))
+    report = run_comparison(spec, ex, verifier, parallel=a.parallel, journal=resumed(a.out), not_run=ex.not_run())
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",
                                                    "SEQUENTIAL_REFINEMENT": f"{ROUNDS} test-feedback rounds per step",
@@ -803,7 +820,8 @@ def main(argv=None) -> int:
     for d in {a.out, report_to}:
         d.mkdir(parents=True, exist_ok=True)
         (d / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
-    print(json.dumps({k: report[k] for k in ("status", "environment_digest") if k in report}, indent=1))
+    print(json.dumps({k: report[k] for k in ("status", "environment_digest") if k in report} | {
+        "scores": {c["id"]: {k: c[k] for k in ("mean", "n_trials", "lost_trials") if k in c} for c in report["configurations"]}}, indent=1))
     return 0 if report.get("status") == "COMPLETE" else 1
 
 
