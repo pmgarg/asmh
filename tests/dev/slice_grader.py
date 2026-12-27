@@ -25,14 +25,33 @@ PRODUCT_USER = 10002
 def start(argv, cwd="/tmp", env=None, **kw):
     return subprocess.Popen(argv, cwd=cwd, env={"PATH": os.environ["PATH"], "HOME": "/tmp", **(env or {})}, user=PRODUCT_USER, group=PRODUCT_USER,
                             extra_groups=[], start_new_session=True, stderr=subprocess.DEVNULL, **kw)
+def alive():
+    """Whether a process of the product's user runs (one that ended and was not collected holds nothing any more)."""
+    for d in os.listdir("/proc"):
+        try:
+            said = dict(line.split(":", 1) for line in open(f"/proc/{d}/status") if ":" in line) if d.isdigit() else {}
+        except (OSError, ValueError):
+            continue
+        if str(PRODUCT_USER) in said.get("Uid", "").split() and said["State"].split()[0] not in "ZX":
+            return True
+    return False
 def end(p):
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    p.wait()
+    """The program and everything it left behind, in whatever group or session (V-ZE-03): the script has one program of the product at a time."""
+    for _ in range(100):
+        if (child := os.fork()) == 0:
+            try:
+                os.setgid(PRODUCT_USER)
+                os.setuid(PRODUCT_USER)
+                os.kill(-1, signal.SIGKILL)            # every process of that user but this one, in one call
+            finally:
+                os._exit(0)
+        os.waitpid(child, 0)
+        if not alive():
+            return p.wait()
+        time.sleep(0.02)
+    sys.exit("a program of the product cannot be ended")
 def run(*argv, said=b"", wait=60, **kw):
-    """(ended well, what it wrote) of one program of the product's user; its whole group ends with it."""
+    """(ended well, what it wrote) of one program of the product's user; what it started ends with it."""
     try:
         p = start(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **kw)
     except OSError:

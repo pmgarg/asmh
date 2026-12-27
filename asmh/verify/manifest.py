@@ -38,7 +38,7 @@ UNCALIBRATED_ORACLES = {
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
 from asmh.verify.obligations import command_criteria
-from asmh.verify.partial_views import declaration_problems
+from asmh.verify.partial_views import declaration_problems, views_in_words
 from asmh.verify.qa_signers import (PROJECT_FORMAT, REPLACEMENT_FORMAT, QaSignerRegister, independence_problem, signature_valid,
                                     template_digest, template_obligations, verify_attestation)
 
@@ -103,9 +103,17 @@ def obligation_facts(version: int, kind: str, o: Mapping) -> dict:
             "only_prohibitions": sorted(bans) if bans and all(bans) and not o.get("criteria") else []}
 
 
+def view_obligations(m: Mapping) -> list[dict]:
+    """What each list and page of the manifest may leave out, as an obligation of its own: a declaration changed or added after the first
+    manifest excuses what an earlier version called a fault, so it is replaced like a check, with another person's approval (FR-VR-36, CR-0091)."""
+    itf = m.get("interfaces")
+    return [{"id": f"view:{v}", "criteria": [], "leaves_out": said} for v, said in views_in_words(itf if isinstance(itf, Mapping) else {}).items()]
+
+
 def manifest_obligations(m: Mapping, version: int) -> list[dict]:
-    return [obligation_facts(version, kind, o) for kind, k in (("journey", "journeys"), ("check", "checks"))
-            for o in m.get(k) or [] if isinstance(o, Mapping)]
+    return [obligation_facts(version, kind, o) for kind, os in (("journey", m.get("journeys")), ("check", m.get("checks")),
+                                                                ("view", view_obligations(m)))
+            for o in os or [] if isinstance(o, Mapping)]
 
 
 def replaced_obligations(previous: Iterable[Mapping], m: Mapping, mandatory_criteria: Iterable[str],
@@ -438,7 +446,7 @@ class ReplacementApprovalNeeded(PolicyDenied):
 
 
 def _obligations(m: Mapping) -> list[Mapping]:
-    return [o for o in [*(m.get("journeys") or []), *(m.get("checks") or [])] if isinstance(o, Mapping)]
+    return [o for o in [*(m.get("journeys") or []), *(m.get("checks") or []), *view_obligations(m)] if isinstance(o, Mapping)]
 
 
 def _who(principal: Mapping) -> str:

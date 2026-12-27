@@ -36,6 +36,7 @@ OVERFLOWS = 2                     # refused lengths in a row that are answered w
 _LAST_STEPS, _LAST_COMMANDS = 5, 10
 _REFUSED = "[asmh: policy"         # how the runtime begins the result of a call the policy did not let through (asmh.adapters.pi.runtime)
 _REFUSALS = "[asmh: refused by policy so far; the same call is refused again:"
+_REFUSAL_CHARS = 24_000            # about 6,000 tokens of refused calls
 _LAST_NOTES, _NOTE_CHARS = 2, 4000  # what the run was told since its task: the newest ones, as the compaction keeps them (keep_recent_human)
 ARGUMENT_CHARS = 2000            # of one argument of an earlier call, in the record: a written file is in the workspace, all of it in the archive
 
@@ -115,7 +116,8 @@ def history_of(messages: Sequence[Mapping[str, Any]], *, task_first: bool = True
 
 
 def refusals_of(messages: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Every call the policy refused in this session, once each: no strategy may forget one (V-XD-03)."""
+    """Every call the policy refused in this session, once each: no strategy may forget one (V-XD-03). Beyond _REFUSAL_CHARS the oldest are only
+    counted; the archived history holds them."""
     calls: dict[str, str] = {}
     out: dict[str, None] = {}
     for m in messages:
@@ -125,7 +127,13 @@ def refusals_of(messages: Sequence[Mapping[str, Any]]) -> list[str]:
                 calls[str(b.get("id"))] = f"{b.get('name')} {_short(str(args.get('command') or args.get('path') or args.get('kind') or ''))}".strip()
             elif b.get("type") == "tool_result" and (text := _text(b.get("content"))).startswith(_REFUSED):
                 out[f"{calls.get(str(b.get('tool_use_id')), 'a call')}: {_short(text, 500)}"] = None
-    return list(out)
+    kept, room = [], _REFUSAL_CHARS
+    for x in reversed(out):
+        if (room := room - len(x)) < 0:
+            break
+        kept.append(x)
+    left = len(out) - len(kept)
+    return [*([f"{left} more, older than these: they are in the archived history"] if left else []), *reversed(kept)]
 
 
 def told_since(messages: Sequence[Mapping[str, Any]]) -> list[str]:

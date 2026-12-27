@@ -37,9 +37,9 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, one_person, record_digest, thaw
 from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
-                             ReplacementApprovalNeeded, filled_in, load_suite, manifest_obligations, parse_public_key, project_attestation_body,
+                             ReplacementApprovalNeeded, filled_in, load_suite, obligation_content, parse_public_key, project_attestation_body,
                              replaced_obligations, replacement_approval_body, sign_attestation, suite_checks, suite_problems, template_digest,
-                             verdict_body, verify_attestation, withheld)
+                             verdict_body, verify_attestation, view_obligations, withheld)
 
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
@@ -126,7 +126,7 @@ def replacements(packet: Mapping, manifest: Mapping, given: Iterable[Mapping] = 
                                           packet.get("open_defects") or ()):
         keeps.setdefault(old["id"], set()).update(keep)
         versions.setdefault(old["id"], set()).add(old["version"])
-    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"]] if o.get("mandatory", True)}
+    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"], *view_obligations(manifest)] if o.get("mandatory", True)}
     out = [{k: r[k] for k in ("obligation", "by", "reason")} for r in given]
     for i, keep in sorted(keeps.items()):
         if any(r["obligation"] == i for r in out):
@@ -378,6 +378,12 @@ def _confirm(body: Mapping, ask: Callable[[str], str], what: str) -> None:
         raise PolicyDenied("not confirmed: nothing was signed")
 
 
+def _left_out(manifest: Mapping) -> str:
+    """In plain words what the manifest excuses: the records its lists and pages may leave out. Nobody signs it unread."""
+    said = [s for o in view_obligations(manifest) for s in o["leaves_out"]]
+    return "The manifest says which records its lists and pages may leave out:\n" + "".join(f"  {s}\n" for s in said) if said else ""
+
+
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
            ask: Callable[[str], str] = _tty, replaced: Iterable[Mapping] = ()) -> dict:
     """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest. ``replaced``: the
@@ -415,7 +421,7 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
                       for r in manifest.get("replacements") or [])
     _confirm(body, ask, ("Changed since the earlier manifest. Another person than you must approve these replacements before the "
                          f"manifest is registered:\n{changed}" if changed else "")
-                        + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
+                        + _left_out(manifest) + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
                         f"source review), {len(cli)} packaging criteria by the build and install journey, "
                         f"{len(packet['prohibitions'])} prohibitions by the source review.")
     return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}
@@ -436,7 +442,7 @@ def request_problems(request: Mapping) -> list[str]:
         out.append("the packet shown is not the one its author answered")
     if body["qa"] != request["author"]:
         out.append("it names another author than the signature")
-    new, old = {o["id"]: o for o in [*m["journeys"], *(m.get("checks") or [])]}, {}
+    new, old = {o["id"]: o for o in [*m["journeys"], *(m.get("checks") or []), *view_obligations(m)]}, {}
     for p in packet.get("previous") or []:
         old.setdefault(p["id"], []).append((p["version"], p["content"]))
     if not rows:                 # one left out here is refused by the plane: the approval names exactly what is shown
@@ -444,7 +450,7 @@ def request_problems(request: Mapping) -> list[str]:
     if any(withheld(o) is not None for r in rows for o in [*(b["obligation"] for b in r["before"]), *r["after"]]):
         return [*out, "a check is shown by its digest only: give the signed answers of its author (--answers)"]
     for r in rows:
-        shown = sorted((b["version"], next(o["content"] for o in manifest_obligations({"checks": [b["obligation"]]}, 0))) for b in r["before"])
+        shown = sorted((b["version"], obligation_content(b["obligation"])) for b in r["before"])
         if shown != sorted(old.get(r["obligation"], [])):
             out.append(f"{r['obligation']} is not shown as it was")
         listed = [(sorted(x["by"]), str(x.get("reason") or "")) for x in m["replacements"] if x["obligation"] == r["obligation"]]
@@ -474,7 +480,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
     body = replacement_approval_body(project_id=request["project_id"], signed_manifest=request["signed_manifest"],
                                      replaced=[r["obligation"] for r in request["replaced"]], reason=reason, qa_identity=identity,
                                      key_id=key_id, approved_at=_now(), use=use)
-    _confirm(body, ask, f"You approve {len(body['replaced'])} replacements in the manifest {request['author']['identity']} signed.")
+    _confirm(body, ask, _left_out(request["manifest"]) + f"You approve {len(body['replaced'])} replacements in the manifest {request['author']['identity']} signed.")
     return dict(sign(body))
 
 

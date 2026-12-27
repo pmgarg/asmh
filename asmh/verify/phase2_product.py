@@ -120,10 +120,11 @@ class Phase2Product:
         return out
 
     def propose(self, project_id: str, tickets: Iterable[Mapping]) -> list[str]:
-        """Derive and persist the regression scenario of each ticket that has none (idempotent)."""
+        """Derive and persist the regression scenario of each defect that has none (idempotent). A remark is no defect: it stays on its ticket, and
+        no person has to answer for it before the project is done (V-ZE-06)."""
         suite, out = self.suite(project_id), []
         for t in tickets:
-            if t.get("regression_test") not in suite.entries:
+            if t.get("mandatory", True) and t.get("regression_test") not in suite.entries:
                 out.append(suite.propose(t)["id"])
         return out
 
