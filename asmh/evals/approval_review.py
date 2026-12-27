@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
@@ -214,15 +214,17 @@ def no_defect_decision(proof: Any, trust: ReviewerTrust, *, project_id: str, sce
     return dict(packet["content"]["no_defect"]), str(body["reviewer"]["role"])
 
 
-def _body_for_the_person(store: Any, handle: str, purpose: str) -> dict[str, str]:
+def _body_for_the_person(store: Any, handle: str, purpose: str, asked: Iterable[str]) -> dict[str, str]:
     """The body of the test, or where it lies when the bodies are the verification controller's (owner decision I): its service writes it
-    where root alone reads it, and the packet, which this account keeps, binds it by ``body_digest``."""
-    write = getattr(store, "review_body", None)
+    where root alone reads it, and the packet, which this account keeps, binds it by ``body_digest``. `asked`: the other tests that wait for
+    a person's review now, whose files stay."""
+    write = getattr(store, "review_bodies", None)
     return {"body": store.read_body(CONTROLLER, handle, purpose=purpose).decode("utf-8", "replace")} if write is None \
-        else {BODY_AT: write(handle=handle)}
+        else {BODY_AT: write(handles=sorted({handle, *asked}))[handle]}
 
 
-def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, approval: Mapping[str, Any]) -> tuple[dict, dict]:
+def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, approval: Mapping[str, Any],
+               asked: Iterable[str] = ()) -> tuple[dict, dict]:
     """(what is under review, as committed: every record of the subject's id and a protected test's body with the controller's
     analysis of it; what else names this approval: the consultation or wait an escalation belongs to)."""
     subj, pid = dict(approval.get("subject") or {}), approval.get("project_id")
@@ -246,7 +248,7 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             out[f"protected_test/{subj['id']}"] = {
                 **{k: facts.get(k) for k in ("obligation_id", "criterion", "mode", "requirement", "body_digest", "analysis",
                                              "vacuity", "authored_by")},
-                **_body_for_the_person(s, subj["id"], purpose)}
+                **_body_for_the_person(s, subj["id"], purpose, asked)}
             with store.read() as u:
                 q = u.projections.get("requirement", str((facts.get("requirement") or {}).get("id")))
             for c in (thaw(q.data).get("acceptance_criteria") or ()) if q is not None else ():
@@ -292,6 +294,7 @@ class RunnerApprovalReviewer:
         self.refused: list[dict] = []
         self._packets: dict[str, dict] = {}
         self._left: set[tuple[str, str]] = set()
+        self._bodies: dict[str, Any] = {}                       # project -> the tests whose bodies its service was last asked for
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__dict__["op"], name)
@@ -365,6 +368,28 @@ class RunnerApprovalReviewer:
                 f.unlink()
                 self._packets.pop(f.parent.name, None)
 
+    def _asked_tests(self, project_id: str) -> list[str]:
+        """The protected tests whose own review waits for a person now."""
+        return sorted({str(w["subject"]["id"]) for w in self.waiting() if (w["subject"] or {}).get("type") == "protected_test"
+                       and self._packets[w["approval"]]["project_id"] == project_id})
+
+    def _bodies_of_the_asked(self, project_id: str) -> None:
+        """Of the tests that lie unsealed in the verification controller's service those stay that are still asked about: written again after
+        the owner took back a revocation, gone once answered."""
+        asked = self._asked_tests(project_id)
+        if not asked and self._bodies.get(project_id) == []:
+            return
+        try:
+            store = (getattr(self.p.cp, "protected_store_of", None) or (lambda _p: None))(project_id)
+            write = getattr(store, "review_bodies", None)
+            if write is not None:
+                write(handles=asked)
+            self._bodies[project_id] = asked
+        except AsmhError as e:                                  # revoked, or no service now: asked again at the next look, told once
+            if self._bodies.get(project_id) != (why := f"{type(e).__name__}: {e}"):
+                self.log(f"the protected tests that wait for a person's review cannot be read now: {why}")
+            self._bodies[project_id] = why
+
     def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
@@ -437,6 +462,7 @@ class RunnerApprovalReviewer:
                     and (a.data.get("decision_binding") or {}).get("format") == DECISION_FORMAT]
         out = self._questions(project_id)
         self._withdraw_packets(project_id)
+        self._bodies_of_the_asked(project_id)
         for a in asks:
             subj, who = thaw(a.data.get("subject") or {}), thaw(a.data["approver"])
             t = tasks.get(subj.get("id")) if subj.get("type") == "task" else None
@@ -462,7 +488,8 @@ class RunnerApprovalReviewer:
             return known
         d = self.dir / a["id"]
         research = getattr(self.p.cp, "phase2_research", None)
-        content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a) if content is None else (dict(content), {})
+        content, related = content_of(
+            self.p.store, getattr(self.p.cp, "protected_store_of", None), a, self._asked_tests(str(a.get("project_id")))) if content is None else (dict(content), {})
         more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
         content.update(json.loads(json.dumps(more, default=str)))
         packet = {"format": PACKET_FORMAT, "effect": effect or _effect(a, content),

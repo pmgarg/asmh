@@ -45,7 +45,7 @@ KEPT: Mapping[str, tuple[str, ...]] = {
     "signer": ("keys/keyring.json", "keys/retired-projects.json", "signature-log.jsonl", "signature-log.jsonl.count", "key-log.jsonl"),
     "broker": ("spend.json", "calls.jsonl")}
 LEFT: Mapping[str, frozenset[str]] = {
-    "controller": frozenset({"ca", "work", "tmp", "docker", "vm", "images", "seal.key", ".docker", ".config", ".cache", ".local"}),
+    "controller": frozenset({"ca", "work", "tmp", "review", "docker", "vm", "images", "seal.key", ".docker", ".config", ".cache", ".local"}),
     "signer": frozenset({"ca", "kms", "tmp", ".cache", ".sigstore", ".config"}),
     "broker": frozenset({"ca", "tmp", "provider-key", ".cache", ".config"})}
 UNITS = (*KEPT, SEAL_KEY)

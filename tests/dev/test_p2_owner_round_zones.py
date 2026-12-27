@@ -237,7 +237,7 @@ def test_a_person_reads_the_body_of_a_test_where_only_root_does(held, tmp_path, 
     f = Path(t[AR.BODY_AT])
     assert f.read_bytes() == BODIES[h["criterion"]] and stat.S_IMODE(f.stat().st_mode) == 0o600 and stat.S_IMODE(f.parent.stat().st_mode) == 0o700
     with pytest.raises(PolicyDenied, match="no protected test of this project"):
-        held.store.review_body(handle="../../x")
+        held.store.review_bodies(handles=["../../x"])
     d = tmp_path / "reviews" / "approvals" / "apr_1"
     d.mkdir(parents=True)
     (d / "packet.json").write_text(json.dumps({"content": out, "approval": {}, "approval_id": "apr_1"}, default=str))
@@ -249,11 +249,51 @@ def test_a_person_reads_the_body_of_a_test_where_only_root_does(held, tmp_path, 
     # the person's own command: what waits, then this test, with the digest they sign
     zones = {"controller": {"state": str(f.parents[2])}}
     monkeypatch.setattr(R.S, "deployment", lambda _p: zones)
+    monkeypatch.setattr(R.S, "refuse_foreign_code_as_root", lambda: None)             # this test's checkout is not the matter
     monkeypatch.setattr(R.S, "PROJECT_ID", re.compile(r"[a-z_0-9A-Z]+"))
     assert R.main([]) == 0 and f"{h['handle']}  {t['body_digest']}" in capsys.readouterr().out
     assert R.main([h["handle"]]) == 0
     said = capsys.readouterr().out
     assert BODIES[h["criterion"]].decode() in said and t["body_digest"] in said
+
+
+def test_the_bodies_of_the_tests_that_are_asked_about_and_no_other_lie_there(held, tmp_path):  # noqa: F811
+    handles, pid = sorted(r["handle"] for r in held.store.inventory(CONTROLLER, purpose="t")), held.store.project_id
+    live, said, broken = {}, [], []
+    rows = SimpleNamespace(projections=SimpleNamespace(
+        list=lambda kind="": [SimpleNamespace(entity_id=i, state="REQUESTED", entity_type="approval", data=a) for i, a in live.items()] if kind == "approval" else [],
+        get=lambda _t, _i: None))
+
+    def store_of(_p):
+        if broken:
+            raise PolicyDenied("the project's key is revoked")
+        return held.store
+    p = SimpleNamespace(store=SimpleNamespace(read=lambda: contextlib.nullcontext(rows)), cp=SimpleNamespace(protected_store_of=store_of))
+
+    def port():
+        return AR.RunnerApprovalReviewer(p, SimpleNamespace(decide=lambda a: None), tmp_path / "reviews", None, log=said.append)
+    one = port()
+
+    def ask(who, n):
+        live[f"apr_{n}"] = {"id": f"apr_{n}", "project_id": pid, "kind": "ESCALATION", "state": "REQUESTED", "binds_digest": f"sha256:{n}", "required_role": "owner",
+                            "subject": {"type": "protected_test", "id": handles[n]}}
+        return Path(next(iter(who._packet(live[f"apr_{n}"])["content"].values()))[AR.BODY_AT])
+    a, b = ask(one, 0), ask(one, 1)
+    one.settle(pid)
+    assert a.is_file() and b.is_file()                          # the second packet leaves the first's test
+    del live["apr_0"]
+    one.settle(pid)
+    assert not a.exists() and b.is_file()
+    b.unlink()                                                  # a revocation the owner took back
+    broken.append(1)
+    one.settle(pid), one.settle(pid)
+    assert len([x for x in said if "cannot be read now" in x and "revoked" in x]) == 1
+    broken.clear()
+    one.settle(pid)
+    assert b.is_file()
+    live.clear()
+    port().settle(pid)                                          # another process, after the answer
+    assert not b.exists()
 
 
 def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_path, monkeypatch, capsys):
@@ -266,6 +306,7 @@ def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_pat
     (a / "notes; sudo sh.txt").write_text("odd")
     one.symlink_to(a)
     monkeypatch.setattr(R.S, "deployment", lambda _p: {"controller": {"state": str(tmp_path)}})
+    monkeypatch.setattr(R.S, "refuse_foreign_code_as_root", lambda: None)             # this test's checkout is not the matter
     names = [(p, n) for p, n, _f in R.waiting({"state": str(tmp_path)})]
     assert names == [(a.name, "t_0123456789ab"), (a.name, "t_ffffffffffff"), (a.name, "packet"), (b.name, "t_0123456789ab")]
     assert R.main(["t_0123456789ab"]) == 1 and "name the project too" in capsys.readouterr().err

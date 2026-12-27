@@ -179,6 +179,15 @@ def test_the_owners_review_of_its_calls_decides_a_task_without_a_build(asked, an
     assert x.vc.work(x.p.prj) == []
 
 
+def test_a_task_without_a_build_whose_end_was_missed_is_met_again(pl):
+    """The controller stopped between the obligation set and T12: nobody looked at a task without a build again, and the run stood still."""
+    t = elicitation(pl)
+    pl.vc.settle_non_build(t)
+    assert pl.vc.pending(pl.p.prj) == []
+    assert pl.vc.work(pl.p.prj) == [{"task": t, "action": "T12"}] and pl.p.state("task", t) == "SUCCEEDED"
+    assert pl.vc.work(pl.p.prj) == []
+
+
 def test_a_refusal_no_person_can_lift_is_met_again_and_escalated(producer, verifier, tmp_path):  # noqa: F811
     pl = Plane(producer, verifier, tmp_path, evidence=False)
     t = elicitation(pl)

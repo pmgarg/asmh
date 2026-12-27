@@ -61,7 +61,7 @@ def test_sw2_05_one_tasks_verification_never_blocks_the_next(b, monkeypatch, exc
     asked = []
     monkeypatch.setattr(vc, "settled_unfinished", lambda p: ["tsk_first"])
     real = vc.complete
-    monkeypatch.setattr(vc, "complete", lambda t: (_ for _ in ()).throw(exc) if t == "tsk_first" else real(t))
+    monkeypatch.setattr(vc, "complete", lambda t, **kw: (_ for _ in ()).throw(exc) if t == "tsk_first" else real(t, **kw))
     monkeypatch.setattr(vc, "waits", N(held=lambda *a: False, clear=lambda *a: None,
                                        observe=lambda *a, **k: asked.append(a[1]) or {"action": "WAIT_COUNTED"}))
     if action is None:

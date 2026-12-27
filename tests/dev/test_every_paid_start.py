@@ -149,7 +149,7 @@ def _names_it(n: ast.AST, opened: set[str], test_file: bool) -> bool:
 
 def python_places(source: str, test_file: bool = False) -> set[str]:
     nodes = list(places(ast.parse(source)))
-    docs = {id(n.value) for _, n in nodes if isinstance(n, ast.Expr)}
+    docs = {id(n.value) for _, n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     opened = OPENERS | {n.asname for _, n in nodes if isinstance(n, ast.alias) and n.asname and n.name.rsplit(".", 1)[-1] in OPENERS}
     return {name for name, n in nodes if id(n) not in docs and _names_it(n, opened, test_file)}
 
@@ -229,7 +229,9 @@ def test_a_new_paid_driver_is_found_in_every_ordinary_form(driver):
     "def go():\n    subprocess.run('claude -p hi', shell=True)", "def go():\n    subprocess.run(['sh', '-c', 'cd x && claude --model m -p hi'])",
     "def go():\n    subprocess.run(['timeout', '60', 'claude', '-p', 'hi'])", "def go(a):\n    subprocess.run(['claude', *a])",
     "async def go():\n    await asyncio.create_subprocess_exec('claude', '-p', 'hi')", "def go(m):\n    os.system(f'claude --model {m} -p hi')",
-    "def go():\n    subprocess.run(['npx', '@anthropic-ai/claude-code', '-p', 'hi'])"])
+    "def go():\n    subprocess.run(['npx', '@anthropic-ai/claude-code', '-p', 'hi'])",
+    "def go():\n    os.execlp('claude', 'claude', '-p', 'hi')", "def go():\n    asyncio.create_subprocess_exec('claude', '-p', 'hi')",
+    "os.execlp('claude', 'claude', '-p', 'hi')"])
 def test_the_sdk_and_the_command_line_are_found_in_a_test_file_too(driver):
     assert python_places(driver, test_file=True), driver
 

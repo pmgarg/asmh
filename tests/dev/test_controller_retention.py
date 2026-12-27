@@ -603,3 +603,97 @@ def test_a_cut_off_key_file_is_named_with_the_way_on(svc, which):
             svc.start()
     file.write_bytes(good)
     svc.start()
+
+
+# ---------------------------------------------------------------------------------------------- V-P1A-01: the packet of the test review
+
+def _packet(svc, session, handles):
+    from asmh.verify import controller_bodies as B
+    st = session.real.store
+    rows = {r["handle"]: r for r in st.inventory(CONTROLLER, purpose=B.REVIEW)}
+    tests = [B.packet_test(rows[h], st.review_facts(CONTROLLER, h, purpose=B.REVIEW), {"id": rows[h]["criterion"]}, []) for h in handles]
+    return json.loads(json.dumps({"project_id": session.real.project, "suite_digest": st.suite_digest(), "tests": tests}, default=list))
+
+
+def _in_plain_text(svc):
+    return [p for p in (svc.root / "c").rglob("*") if p.is_file() and b"def test" in p.read_bytes()]
+
+
+@pytest.mark.parametrize("ends", ["shred", "revoke", "period", "answered"])
+def test_the_packet_with_the_tests_in_plain_text_goes_with_them(svc, ends):
+    from asmh.verify import controller_bodies as B
+    from tests.dev.test_controller_orders import _ask, _order
+    prj, other = new_id("prj"), new_id("prj")
+    s, handles = _fill(svc.now, prj)
+    o, theirs = _fill(svc.now, other)
+    s.real.id = o.real.id = "vs_1"
+    for x, hs in ((s, handles), (o, theirs)):
+        B.review_packet(x.real, packet=_packet(svc, x, hs))
+    c = svc.look(prj)
+    listed = [x for x in c.holdings()["items"] if x[0].endswith("packet of the test review")]
+    assert len(_in_plain_text(svc)) == 2 and [x[1:3] for x in listed] == [["TEST_DATA", _scope(c)]]
+    (B.packet_dir(svc.now, prj) / ".half.tmp").write_text("def test_cut_off(): pass")
+    if ends == "answered":
+        B.review_packet(s.real, packet=None)
+    elif ends == "period":
+        svc.days = 366
+        c.end_scope(_scope(c), 365)
+    else:
+        _ask(c, prj, ends, _order(ends, prj))
+    assert [p.parent.name for p in _in_plain_text(svc)] == [other]                       # the other project's stays
+    svc.restart()
+    assert not [x for x in svc.look(prj).holdings()["items"] if "packet" in x[0]] and not B.packet_dir(svc.now, prj).exists()
+
+
+@pytest.mark.parametrize("ends", ["shred", "revoke", "period", "answered", "other answered"])
+def test_the_body_a_person_reads_goes_with_its_question_and_no_sooner(svc, ends):
+    """The two kinds of review share a folder: the answer to the packet of all tests took the body of a test another approval still asked about."""
+    from asmh.verify import controller_bodies as B
+    from tests.dev.test_controller_orders import _ask, _order
+    prj = new_id("prj")
+    s, handles = _fill(svc.now, prj)
+    s.real.id = "vs_1"
+    packet = Path(B.review_packet(s.real, packet=_packet(svc, s, handles)))
+    at = B.review_bodies(s.real, handles=handles)
+    first = [Path(p).stat().st_ino for p in at.values()], len(svc.now.entries(prj))
+    assert B.review_bodies(s.real, handles=handles) == at and ([Path(p).stat().st_ino for p in at.values()], len(svc.now.entries(prj))) == first
+    (packet.parent / f".{handles[0]}.txt.cut.tmp").write_text("def test_cut_off(): pass")
+    c = svc.look(prj)
+    if ends == "answered":
+        assert B.review_bodies(s.real, handles=[]) == {}
+    elif ends == "other answered":
+        B.review_packet(s.real, packet=None)
+        assert not packet.exists() and all(Path(p).is_file() for p in at.values())
+        B.review_bodies(s.real, handles=[])
+        assert not packet.parent.exists()
+    elif ends == "period":
+        svc.days = 366
+        c.end_scope(_scope(c), 365)
+    else:
+        _ask(c, prj, ends, _order(ends, prj))
+    assert _in_plain_text(svc) == ([packet] if ends == "answered" else [])
+    if ends == "revoke":
+        with pytest.raises(PolicyDenied):
+            B.review_bodies(s.real, handles=handles)
+        assert not _in_plain_text(svc)
+
+
+def test_the_packet_is_written_again_only_where_it_is_gone_or_not_whole(svc):
+    from asmh.verify import controller_bodies as B
+    prj = new_id("prj")
+    s, handles = _fill(svc.now, prj)
+    s.real.id = "vs_1"
+    packet = _packet(svc, s, handles)
+    path = Path(B.review_packet(s.real, packet=packet))
+    first = path.stat().st_ino, len(svc.now.entries(prj))
+    assert Path(B.review_packet(s.real, packet=packet)) == path and (path.stat().st_ino, len(svc.now.entries(prj))) == first
+    whole = path.read_bytes()
+    for harm in (lambda: path.unlink(), lambda: path.write_bytes(whole[:-9]), lambda: path.write_bytes(whole.replace(b"assert", b"print", 1))):
+        harm()
+        B.review_packet(s.real, packet=packet)
+        assert path.read_bytes() == whole
+    svc.now.withheld[prj] = "REVOKED"                                                    # the order came while the packet was written
+    path.unlink()
+    with pytest.raises(PolicyDenied, match="revoked"):
+        B.review_packet(s.real, packet=packet)
+    assert not _in_plain_text(svc)

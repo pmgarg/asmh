@@ -17,8 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest
-from asmh.core.screen import on_screen
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest, on_screen
 from asmh.security import api as S
 from asmh.verify.controller_bodies import PACKET_FILE
 
