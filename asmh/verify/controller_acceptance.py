@@ -51,6 +51,8 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     except FileNotFoundError:                                      # asked again: the accepted one, whose first answer may have been lost
         old = [e for e in session.service.qa.read(session.project) if e["signed"]["body"]["packet_digest"] == record_digest(thaw(dict(packet)))]
         return {"manifest": outline(old[-1]["manifest"]), "signed": old[-1]["signed"]} if old else None
+    except OSError as e:
+        raise Unavailable(f"OWNER: {file.name} is there but the verification service cannot read it ({type(e).__name__})") from None
     try:
         a = json.loads(raw)
         if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict) or not isinstance(a.get("signed"), dict):

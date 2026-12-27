@@ -638,7 +638,7 @@ def _(tmp, mp):
     RF._SAID.clear()
     said: list[str] = []
     ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
-    ch.dir, ch.suite, ch.require_use, ch.log = tmp, {"suite": {}, "digest": "sha256:s"}, None, said.append
+    ch.dir, ch.suite, ch.require_use, ch.log, ch.answers = tmp, {"suite": {}, "digest": "sha256:s"}, None, said.append, None
     mp.setattr(Q, "suite_problems", lambda manifest, suite: [])
     pv = SimpleNamespace(qa_packet=lambda p: {"criteria": [], "open_defects": []}, manifest_problems=lambda p: ["none"],
                          register_signed=lambda *a, **k: SimpleNamespace(id="m1"))
@@ -694,7 +694,30 @@ CLI = "a command a person runs on a file they name: the error is on their screen
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"
 SCREEN = "for the owner's listing only; what counts is read by a function with a row"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
+@row("signed QA manifest with the verification service", "verify/controller_acceptance:answer", absent="nothing", names="signed QA manifest")
+def _(tmp, mp):
+    from asmh.core.api import record_digest
+    from asmh.verify import controller_acceptance as A
+    from asmh.verify import controller_product as P
+    from asmh.verify.acceptance_suite import ANSWER_FORMAT
+    mp.setattr(A, "_suite", lambda service, sha256: {"suite": {}, "digest": "sha256:s"})
+    mp.setattr(A, "suite_problems", lambda manifest, suite: [])
+    mp.setattr(P, "signed_use", lambda *a: None)
+    packet = {"project_id": "prj_a"}
+    f = put(tmp / "answer-prj_a.json", {"format": ANSWER_FORMAT, "manifest": {}, "signed": {"signature": "s", "body": {
+        "acceptance": {"digest": "sha256:s"}, "packet_digest": record_digest(packet), "manifest_digest": "sha256:m"}}})
+    service = SimpleNamespace(acceptance=tmp, qa=SimpleNamespace(read=lambda p: [], append=lambda p, e: None), ledger=lambda p, e: None)
+
+    def read():
+        try:
+            return A.answer(SimpleNamespace(service=service, project="prj_a", id="s1"), packet=packet, sha256="x")
+        except AsmhError as e:
+            raise Told(str(e).replace("answer-prj_a.json", "signed QA manifest")) from None
+    return f, read
+
+
 ELSEWHERE = {
+    "evals/qa_review:QaManifestChannel._answered": "through review_files.placed; it moves aside what was answered and decides nothing",
     "core/documents:read": "test_the_shared_reader, and every row that reads through it",
     "adapters/pi/runtime:main": "a program inside the container, on the spec its own supervisor wrote a moment before",
     "adapters/proposal_tool:_overlay": PACKAGED, "adapters/stages:_schema": PACKAGED,
