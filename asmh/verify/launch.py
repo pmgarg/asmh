@@ -36,11 +36,12 @@ from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, canonical_json, patterns, record_digest, thaw
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 from asmh.verify.disk import DISK_SCHEMA
 
 CR = "CR-0020"
-NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+NAME_PATTERN = "^[A-Z][A-Z0-9_]{0,63}$"          # as a JSON Schema writes it (there `$` is the end of the value)
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 CHANNELS = ("ENV",)
 TYPES = ("string", "integer", "boolean")
 RESERVED_LAUNCH_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR", "HOSTNAME",
@@ -113,7 +114,7 @@ _SETTING = {
     "type": "object", "additionalProperties": False,
     "required": ["name", "channel", "type", "criteria", "sensitive"],
     "properties": {
-        "name": {"type": "string", "pattern": NAME_RE.pattern},
+        "name": {"type": "string", "pattern": NAME_PATTERN},
         "channel": {"type": "string", "enum": list(CHANNELS)},
         "type": {"type": "string", "enum": list(TYPES)},
         "pattern": {"type": "string", "minLength": 1, "maxLength": 512},
@@ -132,7 +133,7 @@ _SETTING = {
 }
 _LAUNCH = {"type": "object", "additionalProperties": False, "required": ["settings"],
            "properties": {"settings": {"type": "object", "minProperties": 1, "maxProperties": 16,
-                                       "propertyNames": {"pattern": NAME_RE.pattern},
+                                       "propertyNames": {"pattern": NAME_PATTERN},
                                        "additionalProperties": {"type": "string", "maxLength": MAX_VALUE}}}}
 
 
@@ -144,7 +145,7 @@ def overlay_schemas() -> dict[str, dict]:
     dc["title"] = f"{dc.get('title', '')} ({CR} overlay)"
     dc["properties"]["configuration"] = {"type": "array", "items": _SETTING}
     item = dc["properties"]["test_obligations"]["items"]
-    item["properties"]["launch_settings"] = {"type": "array", "items": {"type": "string", "pattern": NAME_RE.pattern},
+    item["properties"]["launch_settings"] = {"type": "array", "items": {"type": "string", "pattern": NAME_PATTERN},
                                              "uniqueItems": True}
     pt = copy.deepcopy(k5().schema("artifacts/protected-test.schema.json"))
     pt["$id"] = pt["$id"].replace("protected-test.schema.json", "protected-test.cr-0020.schema.json")
@@ -188,7 +189,7 @@ def _cached(key: str):
     from jsonschema import Draft202012Validator
     s = overlay_schemas()[key]
     Draft202012Validator.check_schema(s)
-    return Draft202012Validator(s, registry=k5().registry)
+    return validator_for(s, registry=k5().registry)
 
 
 OVERLAY_KEYS = {"design-compilation": "artifacts/design-compilation.cr-0020.schema.json",

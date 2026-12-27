@@ -14,7 +14,7 @@ def _norm(name: str) -> str:
 
 
 _VER = re.compile(r"^(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
-                  r"(?:(?P<pre_l>a|b|rc)(?P<pre_n>[0-9]+))?(?:\.post(?P<post>[0-9]+))?(?:\.dev(?P<dev>[0-9]+))?$")
+                  r"(?:(?P<pre_l>a|b|rc)(?P<pre_n>[0-9]+))?(?:\.post(?P<post>[0-9]+))?(?:\.dev(?P<dev>[0-9]+))?\Z")
 _INF = float("inf")
 
 
@@ -49,7 +49,7 @@ def _prefix_match(version: str, prefix: str) -> bool:
 def satisfies(version: str, spec: str) -> bool:
     """`version` against one PEP 440 specifier set (comma separated; ==, !=, <=, >=, <, >, ~=, ===, ==X.*)."""
     for clause in [c.strip() for c in spec.split(",") if c.strip()]:
-        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)$", clause)
+        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)\Z", clause)
         if not m:
             raise ValidationError(f"specifier {clause!r} is not understood (fail closed)")
         op, want = m.groups()

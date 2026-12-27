@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reconcile the kit inventory against the actual baseline sources. Usage: reconcile.py <baseline> <inventory.json>"""
+"""Reconcile the kit inventory against the actual baseline sources. Usage: reconcile_inventory.py <baseline> <inventory.json>
+Ends 1 when anything differs or a source gave no rows to compare (P0C-09: it printed the differences and ended 0)."""
 import csv,json,re,sys,os,glob,yaml
 root,invp=sys.argv[1],sys.argv[2]; inv=json.load(open(invp)); out={}
 # requirements: RTM csv
@@ -39,4 +40,14 @@ status=Counter(row.rstrip(' |').split('|')[-1].strip() for row in rows.values())
 out['risks']=dict(register=len(rows),inventory=len(iri),missing=sorted(set(rows)-set(iri)),extra=sorted(set(iri)-set(rows)),row_mismatch=[k for k in rows if k in iri and rows[k].strip()!=iri[k]['source_row'].strip()],register_status=dict(status))
 # phase exit checks
 out['phase_exit_checks']=len(inv['phase_exit_checks'])
+# every list above is a list of differences; the counts must agree too, and nothing found is no agreement
+differs=[f"{g}.{k}" for g,v in out.items() if isinstance(v,dict) for k,x in v.items() if isinstance(x,list) and x]
+q,s,c,r,a=(out[g] for g in ('requirements','stories','research_cards','risks','acceptance'))
+differs+=[n for n,x,y in (('requirements.mc',q['mc_rtm'],q['mc_inv']),('requirements.count',q['rtm'],q['inventory']),('requirements.records',q['inventory'],len(inv['requirements'])),
+  ('stories.count',s['backlog'],s['inventory']),('stories.records',s['inventory'],len(inv['stories'])),
+  ('research_cards.count',c['source'],c['inventory']),('research_cards.records',c['inventory'],len(inv['research_cards'])),
+  ('risks.count',r['register'],r['inventory']),('risks.records',r['inventory'],len(inv['risks']))) if x!=y]
+differs+=[n for n,x in (('no requirements',q['rtm']),('no stories',s['backlog']),('no cards',c['source']),('no risks',r['register']),('no acceptance tests',a['catalogue_ids']),('no phase exit checks',out['phase_exit_checks'])) if not x]
+out['differs']=differs
 print(json.dumps(out,indent=1))
+sys.exit(1 if differs else 0)

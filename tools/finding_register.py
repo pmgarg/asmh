@@ -33,7 +33,7 @@ BUILDER = ("CORRECTED", "IN_PROGRESS", "NOT_STARTED", "DEFERRED")
 # the least advanced part, so one owner's CORRECTED never hides another owner's open part.
 PROGRESS = {"NOT_STARTED": 0, "IN_PROGRESS": 1, "DEFERRED": 2, "CORRECTED": 3}
 EVIDENCE_KINDS = ("COMPOSED_TEST", "CI", "KVM", "REAL_MODEL", "DOCUMENT")
-RUN = re.compile(r"^https://github\.com/pmgarg/asmh/actions/runs/\d+(/job/\d+)?$")
+RUN = re.compile(r"^https://github\.com/pmgarg/asmh/actions/runs/\d+(/job/\d+)?\Z")
 CR_ID = re.compile(r"CR-[0-9]{4}")
 CR_STATUS = re.compile(r"\bStatus:\s*\**\s*([A-Z_]+)")
 

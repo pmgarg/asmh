@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 from asmh.core.floors import floors
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import ValidationError, record_digest
+from asmh.schemas import validator_for
 
 TIGHTEN_RULES = ("fixed_true", "decrease", "subset", "superset", "subset_per_key", "fixed")
 
@@ -40,7 +41,7 @@ class ConfigModel:
     mandatory: frozenset[str]
 
     def validator(self) -> Draft202012Validator:
-        return Draft202012Validator(thaw(self.schema))
+        return validator_for(thaw(self.schema))
 
 
 def _read(name: str) -> str:

@@ -29,6 +29,7 @@ from jsonschema import Draft202012Validator
 from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.stats import Interval, qualified_verdict
+from asmh.schemas import validator_for
 
 SECTIONS = ("mandatory_acceptance", "functional_acceptance", "optimisation_target")
 CATEGORIES = ("AGENT", "MULTI_STEP", "PROJECT", "PRODUCT", "DELIVERY", "BUSINESS", "COST_TELEMETRY")
@@ -66,7 +67,7 @@ def metric_catalogue() -> Mapping:
 def _validator() -> Draft202012Validator:
     schema = json.loads(_read("phase-exit-report.schema.json"))
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema)
+    return validator_for(schema)
 
 
 @lru_cache(maxsize=1)

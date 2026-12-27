@@ -24,7 +24,7 @@ METADATA_NAMES = frozenset({"metadata", "metadata.goog", "metadata.google.intern
 _EXTRA_DENY_V4 = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15",
                                                     "100.100.100.200/32")]
 _EXTRA_DENY_V6 = [ipaddress.ip_network(n) for n in ("fd00:ec2::254/128", "64:ff9b:1::/48")]
-_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)\Z")
 
 
 @dataclass(frozen=True)

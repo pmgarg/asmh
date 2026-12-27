@@ -31,7 +31,7 @@ from typing import Any, Mapping
 import yaml
 
 from asmh.core.interfaces import ValidationError, new_id
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 # FR-RT-12 (owner, 2026-12-24; CR-0049): a builder is offered at most six tools, so the body schema of a kind is a
@@ -103,9 +103,8 @@ def _ref_overlay(key: str) -> dict[str, Any] | None:
 @lru_cache(maxsize=None)
 def overlay_validator(kind: str):
     """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
-    from jsonschema import Draft202012Validator
     ov = _overlay(kind)
-    return None if ov is None else Draft202012Validator(ov, registry=k5().registry)
+    return None if ov is None else validator_for(ov, registry=k5().registry)
 
 
 def _controller_only(schema: Any) -> bool:

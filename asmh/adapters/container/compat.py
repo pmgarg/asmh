@@ -110,4 +110,4 @@ def remove(name: str) -> None:
 def bridge_gateway() -> str:
     r = _run(["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], timeout=20)
     gw = r.stdout.strip()
-    return gw if r.returncode == 0 and re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) else "172.17.0.1"
+    return gw if r.returncode == 0 and re.match(r"^\d+\.\d+\.\d+\.\d+\Z", gw) else "172.17.0.1"

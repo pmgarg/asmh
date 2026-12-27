@@ -40,6 +40,10 @@
     {
      "file": "invalid-undeclared-member.json",
      "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-newline-expected_binds_digest.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -136,6 +140,10 @@
     {
      "file": "invalid-out-of-enum-kind.json",
      "keyword": "enum"
+    },
+    {
+     "file": "invalid-newline-repository.json",
+     "keyword": "format"
     }
    ],
    "valid": [
@@ -178,6 +186,14 @@
     {
      "file": "invalid-undeclared-member.json",
      "keyword": "additionalProperties"
+    },
+    {
+     "file": "invalid-newline-scope_requirements-0-id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-newline-source_commit.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -354,6 +370,10 @@
     {
      "file": "invalid-format-date-time-expires_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-expires_at.json",
+     "keyword": "format"
     }
    ],
    "valid": [
@@ -400,6 +420,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-mandatory_criteria-0.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -500,6 +524,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-capabilities-0-depends_on-0.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -546,6 +574,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-claims-0-id.json",
+     "keyword": "pattern"
     },
     {
      "audit_case": "N11",
@@ -651,6 +683,18 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-interfaces-0-id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-newline-nodes-0-id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-newline-test_obligations-0-id.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -766,6 +810,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-assumptions-0-id.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -1065,6 +1113,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-regions-0-lines.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -1244,6 +1296,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-contract_version.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -1352,6 +1408,14 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-units-0-unit_id.json",
+     "keyword": "pattern"
+    },
+    {
+     "file": "invalid-newline-work_packages-0-id.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -1435,6 +1499,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-tests-0-handle.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -1587,6 +1655,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-subtasks-0-id.json",
+     "keyword": "pattern"
     },
     {
      "audit_case": "N26",
@@ -1901,6 +1973,10 @@
      "keyword": "format"
     },
     {
+     "file": "invalid-newline-component.json",
+     "keyword": "pattern"
+    },
+    {
      "audit_case": "N29",
      "file": "invalid-N29-usage-without-cache-split.json",
      "keyword": null
@@ -1929,6 +2005,10 @@
     {
      "file": "invalid-format-date-time-created_at.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-items-0-id.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
@@ -2792,6 +2872,10 @@
     {
      "file": "invalid-format-date-time-ts.json",
      "keyword": "format"
+    },
+    {
+     "file": "invalid-newline-transition_id.json",
+     "keyword": "pattern"
     }
    ],
    "valid": [
