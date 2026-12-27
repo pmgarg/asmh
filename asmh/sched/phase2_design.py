@@ -487,11 +487,12 @@ def said_by_criterion(submitted: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def said_by_proposal(proposal: Mapping[str, Any], submitted: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The same, of what the compiler made of a submission: with the effects of the criteria that the submission says nothing about and
-    that keep what the design before it said of them."""
+    """The same, of what the compiler made of a submission: its side effects are the compiled ones, also where a criterion keeps what the
+    design before it said (one that the submission leaves out, or that a redesign was not asked to change: V-ZBE-01)."""
     said = {o["id"]: o for o in (submitted or {}).get("test_obligations") or ()}
     for c, effects in (proposal.get("side_effects") or {}).items():
-        said.setdefault(c, {"id": c, "contract": {"expected": {**{f: [] for f in DS.SAID_FIELDS}, "side_effects": list(effects)}}})
+        e = said[c]["contract"]["expected"] if c in said else {f: [] for f in DS.SAID_FIELDS}
+        said[c] = {"id": c, "contract": {"expected": {**e, "side_effects": list(effects)}}}
     return {"test_obligations": [said[c] for c in sorted(said)]}
 
 

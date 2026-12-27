@@ -204,6 +204,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "OWN escalation ask (its id kept on the gap record; with WaitBounds, the ask-only wait's own ask via "
         "WaitBounds.owner_decision, checkpoint 23 pass 3 P3-ER-02) picks the disposition, used once per gap record "
         "(optimistic concurrency); a lapsed ask is only asked again; P07 is not relaxed by it"),
+    "asmh/sched/design_stage.py::_noes_before": (
+        "NON_AUTHORITY", "V-UBA-01, V-YAD-02: which earlier gap records hold a no of the owner; one whose decision is GRANTED hands on "
+        "no noes. It only words the next question and picks the kind of task a further no opens; authorises nothing"),
     "asmh/sched/waits.py::dispose": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
         "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
@@ -315,9 +318,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/design_stage.py::_reviews": (
         "NON_AUTHORITY", "A's design-stage controller: which (artifact, digest) pairs already have a REQUESTED or "
         "GRANTED REVIEW, only to avoid requesting a second review; authorises nothing (P05/P07 use granted_on)"),
-    "asmh/sched/design_stage.py::_noes_before": (
-        "NON_AUTHORITY", "V-YAD-02: which earlier noes a new capability gap carries on; a gap whose recorded decision is GRANTED has none "
-        "to hand on; authorises nothing (its answer is consumed by _gap_dispositions)"),
     "asmh/sched/design_stage.py::spec_denial": (
         "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
         "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
