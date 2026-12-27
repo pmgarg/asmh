@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import importlib
 import json
-import subprocess
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from asmh.core.api import InMemoryStateStore, Unavailable
 from asmh.evals import qa_review as Q
 from asmh.evals.conductor import UNREADABLE_NEED, Conductor
 from tests.dev import acceptance_run as A
+from tests.dev import protected_ref as PR
 from tests.dev import test_cp33_independent_qa as T
 from tests.dev.test_cp33_acceptance_run import RUN, listed, owner, registered  # noqa: F401 (fixture)
 
@@ -22,11 +24,12 @@ STAND_IN = {"kvm_real_model_trial": 7, "kvm_real_attended_trial": 7, "kvm_rm_res
 QA_PERSON = {"kvm_real_e07_trial", "kvm_real_e07_body", "kvm_real_e07_rehearsal", "kvm_real_protected_e05", "kvm_real_attended_e07_trial",
              "kvm_real_attended_e07_body"}
 NO_PRODUCT = {"kvm_rm_design_eval"}                       # grades designs: no manifest, no product
+NO_MODEL = {"kvm_real_cancel_drill"}                      # the free cancellation drill: a scripted trial without a key (decision 30)
 
 
 def test_every_driver_the_paid_workflow_accepts_is_classified():
     names = {f.stem for pat in ("kvm_real_*.py", "kvm_rm_*.py") for f in (A.ROOT / "tests/dev").glob(pat)}
-    assert names == set(STAND_IN) | QA_PERSON | NO_PRODUCT
+    assert names == set(STAND_IN) | QA_PERSON | NO_PRODUCT | NO_MODEL
 
 
 @pytest.mark.parametrize("name", STAND_IN)
@@ -60,16 +63,17 @@ def test_a_run_nobody_could_sign_for_is_refused_before_it_spends(owner):  # noqa
         A.acceptance_for(RUN, suites=listed(owner[1]), signers=gone)
 
 
-def test_a_hanging_fetch_is_a_failed_read(monkeypatch):
-    seen = {}
-
-    def run(argv, **kw):
-        seen.update(kw)
-        raise subprocess.TimeoutExpired(argv, kw["timeout"])
-    monkeypatch.setattr(A.subprocess, "run", run)
-    with pytest.raises(A.AcceptanceRefused, match="could not be fetched"):
-        A.protected_file(A.SUITES_PATH)
-    assert seen["timeout"] == A.FETCH_TIMEOUT_S
+def test_a_hanging_fetch_is_a_failed_read(monkeypatch, tmp_path):
+    """The one reader of the protected ref (tests/dev/protected_ref.py) gives a fetch that never answers a time, and the refusal says so."""
+    (tmp_path / "git").write_text("#!/bin/sh\nexec sleep 60\n")
+    (tmp_path / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setattr(PR, "FETCH_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(PR, "PAUSES_S", ())
+    began = time.monotonic()
+    with pytest.raises(A.AcceptanceRefused, match="could not be (fetched|read)"):
+        A.protected_file(A.SUITES_PATH, tmp_path)
+    assert time.monotonic() - began < 30
 
 
 def test_a_run_waits_while_the_register_cannot_be_read_and_the_signed_answer_stays(tmp_path):
