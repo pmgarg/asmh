@@ -6,7 +6,8 @@ Runs on the runner machine as the runner user. How to set the timer and how to r
       every trial store that no process holds: daily backup, monthly restore drill, retention, key backup, the owner's
       signed operations. Prints one JSON document; exit 1 when a store was refused or a job failed. --signer-zone: the signing
       service of the proofs of deletion runs beside the job and ends with it; its keys are in DIR, on the custody volume.
-      --signer: the client directory of a signing service that runs already. Neither: nothing is ever deleted.
+      --signer: the client directory of a signing service that runs already. Neither: nothing is ever deleted. A service that
+      does not start: the backups, drills and checks still run, nothing is deleted, exit 1.
   data_protection_job.py backups [--config FILE]
       the backups on the volume, oldest first, with the number of events shipped after them.
   data_protection_job.py restore [--config FILE] --backup NAME --to DIR
@@ -42,13 +43,27 @@ from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: 
 
 @contextmanager
 def _signer(a):
-    """The signing service of the lifecycle manager for the projects of the deployment, or None."""
+    """(the signing service of the lifecycle manager for the projects of the deployment or None, what is wrong with it). V-WB-02: only
+    a deletion needs it, so a service that does not start never keeps a store from its backup and its checks."""
+    zone, signer, bad = None, None, []
+    try:
+        signer, zone = _start(a)
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with the service is said, and fails the job at its end
+        bad = [f"the signing service does not start, so nothing past its retention period is deleted: {type(e).__name__}: {e}"[:600]]
+    try:
+        yield signer, bad
+    finally:
+        if zone is not None:
+            zone.close()
+
+
+def _start(a):
+    """(client of the service, the zone this process runs for it or None)."""
     from asmh.security.api import LIFECYCLE, logged_projects, unencrypted_paths
     from asmh.security.project_signer import RemoteSigner
     from asmh.security.signer_deploy import LocalZone
     if (a.signer is None and a.signer_zone is None) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
-        yield None                                     # no service named, or a volume is closed: the job says that and touches nothing
-        return
+        return None, None                              # no service named, or a volume is closed: the job says that and touches nothing
     projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
     for db in sorted(Path(a.state_root).expanduser().glob(f"*/{SM.STORE_FILE}")):
         try:
@@ -60,17 +75,17 @@ def _signer(a):
         if doc["identity"] != LIFECYCLE or not projects <= set(doc["projects"]):
             raise ValueError(f"{a.signer} is the client of {doc['identity']}, and it is not certified for "
                              f"{sorted(projects - set(doc['projects']))}: the job needs {LIFECYCLE} for every project")
-        yield RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
-                           project_id=None)
-        return
+        return RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
+                            project_id=None), None
     bad = unencrypted_paths({"the signing service": Path(a.signer_zone).expanduser()})
     if bad:
         raise ValueError("; ".join(bad))
     zone = LocalZone(Path(a.signer_zone).expanduser(), {LIFECYCLE: sorted(projects)})
     try:
-        yield zone.client(LIFECYCLE)
-    finally:
+        return zone.client(LIFECYCLE), zone
+    except BaseException:
         zone.close()
+        raise
 
 
 def _passphrase(new: bool) -> str:
@@ -103,9 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            with _signer(a) as signer:
+            with _signer(a) as (signer, unsigned):
                 out = SM.maintain(a.state_root, a.config, signer=signer, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
-            bad = SM.problems(out)
+            bad = unsigned + SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []
         elif a.cmd == "recovery-copy":

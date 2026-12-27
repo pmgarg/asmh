@@ -136,6 +136,8 @@ class OwnerOperations:
         if f.is_symlink() or not f.is_file():
             return True, f"{f.name}: ignored: not a file"
         raw = f.read_bytes()
+        if not _whole(raw):
+            return True, f"{f.name}: waits: not JSON, or only a part of it: is it still being copied? Put the whole file there, or take it away"
         try:
             rid = self.apply(project_id, _parse(raw))
         except (PolicyDenied, ValidationError, NotFound) as e:
@@ -161,7 +163,7 @@ class OwnerOperations:
             if f.name == QUESTIONS_FILE:
                 continue
             try:
-                hold = _claims(_parse(f.read_bytes()))["capability"] == "LEGAL_HOLD"
+                hold = not _whole(raw := f.read_bytes()) or _claims(_parse(raw))["capability"] == "LEGAL_HOLD"        # V-WB-04: a part of a file may be a hold
             except ValidationError:
                 hold = False                                # no operation at all: the owner's round refuses it with the reason
             except OSError:
@@ -399,6 +401,17 @@ def _exactly(target: Mapping[str, Any], *names: str) -> None:
 
 def _no_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
+
+
+def _whole(raw: bytes) -> bool:
+    """Whether the bytes are a whole JSON text. A file that is still being copied is none."""
+    try:
+        json.loads(raw)
+    except ValueError:
+        return False
+    except RecursionError:                                       # refused with its reason
+        return True
+    return True
 
 
 def _parse(raw: bytes) -> Mapping[str, Any]:

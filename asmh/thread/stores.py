@@ -24,7 +24,7 @@ import sqlite3
 import stat
 import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json
 
@@ -71,7 +71,8 @@ class ArtifactStore:
         project and every object is sealed on disk under that project's content key, its digest and data class bound
         as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes.
         SEC-01: the key is the one of the object's class and day of writing. `expire` deletes the objects of such a scope at the
-        end of its retention period; the digest and the class stay (`<digest>.class`, `<digest>.expired`)."""
+        end of its retention period; the digest and the class stay (`<digest>.class`, `<digest>.expired`), and must be the
+        ones the plane's log lists for that scope."""
         if cipher is not None and not (isinstance(project_id, str) and project_id.startswith("prj_")):
             raise ValidationError("an encrypted artifact store is bound to one project (prj_ id)")
         self.root, self.project_id, self.cipher = Path(root), project_id, cipher
@@ -103,6 +104,7 @@ class ArtifactStore:
         except FileExistsError:
             if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
                 # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
+                self._require_listed(str(self.cipher.scope_of(p.read_bytes())))
                 self._remove(p, str(self.cipher.scope_of(p.read_bytes())))
                 return self.put(data, data_class=data_class)
             self.get(digest)                    # existing object must still match its digest
@@ -130,7 +132,6 @@ class ArtifactStore:
             os.unlink(p)
             tag_path.unlink(missing_ok=True)
             raise
-        p.with_name(p.name + ".expired").unlink(missing_ok=True)      # deleted once, and now written again
         return digest
 
     def _stored(self, digest: str, tag: str, data: bytes) -> bytes:
@@ -163,23 +164,60 @@ class ArtifactStore:
         return out
 
     @staticmethod
-    def _remove(p: Path, scope: str) -> None:
-        p.with_name(p.name + ".expired").write_text(scope)
+    def _ended(p: Path) -> list[str]:
+        """The scopes `p` was deleted with: one line each in `<digest>.expired`, which stays when the same bytes are written again."""
+        try:
+            return p.with_name(p.name + ".expired").read_text().split()
+        except FileNotFoundError:
+            return []
+
+    def _remove(self, p: Path, scope: str) -> None:
+        ended = self._ended(p)
+        if scope not in ended:
+            note = p.with_name(p.name + ".expired")
+            tmp = note.with_name(f".{p.name}.{os.getpid()}-{threading.get_ident()}.expired")
+            tmp.write_text("\n".join([*ended, scope]))
+            os.replace(tmp, note)
         p.unlink()
+
+    def named(self) -> dict[str, set[str]]:
+        """Scope -> the digests of every object that is sealed under it or, by its note, was deleted with it."""
+        out: dict[str, set[str]] = {}
+        for tag_path in self.root.glob("??/*.class"):
+            p = tag_path.with_suffix("")
+            scopes = set(self._ended(p))
+            if p.is_file():
+                try:
+                    with open(p, "rb") as f:
+                        scopes.add(str(self.cipher.scope_of(f.read(1024))))
+                except PolicyDenied:
+                    pass                                    # not sealed: reported where the boundary is checked, refused where it is read
+            for scope in scopes:
+                out.setdefault(scope, set()).add("sha256:" + p.name)
+        return out
+
+    def _require_listed(self, scope: str) -> None:
+        """V-WB-05: a header or a note that names an expired scope proves nothing by itself; the log lists what was deleted."""
+        self.cipher.require_listed(self.project_id, scope, "artifacts", self.named().get(scope, set()))
 
     def get(self, digest: str) -> bytes:
         p = self._path(digest)
         try:
             st = os.lstat(p)
         except FileNotFoundError:
-            gone = p.with_name(p.name + ".expired")
-            if self.cipher is not None and gone.is_file() and self.cipher.expired(self.project_id, gone.read_text()):
-                raise NotFound(f"artifact {digest} was deleted at the end of its retention period ({gone.read_text()})") from None
+            ended = [s for s in self._ended(p) if self.cipher is not None and self.cipher.expired(self.project_id, s)]
+            for scope in ended:
+                self._require_listed(scope)
+            if ended:
+                raise NotFound(f"artifact {digest} was deleted at the end of its retention period ({ended[-1]})") from None
             raise NotFound(f"artifact {digest} not found") from None
         if not stat.S_ISREG(st.st_mode):
             raise Conflict(f"artifact {digest} is not a regular file")
         data = p.read_bytes()
         if self.cipher is not None:
+            scope = self.cipher.scope_of(data)
+            if self.cipher.expired(self.project_id, scope):
+                self._require_listed(str(scope))
             data = self.cipher.open(self.project_id, self._aad(digest, self.data_class(digest)), data)
         if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
             raise Conflict(f"artifact {digest} was modified on disk (content no longer matches its digest)")
@@ -274,6 +312,11 @@ class EvidenceStore:
         except ValueError:
             sealed = None
         return self.cipher.open_json(self.project_id, self._aad(row), sealed)
+
+    def require_open(self, record_ids: Iterable[str]) -> None:
+        """Each of these rows opens for its own columns under the key its header names; PolicyDenied for the first that does not."""
+        for rid in record_ids:
+            self._text(self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE record_id = ?", (rid,)).fetchone())
 
     def _expired(self, row: tuple) -> bool:
         """SEC-01: the row's retention period ended and its key was destroyed. The row stays, with its digest and metadata, and is no

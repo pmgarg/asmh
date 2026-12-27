@@ -117,8 +117,8 @@ class CheckpointControlPlane(ControlPlane):
 
 
 class Clock:
-    def __init__(self):
-        self.at = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    def __init__(self, at: datetime = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)):
+        self.at = at
 
     def dt(self):
         return self.at
@@ -3394,7 +3394,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None, project_id=None, protocol_review=None):
+          project_owners=None, project_id=None, protocol_review=None, clock=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3403,6 +3403,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     a human QA, never to the operator's pre-attested slice registration; the trial's QA identity registers through D's
     human-QA path (DEVELOPMENT stand-in, labelled). The operator's pre-attested path is tested directly
     (op.register_manifests tests below). dev_qa=False keeps the operator path (it then leaves the manifest open).
+
+    `clock`: the plane clock of a NEW trial (default: the fixed day of the tests); a resumed one goes on with the carried clock.
 
     `policy_bundle` ((PolicyTrust, signed bundle dir); instead of `policy_registry`): the plane's own registry, as
     ControlPlane.policy_registry composes it, with the durable high water in this plane's event log, so the bundle's
@@ -3480,7 +3482,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         policy_registry = PolicyBundleRegistry(policy_bundle[0])   # high water and load once the plane exists
     versions: list = []                      # D's committed-state provider, bound once the engine exists
     sysev: list = []                         # D's P12 reader, bound once the plane exists
-    clock = resume["clock"] if resume else Clock()
+    clock = resume["clock"] if resume else clock or Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     # a composed source review (SourceReviewPort) or qualification test review (CP19-05) adds the owner-registered

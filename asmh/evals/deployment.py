@@ -194,7 +194,8 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
     lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner's reviewer register (ReviewerTrust) read
     from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
     on it (SEC-04; `owner_authorizer` replaces it in tests), on `owner_clock` (default the plane's clock; a trial whose plane
-    keeps its own time passes the machine's, because the owner signs in real time); without either, a qualified deployment is refused;
+    keeps its own time passes the machine's, because the owner signs in real time, and the retention
+    periods of what the trial writes begin in it); without either, a qualified deployment is refused;
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
@@ -218,6 +219,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
             owner_authorizer=owner_authorizer, encryption_status=encryption_status,
             retention_days=retention_days if retention_days is not None else _retention(doc.get(RETENTION))[0],
+            content_clock=None if owner_clock is None else lambda: owner_clock().timestamp(),
             **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         from asmh.evals import key_recovery

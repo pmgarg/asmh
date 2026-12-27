@@ -75,6 +75,8 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             if not st.composed:
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
             inbox = state / "owner-operations"
+            if rec["project_id"] and rec.get("ended_at"):          # V-WB-01: signed with the runner's key, in the machine's time
+                cp.data_protection.expiry.used_until[rec["project_id"]] = datetime.fromisoformat(rec["ended_at"]).timestamp()
             if rec["status"] != TR.FINISHED:
                 return {**_of_waiting(cp, inbox), **_unprotected(cp)}
             cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)

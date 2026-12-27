@@ -151,7 +151,7 @@ def test_every_trial_on_a_protected_plane_runs_the_data_protection_jobs(lived_in
     assert ran["operations.backup"] == ran["operations.restore_drill"] == "RAN", ran
 
 
-def _trial(dep, signer, *, outcome, reservation=RES, use=lambda cp, trial: None):  # noqa: F811
+def _trial(dep, signer, *, outcome, reservation=RES, use=lambda cp, trial: None, now=None):  # noqa: F811
     """A trial's state directory as the driver leaves it at the end of a generation with `outcome`."""
     state = TR.state_dir_of(reservation, dep.enc / "run-state")
     with TR.lock_state(state):
@@ -169,7 +169,7 @@ def _trial(dep, signer, *, outcome, reservation=RES, use=lambda cp, trial: None)
     cp.anchor_due(force=True)
     store.close()
     with TR.lock_state(state):
-        TR.finalize(state, reservation=reservation, outcome=outcome, charged_usd=0.0, project_id=trial)
+        TR.finalize(state, reservation=reservation, outcome=outcome, charged_usd=0.0, project_id=trial, now=now or Clock().dt())
     kw = dict(signer=None, owner_trust_of=owner_trust, checkout=None, encryption_status=dep.status)
     return SimpleNamespace(dep=dep, state=state, root=state.parent, trial=trial, kw=kw,
                            run=lambda **k: SM.maintain(state.parent, dep.config, **{**kw, **k}))

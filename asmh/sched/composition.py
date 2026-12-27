@@ -1187,7 +1187,8 @@ class ControlPlane:
                                 kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
                                 kms_master_key: bytes | None = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
                                 logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
-                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None) -> Any:
+                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None,
+                                content_clock: Callable[[], float] | None = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
@@ -1213,7 +1214,11 @@ class ControlPlane:
 
         Checkpoint 23 fix wave 2: the gate applies to every store built with the plane's cipher (artifact, evidence,
         sealed log) and reads only a result computed with the COMPOSED encryption check (`encryption_status`, default
-        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in."""
+        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in.
+
+        V-WB-01: `content_clock` (epoch seconds) is the machine's time where the plane keeps a time of its own (a trial's stands still
+        between its processes, so that its deadline does): content is sealed under the day it was really written on, because the
+        retention job of the deployment counts in the machine's time."""
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
@@ -1250,6 +1255,8 @@ class ControlPlane:
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
         cipher = ProjectCipher(kms)
         cipher.days = lambda project, tag: store._days(project, tag)
+        if content_clock is not None:
+            cipher.today = lambda: max(self.clock.ts(), float(content_clock()))
         sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
 
         def lifecycle_log(e: Mapping[str, Any]) -> None:
@@ -2029,7 +2036,7 @@ class ControlPlane:
                            f"key loss; recover the KMS from its custodian backup")
         out += dp.expiry.problems()
         for (project, scope), kids in sorted(self._sealed_kids().items(), key=str):
-            if project in shredded or dp.cipher.expired(project, scope):
+            if project in shredded or dp.cipher.expired(project, scope) or (scope and dp.expiry.ended_by_another(project, scope)):
                 continue
             for kid in kids:
                 if not dp.kms.has_content_key(project, kid, scope):

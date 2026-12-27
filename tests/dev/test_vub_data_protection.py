@@ -97,7 +97,7 @@ def test_nothing_is_destroyed_while_a_hold_of_the_owner_cannot_be_applied(tmp_pa
     assert _counts(t)["content_expiry"] == 2
 
 
-@pytest.mark.parametrize("what", ["another key", "altered", "no json", "a copy of an applied one"])
+@pytest.mark.parametrize("what", ["another key", "altered", "no operation", "a copy of an applied one"])
 def test_a_file_that_is_no_hold_of_the_owner_stops_no_deletion(tmp_path, lifecycle_signer, what):  # noqa: F811
     key = owner_key("other-owner") if what == "another key" else None
     t = _signed_trial(tmp_path, lifecycle_signer, key=key, **({"hours": (-1, 1)} if what == "altered" else {}))
@@ -111,7 +111,7 @@ def test_a_file_that_is_no_hold_of_the_owner_stops_no_deletion(tmp_path, lifecyc
     env = dict(t.env)
     if what == "altered":
         env["body"] = {**env["body"], "target": {**env["body"]["target"], "reason": "forged"}}
-    _box(t, t.dep.ops, b"{" if what == "no json" else env)
+    _box(t, t.dep.ops, b'{"a": 1}' if what == "no operation" else env)
     assert t.run(now=t.later, signer=lifecycle_signer)[t.state.name]["data_lifecycle"] == "RAN"
     assert _counts(t) == {"legal_hold": 0, "content_expiry": 2}
 
@@ -412,10 +412,10 @@ def test_the_job_starts_the_signing_service_it_is_given_a_directory_for(tmp_path
     a = SimpleNamespace(signer=None, signer_zone=str(tmp_path / "zone"), state_root=str(tmp_path), config=str(tmp_path / "c.json"))
     keys = []
     for _ in range(2):
-        with T._signer(a) as s:
-            assert s.identity == LIFECYCLE
+        with T._signer(a) as (s, bad):
+            assert s.identity == LIFECYCLE and bad == []
             client = SimpleNamespace(**{**vars(a), "signer": str(tmp_path / "zone" / "clients" / LIFECYCLE), "signer_zone": None})
-            with T._signer(client) as other:
+            with T._signer(client) as (other, _bad):
                 assert other.address == s.address
             keys.append(json.loads((tmp_path / "zone" / "ready.json").read_text())["keys"])
             pid = json.loads((tmp_path / "zone" / "ready.json").read_text())["pid"]
@@ -423,8 +423,8 @@ def test_the_job_starts_the_signing_service_it_is_given_a_directory_for(tmp_path
             os.kill(pid, 0)                                                         # it ends with the job
     assert keys[0] == keys[1]                                                       # and the next run has the same key
     monkeypatch.setattr(T.SM, "deployment_problems", lambda *a, **kw: ["the volume is closed"])
-    with T._signer(SimpleNamespace(**{**vars(a), "signer_zone": str(tmp_path / "never")})) as s:
-        assert s is None and not (tmp_path / "never").exists()                      # nothing under the mount point of a closed volume
+    with T._signer(SimpleNamespace(**{**vars(a), "signer_zone": str(tmp_path / "never")})) as (s, bad):
+        assert s is None and bad == [] and not (tmp_path / "never").exists()                      # nothing under the mount point of a closed volume
 
 
 def test_the_signing_service_of_the_job_signs_the_proofs_of_deletion(tmp_path, lifecycle_signer):  # noqa: F811

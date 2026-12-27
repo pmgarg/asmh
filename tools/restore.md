@@ -105,12 +105,13 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
 * A period begins with the day (UTC) something was written, and the content of a day goes during the last day of the period, never
   later while the timer runs. If the machine was off, or a volume was closed, it goes with the first run after that.
 * A signed legal hold keeps it. The job applies every hold file in `owner-operations/` first. While one of them cannot be applied, for
-  example because its hours are over, nothing is deleted and the job says which file it is: sign it again or take it away.
+  example because its hours are over or it is only partly copied, nothing is deleted and the job says which file it is: sign it again or take it away.
 * A trial that waits, was stopped or was killed is not touched until it is resumed. If you give such a trial up, its content stays for
   good; the job names it on every run.
 * The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
   (`kept_because_in_use`). This is no failure.
-* Each deletion ends with a signed proof. If the signing service does not start, the job fails and nothing is deleted.
+* Each deletion ends with a signed proof. If the signing service does not start, nothing is deleted; the backups, drills and checks still run, and
+  the job ends with a failure that says why.
 
 ## Restore after a loss
 

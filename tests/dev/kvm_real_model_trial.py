@@ -1231,7 +1231,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / TR.WORK_DIR, merges=True,
                                      policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
-                                     persistent=True,
+                                     persistent=True, clock=trial_clock(),
                                      resume=carry, conductor_opts=process_opts(conductor_opts, meta["generation"]),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
@@ -1347,8 +1347,15 @@ def owner_operations(cp, state: Path):
 
 
 def real_time():
-    """The machine's time: the owner signs in it, while the trial's plane keeps its own clock."""
+    """The machine's time: the owner signs in it, and what the trial writes is kept for its period from it (V-WB-01), while the
+    trial's plane keeps its own clock."""
     return datetime.now(timezone.utc)
+
+
+def trial_clock():
+    """The clock of a new trial's plane: it starts at the machine's time (V-WB-01: it began at a fixed day of the past) and then moves
+    while the conductor waits. A resumed trial goes on with its own: the time between two processes does not use up its deadline."""
+    return F.Clock(real_time())
 
 
 def owner_trust(*, patient: bool = False):

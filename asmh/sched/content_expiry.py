@@ -25,10 +25,11 @@ is older), and copies nobody told the plane of (a copy of the disk)."""
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import NotFound, canonical_json, new_id
+from asmh.core.api import Conflict, NotFound, PolicyDenied, canonical_json, new_id
 from asmh.security.api import RetentionIncomplete, SealRefused, content_items, in_use, last_events, list_digest, scope_class, scope_due
 
 RECORD = "content_expiry"
@@ -40,6 +41,7 @@ CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
 class ContentExpiry:
     def __init__(self, cp: Any):
         self.cp = cp
+        self.used_until: dict[str, float] = {}          # project -> when it was last in use by the machine's time (V-WB-01)
 
     @property
     def dp(self) -> Any:
@@ -80,10 +82,13 @@ class ContentExpiry:
                 if x.store == "run archive" or self.cp._of_this_log(x.project)]
 
     def last(self) -> dict[str, float]:
-        """When each project of this log was last in use. The operations project always is: the legal holds, the key decisions and
+        """When each project of this log was last in use: its last event or, where its plane kept a time of its own, `used_until`. The operations project always is: the legal holds, the key decisions and
         the proofs of deletion are in its state."""
         path = getattr(self.cp.store, "path", None)
-        return {} if path is None else {**last_events(path), self.dp.project: self.cp.clock.ts()}
+        if path is None:
+            return {}
+        out = {**last_events(path), self.dp.project: self.cp.clock.ts()}
+        return {p: max(t, self.used_until.get(p, t)) for p, t in out.items()}
 
     def scopes_of(self, project: str, item: str) -> set[str | None]:
         """The scopes that hold what `item` names in the project: an event, a record of the state (its entity id), an evidence or
@@ -111,6 +116,41 @@ class ContentExpiry:
             if not where or scope in where:
                 return what
         return None
+
+    def ended_by_another(self, project: str, scope: str) -> bool:
+        """V-WB-06: the operations project, and so its keys, is the one thing all trials of a deployment share, and each trial has its own
+        log. Whichever job comes first ends a scope that is over. A destroyed key of it that this log does not record is that, and no
+        more, only when by this plane's own time and period the scope was due and no hold of this plane is on it."""
+        try:
+            if project != self.dp.project or (project, scope) in self.records():
+                return False
+        except PolicyDenied:                                        # a forged record: `problems` says so
+            return False
+        at = scope_due(scope, self.cp.clock.ts(), self.dp.store._days(project, scope_class(scope)))
+        return (at is not None and at <= self.dp.cipher.today() and (project, scope) in self.dp.kms.destroyed_scopes()
+                and self.held(project, scope, scope_class(scope)) is None)
+
+    def _listed(self, project: str, scope: str) -> list[list[str]]:
+        """What the scope holds, for the intent, [store, id]. What names the scope must open under its key first: the name in a header
+        proves nothing (V-WB-05). The artifacts another trial's job already deleted with this scope are named too."""
+        dp, out = self.dp, {(x.store, x.ident) for x in self.items() if (x.project, x.scope) == (project, scope)}
+        if dp.kms.scope_copies(project, scope):
+            try:
+                if any(s == "evidence" for s, _ in out):
+                    with closing(dp.evidence_store(project, None)) as store:
+                        store.require_open(i for s, i in out if s == "evidence")
+                for s, i in out:
+                    if s == "artifacts":
+                        dp.artifact_store(project).get(i)
+            except (PolicyDenied, Conflict) as e:
+                raise RetentionIncomplete(f"what names this scope does not open under its key, nothing was deleted: {e}") from e
+        if self._artifacts(project) is not None:
+            out |= {("artifacts", d) for d in dp.artifact_store(project).named().get(scope, ())}
+        return sorted([s, i] for s, i in out)
+
+    def _artifacts(self, project: str) -> Path | None:
+        root = self.dp.roots["artifacts"]
+        return Path(root) / project if root is not None and (Path(root) / project).is_dir() else None
 
     def due(self) -> list[tuple[str, str]]:
         """(project, scope) of every scope past its period that the log does not record as deleted."""
@@ -168,7 +208,7 @@ class ContentExpiry:
             hold = self.held(project, scope, tag)
             if hold is not None:
                 return self._conflict(project, scope, hold)
-            what = sorted([x.store, x.ident] for x in self.items() if (x.project, x.scope) == (project, scope))
+            what = self._listed(project, scope)
             counts = {s: sum(1 for x in what if x[0] == s) for s in sorted({x[0] for x in what})}
             intent = self._record(project, scope, PENDING, {
                 "records": counts, "lists": {s: list_digest(i for st, i in what if st == s) for s in counts}, "list_digest": "sha256:" + hashlib.sha256(canonical_json(what)).hexdigest()})
@@ -206,8 +246,7 @@ class ContentExpiry:
         cp, dp = self.cp, self.dp
         with cp.store.transaction() as u:
             out = {"projections": u.projections.empty_scope(project, scope), "effects": u.outbox.empty_scope(project, scope)}
-        root = dp.roots["artifacts"]
-        if root is not None and (Path(root) / project).is_dir():
+        if self._artifacts(project) is not None:
             out["artifacts"] = len(dp.artifact_store(project).expire(scope))
         if cp.protected_root is not None and scope_class(scope) == "TEST_DATA":
             cp.forget_protected_store(project)                        # nothing of it is served from memory
@@ -228,11 +267,16 @@ class ContentExpiry:
                 for (p, s), r in sorted(records.items()) if r["status"] == DONE and (left := self.dp.kms.scope_copies(p, s))]
         out += [f"KMS: the key of {s} of project {p} is destroyed in the KMS file but no deletion of it is recorded in the log: a "
                 f"forged or swapped KMS file; recover it from the custodian copy" for p, s in sorted(self.dp.kms.destroyed_scopes())
-                if (p, s) not in records and self.cp._of_this_log(p)]
+                if (p, s) not in records and self.cp._of_this_log(p) and not self.ended_by_another(p, s)]
         named: dict[tuple[str, str, str], list[str]] = {}
         for x in self.items():                                          # V-UB-03: what names a deleted scope is what was deleted
             if x.store in ("evidence", "logs") and records.get((x.project, x.scope), {}).get("status") in (PENDING, DONE):
                 named.setdefault((x.project, x.scope, x.store), []).append(x.ident)
+        for project in sorted({p for p, _ in records if self.dp.cipher.readable(p)}):           # V-WB-05: and the notes of deletion
+            there = self.dp.artifact_store(project).named() if self._artifacts(project) is not None else {}
+            for (p, scope), r in records.items():
+                if p == project and r["status"] in (PENDING, DONE) and (scope in there or "artifacts" in (r.get("lists") or {})):
+                    named[(p, scope, "artifacts")] = sorted(there.get(scope, ()))
         for (project, scope, store), idents in sorted(named.items()):
             try:
                 self.dp.cipher.require_listed(project, scope, store, idents)

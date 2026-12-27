@@ -956,11 +956,13 @@ def status_of(outcome: str | None) -> str:
 
 def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_usd: float,
              project_id: str | None = None, carry_bytes: bytes | None = None,
-             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None) -> dict:
+             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None,
+             now: datetime | None = None) -> dict:
     """The orderly end of the RUNNING process: adds its spend (`charged_usd`, an upper bound including calls still
     in flight) to the cumulative spend, keeps the new carried state (written BEFORE the record that names it) and
     sets the status from the outcome. With no carry_bytes the previous carried state stays the trial's. With
-    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it."""
+    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it. The record states the machine's time (`now`) of this end: the
+    trial's own clock stands still between its processes, and a retention period counts from the last real use (V-WB-01)."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -983,6 +985,7 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
     if store_spent_usd is not None:
         cumulative = max(cumulative, _amount(store_spent_usd, "the trial store's project spend"))
     new = {**rec, "project_id": project, "status": status, "carry": carry,
+           "ended_at": (now or datetime.now(timezone.utc)).isoformat(),
            "charged_usd": round(cumulative, 6),
            "process": {**rec["process"], "charged_usd": round(spent, 6), "outcome": outcome},
            "carried": {**rec["carried"], **json.loads(canonical(dict(carried or {})))}}

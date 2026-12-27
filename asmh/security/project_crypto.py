@@ -125,6 +125,8 @@ class ProjectCipher:
         self._lists: dict[tuple[str, str], dict[str, str] | None] = {}
         # the retention period in days of (project, data class): the control plane's configured ones
         self.days: Callable[[str, str], int] = lambda _project, tag: DEFAULT_RETENTION_DAYS[tag]
+        # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
+        self.today: Callable[[], float] = kms.clock
         self._blocked: dict[str, str] = {}
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
@@ -156,7 +158,7 @@ class ProjectCipher:
 
     def day_scope(self, data_class: str) -> str:
         """The scope of what is written now and kept as it is."""
-        return f"{data_class}/d{datetime.fromtimestamp(self.kms.clock(), timezone.utc):%Y-%m-%d}"
+        return f"{data_class}/d{datetime.fromtimestamp(self.today(), timezone.utc):%Y-%m-%d}"
 
     def answer_scope(self, project: str) -> str:
         """The scope of a stored answer: a copy that may hold content of any class, so it goes with the shortest-lived one."""

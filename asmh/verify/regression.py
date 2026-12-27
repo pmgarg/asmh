@@ -352,7 +352,7 @@ def start_tree_record(engine: Any, project_id: str, task_id: str, leased: int,
                       "record:start_tree): the tree it started on is unknown")
     spd = {k: v for k, v in thaw(sp.data).items() if k != "project_id"}
     if log is None or (_ST_TYPE, task_id) not in log:
-        log = dict(log or {}, **_log(engine, project_id, {(_ST_TYPE, task_id), ("task", task_id)}))
+        log = {**(log or {}), **_log(engine, project_id, {(_ST_TYPE, task_id), ("task", task_id)})}
     versions = log.get((_ST_TYPE, task_id), [])
     if not versions or any(v["actor"] != CHECKPOINTS_WRITER for v in versions) or versions[-1]["data"] != spd:
         return None, "ALTERED: the task's start tree is not C02.checkpoints' logged record"
@@ -374,6 +374,21 @@ def start_tree_record(engine: Any, project_id: str, task_id: str, leased: int,
         return None, ("UNBOUND START: the start tree was recorded after the task's run started (or before its "
                       "lease): it is not the tree the task was leased on")
     return spd, None
+
+
+def first_start_tree(engine: Any, project_id: str, task_id: str) -> dict | None:
+    """What C02.checkpoints recorded first as the start of the task, in the lease step of its first lease and before its run started
+    (V-WB-03: the commit its change is measured from). The log is read and not the record: a copy written later, by whomever, does
+    not move the start. None: C02 recorded nothing there. That a rewritten record proves no baseline: `start_tree_record`."""
+    log = _log(engine, project_id, {(_ST_TYPE, task_id), ("task", task_id)})
+    versions, leased = log.get((_ST_TYPE, task_id), []), first_lease_seq(engine, project_id, task_id, log)
+    if not versions or leased is None or versions[0]["actor"] != CHECKPOINTS_WRITER:
+        return None
+    at, d = versions[0]["seq"], versions[0]["data"]
+    started = min((v["seq"] for v in log.get(("task", task_id), []) if v["transition"] == "T04" and isinstance(v["seq"], int)), default=None)
+    if not isinstance(at, int) or at <= leased or (started is not None and at >= started) or d.get("task_id") != task_id:
+        return None
+    return d
 
 
 def _trusted_baselines(engine: Any, project_id: str, before: int) -> list[dict]:
@@ -724,4 +739,4 @@ def with_pass_to_pass(failed: list[dict], obs: Mapping, p2p: PassToPass) -> list
 __all__ = ["CHECKPOINTS_WRITER", "INTEGRATION_BASELINE", "LAST_GOOD_BASELINE", "NO_INTEGRATION", "NO_LAST_GOOD",
            "PASS_TO_PASS_FAILED", "PassToPass", "START_BASELINE", "accepted_attempt_id", "failing_tests",
            "first_lease_seq", "integration_history", "last_good_history", "observe_pass_to_pass",
-           "pass_to_pass_tests", "start_history", "start_tree_problem", "start_tree_record", "with_pass_to_pass"]
+           "first_start_tree", "pass_to_pass_tests", "start_history", "start_tree_problem", "start_tree_record", "with_pass_to_pass"]
