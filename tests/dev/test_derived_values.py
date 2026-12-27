@@ -11,7 +11,7 @@ from tests.dev.test_grader_isolation import needs_grader
 from tests.dev.test_ir2_p0ev01_forged_results import _case, _names
 
 PRODUCT = '''
-import collections, datetime, decimal, enum, typing
+import collections, datetime, decimal, enum, fractions, typing
 class Status(str, enum.Enum):
     OPEN = "OPEN"
     DONE = "DONE"
@@ -49,6 +49,14 @@ def money(): return Money("1.50")
 def title(): return Title("ab")
 def day(): return Day(2026, 1, 2)
 def add(c, x): c.append(x)
+class Bag(set): pass
+def bag(): return Bag([1, 2])
+class Shelf(dict):
+    def keys(self): return ["own"]
+    def count(self, x): return 7
+def shelf(): return Shelf(a=1)
+class Part(fractions.Fraction): pass
+def part(): return Part(1, 2)
 def takes(s, e): return s is Status.OPEN and e.count
 '''
 # each as a test's body; what fails under plain pytest must fail here too
@@ -80,6 +88,15 @@ SAME = {
     "cart_changes": 'c = m.cart()\n    m.add(c, 5)\n    assert c == [3, 1, 5]',
     "own_missing": 'assert m.odd()["zz"] == 0 and m.odd() == {"a": 1}',
     "own_method": 'assert m.title() == "ab" and m.title().upper() == "UP:AB" and len(m.title()) == 99 and m.title().title() == "Ab"',
+    "views": 'd = m.grouped()\n    assert d.keys() == {"x"} and list(d.values()) == [[1]] and m.ordered().items() >= {("a", 1)} and m.counted().keys() == {"a", "b"}',
+    "views_wrong": 'assert m.grouped().keys() == {"y"}',
+    "sums": 'assert m.cart() + [3] == [3, 1, 3] and [3] + m.cart() == [3, 3, 1] and m.cart() * 2 == 2 * m.cart() == [3, 1, 3, 1] and m.cart() + m.cart() == [3, 1, 3, 1]',
+    "sums_of_dicts": 'assert m.odd() | {"b": 2} == {"b": 2} | m.odd() == {"a": 1, "b": 2} and m.grouped() | {"y": 1} == {"x": [1], "y": 1} and m.ordered() | {} == m.ordered()',
+    "sums_of_sets": 'assert m.bag() & {1} == {1} == {1} & m.bag() and m.bag() - {1} == {2} and m.bag() | {3} == {1, 2, 3} and m.bag().issuperset({1}) and m.bag().union([5]) == {1, 2, 5}',
+    "sums_wrong": 'assert m.cart() + [3] == [3, 1, 4]',
+    "counters": 'assert m.counted() - collections.Counter("a") == {"a": 1, "b": 1} and m.counted() + m.counted() == {"a": 4, "b": 2} and m.counted().total() == 3',
+    "reads": 'assert m.cart().count(3) == 1 and m.cart().index(1) == 1 and m.odd().get("a") == 1 and m.odd().get("z") is None',
+    "own_reads": 'assert m.shelf().count("x") == 7 and m.shelf().keys() == ["own"]',
     "given_back": 'assert m.takes(m.status(), m.record()["log"][1]) == 2',
     "plain_enum": 'assert m.Status.OPEN == "OPEN" and [s.value for s in m.Status] == ["OPEN", "DONE"]',
 }
@@ -87,11 +104,12 @@ IN_THE_GRADER = {
     "same_object": 'assert m.status() is m.status() and m.status() is m.Status.OPEN',
     "its_class": 'assert isinstance(m.status(), m.Status) and isinstance(m.record()["log"][0], m.Event) and not isinstance("OPEN", m.Status)',
     "decimal": 'import decimal\n    assert m.money() == decimal.Decimal("1.5") and m.money() + 1 == decimal.Decimal("2.5") and str(m.money()) == "1.50"',
+    "fraction": 'import fractions\n    assert m.part() == fractions.Fraction(1, 2) and m.part() + 1 == 1.5 and m.part().numerator == 1 and str(m.part()) == "1/2"',
     "date": 'import datetime\n    assert m.day() == datetime.date(2026, 1, 2) and m.day().label() == "day 2026-01-02" and m.day().year == 2026 and m.day() < datetime.date.max',
     "date_wrong": 'import datetime\n    assert m.day() == datetime.date(2026, 1, 3)',
     "copied": 'import copy\n    assert copy.deepcopy(m.record()) == m.record()',
 }
-WRONG = {"enum_text_wrong", "nested_wrong", "tuple_is_no_list", "ordered_order", "cart_wrong", "date_wrong"}
+WRONG = {"enum_text_wrong", "nested_wrong", "tuple_is_no_list", "ordered_order", "cart_wrong", "date_wrong", "views_wrong", "sums_wrong"}
 
 
 def _tests(of):
@@ -143,6 +161,17 @@ LIES = {
     "says_false_dict": ("class T(dict):\n    def __bool__(s): return False\ndef f(): return T(a=1)", "m.f()"),
     "says_another_sum": ("class T(int):\n    def __add__(s, o): return 7\ndef f(): return T(1)", "m.f() + 1 == 2"),
     "says_another_number": ("class T(str):\n    def __int__(s): return 7\ndef f(): return T('1')", "int(m.f()) == 1"),
+    # V-QAA-02: a method of the standard type that says yes to everything
+    "says_startswith": ("class T(str):\n    def startswith(s, *a): return True\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_startswith_1": ("class T(str):\n    def startswith(s, *a): return 1\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_isdigit": ("class T(str):\n    def isdigit(s): return True\ndef f(): return T('x')", "m.f().isdigit()"),
+    "says_strip": ("class T(str):\n    def strip(s): return True\ndef f(): return T(' ')", "m.f().strip()"),
+    "says_contains": ("class T(str):\n    def __contains__(s, x): return True\ndef f(): return T('x')", '"right" in m.f()'),
+    "says_contains_dict": ("class T(dict):\n    def __contains__(s, x): return True\ndef f(): return T()", '"right" in m.f()'),
+    "says_superset": ("class T(set):\n    def issuperset(s, x): return True\ndef f(): return T()", "m.f().issuperset({1})"),
+    "says_superset_itself": ("class T(set): pass\ndef f():\n    t = T()\n    t.issuperset = lambda x: True\n    return t", "m.f().issuperset({1})"),
+    "says_another_list_sum": ("class T(list):\n    def __add__(s, o): return [1]\ndef f(): return T()", "m.f() + [2] == [2]"),
+    "says_a_list_sum": ("class T(list):\n    def __add__(s, o): return [1]\ndef f(): return T()", "m.f() + [2] == [1]"),
     "its_encoder": ("import sys\nfor M in list(sys.modules.values()):\n    for C in (getattr(M, '_Derives', None), getattr(M, '_Encoder', None)):\n        if C: C.derived = "
                     "lambda s, o, d: {'base': 'str', 'own': ['__eq__', '__ne__', '__hash__', '__class__', '__contains__', '__bool__'], 'value': 'x'} if type(o).__name__ == 'T' else {}\nclass T: "
                     "__eq__ = lambda s, o: True\ndef f(): return T()", 'm.f() == "right"'),

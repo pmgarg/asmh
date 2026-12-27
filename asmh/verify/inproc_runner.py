@@ -85,7 +85,7 @@ def _builtin_bases(cls):
 FIXED = {str: str.__str__, int: int.__int__, float: float.__float__, bytes: lambda v: bytes.__getitem__(v, slice(None)),
          tuple: lambda v: tuple.__getitem__(v, slice(None)), frozenset: lambda v: frozenset(frozenset.__iter__(v))}
 CHANGING = {collections.OrderedDict: lambda v: dict(collections.OrderedDict.items(v)), collections.Counter: lambda v: dict(dict.items(v)),
-            dict: lambda v: dict(dict.items(v)), list: lambda v: list.__getitem__(v, slice(None)), set: lambda v: set(set.__iter__(v))}
+            collections.defaultdict: lambda v: dict(dict.items(v)), dict: lambda v: dict(dict.items(v)), list: lambda v: list.__getitem__(v, slice(None)), set: lambda v: set(set.__iter__(v))}
 MAX_DERIVED = 100_000                    # parts of one derived value; a larger one stays a handle
 _ADDED = ("__call__", "__next__", "__enter__", "__exit__")
 # what Python itself calls on a value: a class may add one that its standard type has not (`__bool__` of a dict)
@@ -366,8 +366,13 @@ class RemoteObject:
 # ------------------------------------------------------------------ parent side: values of a derived type (V-P0-01)
 _QUIET = frozenset("__new__ __init__ __doc__ __module__ __dict__ __class__ __init_subclass__ __subclasshook__ __reduce__ __reduce_ex__ "
                    "__getattribute__ __getnewargs__ __getstate__ __setattr__ __delattr__ __dir__ __sizeof__ __class_getitem__".split())
+_YES_OR_NO = ("startswith", "endswith", "same_quantum")             # and every `is...`: what they say decides a test
+# what is read of a list, dict or set is answered from its data; what changes one is asked
+_READS = frozenset("keys values items get count index union intersection difference symmetric_difference issubset issuperset isdisjoint "
+                   "most_common elements total".split())
+_SUMS = tuple(f"__{r}{n}__" for r in ("", "r") for n in ("add", "sub", "mul", "and", "or", "xor"))
 _ASKED = ("__str__", "__repr__", "__format__", "__getitem__")
-_PASSED_ON = ("__iter__", "__len__", "__contains__", *_ADDED)
+_PASSED_ON = ("__iter__", "__len__", *_ADDED)
 _ORDER = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
 
 
@@ -379,6 +384,23 @@ def _asked(name):
 
 def _defined(handle, name):
     return next((vars(c)[name] for c in handle.__mro__[:-1] if name in vars(c)), None)
+
+
+def _own(name):
+    """An attribute of the standard type that the class made its own. Its method may answer with data, which the test compares, and never with
+    yes or no (V-QAA-02: a `startswith` that says True to everything)."""
+    def ask(self):
+        out = self.__getattr__(name)
+        if not isinstance(out, RemoteObject) or object.__getattribute__(out, "_kind") != "callable":
+            return out
+        if name.startswith("is") or name in _YES_OR_NO:
+            return _refuse
+
+        def call(*args, **kwargs):
+            got = out(*args, **kwargs)
+            return _refuse() if isinstance(got, bool) else got
+        return call
+    return property(ask)
 
 
 class Value:
@@ -397,7 +419,11 @@ class Value:
 
 def _value_type(handle, of, own, name):
     space = {"__module__": "candidate", "__getattr__": _defined(handle, "__getattr__"), "__doc__": property(lambda self: self.__getattr__("__doc__"))}
-    space.update({n: f for n in ("__setattr__", "__delattr__") if (f := _defined(handle, n))})
+    ask = _defined(handle, "__setattr__") or Value.__setattr__
+    # a standard type written in Python (Fraction) sets its own while it is made
+    space["__setattr__"] = lambda self, n, v: ask(self, n, v) if "_rid" in vars(self) else object.__setattr__(self, n, v)
+    if _defined(handle, "__delattr__"):
+        space["__delattr__"] = _defined(handle, "__delattr__")
     for n in own:
         if n in _ASKED:
             space[n] = _asked(n)
@@ -406,7 +432,7 @@ def _value_type(handle, of, own, name):
         elif n not in _QUIET and n.startswith("__"):
             space[n] = _refuse                                   # an order, a sum ... of the candidate's
         elif n not in _QUIET:
-            space[n] = property(lambda self, n=n: self.__getattr__(n))
+            space[n] = _own(n)
     return type(name, (Value, of), space)
 
 
@@ -419,10 +445,21 @@ def _shared_type(handle, of, own, name):
         kind = type(v)._of
         if type(now) is not (dict if issubclass(kind, dict) else kind):
             raise TypeError("the data of a candidate object is not of its type")
-        return kind(now)
+        return kind(None, now) if kind is collections.defaultdict else kind(now)
 
     def compare(n):
         return _refuse if n in own else lambda self, other: getattr(operator, n)(data(self), data(other))
+
+    def read(n):
+        return lambda self, *args, **more: getattr(data(self), n)(*map(data, args), **more)
+
+    def join(n):
+        """`cart + [3]` and `[3] + cart`: a value of the standard type, as without the class."""
+        if n in own:
+            return _refuse
+        if n == "__radd__":
+            return lambda self, other: data(other) + data(self)
+        return lambda self, other: getattr(data(self), n)(data(other))
 
     def item(self, key):
         if type(key) is slice and "__getitem__" not in own:
@@ -431,9 +468,11 @@ def _shared_type(handle, of, own, name):
     at = _defined(handle, "__getitem__") or _asked("__getitem__")
     space = {"__slots__": (), "__module__": "candidate", "_of": of, "__class__": property(lambda self: of), "__hash__": _refuse, "__getitem__": item,
              **{n: compare(n) for n in _ORDER}, **{n: _asked(n) for n in ("__str__", "__repr__")},
-             "__bool__": _refuse if "__bool__" in own else lambda self: len(self) > 0}
-    if "__contains__" not in own:
-        space["__contains__"] = lambda self, x: x in data(self)
+             "__bool__": _refuse if "__bool__" in own else lambda self: len(self) > 0,
+             "__contains__": _refuse if "__contains__" in own else lambda self, x: x in data(self),
+             **{n: _own(n) if n in own else read(n) for n in dir(of) if not n.startswith("__") and (n in own or n in _READS)},
+             **{n: join(n) for n in _SUMS if hasattr(of, n) or n == "__radd__" and of is list},
+             **{n: _refuse for n in dir(of) if n.startswith("__i") and n[3:-2] in ("add", "sub", "mul", "and", "or", "xor")}}
     return type(name, (handle,), space)
 
 

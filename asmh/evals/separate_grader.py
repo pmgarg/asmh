@@ -9,7 +9,8 @@ file adds what the hidden tests of the evaluation corpus need besides plain data
 What the test process believes of the candidate: only the values it returns, as data of the exact standard types, and three facts about
 its own objects that Python answers inside the candidate's process (which object it is, `isinstance`, the parameters of a function).
 A candidate object compared with a value is a failed test, so nothing of the candidate's ever answers a comparison. A value of a class derived
-from a standard type that keeps its == (a `str` enum, a NamedTuple, an OrderedDict) is data too: this side compares it (V-P0-01). An audit hook of a
+from a standard type that keeps its == (a `str` enum, a NamedTuple, an OrderedDict) is data too: this side compares it and answers the questions of the standard type from it (V-P0-01, V-QAA-02, V-QAA-03). What a
+method that the class wrote itself returns is the candidate's word, so it may be data, never a yes or no. An audit hook of a
 hidden test hears the events the candidate's process reports about itself, and that process could hide one. So a run of tests that
 listen is `sealed` (V-UC-05): the kernel ends the candidate's process at the first program it starts, connection it opens or file it
 writes, whatever it says about it. What is left to its own word is that it evaluated text inside itself, which reaches nothing.
