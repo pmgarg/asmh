@@ -116,6 +116,21 @@ def test_a_revoked_project_key_opens_no_session(signer):
     assert "REVOKED" in json.dumps(told), "the published register follows the service's own"
 
 
+def test_the_next_session_opens_as_soon_as_the_last_is_closed(signer, monkeypatch):
+    """However slow the service is to end one: found by a test that failed once in a while (Dec 27 2026)."""
+    path, service = signer
+    doc, ask, real = zones.deployment(path), {"project": PRJ, "lifecycle": [OPS]}, service.desk._open
+
+    def slow(request, pid):
+        answer, status, end = real(request, pid)
+        return answer, status, lambda: (time.sleep(0.3), end())
+    monkeypatch.setattr(service.desk, "_open", slow)
+    for _ in range(3):
+        s = ServiceSession("signer", ask, doc=doc)
+        s.close()
+        assert not service._live and not service._held
+
+
 def test_a_session_ends_with_a_program_that_is_killed(signer):
     path, service = signer
     code = (f"import json, sys, time; from asmh.security import zones\nd = zones.deployment({str(path)!r})\n"
