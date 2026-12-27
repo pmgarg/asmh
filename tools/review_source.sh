@@ -113,18 +113,19 @@ for PKT in "${PACKETS[@]}"; do
   if [ -f "$DIR/decision.json" ]; then echo "packet $n ($DIR) already decided; verifying it only"; else
   step "4/6 packet $n of ${#PACKETS[@]}: $(basename "$DIR")"
   [ -f "$DIR/source.tar" ] || die "$DIR has no source.tar"
-  if [ ! -d "$DIR/source" ]; then
-    "$PY" - "$DIR" <<'PYEOF'
-import hashlib, json, sys, tarfile
+  # a new folder at every call: a source/ beside the packet can be another text than the one the signature covers (FR-17-4)
+  SRC="$(mktemp -d "${TMPDIR:-/tmp}/asmh-source-to-read-XXXXXX")"
+  "$PY" - "$DIR" "$SRC" <<'PYEOF'
+import hashlib, io, json, sys, tarfile
 from pathlib import Path
 d = Path(sys.argv[1]); pk = json.loads((d / "packet.json").read_text())
-got = "sha256:" + hashlib.sha256((d / "source.tar").read_bytes()).hexdigest()
+raw = (d / "source.tar").read_bytes()
+got = "sha256:" + hashlib.sha256(raw).hexdigest()
 if pk.get("source_archive_sha256") not in (got, got[7:]):
     sys.exit(f"source.tar digest {got} does not match the packet: do not review this packet")
-with tarfile.open(d / "source.tar") as t:
-    t.extractall(d / "source", filter="data")
+with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+    t.extractall(sys.argv[2], filter="data")
 PYEOF
-  fi
   "$PY" - "$PKT" <<'PYEOF'
 import json, sys
 p = json.load(open(sys.argv[1]))
@@ -137,13 +138,13 @@ PYEOF
   if [ -n "$REQS" ] && [ -f "$REQS" ]; then
     read -r -p "Press Enter to read the requirements (q leaves the pager) " _; page < "$REQS"
   fi
-  echo "source files (exact tree the trial built):"
-  (cd "$DIR/source" && find . -type f | sort | while read -r f; do printf '  %6s lines  %s\n' "$(wc -l < "$f")" "$f"; done)
+  echo "source files (exact tree the trial built), in $SRC:"
+  (cd "$SRC" && find . -type f | sort | while read -r f; do printf '  %6s lines  %s\n' "$(wc -l < "$f")" "$f"; done)
   read -r -p "Press Enter to read every source file " _
-  (cd "$DIR/source" && find . -type f | sort | while read -r f; do
+  (cd "$SRC" && find . -type f | sort | while read -r f; do
       if grep -Iq . "$f" 2>/dev/null; then printf '\n######## %s ########\n' "$f"; cat -n "$f"; fi; done) | page
   echo "lines worth a closer look (file writes, persistence, auth, imports, network); a hint list, not a verdict:"
-  (cd "$DIR/source" && grep -rnIE "open\(|\.write|makedirs|mkdir|shelve|sqlite|pickle|logging\.(File|basic)|tempfile|Authorization|auth|token|password|^\s*(import|from) |socket|subprocess|os\.environ" . || true) | head -80
+  (cd "$SRC" && grep -rnIE "open\(|\.write|makedirs|mkdir|shelve|sqlite|pickle|logging\.(File|basic)|tempfile|Authorization|auth|token|password|^\s*(import|from) |socket|subprocess|os\.environ" . || true) | head -80
   step "5/6 your verdicts and signature"
   args=(source-review --packet "$PKT" --out "$DIR/decision.json" --credential-file "$CRED")
   if [ -n "$VERDICT" ]; then

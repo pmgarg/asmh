@@ -89,10 +89,10 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
             "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
             "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
             "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]
-from asmh.core.store import EVENT_COLUMNS, OUTBOX_COLUMNS, state_store_ddl  # noqa: F401,E402
+from asmh.core.store import ANSWER_COLUMNS, EVENT_COLUMNS, OUTBOX_COLUMNS, state_store_ddl  # noqa: F401,E402
 
 __all__ += ["bounded", "documents", "holes", "line_log", "listing", "screen", "workdirs", "SharedConnection", "body_length", "cost_nothing", "provider_refusal", "EVENT_COLUMNS",
-            "OUTBOX_COLUMNS", "state_store_ddl"]
+            "ANSWER_COLUMNS", "OUTBOX_COLUMNS", "state_store_ddl"]
 from asmh.core.authority import check_proposal, violations as authority_violations  # noqa: F401,E402
 
 __all__ += ["authority_violations", "check_proposal"]

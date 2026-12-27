@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError, bounded  # noqa: E402
 from asmh.evals import execution_identity as EI  # noqa: E402
 from asmh.security.drive_tree import NoFolder, dump_tree  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
@@ -125,12 +125,15 @@ def fetch(d: Path) -> int:
 
 def _debugfs_cat(image: Path, path: str) -> str:
     """The text of a file on the drive, "" when there is none. debugfs exits 0 whatever happened (P0A-03): anything else it says means
-    that the text may be a part of the file, which must not pass for the whole (the search for the provider key reads it)."""
-    r = subprocess.run(["debugfs", "-R", f"cat {path}", str(image)], capture_output=True, text=True, errors="replace")
-    said = [ln for ln in r.stderr.splitlines() if ln.strip() and not re.match(r"debugfs \d", ln) and "File not found" not in ln]
+    that the text may be a part of the file, which must not pass for the whole (the search for the provider key reads it). A file of holes
+    costs the guest nothing and claims any size, so more than ``bounded.MAX_OUTPUT`` is refused, not read (FR-16-2)."""
+    r = bounded.run(["debugfs", "-R", f"cat {path}", str(image)], timeout=600)
+    if isinstance(r, bounded.Flooded):
+        raise ValidationError(f"{path} of the drive {Path(image).name} is longer than {bounded.MAX_OUTPUT >> 20} MB: not read")
+    said = [ln for ln in r.stderr.decode(errors="replace").splitlines() if ln.strip() and not re.match(r"debugfs \d", ln) and "File not found" not in ln]
     if said or r.returncode:
         raise ValidationError(f"{path} of the drive {Path(image).name} could not be read: {'; '.join(said)[:300] or r.returncode}")
-    return r.stdout
+    return r.stdout.decode(errors="replace")
 
 
 def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: int | None = None) -> int:

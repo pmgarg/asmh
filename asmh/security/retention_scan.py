@@ -23,7 +23,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple
 
-from asmh.core.api import listing
+from asmh.core.api import line_log, listing
 from asmh.security.project_crypto import ProjectCipher, is_sealed, is_sealed_bytes, scope_begins
 
 _CROCKFORD = {c: i for i, c in enumerate("0123456789ABCDEFGHJKMNPQRSTVWXYZ")}
@@ -103,7 +103,7 @@ def _protected_tests(root: Path) -> Iterator[Item]:
 
 def _logs(root: Path) -> Iterator[Item]:
     for f in listing.entries(root, "prj_*.sealed.log"):
-        for n, line in enumerate(f.read_bytes().splitlines()):
+        for n, line in enumerate(line_log.written_lines(f.read_bytes())):
             scope = _scope(base64.b64decode(line[:1024]))
             yield Item("logs", f.name.split(".", 1)[0], "EVIDENCE_AUDIT" if scope is None else scope.split("/")[0], scope,
                        f.stat().st_mtime, f"{f.name}:{n}")
