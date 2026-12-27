@@ -639,6 +639,12 @@ class LogAnchor:
                                 init={"op": "bootstrap", "by": str(by), "at": utc_timestamp(), "events": 0,
                                       "genesis": dict(first)})
 
+    @property
+    def genesis_project(self) -> str:
+        """The pseudo-project of the store's own first record: a sealed store has a project key of this name too, so whoever is asked for
+        the store's keys must serve it beside the store's real projects."""
+        return _genesis_project(self.store_id)
+
     def _genesis_bound(self, store: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """F-core-01: the store's genesis (written now when the store is empty) and the signed checkpoint of its
         verified head: what generation 1 binds."""
