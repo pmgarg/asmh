@@ -104,6 +104,18 @@
   [
    "gfx/v1.2.draws",
    "v1.2.draws shall pass"
+  ],
+  [
+   "gpu::DISABLED_render_gpu",
+   "render_gpu shall pass"
+  ],
+  [
+   "Typed/0::DISABLED_render_gpu",
+   "the case RenderGpu passes"
+  ],
+  [
+   "gpu::DISABLED_render",
+   "the render test passes"
   ]
  ],
  "not_named": [
@@ -138,6 +150,10 @@
   [
    "Suite.DISABLED_draws",
    "a user draws a line"
+  ],
+  [
+   "gpu::DISABLED_render",
+   "The library can render a page on a gpu."
   ]
  ]
 }

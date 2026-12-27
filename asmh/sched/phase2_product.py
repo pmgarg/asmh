@@ -34,7 +34,8 @@ from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
 from asmh.verify.api import (DECIDABLE_FINDINGS, MAX_OBSERVATIONS, NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
-                             Phase2Product, committed_writes, observations, request_test_review, route_work_item, seen)
+                             Phase2Product, committed_writes, observations, request_test_review, route_work_item, seen,
+                             threat_model)
 
 ROUTE_RECORD = "defect_route"
 TICKET_REASON = "DEFECT_TICKET"
@@ -60,9 +61,14 @@ def compose(cp: Any) -> Phase2Product | None:
 
 
 def versions_in_force(cp: Any, project_id: str) -> dict | None:
-    """The versions a decision about a finding holds for (CR-0077): the design's and those of the requirements it was compiled from."""
+    """The versions a decision about a finding holds for (CR-0077): the design's, those of the requirements it was compiled from, and the digest of
+    the requirements that the QA person's signature on the manifest names too, by which the verification service checks it (V-WDD-02)."""
     comp = cp._compilation(project_id)
-    return None if not comp else {"design": comp["version"], "requirements": [dict(r) for r in comp["requirement_versions"]]}
+    if not comp:
+        return None
+    with cp.store.read() as u:
+        said = threat_model.requirements_digest(ReadView(u), project_id)
+    return {"design": comp["version"], "requirements": [dict(r) for r in comp["requirement_versions"]], "requirements_digest": said}
 
 
 def register_jobs(cp: Any, project_id: str, jobs: Any) -> None:

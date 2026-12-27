@@ -30,8 +30,13 @@ FIELDS = ("format", "test", "file", "file_digest", "scope", "reason", "why_not_m
 
 def scope_of(product: Mapping[str, Any]) -> str:
     """What of the product configuration an allowance is for: everything that says which suite runs, on what."""
-    return record_digest({"build_command": list(product.get("build_command") or ()),
-                          "native": {k: v for k, v in dict(product.get("native") or {}).items() if k != "allowed_skips"}})
+    return scope_run(product.get("build_command"), product.get("native") or {})
+
+
+def scope_run(build_command: Any, native: Mapping[str, Any]) -> str:
+    """:func:`scope_of` of the commands and archives a verifier has in hand, so that it compares what it runs and not what it was told (V-WDD-04)."""
+    return record_digest({"build_command": list(build_command or ()), "artifact": native.get("artifact"), "install_script": native.get("install_script"),
+                          **{k: list(native.get(k) or ()) for k in ("test_command", "test_archives")}})
 
 
 def _problem(body: Any) -> str | None:
@@ -139,11 +144,11 @@ def defines(content: bytes, test: str) -> bool:
 
 
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
-    last = _own_name(body["test"])
-    names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
     whole = re.sub(r"(?<!\w)DISABLED_", "", _without_parameters(body["test"]))                    # what GoogleTest writes before a test it skips
+    last = _own_name(whole)
+    names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
     for w in (whole, re.sub(r"(?:::|\.|/)\s*\d+\s*(?=::|\.|/)", "", whole)):                          # Typed/0.draws is also said as Typed.draws
-        names |= {n for m in re.finditer(r"::|\.|/|\A", w) if (n := w[m.end():]) not in (last, _own_name(whole))}         # Gfx/Draw.draws and Draw.draws
+        names |= {n for m in re.finditer(r"::|\.|/|\A", w) if (n := w[m.end():]) != last}         # Gfx/Draw.draws and Draw.draws
     if last in body["test"] and (run := body["test"][body["test"].rindex(last):]) != last:
         names.add(run)                                                                          # draws[1.5]
     wanted = {"".join(_words(n)) for n in names}
@@ -193,4 +198,4 @@ def refusal(record: Mapping[str, Any], *, trust: Any, scope: str, files: Iterabl
     return None
 
 
-__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "defines", "mandatory_texts", "phrase_of", "records", "refusal", "scope_of", "sign"]
+__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "defines", "mandatory_texts", "phrase_of", "records", "refusal", "scope_of", "scope_run", "sign"]

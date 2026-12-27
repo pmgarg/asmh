@@ -63,7 +63,7 @@ def native_plan(product: Mapping, phase: int, mandatory: Mapping[str, str] | Non
         raise ValidationError("native test_archives is a list of distinct source archive admissions, used by a test_command")
     return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
             "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {}),
-            **({"allowed_skips": skips, "skip_scope": SK.scope_of(product), "mandatory": dict(mandatory or {})}
+            **({"allowed_skips": skips, "mandatory": dict(mandatory or {})}
                if (skips := SK.records(n.get("allowed_skips"), test)) else {})}
 
 
@@ -213,10 +213,11 @@ class NativeSession:
         names, out, lapsed = [], [], {}
         if allowed:                                          # CR-0080
             names, trust = [f"{c[0]}::{c[1]}" for c in cases], self.tool.skip_trust()
+            scope = SK.scope_run(self.native["build_command"], self.native)
             skips = {n for n, c in zip(names, cases) if c[2] == "SKIPPED"}
             for t, e in sorted(allowed.items()):
                 why = None if t not in skips else f"the report names it {n} times, and an allowance is for one test" if (n := names.count(t)) > 1 else \
-                    SK.refusal(e, trust=trust, scope=self.native["skip_scope"], files=self.fc.files, root=Path(self.fc.root), mandatory=self.native["mandatory"])
+                    SK.refusal(e, trust=trust, scope=scope, files=self.fc.files, root=Path(self.fc.root), mandatory=self.native["mandatory"])
                 if why is not None:
                     lapsed[t] = why
                 elif t in skips:

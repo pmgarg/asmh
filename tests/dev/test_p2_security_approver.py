@@ -156,6 +156,22 @@ def test_a_key_that_no_longer_counts_is_named_at_once(world, tmp_path, over):
         assert "security_approver" in O.no_signer(r.reviews)[0]
 
 
+@pytest.mark.parametrize("ended", [{"expires_at": "2026-01-01T00:00:00Z"}, {"status": "REVOKED", "revoked_at": "2026-01-01T00:00:00Z", "revocation_reason": "lost"}])
+def test_an_owner_whose_key_has_ended_is_still_the_owner(tmp_path, ended):
+    """V-WDD-05: while the owner's key was expired or revoked, a second key of the same person answered."""
+    tmp_path.chmod(0o700)
+    neha, olivia, oscar = (_provision_ssh(tmp_path / f"{who}.json", who, role, now=None, passphrase="") for who, role in (
+        (NEHA, SECURITY_APPROVER), ("olivia", OWNER_APPROVER), ("oscar", OWNER_APPROVER)))
+
+    def problem(person, *owners):
+        return ReviewerRegister([{**neha, "person": person}, *owners]).security_approver_problem(NEHA)
+    old, new = {**olivia, "person": "Olivia O", **ended}, {**oscar, "person": "Oscar P"}
+    assert "is the person who holds the owner's key" in problem("Olivia O", old) and "is the person who holds the owner's key" in problem("Olivia O", old, new)
+    assert problem("Neha N", old) is None and problem("Neha N", old, new) is None
+    assert "does not say which person" in problem("Neha N", {**olivia, **ended}, new)
+    assert "names no owner" in problem("Neha N")
+
+
 @pytest.mark.parametrize("security,owner,why", [
     ("Olivia O", "Olivia O", "is the person who holds the owner's key"), (" olivia o", "Olivia O", "is the person who holds the owner's key"),
     (None, "Olivia O", "does not say which person"), ("Neha N", None, "does not say which person"), ("Neha N", "Olivia O", None)])

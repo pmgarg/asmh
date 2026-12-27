@@ -70,7 +70,7 @@ class Phase2Product:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
 
-    def no_defects(self, project_id: str) -> dict[str, str]:
+    def no_defects(self, project_id: str) -> dict[str, list[str]]:
         """CR-0077: the findings a person called no defect for the design and requirement versions in force."""
         return self.suite(project_id).no_defects(self.versions_of(project_id))
 
@@ -87,7 +87,7 @@ class Phase2Product:
         budget, in another native toolchain image, before a regression test was withdrawn or under another set of findings a person
         called no defect is not current."""
         return session_identity(manifest, {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "withdrawn": withdrawn,
-                                           "no_defects": dict(enumerate(no_defects))})
+                                           "no_defects": {"all": list(no_defects)}})
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
@@ -97,7 +97,7 @@ class Phase2Product:
         wanted, suite, said = set(open_tests), self.suite(project_id).entries, self.no_defects(project_id)
         return {"explore_budget": self.explore_budget, "native_budget": self.native_budget,
                 "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"), "no_defects": said,
-                "decisions": {sid: p for sid in sorted(set(said.values())) if (p := suite[sid].review.get("proof"))},
+                "decisions": {sid: p for sid in deciders(said) if (p := suite[sid].review.get("proof"))},
                 "replays": [{"id": sid, "scenario": e.scenario, "handle": e.handle, "admitted": e.status == "ADMITTED"}
                             for sid, e in sorted(suite.items()) if e.scenario.get("form") != "SESSION_CHECK"
                             and (e.status == "ADMITTED" or e.status not in ("REJECTED", "WITHDRAWN") and sid in wanted)]}
@@ -136,7 +136,12 @@ def session_identity(manifest: Mapping | None, plan: Mapping) -> dict:
     return {"exploration": EXPLORATION_FORMAT, "explore_budget": plan.get("explore_budget"), "native_budget": plan.get("native_budget"),
             "adapter": native, "native_image": CXX_IMAGE if native else None,
             **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {}),
-            **({"no_defects": sorted(set(said.values()))} if (said := plan.get("no_defects")) else {})}
+            **({"no_defects": said} if (said := deciders(plan.get("no_defects"))) else {})}
+
+
+def deciders(no_defects: Mapping[str, Iterable[str]] | None) -> list[str]:
+    """The scenarios whose decision covers something in ``no_defects`` ({what was observed: scenarios})."""
+    return sorted({sid for sids in (no_defects or {}).values() for sid in sids})
 
 
 def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None) -> Callable | None:
@@ -203,7 +208,7 @@ class Phase2Session:
             with_observations(f, () if native else every_observation(f["class"], f.get("where"), job.recorder.entries, job.surfaces, job.recorder.times))
             by = [decided.get(seen(f["class"], f.get("where"), o)) for o in observations(f["reproduction"])]
             if all(by):                                         # it stays in the record with who decided what, and decides nothing
-                f.update(mandatory=False, no_defect=by[0])
+                f.update(mandatory=False, no_defect=by[0][0])
 
     def replays(self, act: Callable[[dict], dict], manifest: Mapping) -> dict:
         out: dict[str, dict] = {}

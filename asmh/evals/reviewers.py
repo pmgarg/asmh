@@ -390,12 +390,14 @@ class ReviewerRegister:
 
     def security_approver_problem(self, identity: str) -> str | None:
         """CR-0079: why a SECURITY_APPROVER key of ``identity`` answers nothing: the register has to show, by the entries' ``person``, that
-        somebody else than the owner holds it. None: it does."""
+        somebody else than any owner holds it. A key of an owner that has ended still says who the owner is (V-WDD-05). None: it does."""
         from asmh.verify.api import person_of
-        mine, owners = ([e for e in self.entries if e["role"] == role and key_counts(e) and (role == OWNER_APPROVER or e["identity"] == identity)]
-                        for role in (SECURITY_APPROVER, OWNER_APPROVER))
+        mine = [e for e in self.entries if e["role"] == SECURITY_APPROVER and key_counts(e) and e["identity"] == identity]
+        owners = [e for e in self.entries if e["role"] == OWNER_APPROVER]
         if not mine:
             return f"{identity} has no SECURITY_APPROVER key that counts now"
+        if not owners:
+            return "the reviewer register names no owner, so it does not show that somebody else holds this key"
         for e in (*mine, *owners):
             if not person_of(e):
                 return f"the reviewer register does not say which person holds the key of {e['identity']} (the owner adds 'person' to the entry)"

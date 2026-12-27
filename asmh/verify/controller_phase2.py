@@ -37,6 +37,7 @@ from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnv
 from asmh.verify.own_coverage import COLLECTOR_DIGEST
 from asmh.verify.performance_calibration import PerformanceCalibrations
 from asmh.verify.qa_signers import QaSignerRegister
+from asmh.verify.phase2_product import deciders
 from asmh.verify.regression_scenarios import DECIDABLE_FINDINGS, OWNERS_FINDINGS, seen
 from asmh.verify.repository_commands import ExecutorCommandRunner
 from asmh.verify.service import ExecutorUnavailable, freeze
@@ -190,16 +191,17 @@ def signers(session: Any) -> Any:
         raise Unavailable(f"the reviewer register of the verification service cannot be read ({type(e).__name__})") from None
 
 
-def decisions(session: Any, plan: Mapping) -> Mapping:
+def decisions(session: Any, plan: Mapping, requirements_digest: str) -> Mapping:
     """``plan`` with the decisions that a finding is no defect which count here (CR-0077): signed by somebody in this service's own register, in the role
-    the finding asks for, for the observations and requirement versions that were signed. The others are named and count for nothing. What the
-    service cannot check is the version of the design: that it is still the one of the decision is the control plane's word."""
+    the finding asks for, for the observations that were signed and for the requirements of ``requirements_digest``: those the QA person signed the
+    manifest of this session for (asmh.verify.controller_product.signed_use). The others are named and count for nothing. What the service cannot
+    check is the version of the design: that it is still the one of the decision is the control plane's word."""
     claimed = dict(plan.get("no_defects") or {})
     if not claimed:
         return plan
     from asmh.evals.api import OWNER_APPROVER, no_defect_decision
     trust, shown, refused = signers(session), {}, {}
-    for sid in sorted(set(claimed.values())):
+    for sid in deciders(claimed):
         try:
             if trust is None:
                 raise PolicyDenied("this service has no reviewer register")
@@ -207,14 +209,16 @@ def decisions(session: Any, plan: Mapping) -> Mapping:
             for o in said["covers"]:
                 if o["class"] not in DECIDABLE_FINDINGS or o["class"] in OWNERS_FINDINGS and role != OWNER_APPROVER:
                     raise PolicyDenied(f"a {role} key does not decide on {o['class']}")
-            if why := session.store.requirement_version_problems({str(r["id"]): r["version"] for r in said["for_versions"]["requirements"]}):
-                raise PolicyDenied(why[0])
-            shown |= {seen(o["class"], o["where"], o["steps"]): sid for o in said["covers"]}
+            if said["for_versions"].get("requirements_digest") != requirements_digest:
+                raise PolicyDenied("it was decided for other requirements than the manifest of this session is signed for")
+            for o in said["covers"]:
+                shown.setdefault(seen(o["class"], o["where"], o["steps"]), []).append(sid)
         except (AsmhError, KeyError, TypeError, ValueError, AttributeError) as e:
             if isinstance(e, Unavailable):
                 raise
             refused[sid] = f"{type(e).__name__}: {e}"[:300]
-    return {**plan, "no_defects": {o: sid for o, sid in claimed.items() if shown.get(o) == sid}, **({"not_counted": refused} if refused else {})}
+    counts = {o: [sid for sid in sids if sid in shown.get(o, ())] for o, sids in claimed.items()}
+    return {**plan, "no_defects": {o: sids for o, sids in counts.items() if sids}, **({"not_counted": refused} if refused else {})}
 
 
 def toolchain(session: Any, job: Any, deployed: Mapping) -> NativeToolchain | None:

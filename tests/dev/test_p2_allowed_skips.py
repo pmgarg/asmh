@@ -55,13 +55,13 @@ def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=No
     return SK.sign({**body, **kw}, c, typed)
 
 
-def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, source=SOURCE):
+def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, source=SOURCE, handed=None):
     """The verdict of the real level 1 rule on a suite that reports ``cases``."""
     (tmp_path / "tests").mkdir(exist_ok=True)
     (tmp_path / FILE).write_bytes(source)
     rep = tmp_path / "junit.xml"
     s = NativeSession.__new__(NativeSession)
-    s.native, s.timeout_s, s._check = native_plan(product(*skips), 2, mandatory), 9, lambda: None
+    s.native, s.timeout_s, s._check = {**native_plan(product(*skips), 2, mandatory), **(handed or {})}, 9, lambda: None
     s.fc, s.tool = SimpleNamespace(root=tmp_path, files=[FILE]), SimpleNamespace(skip_trust=lambda: people.trust if trust else None)
 
     def run(_cmd, **_k):
@@ -108,6 +108,8 @@ def test_who_signed_what_version_scope_and_time_decide(tmp_path, people):
             (allow(people, ago=40, days=39), {}, "in force from"),
             (allow(people, ago=-2), {}, "in force from"),
             (allow(people, of=other), {}, "another product configuration"),
+            *((allow(people), {"handed": h}, "another product configuration") for h in (          # V-WDD-04: what runs decides, not what the plan says of it
+                {"test_command": ["sh", "less.sh"]}, {"build_command": ["true"]}, {"install_script": "other.sh"}, {"artifact": "other.so"})),
             (allow(people), {"source": SOURCE + b"// changed by the builder\n"}, "not the version of the test"),
             (allow(people), {"mandatory": {"REQ-3": "The library draws; shown by gpu::render."}}, "mandatory requirement REQ-3"),
             *((allow(people), {"mandatory": {"REQ-3": t}}, "mandatory requirement REQ-3") for t in (
@@ -188,3 +190,9 @@ def test_the_approver_signs_on_their_own_machine(tmp_path, people, monkeypatch):
                      "needs a graphics card", "--why-not-mandatory", "no requirement speaks of it", "--days", "30", "--credential-file",
                      str(people.dir / "prateek-owner.json"), "--out", str(out)], confirm=typed) == 0
     assert suite(tmp_path, people, [RAN, GPU], json.loads(out.read_text()))[0] == "PASS"
+
+
+def test_the_archives_of_the_suite_are_part_of_the_scope():
+    p = product()
+    p["native"]["test_archives"] = ["adm_1"]
+    assert SK.scope_of(p) != SK.scope_of(product()) and SK.scope_run(p["build_command"], native_plan(p, 2)) == SK.scope_of(p)

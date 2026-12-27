@@ -564,10 +564,15 @@ class RegressionSuite:
                                                         "test": e.handle, "digest": e.scenario["digest"]})
         return copy.deepcopy(e.withdrawal)
 
-    def no_defects(self, versions: Mapping | None) -> dict[str, str]:
-        """CR-0077: {what was observed (:func:`seen`): scenario} of the findings a person called no defect for exactly these versions."""
-        return {o: sid for sid, e in sorted(self.entries.items()) for o in (e.review or {}).get("covers") or ()
-                if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions)}
+    def no_defects(self, versions: Mapping | None) -> dict[str, list[str]]:
+        """CR-0077: {what was observed (:func:`seen`): the scenarios whose decision covers it} of the findings a person called no defect for exactly
+        these versions. All of them: one whose key has ended counts for nothing where it is checked again, a later one does (V-WDD-01)."""
+        out: dict[str, list[str]] = {}
+        for sid, e in sorted(self.entries.items()):
+            if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions):
+                for o in e.review.get("covers") or ():
+                    out.setdefault(o, []).append(sid)
+        return out
 
     def triage(self, scenario_id: str) -> dict | None:
         """K5 defect-ticket ``triage`` for a SPEC_GAP review (P09 §2.3), else None."""

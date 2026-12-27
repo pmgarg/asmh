@@ -272,7 +272,7 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     run(product.alone, PLAN, dependencies=lambda *a, **kw: None)
     assert callable(seen[-1][1])
     # CR-0077: a decision that only the control plane speaks of excuses nothing, and the ledger says so (this deployment names no reviewer register)
-    claimed = {**PLAN, "no_defects": {"sha256:" + "1" * 64: "RT-1"}, "decisions": {}}
+    claimed = {**PLAN, "no_defects": {"sha256:" + "1" * 64: ["RT-1"]}, "decisions": {}}
     run(product.alone, claimed)
     assert seen[-1][0].plan["no_defects"] == {} and "no reviewer register" in seen[-1][0].plan["not_counted"]["RT-1"]
     row = [e for e in zone.controller.entries(PRJ) if e["kind"] == "PRODUCT"][-1]

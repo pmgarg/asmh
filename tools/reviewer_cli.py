@@ -506,7 +506,8 @@ def state_person(register: Path, person: str, *, identity: str | None = None, ke
     for f in sorted({register, *(p for n in ("register.json", "qa-signers.json") if (p := register.with_name(n)).is_file())}):
         said += [f"  {f.name}: {e['identity']} ({e['role']}, {e['status']}) {e['key_id']}" for e in _keys_of(f)
                  if one_person(e.get("person", "")) == one_person(person)]
-        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f) if "person" not in e and e["status"] == "ACTIVE"]
+        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f)
+                 if "person" not in e and (e["status"] == "ACTIVE" or e["role"] == "OWNER_APPROVER")]
     return "\n".join(said)
 
 

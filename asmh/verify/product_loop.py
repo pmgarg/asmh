@@ -43,6 +43,7 @@ from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, Valida
 from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations, design_state
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
+from asmh.verify.phase2_product import deciders
 from asmh.verify.product_persist import product_evidence_stores
 from asmh.verify.capabilities import native_library
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
@@ -239,7 +240,7 @@ class ProductValidation:
             return {}
         ma = self.registry(project_id).active(self.requirements(project_id).digest)
         return {"phase2": self.phase2.identity(None if ma is None else ma.manifest, self.phase2.withdrawn(project_id),
-                                               self.phase2.no_defects(project_id).values())}
+                                               deciders(self.phase2.no_defects(project_id)))}
 
     def service(self, project_id: str, repo: Any = None) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)

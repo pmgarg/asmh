@@ -7,14 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.core.api import PolicyDenied, ReadView, Unavailable, ValidationError, new_id
 from asmh.evals.reviewers import ReviewerRegister
 from asmh.sched import phase2_product as PP
 from asmh.verify import controller_phase2 as C2
 from asmh.verify import explorer_job as EJ
 from asmh.verify import journeys as J
 from asmh.verify import regression_scenarios as RS
-from asmh.verify.phase2_product import session_identity, session_verdict
+from asmh.verify.phase2_product import deciders, session_identity, session_verdict
+from asmh.verify.product_loop import requirements_view
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_p2_product_defects import ENV, REQV, RITA, V1, V2, V3, defect_tasks, service, sq, world  # noqa: F401
 
@@ -40,7 +41,7 @@ def stand_in(faults, finding=FALSE):
 
 
 def _judge(s, commit):
-    return s.validate(TPV.Snap(commit), "INCREMENT", REQV, environment={**ENV, "phase2": s.phase2.identity(None, (), s.phase2.no_defects(s.project_id).values())})
+    return s.validate(TPV.Snap(commit), "INCREMENT", REQV, environment={**ENV, "phase2": s.phase2.identity(None, (), deciders(s.phase2.no_defects(s.project_id)))})
 
 
 @pytest.fixture
@@ -80,7 +81,7 @@ def test_a_decided_finding_stays_on_record_and_fails_no_build_while_the_versions
     assert second.verdict == "PASS" and not second.record["defect_tickets"], second.record["reasons"]
     assert second.record["binding"]["environment"] != first.record["binding"]["environment"]
     said, plan = s2.phase2.no_defects(p.prj), json.loads(json.dumps(s2.phase2.plan(p.prj, ())))           # the verification service has the plan only
-    assert said and session_identity(None, plan) == s2.phase2.identity(None, (), said.values()) != s2.phase2.identity(None)
+    assert said and session_identity(None, plan) == s2.phase2.identity(None, (), deciders(said)) != s2.phase2.identity(None)
     d.step()
     assert len(defect_tasks(p)) == n and {t["status"] for t in d.tickets().values()} == {"CLOSED"}
     versions["design"] = 2                                            # another design: the finding counts again, and a person is asked again
@@ -356,26 +357,29 @@ def signed_no_defect(tmp_path):
     return SimpleNamespace(p=p, r=r, sid=sid, plan=plan, packet=packet, tmp=tmp_path)
 
 
-def _service(w, entries, problems=()):
-    """The service's side: its own copy of the reviewer register, and the requirement versions of its own store."""
+def _service(w, entries):
+    """The service's side: its own copy of the reviewer register."""
     f = w.tmp / "service-reviewers.json"
     f.write_text(json.dumps(ReviewerRegister(entries).dump()))
-    asked = []
-    store = SimpleNamespace(requirement_version_problems=lambda v: (asked.append(v), list(problems))[1])
-    return SimpleNamespace(service=SimpleNamespace(reviewers=f), project=w.p.prj, store=store, asked=asked)
+    return SimpleNamespace(service=SimpleNamespace(reviewers=f), project=w.p.prj)
+
+
+def _decisions(w, s, plan):
+    """As in a session whose manifest a QA person signed for the requirements in force."""
+    with w.p.cp.store.read() as u:
+        return C2.decisions(s, plan, requirements_view(ReadView(u), w.p.prj).digest)
 
 
 def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     w = signed_no_defect
     entries = list(w.r.port.trust.register.entries)
     s = _service(w, entries)
-    good = C2.decisions(s, w.plan)
-    assert good["no_defects"] == w.plan["no_defects"] and set(good["no_defects"].values()) == {w.sid} and "not_counted" not in good
-    assert s.asked == [{x["id"]: x["version"] for x in w.packet["content"]["no_defect"]["for_versions"]["requirements"]}]
-    assert C2.decisions(s, {"no_defects": {}}) == {"no_defects": {}}                       # nothing decided: no register is asked for
+    good = _decisions(w, s, w.plan)
+    assert good["no_defects"] == w.plan["no_defects"] and deciders(good["no_defects"]) == [w.sid] and "not_counted" not in good
+    assert _decisions(w, s, {"no_defects": {}}) == {"no_defects": {}}                       # nothing decided: no register is asked for
 
     def refused(plan=w.plan, service=s, seen=None):
-        got = C2.decisions(service, plan)
+        got = _decisions(w, service, plan)
         assert got["no_defects"] == {} and list(got["not_counted"]) == [w.sid], got
         return got["not_counted"][w.sid]
 
@@ -396,17 +400,35 @@ def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     assert refused(service=_service(w, []))                                                # not registered at the service
     revoked = ReviewerRegister(entries).revoke(entries[0]["key_id"], "lost")
     assert "revoked" in refused(service=_service(w, revoked.entries))
-    assert "is at version 2" in refused(service=_service(w, entries, ["requirement req_x is at version 2, not 1"]))
+    s = _service(w, entries)
+    assert "for other requirements" in C2.decisions(s, w.plan, "sha256:" + "0" * 64)["not_counted"][w.sid]      # V-WDD-02: they changed since
     s.service.reviewers = None
-    assert "no reviewer register" in refused()
+    assert "no reviewer register" in refused(service=s)
 
 
 def test_the_service_takes_no_other_finding_under_a_signed_decision(signed_no_defect):
     """The signature covers the observations it names, not every finding the plane hangs on it."""
     w = signed_no_defect
     s = _service(w, list(w.r.port.trust.register.entries))
-    more = {**w.plan, "no_defects": {**w.plan["no_defects"], "sha256:" + "7" * 64: w.sid}}
-    assert C2.decisions(s, more)["no_defects"] == w.plan["no_defects"]
+    more = {**w.plan, "no_defects": {**w.plan["no_defects"], "sha256:" + "7" * 64: [w.sid]}}
+    assert _decisions(w, s, more)["no_defects"] == w.plan["no_defects"]
+
+
+@pytest.mark.parametrize("other", ["RT-pvs-10-1", "RT-pvs-9-1", "a"])
+def test_one_decision_that_counts_is_enough_whatever_its_name_is(signed_no_defect, other):
+    """V-WDD-01: of two decisions about one observation the one whose id sorts last as text was handed over; when its key had ended, a new one
+    never counted, and a right product could not be merged."""
+    w = signed_no_defect
+    s, (o, *_rest) = _service(w, list(w.r.port.trust.register.entries)), w.plan["no_defects"]
+    ended = {**copy.deepcopy(w.plan["decisions"][w.sid])}
+    ended["decision"]["signature"] = "x"
+    for sids in ([other, w.sid], [w.sid, other]):
+        got = _decisions(w, s, {**w.plan, "no_defects": {o: sids}, "decisions": {**w.plan["decisions"], other: ended}})
+        assert got["no_defects"] == {o: [w.sid]} and list(got["not_counted"]) == [other]
+    suite = RS.RegressionSuite.__new__(RS.RegressionSuite)
+    suite.entries = {i: SimpleNamespace(review={"decision": "NOT_A_DEFECT", "covers": ["sha256:o"], "versions": {"design": n}})
+                     for i, n in (("RT-pvs-9-1", 1), ("RT-pvs-10-1", 1), ("RT-pvs-11-1", 2))}
+    assert suite.no_defects({"design": 1}) == {"sha256:o": ["RT-pvs-10-1", "RT-pvs-9-1"]} and suite.no_defects(None) == {}
 
 
 def test_a_register_the_service_cannot_read_is_an_outage(signed_no_defect):
@@ -414,7 +436,7 @@ def test_a_register_the_service_cannot_read_is_an_outage(signed_no_defect):
     s = _service(w, [])
     s.service.reviewers.write_text("{")
     with pytest.raises(Unavailable, match="reviewer register"):
-        C2.decisions(s, w.plan)
+        _decisions(w, s, w.plan)
 
 
 def test_a_reported_crash_counts_only_with_the_owners_key(signed_no_defect, monkeypatch):
@@ -425,16 +447,16 @@ def test_a_reported_crash_counts_only_with_the_owners_key(signed_no_defect, monk
     said = copy.deepcopy(w.packet["content"]["no_defect"])
     role = ["INDEPENDENT_VERIFIER"]
     monkeypatch.setattr(EA, "no_defect_decision", lambda *_a, **_k: (said, role[0]))
-    assert C2.decisions(s, w.plan)["no_defects"] == w.plan["no_defects"]
+    assert _decisions(w, s, w.plan)["no_defects"] == w.plan["no_defects"]
     for o in said["covers"]:
         o["class"] = "CRASH"
-    plan = {**w.plan, "no_defects": {RS.seen("CRASH", o["where"], o["steps"]): w.sid for o in said["covers"]}}
-    assert "does not decide on CRASH" in C2.decisions(s, plan)["not_counted"][w.sid]
+    plan = {**w.plan, "no_defects": {RS.seen("CRASH", o["where"], o["steps"]): [w.sid] for o in said["covers"]}}
+    assert "does not decide on CRASH" in _decisions(w, s, plan)["not_counted"][w.sid]
     role[0] = "OWNER_APPROVER"
-    assert C2.decisions(s, plan)["no_defects"] == plan["no_defects"]
+    assert _decisions(w, s, plan)["no_defects"] == plan["no_defects"]
     for o in said["covers"]:
         o["class"] = "CHECK_FAILED"                                                        # a check that failed is no finding a person can dismiss
-    assert "does not decide on CHECK_FAILED" in C2.decisions(s, plan)["not_counted"][w.sid]
+    assert "does not decide on CHECK_FAILED" in _decisions(w, s, plan)["not_counted"][w.sid]
 
 
 def test_a_decision_the_service_did_not_count_is_asked_again(plane, monkeypatch):
