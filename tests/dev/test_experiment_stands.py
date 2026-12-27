@@ -115,6 +115,13 @@ def test_a_planned_experiment_without_a_task_is_known_before_it_gets_one(task, o
     assert research[0].state != "SUCCEEDED" or told["why"] == "what it needs has no accepted answer: ST-2"
 
 
+@pytest.mark.parametrize("state", ["SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"])
+def test_an_experiment_is_given_to_one_task_only_whatever_became_of_it(state):
+    """BEFORE: one whose task somebody cancelled was given again under the same key, which made no task and counted as work at every step."""
+    v = V(RESEARCH, row("task", "X", state, kind="RESEARCH", research_of="R", experiment_subtasks=["ST-2"]))
+    assert stands(v, ready=["ST-2"]).next_of(v, "prj", "R") == [] and stands(v, ready=["ST-2"]).open(v, "prj", "R") is None
+
+
 def _undone(f):
     return completion_facts(f.cp, f.prj)["all_tasks_done"]
 
