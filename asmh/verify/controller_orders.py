@@ -26,6 +26,7 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError, record_dig
 from asmh.policy.api import EVIDENCE_REVOCATION, PROJECT_KEY_CONTROL, envelope_digest, owner_operation_authorizer, project_key_authorizer
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
+from asmh.verify.controller_bodies import drop_packet, packet_files
 from asmh.verify.protected_persist import store_path
 
 KEY, REVOCATION = "PROJECT_KEY", "REVOCATION"
@@ -74,6 +75,8 @@ def _withhold(service: Any, project: str, status: str) -> None:
         cipher.block(project, status)
     for s in service.sessions(project):
         s.halt()
+    if status == "REVOKED":
+        drop_packet(service, project)                                # the tests in plain text; the plane asks for it again once they may be read
 
 
 def refuse(status: str) -> None:
@@ -101,9 +104,10 @@ def _shred(service: Any, project: str, entry: Mapping[str, Any]) -> dict[str, An
     out = service.kms.shred_project(project, reason=entry["reason"])
     path = store_path(service.stores, project)
     files = [p for p in (*path.parent.glob(f"{project}.*"), service.details.path(project), service.qa.path(project),
-                         *service.acceptance.glob(f"*answer-{project}.json")) if p.is_file()]
+                         *service.acceptance.glob(f"*answer-{project}.json")) if p.is_file()] + packet_files(service, project)
+    drop_packet(service, project)
     for p in files:
-        p.unlink()
+        p.unlink(missing_ok=True)
     if out["keys_left"]:
         raise Unavailable(f"{out['keys_left']} keys of {project} are still in the service's KMS")
     done = {**{k: entry[k] for k in ("status", "authorization", "nonce", "granted_at", "by", "reason")}, "done": True,

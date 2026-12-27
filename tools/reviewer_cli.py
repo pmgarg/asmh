@@ -263,6 +263,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, one_person  # noqa: E402
+from asmh.core.screen import marked, quoted, safe_screen  # noqa: E402
 from asmh.evals.api import write_text_atomic  # noqa: E402
 from asmh.verify.api import QaSignerRegister  # noqa: E402
 from asmh.evals.reviewers import (ALGORITHMS, EVALUATION_SERVICE, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
@@ -527,8 +528,8 @@ def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, 
                     t.extractall(src, filter="data")
             sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nTree {packet.get('tree')} "
                              f"(source.tar checked: every tracked file, {len(paths)} paths)\nSource to read: {src}\n"
-                             "Tracked paths:\n" + "".join(f"  {x}\n" for x in paths) +
-                             "Checklist:\n" + "".join(f"  - {i['item']}{' (critical)' if i.get('critical') else ''}\n"
+                             "Tracked paths:\n" + "".join(f"  {quoted(x)}\n" for x in paths) +
+                             "Checklist:\n" + "".join(f"  - {quoted(i['item'])}{' (critical)' if i.get('critical') else ''}\n"
                                                     for i in packet.get("checklist") or ()) +
                              "Read the source, then answer each item.\n")
             return pf
@@ -561,6 +562,7 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
 def _ask_test_verdict(test: dict) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict HANDLE=VERDICT for every test, or run on an interactive terminal")
+    test = marked(test)
     c = test.get("criterion") or {}
     sys.stderr.write(f"\nTest {test['handle']} (obligation {test.get('obligation_id')}, {test.get('mode')})\n"
                      f"Criterion {c.get('id')}\n  Given {c.get('given')}\n  When  {c.get('when')}\n  Then  {c.get('then')}\n"
@@ -595,6 +597,7 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
 def _requirement_lines(req: dict) -> list[str]:
     """Every bound field of one requirement of the packet, for a person (CP33-IR03). A field without a line of its own is
     printed as it is, so nothing the decision signs stays unseen."""
+    req = marked(req)
     def text(v):
         return v if isinstance(v, str) else json.dumps(v, sort_keys=True, ensure_ascii=False)
     out = [f"Requirement {req['id']} v{req.get('version')}: {req.get('title')}", f"  {req.get('statement')}",
@@ -657,13 +660,13 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
         answers[rid.strip()] = {"relevant": said.strip().lower() == "yes", "why": why.strip()}
     if packet.get("security"):
         sys.stderr.write("\nIs each requirement security-relevant, or does it affect what crosses a trust boundary (what the server takes from outside)? Yes gives its tasks the hardest tests. You sign these answers:\n")
-        for p in packet["security"]:
+        for p in marked(packet["security"]):
             x = {**p, **answers.get(p["requirement"], {})}
             sys.stderr.write(f"  {'YES' if x['relevant'] else 'NO '} {p['requirement']}: {x['why']}{' (your answer)' if p['requirement'] in answers else ''}\n")
         sys.stderr.write("Correct one with --security REQ_ID=yes:REASON or --security REQ_ID=no:REASON.\n")
-    for q in packet.get("questions") or ():                 # what the request coverage check could not decide
+    for q in marked(packet.get("questions") or ()):         # what the request coverage check could not decide
         sys.stderr.write(f"\nPlease check part {q['part']} of the request, \"{q['text']}\": {q['question']}\n")
-    for p in packet.get("withdrawal_proposals") or ():      # decision 14: shown before any verdict is asked for
+    for p in marked(packet.get("withdrawal_proposals") or ()):      # decision 14: shown before any verdict is asked for
         sys.stderr.write(f"\nAn agent proposes to withdraw {p['requirement']} version {p['version']} for good: {p['reason']}\n  "
                          + ("(you refused this before for the same content)\n" if p.get("status") != "OPEN" else
                             "accepted with --withdraw and a FAIL verdict on one of its items" if p["requirement"] not in withdraw else "you accept it")
@@ -907,6 +910,11 @@ def _governance_checkpoint_list(path: str) -> list:
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
+    with safe_screen():
+        return _main(argv, confirm)
+
+
+def _main(argv, confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("provision")

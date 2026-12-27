@@ -27,7 +27,8 @@ test store: suite digest and the tests still awaiting review). What a worker say
 
 CP25-05: "nothing moved" and "nothing to wait for" are decided together under the plane's mutation lock, on the state
 the round measured its progress on: a run channel's commit that waited for the lock through the round (a result, a
-lease renewal) and lands after that measure is progress, never part of a stall. Besides live runs and retry backoffs,
+lease renewal) and lands after that measure is progress, never part of a stall. Besides live runs and retry backoffs
+(of tasks and of failed outbox effects, both judged against the time at which the round began: V-P1A-04),
 a held lease of a run that is not live (a channel that closed before the handoff) is waited for, at most until it
 expires and the next round's reaper reclaims it (R14 + T05/T08/T10, the retry policy of LLD C03.3); a run whose lease
 ran out before a round and that the round did not reclaim is LOST (an infrastructure failure, never a stall).
@@ -291,6 +292,7 @@ class Conductor:
         self._tokens: dict[str, Any] = {}
         self._round_seq: int | None = None          # CP25-05: last event seq a round measured its progress on
         self._round_started_at: float | None = None  # CP25-05: lease clock when the last round started
+        self._round_plane_time: float | None = None   # V-P1A-04: the plane's clock then
         # checkpoint 16 review CP16-06: the project's protected-input declaration is resolved from authenticated
         # records only (C's asmh.context declare_protected_inputs_from_records): `protected_sources` = {protocol,
         # preregistration (owner-signed), owner_trust, qa_attestation (signed), qa_register, held_out (the evaluator's
@@ -473,7 +475,7 @@ class Conductor:
                 # run 23: a retry backoff is a timed wait; CP25-05: so is a held lease of a run that is not live (it
                 # ends at its expiry, when the reaper reclaims it), and a live run whose lease the reaper should have
                 # ended already is a LOST run, not a reason to wait
-                timed = bool(self._live_runs_to_wait_for() or self.pending_retries())
+                timed = bool(self._live_runs_to_wait_for() or self.pending_retries() or self.pending_effects())
                 leases = [] if timed else self.pending_leases()
                 waiting = timed or bool(leases)
                 if leases:
@@ -872,6 +874,7 @@ class Conductor:
         round limit."""
         n0, seq0 = len(rec.actions), self._seq()
         self._round_started_at = self._lease_now()      # CP25-05: a lease that ran out before this, the reaper had
+        self._round_plane_time = self.clock().timestamp() if self.clock is not None else None
         pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
@@ -1120,17 +1123,37 @@ class Conductor:
     # ------------------------------------------------------------------------------------------------ state
     def pending_retries(self) -> list[str]:
         """FAILED_RETRYABLE tasks of the project whose retry backoff (the scheduler's committed `retry_backoff`,
-        C03.5) has not elapsed yet on the plane's clock: the scheduler fires T14 once it has, so nothing has stalled.
+        C03.5) had not elapsed yet on the plane's clock when the last round began: the scheduler fires T14 once it has, so
+        nothing has stalled. V-P1A-04: a backoff that ends after the scheduler's turn of a round, before this question, is
+        for the next round's scheduler (judged against the time now, the trial ended STALLED).
         Real-model run 49620859955 was reported STALLED one round after its first build task failed verification
         (T13), inside that backoff. Without a plane clock there is no backoff to wait for."""
         if self.clock is None:
             return []
-        now = self.clock().timestamp()
+        now = self._since_round_began()
         with self.cp.store.read() as u:
             return sorted(t.entity_id for t in u.projections.list("task")
                           if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == self.project_id
                           and isinstance((t.data.get("retry_backoff") or {}).get("not_before"), (int, float))
                           and now < float(t.data["retry_backoff"]["not_before"]))
+
+    def _since_round_began(self) -> float:
+        """The plane's time at which the last round began (now, before any round): what was still to come then, no actor of
+        that round can have dealt with."""
+        return self.clock().timestamp() if self._round_plane_time is None else self._round_plane_time
+
+    def pending_effects(self) -> list[str]:
+        """Outbox effects of the project that failed and are tried again after a pause (C02.8): the dispatcher performs them
+        once it is over, at most `max_outbox_attempts` times (then the owner is asked), so nothing has stalled. The dispatcher's
+        turn says only what it completed: one failed enqueue of a verification ended the trial STALLED."""
+        dispatcher = getattr(self.cp, "dispatcher", None)
+        if self.clock is None or dispatcher is None:
+            return []
+        now = self._since_round_began()
+        with self.cp.store.read() as u:
+            later = [i for i in u.outbox.items("PENDING") if i.attempts and i.next_at > now and dispatcher.owns(i)]
+            return sorted(f"{i.event_id}/{i.effect}" for i in later
+                          if (e := u.events.get(i.event_id)) is not None and e.envelope.get("project_id") == self.project_id)
 
     def milestones(self) -> tuple:
         """What counts as progress for idle_limit_s: the project's state, its tasks' and runs' states, and how many of
