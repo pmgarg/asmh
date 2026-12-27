@@ -41,10 +41,12 @@ class Stopped(KeyboardInterrupt):
     """The end of a generation in order: its agents are never started."""
 
 
+@pytest.mark.parametrize("protected", [True, False], ids=["protected", "development"])
 def test_a_trial_starts_and_goes_on_with_the_keys_of_the_signer_service(tmp_path, deployed, producer, verifier, policy_trust, signed_base,  # noqa: F811
-                                                                         monkeypatch, caplog):
+                                                                         monkeypatch, caplog, protected):
     """The store's own first record is sealed under a key of the store, not of a project: the signer refused it, and no trial began. And the
-    operations project has no protected tests, which its session with the verification controller does not serve: a job failed every minute."""
+    operations project has no protected tests, which its session with the verification controller does not serve: a job failed every minute.
+    A development run on the same machine (phase 2's own paid run) has its wrapping keys from there too, and signs with labelled test keys."""
     log = deployed.log.with_name("key-log.jsonl")
 
     launched = []
@@ -62,10 +64,10 @@ def test_a_trial_starts_and_goes_on_with_the_keys_of_the_signer_service(tmp_path
                           verifier=verifier, policy_bundle=(policy_trust, signed_base), monkeypatch=m, environment=lambda v: env(),
                           plane=lambda *a: {}, carry_of=lambda p, a: _carry(p), source_review=lambda report: None, rounds=5,
                           requirement_review=lambda report, state: RequirementReviewChannel(state / "requirement-review", owner_register()),
-                          protocol=_protocol(policy=(policy_trust, signed_base)), acceptance=acceptance(tmp_path))
+                          protocol=_protocol(policy=(policy_trust, signed_base)), acceptance=acceptance(tmp_path) if protected else None)
         report = json.loads((tmp_path / f"r{n}.json").read_text())
         assert report["data_protection"]["composed"] and report["trial_status"] == K.TR.STOPPED, report
-        assert report["evidence_signing"]["mode"] == PC.DEPLOYED
+        assert report["evidence_signing"]["mode"] == (PC.DEPLOYED if protected else PC.TEST_KEYS)
     assert not [r.getMessage() for r in caplog.records if "maintenance job" in r.getMessage() and "failed" in r.getMessage()]
     asked = [json.loads(line) for line in log.read_text().splitlines()]
     store = K.TR.log_anchor_of(tmp_path / "s", RES).genesis_project
