@@ -240,9 +240,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::_refused_questions": (
         "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
                          "content is in force; authorises nothing"),
-    "asmh/sched/lapsed.py::needless": (
-        "NON_AUTHORITY", "V-SEE-03: a task question whose budget stop or ended state is over is withdrawn; a GRANTED one is "
-                         "only read to say that the subject has its answer; it grants nothing"),
+    "asmh/sched/accepted_work.py::_report_approved": (
+        "NON_AUTHORITY", "V-P1C-01: ends a DISCOVERY task that no run holds, because the report whose digest the project names now was "
+                         "GRANTED and another one is not wanted; the project moves on only by P02, whose own guard judges the approval"),
     "asmh/policy/approvals.py::renew": (
         "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
     "asmh/sched/composition.py::_discovery_grants": (
