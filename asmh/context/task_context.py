@@ -282,6 +282,14 @@ SHORTCUT_RULE = (
     "it (`git log -S`, `git log -G`, reflog). Ordinary work is no shortcut: a new package.json, Makefile or conftest.py, your own "
     "tests, `git show HEAD`, `git log`, `git diff`.")
 
+# V-P1B-03: one badly worded entry of these fields stopped the design at the owner, whose answers only change requirements
+EFFECT_RULE = (
+    "`contract.expected.side_effects`, `events_emitted`, `state_changes` and `errors` hold only what really happens: write [] when nothing "
+    "does, never a word such as \"none\"; when a criterion itself says that no file is written, the side effect is `no file is written to the "
+    "working directory`. A file the product writes is a side effect in this form: `creates PATH in the working directory` "
+    "(or `changes`, `removes`; PATH relative, `<name>` for a part that varies; also a log file). An answer, a line on standard output or the "
+    "start of the service is no side effect and no event.")
+
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
 INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design_compilation.submit` is ACCEPTED, with "
@@ -356,7 +364,7 @@ DELIVERABLES: dict[str, str] = {
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
-              + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
+              + CLI_CRITERION_RULE + "\n" + EFFECT_RULE + "\n" + INTERFACE_RULE
               + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
@@ -364,7 +372,11 @@ DELIVERABLES: dict[str, str] = {
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as its schema shows. Do not write code.\n" + FIRST_INCREMENT_RULE,
+                "capability, signals) as its schema shows. A new version of a requirement stays in its capability by "
+                "itself. When the register names no capability for an approved requirement, or every requirement of a "
+                "capability was withdrawn, send the whole `capabilities` list again with the same ids: the new "
+                "requirement in a capability, the withdrawn one with `status` DESCOPED. Do not write code.\n"
+                + FIRST_INCREMENT_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
@@ -1668,4 +1680,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "EFFECT_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

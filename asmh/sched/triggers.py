@@ -38,7 +38,7 @@ Human-act triggers (P16, P17, Q05, T17, I07, A01, A02, A05) are never fired here
 task's escalation is acted on (T17, as the person who granted) by asmh.sched.lapsed.LapsedQuestions.reopen_granted."""
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Command, thaw
 from asmh.sched.predicates import _supersedes
@@ -63,8 +63,9 @@ DONE = ("SUCCEEDED", "CANCELLED", "INVALIDATED")            # what the completio
 
 
 class TriggerRouter:
-    def __init__(self, engine: Any):
+    def __init__(self, engine: Any, changed: Callable[[str], Any] | None = None):
         self.engine = engine
+        self.changed = changed           # called with the project after P06: its approved requirements are other ones now
 
     def advance(self, project_id: str) -> list[tuple[str, str, str]]:
         """Fire every enabled condition-triggered transition of the project until none is enabled.
@@ -77,6 +78,8 @@ class TriggerRouter:
             if step is None:
                 return fired
             fired.append(step)
+            if step[2] == "P06" and self.changed is not None:
+                self.changed(project_id)
         return fired                     # bounded: a non-converging loop is the convergence monitor's to report
 
     def _written_and_approved(self, project_id: str) -> None:

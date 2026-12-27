@@ -144,8 +144,9 @@ def test_regression_reopens_and_counts_and_recovery_reverifies():
 
 def test_no_change_no_event_and_superseded_versions_do_not_verify():
     w = World()
-    r = w.requirement(n_criteria=1, version=2)                      # the capability names version 1
+    r = w.requirement(n_criteria=1)
     w.define(cap(1, r))
+    w.set("requirement", r, version=2)                              # the capability names version 1
     w.pass_(r, 1)
     with w.store.read() as u:
         before = u.events.last_seq()

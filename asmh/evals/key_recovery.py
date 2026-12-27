@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
 from asmh.evals import away_backup, deployment
 from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, STAGED, data_protection_config_problems, \
-    key_bytes, key_file, keys_of_the_signer, signers_key_paths
+    key_bytes, key_file, keys_of_the_signer, signers_key, signers_key_paths
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/2"
 DEMONSTRATION_FILE = "key-recovery.json"
@@ -290,7 +290,7 @@ def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str,
     doc, to, check = _doc(config, checkout), Path(to).expanduser(), _status(encryption_status)
     _apart(to.parent, doc, check)
     raw = seal_recovery_copy({name: key_file(doc[name]) for name in KEY_FILES}, passphrase,
-                             made_at=now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+                             made_at=now().strftime("%Y-%m-%dT%H:%M:%SZ"), signers=all(signers_key(doc[name]) for name in KEY_FILES))
     _write_new(to, raw)
     return {"written": os.fspath(to), "copy": _digest(raw), "keys": _fingerprints(doc)}
 
@@ -446,12 +446,15 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     """After the loss of the custody volume: the missing key files, from the recovery copy. A key file that is there is never
     replaced, and nothing is written to a directory that is on no encrypted volume (a closed volume looks like that). With the services set
     up they are files of the signer's user from their first byte, which only root can make; what the runner's user could have prepared is
-    looked at as that user."""
+    looked at as that user. V-OAA-02: keys of a copy that was made before `setup_zones.py wrapping-keys` were the runner's once, so they come back as
+    the runner's, and the same command replaces them as it did then."""
     from asmh.evals import service_backup
+    from asmh.security.api import signers_copy
     zoned = service_backup.zones()
     if zoned is not None and os.geteuid() not in (0, pwd.getpwnam(zoned["signer"]["user"]).pw_uid):
         raise PolicyDenied("the two keys are the signer's: run this with sudo from root's copy (tools/restore.md)")
-    keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
+    raw = Path(copy).expanduser().read_bytes()
+    keys, theirs = _keys(raw, passphrase), signers_copy(raw)
     if zoned is None:                                                                      # a development deployment: its own keys
         doc = _to_recover(config, keys, checkout, encryption_status)
         return {n: _put_key(Path(doc[n]), keys[n], None) for n in KEY_FILES}
@@ -462,15 +465,27 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     except PolicyDenied as e:
         raise PolicyDenied(f"nothing was written: {e}. A key file that is not the signer's is never completed: move both away, then this command "
                            "again, then `setup_zones.py wrapping-keys`") from None
+    if held and not theirs:
+        raise PolicyDenied("nothing was written: the copy is from before `setup_zones.py wrapping-keys`, when the runner's user had the keys, and "
+                           f"{' and '.join(held)} is the signer's. Take a newer copy")
 
     def look(_out: Any) -> None:
         deployment._held.update(held)
         doc = _to_recover(config, keys, checkout, encryption_status)
         if {n: doc[n] for n in KEY_FILES} != paths:
             raise PolicyDenied(f"OWNER: nothing was written: {config} names other key files than the signer's ({', '.join(paths.values())})")
+        if not theirs:
+            for n in KEY_FILES:
+                _put_key(Path(paths[n]), keys[n], None)
     with service_backup.as_user(pwd.getpwuid(zoned["runner_uid"]), look):
         pass
+    if not theirs:
+        return dict.fromkeys(KEY_FILES, OLD_KEYS)
     return {n: _put_key(Path(paths[n]), keys[n], signer) for n in KEY_FILES}
+
+
+OLD_KEYS = ("written as a file of the runner's user, who had this key before: nothing uses it like this. Put the KMS file or its copies back first, then "
+            "run `setup_zones.py wrapping-keys`, which makes new keys and puts everything under them (tools/restore.md)")
 
 
 def _to_recover(config: Any, keys: Mapping[str, bytes], checkout: Any, encryption_status: Any) -> dict[str, Any]:

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest, says_none
 from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService, verify_envelope)
 
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
@@ -312,14 +312,14 @@ DISK_SOURCES = ("docker_maintenance_container", "microvm_guest_agent")     # D's
 def side_effect_obligation(item: Mapping[str, Any] | None) -> bool:
     """Whether an obligation declares side effects: the design's `contract.expected.side_effects`, or the same list
     carried on the obligation set's expected[] entry (`side_effects`). Non-list values count as declared (fail
-    closed: the stricter rule applies)."""
+    closed: the stricter rule applies); an entry that only says "none" declares nothing."""
     if not isinstance(item, Mapping):
         return False
     contract = item.get("contract")
     expected = contract.get("expected") if isinstance(contract, Mapping) else None
     for v in ((expected or {}).get("side_effects") if isinstance(expected, Mapping) else None,
               item.get("side_effects")):
-        if v is not None and (not isinstance(v, (list, tuple)) or len(v) > 0):
+        if v is not None and (not isinstance(v, (list, tuple)) or not all(map(says_none, v))):
             return True
     return False
 

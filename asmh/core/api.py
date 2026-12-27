@@ -8,6 +8,7 @@ LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
 from asmh.core import bounded, documents, holes, line_log, listing, patterns, screen, workdirs  # noqa: F401
+from asmh.core.nothing import NONE_WORDS, says_none  # noqa: F401
 from asmh.core.http_body import body_length  # noqa: F401
 from asmh.core.provider_refusals import ACCOUNTING_HOLD, cost_nothing, provider_refusal  # noqa: F401
 from asmh.core.shared_db import SharedConnection  # noqa: F401
@@ -67,6 +68,7 @@ from asmh.core.gitobjects import GitObjects  # noqa: F401,E402  (V-XE-01)
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
 from asmh.core.handback import close_again, hand_back, open_to_owner  # noqa: F401,E402  (V-YDD-01, V-YDD-02)
+__all__ += ["NONE_WORDS", "says_none"]
 __all__ += ["close_again", "hand_back", "open_to_owner"]
 __all__ += ["AGENT_GIT_ENV", "AgentRepository", "agent_repository", "commit_product"]
 __all__ += ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]

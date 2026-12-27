@@ -765,6 +765,7 @@ ELSEWHERE = {
     "evals/execution_identity:bytecode_matches": "any fault is False: the bytecode is not accepted (tests/dev/test_execution_identity*.py)",
     "evals/execution_identity:_locked_packages": LOCK, "evals/trusted_manifest:read_lock": LOCK, "evals/trusted_manifest:_lock_data": LOCK,
     "evals/trusted_manifest:_pyproject": LOCK, "evals/trusted_manifest:_project_scripts": LOCK, "evals/trusted_manifest:_editable_problems": LOCK,
+    "verify/controller_bodies:_written": "the service's own packet of tests: one that is absent or not whole is written again",
     "evals/qa_review:QaManifestChannel._answered": "moves aside what was asked, by its bytes; nothing in them is read",
     "evals/requirement_review:SignedRequirementReview._settle": "decisions already recorded in the store; one that does not read is asked again",
     "evals/requirement_review:owner_steps": "test_one_bad_among_three_good_ones[requirement packets]",
