@@ -4,15 +4,20 @@
 # read by asmh/evals/deployment.py data_protection_config_problems). The OWNER runs this on the runner; the builder
 # never runs it and never sees a passphrase or a key. Read tools/setup_data_protection.md first.
 #
-#   sudo tools/setup_data_protection.sh setup  [options]   create (if absent), unlock and mount both volumes, make the
+# Run every command that needs root from root's own copy of the code, never from a checkout of the runner's user: who can change
+# this file would be root at your next command (V-YBB-01). The script refuses to run as root from a tree that is not root's.
+#   sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src      (once; then checkout --detach COMMIT)
+#
+#   sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup  [options]
+#                                                           create (if absent), unlock and mount both volumes, make the
 #                                                           directories and the two keys, write the config file
-#   sudo tools/setup_data_protection.sh open   [options]   after a reboot: unlock and mount both volumes
-#   sudo tools/setup_data_protection.sh close  [options]   unmount and lock both volumes
-#   sudo tools/setup_data_protection.sh selftest [options] try dm-crypt end to end on a THROWAWAY 32M container in a
+#   sudo .../setup_data_protection.sh open     [options]   after a reboot: unlock and mount both volumes
+#   sudo .../setup_data_protection.sh close    [options]   unmount and lock both volumes
+#   sudo .../setup_data_protection.sh selftest [options]   try dm-crypt end to end on a THROWAWAY 32M container in a
 #                                                           temp folder (type any throwaway passphrase; deleted after)
-#        tools/setup_data_protection.sh verify [options]   as the runner user: check everything with the repo's own
+#        .../setup_data_protection.sh verify   [options]   as the runner user: check everything with the repo's own
 #                                                           loader and encryption check (no root, changes nothing)
-#        tools/setup_data_protection.sh print-config [options]   print the config file it would write (no root)
+#        .../setup_data_protection.sh print-config [options]   print the config file it would write (no root)
 #
 # Options (all have defaults):
 #   --base DIR                 mount points DIR/data (volume 1) and DIR/custody (volume 2)   [/srv/asmh]
@@ -22,7 +27,8 @@
 #   --user NAME                the OS user the runner service runs as                       [$SUDO_USER]
 #   --config PATH              the data-protection file      [~USER/.config/asmh/data-protection.json]
 #   --operations-project ID    prj_<ULID> of the operations project  [kept from an existing config, else new]
-#   --python PATH              interpreter for verify/print-config   [REPO/.venv/bin/python, else python3]
+#   --python PATH              interpreter for verify, print-config and selftest; never run as root
+#                              [REPO/.venv/bin/python, else /opt/asmh-zones/venv/bin/python, else python3]
 #   --dry-run                  print every privileged step instead of doing it (no root, no passphrase, no change)
 #
 # Passphrases: cryptsetup itself asks for each volume's passphrase on the terminal (never echoed). There is no option
@@ -39,6 +45,7 @@ FORMAT="asmh-data-protection-deployment/1"
 DATA_NAME="asmh-data"
 CUSTODY_NAME="asmh-custody"
 KEY_BYTES=32
+FOREIGN=('(' '!' -uid 0 -o '!' -type l -perm /022 '!' -perm -1000 ')')
 
 BASE="/srv/asmh"
 CONTAINERS="/var/lib/asmh-volumes"
@@ -55,7 +62,7 @@ die() { echo "setup_data_protection: $*" >&2; exit 1; }
 refuse() { echo "setup_data_protection: REFUSED: $*" >&2; exit 2; }
 say() { echo "== $*"; }
 
-usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------- arguments
 refuse_secret_arg() {
@@ -110,7 +117,9 @@ parse_args() {
   case "$CONFIG/" in "$REPO_ROOT"/*) refuse "--config must lie outside the checkout ($REPO_ROOT)" ;; esac
   case "$BASE/" in "$REPO_ROOT"/*) refuse "--base must lie outside the checkout ($REPO_ROOT)" ;; esac
   if [ -z "$PYTHON" ]; then
-    if [ -x "$REPO_ROOT/.venv/bin/python" ]; then PYTHON="$REPO_ROOT/.venv/bin/python"; else PYTHON="python3"; fi
+    PYTHON="python3"
+    local at
+    for at in "$REPO_ROOT/../venv/bin/python" "$REPO_ROOT/.venv/bin/python"; do [ ! -x "$at" ] || PYTHON="$at"; done
   fi
 }
 
@@ -122,6 +131,10 @@ CUSTODY_MNT() { echo "$BASE/custody"; }
 DATA_DIRS=(data backups drills evidence artifacts logs tmp run-state)
 # the custodian key seals the KMS copies here; the wrapping key wraps the project keys in the KMS file on the data volume
 KEY_NAMES=(kms-custodian.key kms-wrapping.key)
+
+as_runner() {                               # root writes and runs nothing that the runner's user could have prepared: that user does it
+  if [ "$(id -u)" = 0 ] && [ "$DRY_RUN" = 0 ] && [ "$CMD" != print-config ]; then runuser -u "$RUN_USER" -- "$@"; else "$@"; fi
+}
 
 run() {                                     # a privileged step: printed in dry-run, run otherwise
   if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] $*"; else "$@"; fi
@@ -176,7 +189,18 @@ need_tools() {
 }
 
 need_root() {
-  [ "$DRY_RUN" = 1 ] || [ "$(id -u)" = 0 ] || refuse "$CMD needs root: sudo $0 $CMD ..."
+  [ "$DRY_RUN" = 1 ] && return
+  [ "$(id -u)" = 0 ] || refuse "$CMD needs root: sudo /opt/asmh-zones/src/tools/setup_data_protection.sh $CMD ... (root's own copy of the code)"
+  local bad
+  bad="$(foreign_path)"
+  [ -z "$bad" ] || refuse "this copy of the code is not root's alone ($bad), so whoever can change it would be root now. Take root's own:
+  sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src, checkout --detach COMMIT, and run it from there"
+}
+
+foreign_path() {                            # the first path of this checkout, or above it, that somebody other than root could change
+  local at="$REPO_ROOT"
+  while [ "$at" != / ]; do at="$(dirname "$at")"; echo "$at"; done | xargs -d '\n' -I{} find {} -maxdepth 0 "${FOREIGN[@]}" -print -quit
+  find "$REPO_ROOT" "${FOREIGN[@]}" -print -quit
 }
 
 need_tty() {
@@ -250,28 +274,24 @@ close_volume() {                            # close_volume NAME MOUNTPOINT
 }
 
 make_dirs() {
-  local g
-  g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
-  for d in "${DATA_DIRS[@]}"; do run install -d -m 0700 -o "$RUN_USER" -g "$g" "$(DATA_MNT)/$d"; done
-  run install -d -m 0700 -o "$RUN_USER" -g "$g" "$(CUSTODY_MNT)/kms"
+  # the tops of the volumes are open to the runner's group, so what lies there may be a link that the runner made
+  for d in "${DATA_DIRS[@]}"; do run as_runner install -d -m 0700 "$(DATA_MNT)/$d"; done
+  run as_runner install -d -m 0700 "$(CUSTODY_MNT)/kms"
   local key name
   for name in "${KEY_NAMES[@]}"; do
     key="$(CUSTODY_MNT)/$name"
-    local kept=0
+    [ "$DRY_RUN" = 1 ] || [ ! -L "$key" ] || die "$key is a link, not a key: look who made it"
     if [ "$DRY_RUN" = 0 ] && [ -e "$key" ]; then
       [ "$(stat -c %s "$key")" = "$KEY_BYTES" ] || die "$key exists but is not $KEY_BYTES bytes: never overwritten; check it"
       say "key $key exists (kept)"
-      kept=1
     elif [ "$DRY_RUN" = 0 ] && lost_key "$name"; then
       die "$key is missing, and the deployment has used it: a new key would open nothing. Put it back from your recovery copy
   (tools/restore.md, 'The custody volume is lost'), then run setup again"
     else
       # 32 random bytes from the kernel; written under umask 077 and never shown
-      run sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && mv -n '$key.new' '$key'"
+      run as_runner sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && chmod 0600 '$key.new' && mv -n '$key.new' '$key'"
     fi
     # a key that is there stays its owner's: the signer's user once tools/setup_zones.md gave it the keys, never the runner's again
-    [ "$kept" = 1 ] || run chown "$RUN_USER:$g" "$key"
-    run chmod 0600 "$key"
   done
 }
 
@@ -282,7 +302,7 @@ lost_key() {                                # lost_key NAME: the config names th
 # ------------------------------------------------------------------------------------------- the config file
 config_json() {                             # config_json OPS_PROJECT -> the file's content on stdout (no secret in it)
   local m="$BASE"
-  "$PYTHON" -c '
+  as_runner "$PYTHON" -I -B -c '
 import json, os, sys
 fmt, ops, data, custody, old = sys.argv[1:6]
 try:                                          # what you added yourself stays, e.g. retention_days
@@ -301,7 +321,7 @@ print(json.dumps(doc, indent=1, sort_keys=True))
 
 existing_project() {                        # the operations project of an existing config file, if valid
   [ -r "$CONFIG" ] || return 0
-  "$PYTHON" -c '
+  as_runner "$PYTHON" -I -B -c '
 import json, sys
 try:
     v = json.load(open(sys.argv[1], encoding="utf-8")).get("operations_project")
@@ -312,7 +332,11 @@ print(v if isinstance(v, str) else "")
 }
 
 new_project() {
-  PYTHONPATH="$REPO_ROOT" "$PYTHON" -c 'from asmh.core.interfaces.ids import new_id; print(new_id("prj"))'
+  # as asmh.core.interfaces.ids makes one (a ULID), without the packages of the repo: at the first setup nothing is installed yet
+  as_runner "$PYTHON" -I -B -c '
+import secrets, time
+n = int(time.time() * 1000) << 80 | secrets.randbits(80)
+print("prj_" + "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[n >> 5 * i & 31] for i in range(25, -1, -1)))'
 }
 
 resolve_project() {
@@ -329,27 +353,21 @@ resolve_project() {
 }
 
 write_config() {
-  local g dir tmp
-  g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
+  local dir
   dir="$(dirname "$CONFIG")"
-  run runuser -u "$RUN_USER" -- mkdir -p "$dir"     # as the runner user: every new parent is the user's own
-  run chmod 0700 "$dir"
+  run as_runner mkdir -p "$dir"                     # as the runner user: every new parent is the user's own
+  run as_runner chmod 0700 "$dir"
   if [ "$DRY_RUN" = 1 ]; then
     echo "[dry-run] write $CONFIG (0600, owner $RUN_USER):"
     config_json "$OPS_PROJECT"
     return
   fi
-  tmp="$(mktemp "$dir/.data-protection.XXXXXX")"
-  config_json "$OPS_PROJECT" > "$tmp"
-  chmod 0600 "$tmp"
-  chown "$RUN_USER:$g" "$tmp"
-  if [ -e "$CONFIG" ] && cmp -s "$tmp" "$CONFIG"; then
-    rm -f "$tmp"; say "config $CONFIG unchanged"
-  else
-    mv -f "$tmp" "$CONFIG"; say "config written: $CONFIG"
-  fi
-  chmod 0600 "$CONFIG"
-  chown "$RUN_USER:$g" "$CONFIG"
+  local text
+  text="$(config_json "$OPS_PROJECT")"
+  # shellcheck disable=SC2016
+  as_runner sh -c 'umask 077; tmp="$(mktemp "$1/.data-protection.XXXXXX")" && printf "%s\n" "$3" > "$tmp" && chmod 0600 "$tmp" || exit 1
+    if [ -f "$2" ] && cmp -s "$tmp" "$2"; then rm -f "$tmp"; chmod 0600 "$2"; echo "== config $2 unchanged"
+    else mv -f "$tmp" "$2" && echo "== config written: $2"; fi' sh "$dir" "$CONFIG" "$text"
 }
 
 # ------------------------------------------------------------------------------------------- verify (no root)
@@ -426,7 +444,7 @@ selftest() {
     echo "[dry-run] write and read back a file; repo encryption check of the mount; umount; cryptsetup close; delete DIR"
     return
   fi
-  dir="$(mktemp -d /tmp/asmh-selftest.XXXXXX)"; name="asmh-selftest-$$"; file="$dir/selftest.luks"; mnt="$dir/mnt"
+  dir="$(mktemp -d /tmp/asmh-selftest.XXXXXX)"; chmod 0711 "$dir"; name="asmh-selftest-$$"; file="$dir/selftest.luks"; mnt="$dir/mnt"
   # shellcheck disable=SC2064
   trap "mountpoint -q '$mnt' && umount '$mnt'; [ -e '/dev/mapper/$name' ] && cryptsetup close '$name'; rm -rf -- '$dir'" EXIT
   say "selftest: throwaway container $file (type YES, then ANY throwaway passphrase twice, then once more to unlock)"
@@ -438,9 +456,12 @@ selftest() {
   mount -o nodev,nosuid "/dev/mapper/$name" "$mnt" || die "selftest: mount failed"
   head -c 4096 /dev/urandom > "$mnt/probe"
   cmp -s "$mnt/probe" <(cat "$mnt/probe") || die "selftest: write/read back failed"
-  if [ -n "$PYTHON" ] && PYTHONPATH="$REPO_ROOT" "$PYTHON" -c "import sys
+  as_runner "$PYTHON" -I -B -c "import rfc8785" 2>/dev/null || die "selftest: dm-crypt itself worked, but the repo's encryption check needs a
+  Python with its packages: give the one of a checkout, --python CHECKOUT/.venv/bin/python (it runs as $RUN_USER, not as root)"
+  if as_runner "$PYTHON" -I -B -c "import sys
+sys.path.insert(0, sys.argv[2])
 from asmh.security.data_protection import encryption_status
-e = encryption_status(sys.argv[1]); print(e); sys.exit(0 if e['encrypted'] else 1)" "$mnt"; then
+e = encryption_status(sys.argv[1]); print(e); sys.exit(0 if e['encrypted'] else 1)" "$mnt" "$REPO_ROOT"; then
     say "SELFTEST PASS: dm-crypt works on this kernel ($(uname -r)); the throwaway container is deleted now"
   else
     die "SELFTEST FAIL: the repo's encryption check does not see the mount as dm-crypt"
@@ -456,9 +477,9 @@ Next (as described in tools/setup_data_protection.md):
        ASMH_DATA_PROTECTION_CONFIG=$CONFIG
        ASMH_RUN_STATE_ROOT=$(DATA_MNT)/run-state
        TMPDIR=$(DATA_MNT)/tmp
-  2. As $RUN_USER:  tools/setup_data_protection.sh verify --config $CONFIG
-  3. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "The recovery copy of the keys"
-  4. After every reboot of the runner (WSL2 included):  sudo tools/setup_data_protection.sh open --user $RUN_USER
+  2. As $RUN_USER:  $REPO_ROOT/tools/setup_data_protection.sh verify --config $CONFIG
+  3. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "Before a paid run"
+  4. After every reboot of the runner (WSL2 included):  sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
 EOF
 }
 
@@ -490,7 +511,7 @@ main() {
       open_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$(DATA_MNT)"
       open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)" ;;
     selftest)
-      need_tty; need_root; need_tools; check_dm_crypt
+      need_tty; need_root; need_user; need_tools; check_dm_crypt
       selftest ;;
     close)
       need_root

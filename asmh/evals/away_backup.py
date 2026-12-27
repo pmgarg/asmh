@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, listing, workdirs
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, canonical_json, listing, workdirs
 from asmh.security.api import dated_ahead
 
 FORMAT = "asmh-away-backup/1"
@@ -146,6 +146,8 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+    except FileNotFoundError as e:
+        raise Unavailable(f"the daily job replaced a backup or a key copy meanwhile ({e.filename}): nothing was written, run the command again") from e
     finally:
         tmp.unlink(missing_ok=True)
     return {"written": os.fspath(path), "sha256": digest(path), "made_at": head["made_at"], "backups": names,

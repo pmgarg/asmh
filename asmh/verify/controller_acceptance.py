@@ -158,6 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--deployment", default=str(S.DEPLOYMENT))
     a = ap.parse_args(argv)
     try:
+        S.refuse_foreign_code_as_root()
         got = ", ".join(p.name for p in give(a.file, S.deployment(a.deployment)["controller"]))
     except (AsmhError, OSError) as e:
         print(f"refused: {e}", file=sys.stderr)

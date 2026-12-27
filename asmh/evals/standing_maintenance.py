@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, hand_over, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
 from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
@@ -164,10 +164,9 @@ def _retention_of_waiting(cp: Any, state: Path, store: Any, anchor: Any, inbox: 
             said = f"FAILED: nothing was deleted: a signed legal hold or release waits in the inbox and could not be applied: {'; '.join(waiting)}"[:500]
     pending = False
     if not (said or "").startswith("FAILED"):
-        try:
-            pending = dp.expiry.pending()
-        except Unavailable as e:                             # the verification controller's service: the backups and checks go on
-            said = f"FAILED: nobody can say what is past its retention period, nothing was deleted: {e}"
+        pending = dp.expiry.pending()
+        if dp.expiry.silent is not None:                     # the backups and checks go on, and so does what cannot lie there
+            said = f"FAILED: nobody can say what else is past its retention period in the verification controller's service: {dp.expiry.silent}"
     if pending:
         why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
         if why is None and getattr(dp.lifecycle.signer, "absent", False):
@@ -306,6 +305,8 @@ def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
                         "files": {name: len(files) for name, files in (m.get("trees") or {}).items()},
                         "log": path.stem if path else None, "shipped_events": shipped_events(path)})
         except Exception as e:  # noqa: BLE001 - V-XE-04: one damaged backup never hides the others from who needs them now
+            if not _there(d / "manifest.json"):
+                continue                                      # rotated away by a job meanwhile
             out.append({"backup": d.name, "damaged": f"{type(e).__name__}: {e}"[:300]})
     return sorted(out, key=lambda b: ("damaged" in b, str(b.get("log")), b.get("events", 0), b.get("taken_at", 0)))
 
@@ -313,11 +314,9 @@ def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
 def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
-    Run as the owner (root) once the key files are another user's."""
+    Started by the owner with sudo once the key files are another user's (deployment.leave_root)."""
     doc = _config(config, checkout, "held")
-    out = restore_in(doc, backup, dest, keys=key_bytes(doc))
-    hand_over(Path(dest).parent, Path(dest), *Path(dest).rglob("*"))
-    return out
+    return restore_in(doc, backup, dest, keys=key_bytes(doc))
 
 
 def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes]) -> dict[str, Any]:

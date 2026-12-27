@@ -61,6 +61,7 @@ def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
     ap.add_argument("--deployment", default=str(S.DEPLOYMENT))
     a, out = ap.parse_args(argv), out or sys.stdout
     try:
+        S.refuse_foreign_code_as_root()
         found = list(waiting(S.deployment(a.deployment)["controller"]))
         if a.what is None:
             for project, name, f in found:

@@ -207,6 +207,8 @@ def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
     index. HEAD, branches, the real index and the work tree are left as they were. What the agent closed against its own user is
     open while git reads it (V-YDD-02: a closed folder was left out without a word)."""
     was = open_to_owner(repo)
+    if not (repo / ".git").is_symlink():
+        was += open_to_owner(repo / ".git", write=True)      # V-XCC-06: after `chmod -R a-w .` git could not write its objects
     try:
         return _snapshot(repo, ref, parent, message)
     finally:

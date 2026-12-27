@@ -14,7 +14,9 @@ Runs on the runner machine as the runner user. How to set the timer and how to r
       the backup and the events shipped after it, verified, into the empty directory DIR. Nothing else is written.
 
 The recovery copy of the two wrapping keys and the backup away from the computer (tools/restore.md). The passphrase is asked on the
-terminal, never an argument. Once the keys belong to the signer's user (tools/setup_zones.md), run these and `restore` with sudo:
+terminal, never an argument. Once the keys belong to the signer's user (tools/setup_zones.md), run these and `restore` with sudo, from
+root's own copy: cd / && sudo /opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/data_protection_job.py COMMAND --config FILE ...
+As root it refuses a copy that is not root's, reads the two keys, and then goes on as the user of the data-protection file:
   data_protection_job.py recovery-copy [--config FILE] --to FILE
       both keys under your passphrase in the new file FILE, which lies on none of the deployment's volumes.
   data_protection_job.py away-backup [--config FILE] --to DIR
@@ -45,7 +47,7 @@ sys.path.insert(0, str(ROOT))
 from asmh.core.api import AsmhError, Unavailable, listing  # noqa: E402
 from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
-from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT  # noqa: E402
+from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT, leave_root  # noqa: E402
 from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: E402
 from asmh.security.api import ServiceSession  # noqa: E402
 
@@ -186,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--away", required=True)
     a = ap.parse_args(argv)
     try:
+        leave_root(a.config)
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
             with _signer(a) as (signer, keys, unsigned), _controller(a) as controller:

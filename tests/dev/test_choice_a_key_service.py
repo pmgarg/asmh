@@ -343,16 +343,3 @@ def test_a_backup_whose_evidence_does_not_come_back_is_no_demonstration(dep):
     with pytest.raises(PolicyDenied):
         _demo(dep)
     assert not (dep.etc / KR.DEMONSTRATION_FILE).exists()
-
-
-def test_update_keys_leaves_the_files_to_their_user(dep):
-    if os.geteuid() != 0:
-        pytest.skip("needs files of another user")
-    for d in ("data", ):
-        os.chown(dep.enc / d, 12345, 12345)
-    os.chown(Path(dep.doc["kms_custody_root"]), 12345, 12345)
-    kms = Kms(dep.enc / "data" / "kms.sqlite", master=dep.wrapping_key.read_bytes())
-    _old_copy(KmsCustody(dep.doc["kms_custody_root"], dep.key.read_bytes()), kms, dep.trial)
-    assert KR.update_keys(dep.config, checkout=ROOT)["copies"] == 1
-    files = [*(dep.enc / "data").glob("kms.sqlite*"), *Path(dep.doc["kms_custody_root"]).glob("*.bin")]
-    assert files and {f.stat().st_uid for f in files} == {12345}

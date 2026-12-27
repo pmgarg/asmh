@@ -91,14 +91,15 @@ kernelCommandLine = cgroup_no_v1=all
 
 ## 2. Install
 
-Open the encrypted volumes, then take the code as root, at the commit of the trial:
+Take the code as root, at the commit of the trial, then open the encrypted volumes. Every command with `sudo` runs from this copy, never from
+a checkout of your user: a program of your user could change a file there and would be root with your next command.
 
 ```bash
-sudo tools/setup_data_protection.sh open --user "$USER"
 sudo apt-get install -y python3.12-venv
-sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src
+sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src        # not when tools/setup_data_protection.md made it; then: fetch origin COMMIT
 sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
 sudo chmod -R go-w /opt/asmh-zones
+sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M --dry-run
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
 ```
@@ -177,12 +178,16 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   controller's keys ... are gone" below for what that costs.
 * **Your orders about a project's keys or its evidence** (`tools/reviewer_cli.py owner-operation`, as before) reach the controller too. It checks
   your signature itself, against the owners that the last `install` read from the protected branch: after a change of your key install again.
-  While it does not run, a deletion stays open and is finished by the daily job; a revocation counts on the trial's side at once.
+  While it does not run, a deletion stays open and is finished by the daily job; a revocation counts on the trial's side at once. An order to
+  delete a project's keys that the controller has not carried out 30 days after your signature counts no more: the daily job then asks you for a
+  new one, signed the same way.
 * **How long the controller keeps its content.** 365 days for tests and product copies, 2555 days for records. The daily job
   (`tools/restore.md`) ends each day's content in the service too, so the service must run when the job does. To keep something longer, put
   `"retention_days": {"TEST_DATA": 730}` into the `controller` part of `/etc/asmh/zones.json` and start the services again; a later
-  `install` keeps it. The service never ends anything before the longer of its own period and the job's.
-* **After a reboot:** `setup_data_protection.sh open`, then `setup_zones.py start`. Before `close`: `setup_zones.py stop`.
+  `install` keeps it. Until then the daily job leaves that content alone, the trial's own copies of the same day and class too. The longer of this
+  period and the project's counts; what was ended before you wrote it stays ended.
+* **After a reboot:** `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user "$USER"`, then
+  `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
 
@@ -241,4 +246,5 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 * **"The broker's books are gone", "cannot be counted" or "do not name" a reservation:** the broker opens no session, because it would count what was spent as nothing.
   Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
-* **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).
+* **A signing key you no longer trust:** `cd / && sudo -u asmh-signer /opt/asmh-zones/venv/bin/python -I -B -m asmh.security.signer_deploy revoke-key
+  --state /srv/asmh/custody/asmh-signer --project P --identity I --version N --reason TEXT` (in one line; `asmh/security/signer_deploy.py`).
