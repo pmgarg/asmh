@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.parser import Parser
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, shown_path, thaw
 from asmh.security.admission import NA, OrgContext, admit_closure, licence_families
@@ -76,18 +76,28 @@ def _stated_licence(info: Mapping[str, Any]) -> str | None:
     return f"{lic} ({said})" if licence_families(said) - licence_families(lic) else lic
 
 
+def _runs_on(py: str, abi: str, major: int, minor: int) -> bool:
+    """PEP 425: whether CPython major.minor imports a wheel with this python tag and abi tag. A stable-ABI wheel (cp39-abi3) runs on
+    every later minor version, a pure one (py3, py310) on its own and every later one. asmh/evals/trusted_manifest.py has the same
+    rule in its own words, because it may import nothing (test_dep_controller compares the two)."""
+    m = re.fullmatch(r"(py|cp)(\d)(\d*)", py)
+    if m is None or int(m[2]) != major or int(m[3] or 0) > minor:
+        return False
+    if m[1] == "py":
+        return abi == "none"
+    return abi == "abi3" or (m[3] == str(minor) and abi in ("none", f"cp{major}{minor}"))
+
+
 def wheel_supported(filename: str, env: Mapping[str, str]) -> bool:
     t = _wheel_tags(filename)
     if t is None:
         return False
-    py, abi, plat = t
-    major, minor = env["python_version"].split(".")[:2]
-    pys = {"py3", f"py{major}{minor}", f"cp{major}{minor}"}
-    abis = {"none", "abi3", f"cp{major}{minor}"}
+    pys, abis, plat = t[0].split("."), t[1].split("."), t[2]
+    major, minor = (int(x) for x in env["python_version"].split(".")[:2])
     plats = {"any"} if env.get("platform_machine") != "x86_64" else {"any", "linux_x86_64"}
     ok_plat = any(p in plats or (p.startswith("manylinux") and p.endswith("_x86_64")
                                  and env.get("platform_machine") == "x86_64") for p in plat.split("."))
-    return bool(set(py.split(".")) & pys) and bool(set(abi.split(".")) & abis) and ok_plat
+    return ok_plat and any(_runs_on(py, abi, major, minor) for py in pys for abi in abis)
 
 
 @dataclass(frozen=True)
@@ -286,24 +296,44 @@ class DependencyController:
             self._check_closure(_norm(root), {f.name: f for f in fetched})
         return resolved, fetched
 
-    def _check_closure(self, root: str, by_name: Mapping[str, FetchedArtifact]) -> None:
+    def _needs(self, root: str, artifact: Callable[[str], FetchedArtifact | None]) -> Iterator[tuple[str, str, str, str]]:
+        """Every requirement in force of `root` and of what it needs: (the package that asks, its words, the package asked, the
+        specifier). `artifact(name)`: the locked artifact, or None for a package the lock does not have."""
         reached, todo = set(), [(root, ())]
         while todo:
             n, extras = todo.pop()
             if (n, extras) in reached:
                 continue
             reached.add((n, extras))
-            for text in by_name[n].requires:
+            f = artifact(n)
+            for text in f.requires if f is not None else ():
                 dep, spec, marker = parse_requirement(text)
-                env_ok = marker is None or any(eval_marker(marker, {**self.env, "extra": x}) for x in (extras or ("",)))
-                if not env_ok:
-                    continue
-                if dep not in by_name:
-                    raise InstallRefused(f"{n} requires {text!r}, which is not in the locked closure")
-                if spec and not satisfies(by_name[dep].version, spec):
-                    raise InstallRefused(f"{n} requires {text!r}; the lock has {dep} {by_name[dep].version}")
-                todo.append((dep, requirement_extras(text)))     # SEC-10: the extras asked of it need their packages too
-        extra = sorted(set(by_name) - {n for n, _ in reached})
+                if marker is None or any(eval_marker(marker, {**self.env, "extra": x}) for x in (extras or ("",))):
+                    yield n, text, dep, spec
+                    todo.append((dep, requirement_extras(text)))     # SEC-10: the extras asked of it need their packages too
+
+    def lock_of(self, root: str, versions: Mapping[str, str]) -> list[str]:
+        """The names among `versions` (name -> exact version) that `root` needs, itself included, by the wheels' own
+        Requires-Dist. What `versions` does not have is left out: `request` then refuses the closure and names it."""
+        got: dict[str, FetchedArtifact | None] = {}
+
+        def artifact(n: str) -> FetchedArtifact | None:
+            if n not in got:
+                got[n] = self.registry.fetch(n, str(versions[n]), self.wheelhouse, self.env,
+                                             pinned_publisher=self.org.trusted_publishers.get(n)) if n in versions else None
+            return got[n]
+        root = _norm(root)
+        return sorted({root} | {dep for _, _, dep, _ in self._needs(root, artifact) if dep in versions})
+
+    def _check_closure(self, root: str, by_name: Mapping[str, FetchedArtifact]) -> None:
+        reached = {root}
+        for n, text, dep, spec in self._needs(root, by_name.get):
+            if dep not in by_name:
+                raise InstallRefused(f"{n} requires {text!r}, which is not in the locked closure")
+            if spec and not satisfies(by_name[dep].version, spec):
+                raise InstallRefused(f"{n} requires {text!r}; the lock has {dep} {by_name[dep].version}")
+            reached.add(dep)
+        extra = sorted(set(by_name) - reached)
         if extra:
             raise InstallRefused(f"locked members {extra} are not required by the root (not part of its closure)")
 

@@ -8,8 +8,9 @@ fact, hash or decision from the proposer:
 
 * A transitive member (`direct: false`) is recorded as a lock entry of the proposing run (`record:dependency_proposal`,
   PROPOSED). It authorises nothing by itself.
-* The direct dependency (`direct: true`) is requested with the lock made of the run's recorded transitive members and
-  the direct dependency. The controller fetches the facts from the approved registry, checks the closure against the
+* The direct dependency (`direct: true`) is requested with the lock made of what it needs among the packages this run
+  proposed, each in its newest proposal (`DependencyController.lock_of`): what the run proposed for another dependency is left
+  out, and a member proposed at a wrong version is corrected by proposing it again (FR-10-1). The controller fetches the facts from the approved registry, checks the closure against the
   wheels' own Requires-Dist, enforces `dep.add` for the proposing run's subject and admits the closure under the
   approved admission policy (an ASK needs a security_approver's review of the exact view). The proposer's
   `integrity_hash` of each member must equal the sha256 the registry publishes for the artifact the controller chose:
@@ -75,7 +76,7 @@ def dependency_committers(controller_of: Callable[[str], Any]) -> dict[str, Call
         engine = ctl.engine
         with engine.store.read() as u:
             prior = u.projections.get(f"record:{PROPOSAL_RECORD}", pid)
-            members = [thaw(p.data) for p in u.projections.list(f"record:{PROPOSAL_RECORD}")]
+            members = [thaw(p.data) for p in sorted(u.projections.list(f"record:{PROPOSAL_RECORD}"), key=lambda p: p.last_seq)]
         if prior is not None:                                   # a retry of a proposal already decided
             d = thaw(prior.data)
             if d.get("admission_id"):
@@ -88,23 +89,19 @@ def dependency_committers(controller_of: Callable[[str], Any]) -> dict[str, Call
             p = engine.put_record(PROPOSAL_RECORD, pid, rec, project_id=run.project_id, actor=dict(ACTOR),
                                   idempotency_key="proposed")
             return {"entity": f"record:{PROPOSAL_RECORD}", "id": pid, "version": p.version}
-        lock: dict[str, dict[str, str]] = {}
-        for m in members:
-            if m.get("run_id") == run.run_id and not m.get("direct") and m.get("status") == "PROPOSED":
-                if m["name"] in lock and lock[m["name"]]["version"] != m["version"]:
-                    raise ValidationError(f"{m['name']} was proposed at two versions by this run")
-                lock[m["name"]] = {"name": m["name"], "version": m["version"], "sha256": m["integrity_hash"]}
-        lock[name] = {"name": name, "version": rec["version"], "sha256": sha}
-        out = ctl.request([{"name": e["name"], "version": e["version"]} for e in lock.values()], root=name,
+        mine = {m["name"]: m for m in members if m.get("run_id") == run.run_id}      # the newest proposal of each package
+        mine[name] = rec
+        lock = ctl.lock_of(name, {n: m["version"] for n, m in mine.items()})         # of those, what this one needs (FR-10-1)
+        out = ctl.request([{"name": n, "version": mine[n]["version"]} for n in lock], root=name,
                           subject=run_subject(ctx), scope="product",
-                          expected_sha256={e["name"]: e["sha256"] for e in lock.values()})
+                          expected_sha256={n: mine[n]["integrity_hash"] for n in lock})
         if out.status != "ADMITTED":
             from asmh.policy.api import ApprovalRequired      # asmh.policy imports asmh.security.api: import late
             raise ApprovalRequired(f"dependency {name} {rec['version']} needs a security approver's decision "
                                    f"(approval {out.approval_id}); propose again once it is decided",
                                    approval_id=out.approval_id, view_digest=out.view_digest)
         engine.put_record(PROPOSAL_RECORD, pid, {**rec, "status": "ADMITTED", "admission_id": out.admission_id,
-                                                 "lock": sorted(lock)},
+                                                 "lock": lock},
                           project_id=run.project_id, actor=dict(ACTOR), idempotency_key="admitted")
         return {"entity": f"record:{ADMISSION_RECORD}", "id": out.admission_id, "version": 1}
 
