@@ -115,7 +115,7 @@ class Plane:
     def step(self):
         """One conductor turn: the design-stage controller (which runs the research plane's step), then the scheduler."""
         done = self.cp.design_stage.step(self.prj)
-        self.cp.scheduler(self.prj).tick()
+        self.p.tick()
         return done
 
     def state(self, tid):

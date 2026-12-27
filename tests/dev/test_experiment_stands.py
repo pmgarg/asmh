@@ -16,7 +16,7 @@ from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, settings
 from tests.dev.research_world import World
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence  # noqa: F401
-from tests.dev.test_phase2_research import _experiment_run, _p05, _plan_reviews, budget, experiment, level2, plane, records, spike_plan, spike_report  # noqa: F401
+from tests.dev.test_phase2_research import _experiment_run, _p05, _plan_reviews, budget, experiment, failed, level2, plane, records, spike_plan, spike_report  # noqa: F401
 
 NOW = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
 SAME = {"rel_tol": 0.1, "metrics": [{"name": "p95_ms", "option": "postgres", "value": 32.5}]}
@@ -120,6 +120,8 @@ def test_what_a_person_decided_without_an_experiment_ends_it_for_everyone(plane,
         f.p.clock.advance(minutes=10)
         f.step()
     assert f.state(tid) == ("FAILED_TERMINAL" if why == "failed for good" else "READY")
+    if why != "failed for good":                                                 # no refused lease in every round: the conductor took it for movement
+        assert "nobody pays for it" in failed(f, tid, "T03")
     paid = len(records(f, "experiment_budget"))
     (ask,) = _plan_reviews(f)
     (shown,) = f.research.review_content(f.prj, thaw(ask.data))[0].values()
