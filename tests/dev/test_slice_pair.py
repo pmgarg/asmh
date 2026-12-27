@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ class Side:
 
     def __init__(self, tmp_path, monkeypatch):
         self.root, self.m, self.dies, self.full, self.base, self.admitted, self.left = tmp_path, monkeypatch, "", 0, [], 0, 1e9
-        self.state, self.archive, self.record = tmp_path / "abc123", tmp_path / "slices", {}
+        self.state, self.archive, self.record, self.budgets = tmp_path / "abc123", tmp_path / "slices", {}, []
         (self.state / "evidence").mkdir(parents=True)
         (self.state / "evidence" / "e1.json").write_text("{}")
         src = self.state / "src"
@@ -38,9 +39,10 @@ class Side:
         side, prj = self, new_id("prj")
 
         class Baseline:
-            def __init__(self, root, _bundle, _controls, _python, _case, owner=None, reservation=""):
+            def __init__(self, root, _bundle, _controls, _python, _case, owner=None, reservation="", *, budget):
                 root.mkdir()
                 self.root, self.prj, self.reservation = root, prj, reservation
+                side.budgets.append(budget)
                 self.store, self.candidates = SqliteStateStore(root / "baseline.db"), side.state / "w" / "product.git"
 
             def problems(self, budget, _archive=None):
@@ -70,7 +72,11 @@ class Side:
             raise Killed(where)
 
     def drive_trial(self, *, carry_of, report_path, budget, state, **_kw):
-        if self.record:
+        if self.record.get("status") == "SUSPENDED":
+            assert _kw["ledger_run"] == f"{RES}-resume-1"
+            shutil.rmtree(state / "trial.db", ignore_errors=True)
+            budget = self.record["budget_usd"]                    # the report names the whole trial's
+        elif self.record:
             raise K.TR.TrialStateError("already has a trial")
         self.full += 1
         prj = new_id("prj")
@@ -121,6 +127,13 @@ def test_both_arms_in_one_job(side):
         with pytest.raises(RuntimeError, match="archived already"):
             side.run(again)
     assert side.full == 1 and side.base == [BASE]
+
+
+def test_after_a_resume_the_baseline_has_the_whole_trials_budget_not_what_is_left(side):
+    """V-P1B-01: a full arm resumed with USD 0.50 left of 5 gave its baseline a route that ends at 0.50: no fair comparison."""
+    side.record = {"reservation": RES, "status": "SUSPENDED", "budget_usd": 5.0, "charged_usd": 4.5, "model_id": "m", "process": {}}
+    whole(side, side.run(f"{RES}-resume-1", budget=0.5)[0])
+    assert side.budgets == [5.0] and side.base == [BASE]
 
 
 @pytest.mark.parametrize("where", ["before the report", "between the arms", "no time left"])

@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, new_id, record_digest
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, record_digest
 from asmh.security import zones
 from asmh.verify import wire
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
 from asmh.verify.controller_service import FORMS, start_command_problem
+from asmh.verify.service import ExecutorUnavailable
 from tests.dev import protected_composition as PC
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
@@ -38,8 +39,9 @@ def zone(monkeypatch):
     monkeypatch.setattr(zones, "DEPLOYMENT", path)
     sz = PC.SignerZone(project=PRJ, operations=OPS)
     cz = PC.ControllerZone(project=PRJ, signer=sz, harness_version="0.1.0")
-    yield SimpleNamespace(path=path, root=d, signer=signer, controller=controller, sz=sz, cz=cz, service=cz.service)
-    for x in (cz, sz, controller, signer):
+    it = SimpleNamespace(path=path, root=d, signer=signer, controller=controller, sz=sz, cz=cz, service=cz.service)
+    yield it
+    for x in (cz, sz, it.controller, signer):
         x.close()
     shutil.rmtree(d, ignore_errors=True)
 
@@ -60,7 +62,7 @@ def test_no_call_signs_what_the_caller_sends(zone):
     with pytest.raises(PolicyDenied, match="signed by the verification controller's service"):
         zone.cz.producer.produce(record(project_id=PRJ))
     ask = dict(requirement_versions={}, suite={"suite_id": "s", "digest": record_digest([])}, attempt_id="a", policy_bundle=BUNDLE, created_at=NOW)
-    with pytest.raises(PolicyDenied, match="no such run"):
+    with pytest.raises(NotFound, match="no such run"):
         zone.service.ask("publish", number="vrun_made_up", **ask)
     for name in ("sign", "produce", "revoke"):
         with pytest.raises(AsmhError, match="no call"):
@@ -118,6 +120,18 @@ def test_a_candidate_is_verified_and_its_evidence_signed_in_the_service(zone, ve
     assert (got["by_signer"], got["in_own_sessions"], got["not_by_this_service"], got["not_by_this_trial"]) == (2, 2, 0, 0)
     with pytest.raises(PolicyDenied, match="has its evidence already"):
         _publish(verified, run)
+
+
+def test_a_run_lost_before_its_evidence_is_an_outage_and_not_a_refusal(zone, verified):
+    """V-P1A-03: a restart between run and publication was counted as a refusal of the candidate; the second one ended a correct build."""
+    for n in range(2):
+        run = verified.verify(name=f"lost{n}")
+        zone.controller.close()
+        zone.controller = Z.start_controller(zone.path)
+        with pytest.raises(ExecutorUnavailable, match="lost this run before its evidence was signed"):
+            _publish(verified, run)
+    assert zone.cz.report()["signatures"]["by_signer"] == 0
+    assert sorted(_publish(verified, verified.verify())) == ["TO-ADD", "TO-MUL"]
 
 
 def test_a_failing_test_keeps_its_text_in_the_service(zone, verified):

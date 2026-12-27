@@ -163,9 +163,9 @@ def test_the_baseline_arm_builds_and_solves_the_same_task_in_its_own_sandbox(tmp
     DRY.apply(ws, DRY.S2_T2)
     steps = [TS.write(f, (ws / f).read_text()) for f in (DRY.HEADER, DRY.SRC)] + [TS.tool("run_tests"), {"text": "done"}]
 
-    def controls(root, _plane):
+    def controls(root, _plane, _budget):
         return {**TS.baseline_agent(root, steps=steps), "isolation": MicrovmSessionIsolation(compat, P.AGENT_IMAGE, root / "iso")}
-    base = S.Baseline(tmp_path / "b", (policy_trust, signed_base), controls, "python3", P.case("S2-T2-compatible-api-extension"))
+    base = S.Baseline(tmp_path / "b", (policy_trust, signed_base), controls, "python3", P.case("S2-T2-compatible-api-extension"), budget=5.0)
     try:
         assert base.problems(5.0) == []                    # scripted: nothing to spend
         base.admit()

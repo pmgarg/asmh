@@ -230,7 +230,7 @@ def _generation(**kw) -> dict:
     from tests.dev import research_slice as S
     from tests.dev import test_research_slice as TS
 
-    def controls(root, _plane):
+    def controls(root, _plane, _budget):
         return {**TS.baseline_agent(root), "isolation": MicrovmSessionIsolation(compat, "asmh-eval-runner:dev", root / "iso")}
     del kw["report_path"]
     if kw["protocol"] is not None:              # as the paid driver: the owner's register, admission and data protection for the baseline too

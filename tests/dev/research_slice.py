@@ -160,13 +160,15 @@ class BaselineOwner:
 
 
 class Baseline:
-    """Arm A on a plane of its own (its own store, the same signed policy bundle). `controls(root, plane)` gives the ArmRunner
+    """Arm A on a plane of its own (its own store, the same signed policy bundle). `controls(root, plane, budget)` gives the ArmRunner
     ports that differ between a scripted and a paid run: routes, transports, ledger, isolation, protected roots, secrets, model.
+    `budget`: the whole trial's, for its route, its broker session and its run alike; never what a resumed full arm has left (V-P1B-01).
     `python`: the interpreter of the session's sandbox (its image's own, where the isolation boots an image)."""
 
-    def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path, Any], Mapping[str, Any]],
-                 python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None, reservation: str = ""):
+    def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path, Any, float], Mapping[str, Any]],
+                 python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None, reservation: str = "", *, budget: float):
         root.mkdir(mode=0o700)
+        self.budget = budget
         self.python, self.case, self.owner, self.protection, self.reservation = python, case, owner, None, reservation
         self.root, self.store, self.prj = root, SqliteStateStore(root / "baseline.db"), new_id("prj")
         self.ends: list[Callable[[], Any]] = []
@@ -182,7 +184,7 @@ class Baseline:
             self.reg.load(policy_bundle[1])
             self.candidates = root / "candidates.git"
             self.controls = SharedControls.from_plane(self.cp, run_keys=F.RUN_KEYS, run_kid="k1", candidates=GitCandidateStore(self.candidates),
-                                                      grader=_Grader(self), **controls(root, self.cp))
+                                                      grader=_Grader(self), **controls(root, self.cp, budget))
         except BaseException:
             self.close()
             raise
@@ -191,6 +193,8 @@ class Baseline:
         """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its isolation, its own
         reservation in the authoritative ledger under the benchmark rules (the gateway asks again), what the owner owes a paid run, and
         `archive_root` on encrypted storage, because the archive holds what the protected stores keep sealed, opened."""
+        if budget != self.budget:
+            return [f"the baseline was set up for USD {self.budget}, not for USD {budget}"]
         out = self.controls.paid_route_problems()
         if not self.controls.paid():
             return out
@@ -393,7 +397,7 @@ def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_roo
             if alone and budget != whole:
                 raise RuntimeError(f"the baseline has the full arm's budget, USD {whole}: dispatch it with that")
             base = Baseline(state.parent / f"{state.name}-baseline-{max(_baselines(state), default=0) + 1}", policy_bundle, baseline_controls,
-                            baseline_python, case, owner=baseline_owner, reservation=mine)
+                            baseline_python, case, owner=baseline_owner, reservation=mine, budget=whole)
             refused = base.problems(whole, archive_root)
             if refused:
                 raise RuntimeError("the paired baseline cannot run" + ("" if alone else ", so the full run is not started") + ": " + "; ".join(refused))

@@ -231,8 +231,11 @@ class RemotePublisher(EvidencePublisher):
         number = getattr(run, "number", None)
         if number is None:
             raise PolicyDenied("the verification service signs evidence for its own runs only")
-        return self.service.ask("publish", number=number, requirement_versions=dict(requirement_versions), suite=dict(suite), attempt_id=attempt_id,
-                                policy_bundle=self.bundle_in_force(), created_at=self.clock())
+        try:
+            return self.service.ask("publish", number=number, requirement_versions=dict(requirement_versions), suite=dict(suite), attempt_id=attempt_id,
+                                    policy_bundle=self.bundle_in_force(), created_at=self.clock())
+        except NotFound as e:                                                # V-P1A-03: as a job that it lost (`job`); the verification is done again
+            raise ExecutorUnavailable(f"the verification service lost this run before its evidence was signed: {e.detail}") from None
 
 
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,

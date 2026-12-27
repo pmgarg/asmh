@@ -240,7 +240,7 @@ def test_a_call_goes_through_the_broker_with_its_key_and_both_books_agree(broker
     (sent,) = provider.calls
     assert sent[1]["x-api-key"] == "test-provider-key-0123456789"
     assert "test-provider-key" not in repr(vars(g.cfg)) + repr(s.answer) and b"test-provider-key" not in body
-    assert s.status() == {"calls": 1, "spent_by_session": {s.answer["session"]: pytest.approx(0.003)}}
+    assert s.status() == {"calls": 1, "spent_by_session": {s.answer["session"]: pytest.approx(0.003)}, "sessions": [s.answer["session"]]}
     assert account.settled == [pytest.approx(0.003)]
     log = (service.state / "calls.jsonl").read_text()
     assert "2 + 2" not in log and '"charged_usd"' in log
