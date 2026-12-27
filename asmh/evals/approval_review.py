@@ -488,8 +488,8 @@ class RunnerApprovalReviewer:
             return known
         d = self.dir / a["id"]
         research = getattr(self.p.cp, "phase2_research", None)
-        content, related = content_of(
-            self.p.store, getattr(self.p.cp, "protected_store_of", None), a, self._asked_tests(str(a.get("project_id")))) if content is None else (dict(content), {})
+        content, related = (dict(content), {}) if content is not None else content_of(
+            self.p.store, getattr(self.p.cp, "protected_store_of", None), a, self._asked_tests(str(a.get("project_id"))))
         more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
         content.update(json.loads(json.dumps(more, default=str)))
         packet = {"format": PACKET_FORMAT, "effect": effect or _effect(a, content),
