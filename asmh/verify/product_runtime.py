@@ -43,7 +43,7 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
-from asmh.core.api import bounded
+from asmh.core.api import bounded, hand_back
 from asmh.verify import leftovers
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
@@ -457,6 +457,9 @@ class ProductSandbox:
             self._run_on.collect(bout)
         except CandidateOutputTooLarge as e:
             return {"status": "FAIL", "exit": r.returncode, "error": f"the build output cannot be kept: {e}"}
+        closed = hand_back(bout)                   # a build under `umask 077` closed its own output to this user (V-YDD-01)
+        if closed:
+            raise ExecutorUnavailable(f"the build output could not be read: {closed}")
         art = bout / out
         # the artifact is a regular file INSIDE the output folder (a build-made symlink is never followed out of it)
         inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout))

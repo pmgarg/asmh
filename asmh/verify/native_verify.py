@@ -33,7 +33,7 @@ from asmh.core.api import bounded
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
-from asmh.verify.cli_runtime import _rel
+from asmh.verify.cli_runtime import _rel, given_back
 from asmh.verify.product_vm import CONTAINER, HostEngine, host_image_id
 from asmh.verify.testhost_runtime import TestHostSandbox
 
@@ -186,6 +186,8 @@ class NativeSession:
             return "FAIL", "TIMEOUT", "time limit reached", {}
         if isinstance(r, bounded.Flooded):
             return "FAIL", "TIMEOUT", bounded.FLOODED, {}      # its own fault, as a time limit is (VM-04)
+        if rep.is_file() and not os.access(rep, os.R_OK):
+            given_back(rep.parent, f"the {REPORT} of the suite")
         report = bounded.read_text(rep)
         cases = None if report is None else parse_junit(report)
         if cases is None:

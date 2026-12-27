@@ -245,7 +245,7 @@ def require_protected_runner(keys=None) -> None:
     from asmh.core.api import PolicyDenied, workdirs
     from asmh.evals import deployment as D
     from asmh.evals import key_recovery
-    from asmh.security.api import unencrypted_paths
+    from asmh.security.api import clock_problem, unencrypted_paths
     doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT,
                                                       key_files="own" if keys is None else "away")
     if not problems:
@@ -255,6 +255,7 @@ def require_protected_runner(keys=None) -> None:
         problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
                                        "trial states": run_state("reservation:any").parent})
         problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=partial(owner_trust, patient=True), now=real_time(), keys=keys)
+    problems += filter(None, [clock_problem()])                          # V-ZB-03: what a paid run writes is dated by this clock
     if problems:
         raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
                            issues=list(problems))

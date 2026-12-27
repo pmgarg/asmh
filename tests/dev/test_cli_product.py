@@ -147,6 +147,22 @@ def test_unit_tests_pass_on_every_variant(tmp_path, variant):
 
 
 @needs_cxx
+def test_a_product_built_and_installed_for_its_own_user_alone_works_and_can_be_read(tmp_path, monkeypatch):
+    """V-YDD-01 at the command line product: `umask 077` in its scripts closed the build output and a folder of the prefix to an ordinary
+    controller, which then found no artifact and no command. Root sees no difference: run as an ordinary user this fails without the fix."""
+    script = (SAMPLE / "install.sh").read_text()
+    closed = script.replace("set -eu\n", "set -eu\numask 077\n") + 'mkdir "$PREFIX/bin" && cp "$PREFIX/numstat" "$PREFIX/bin/tool"\n'
+    monkeypatch.setitem(SEEDED, "closed", ("install.sh", script, closed))
+    m = manifest()
+    m["build"]["command"] = ["sh", "-c", "umask 077; sh build.sh"]
+    with CliSandbox(snapshot(tmp_path, "closed"), m, packaged=True) as sb:
+        assert set(run_lifecycle(sb.act, m).values()) == {"PASS"}, sb.log
+        assert sb.act(cli("1 2 3"))["json"]["count"] == 3
+        assert sb.has_installed("bin/tool") and not sb.has_installed("bin/tool-x") and not sb.has_installed("../bin/tool")
+        assert (sb.export_prefix(tmp_path / "copy") / "bin" / "tool").read_bytes()
+
+
+@needs_cxx
 def test_adapter_measures_inside_the_container_and_fails_closed(tmp_path):
     m = manifest()
     with CliSandbox(snapshot(tmp_path), m, packaged=True) as sb:

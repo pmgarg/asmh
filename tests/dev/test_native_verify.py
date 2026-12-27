@@ -101,6 +101,13 @@ def test_only_a_complete_passing_report_of_this_run_passes(tmp_path, report, cod
 
 
 @needs_native
+def test_the_report_of_a_suite_that_closes_what_it_writes_is_read(tmp_path):
+    """V-YDD-01, as an ordinary user: `umask 077` in the suite made its report the product user's alone; that was "no readable report"."""
+    script = _runner(JUNIT.format(CASE.format("a", ""))).replace("#!/bin/sh\n", "#!/bin/sh\numask 077\n")
+    assert _own(tmp_path, {"run-tests.sh": script})[:2] == ("PASS", None)
+
+
+@needs_native
 def test_a_report_the_build_left_is_not_a_report_of_the_test_run(tmp_path):
     build = (TTH.SAMPLE / "build.sh").read_text() + "cat > \"$out/junit.xml\" <<'X'\n" + JUNIT.format(CASE.format("a", "")) + "\nX\n"
     got = _own(tmp_path, {"build.sh": build, "run-tests.sh": _runner(None)})
