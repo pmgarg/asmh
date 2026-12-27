@@ -15,11 +15,15 @@ received can be divided only by what tells them apart, the text of its own in ea
 1. every field, header and chosen id has one value in all of them, or is a text of its own in each. A text is free only when a word that is no
    unit stands before its number ("note 1"); "0 pcs", "3d", "$5", "v2" and "2030-05-01" are values. They were sent with the same query;
 2. nothing else that the test sends names some of them: no request before (a mute) or after (a change that names a part), no address, query or
-   header of the request for the list, no field beside the parts of an entry. A name is the text or the id, also written without its spaces;
+   header of the request for the list (what is only about the transport, as Host or Referer, is not looked at), no field beside the parts of an
+   entry. A name is the text or the id, also written without its spaces;
 3. no other request, reading the list included, comes while only some of them exist, nor a wait; and no number, date or time stands in the
    request for the list that is not about a field which all of them carry (min_price=10 when each has the same price). Only a plain number
-   for the length, the page or the offset is free, for SPARING honours it;
-4. whatever else the request for the list says (order=newest, include=owner, a flag) is true of all of them or of none, and is no question.
+   for the length, the page or the offset is free, under a name as limit, size, per_page, page, offset or skip, for SPARING honours it;
+4. whatever else the request for the list says beside a length, a page, an order (sort=, order=) and what all of them carry (status=open, the
+   address where they were made) is true of all of them or of none, or it speaks of the moment they were made and leaves out the newest or the
+   oldest (include_latest=false, /versions/previous). Nobody can list such words, so with any of them the test makes two more than the bound
+   allows, not one: without the bound there is then still one too many (V-WBC-01).
 
 A product then shows all of these or none, whatever its reasons are. Up to N other entries beside them may be as they like, and further such
 groups. The parts of one entry (the items of an order) are compared by the same rule (V-QBA-01). Everything else is a question that names ALL
@@ -66,6 +70,7 @@ STORE, SEEN, LOCK, NEXT = {}, set(), threading.Lock(), [0]
 TOKENS, LAST, GONE = {}, [""], []
 TIMES, PAUSES, LOG = [], [], []                             # LOG: every request with all that it said, and which entries it made
 SENDER, MADE, SINCE, UNSURE, FORMS, NOW = {}, {}, {}, {}, {}, {"said": [], "words": []}   # by id(entry): how and when it was made, what addressed it since, what else may have changed it
+ORDER = set("sort sorted sorting order ordering by direction dir".split())                    # the name of an order: sort, order_by, sortDirection
 PAGING = re.compile(r"page|offset|skip")
 SIZE = re.compile(r"limit|(?:page_?)?size|per_?page")
 RANGE = set("min max from to since until before after lt lte gt gte eq ne lower upper above below over under least most at".split())   # min_price
@@ -224,8 +229,8 @@ def alike(entries, n):
     The rule is at the head of this module. The entries of a group are equal but for a text of its own in each and the id. So a
     product can divide them only by that text or id, or by the moment they were made, and nothing else that the test sent may give it either:
     no request, before or after, names some of them; none comes while only some of them exist (SINCE, UNSURE); and the request for the list
-    names none of them and has no number, date or time but those of a field that all of them have in the same way. Whatever else that request
-    says is true of all of them or of none.
+    names none of them and has no number, date or time but those of a field that all of them have in the same way. When that request says
+    anything else, one of them may be left out for the moment it was made, so there have to be n + 2.
     No more than n may be left outside such groups (21 drafts beside 25 notes of which 5 are archived prove nothing)."""
     return compare([(x, {**flat(x), **MADE[id(x)]["marks"]}) for x in entries], n)
 
@@ -308,9 +313,10 @@ def compare(parts, n, whole=None, field=None):
         asked, at = names_of(k), known(x)
         for f, y in p.items():
             own_name = names_of(f.rpartition(".")[2])
+            same_name = own_name & asked - {"id"} and asked <= own_name | RANGE | {"id", "filter"}   # room=1 is a room_id; last_seen_id is none (V-WBC-05)
             if f not in free and f != "id" and y is not None and (
                     own_name and own_name <= asked and asked - own_name <= RANGE and (isinstance(y, (int, float)) or counts(str(y)))
-                    or v == str(y) and (not k or own_name & asked)):
+                    or v.lower() == str(y).lower() and (not k or same_name)):
                 return True
         return v in at["path"].split("/") and (not k or any(w.startswith(a) for w in names_of(at["path"]) for a in asked)) or \\
             (k, v) in urllib.parse.parse_qsl(at["query"])
@@ -324,6 +330,9 @@ def compare(parts, n, whole=None, field=None):
     if any(m != named[0] for m in named):
         fatal += [("NAMED", v) for v in dict.fromkeys(m[2] for marks in tags for m in marks if m[3])][:3]
     numbers = [(k, v) for k, v in said if counts(v)]
+    # what may speak of the moment they were made: all but an order and what all of them carry (a length or a page is out of ``said`` already)
+    order = lambda k: names_of(k) <= ORDER and names_of(k) & {"sort", "order", "ordering"}
+    moment = lambda c: next((k + "=" + v if k and v != k else v for k, v in said if not order(k) and not all(carries(x, p, k, v) for x, p, _ in c)), None)
     words = [w for w in dict.fromkeys(w for _, v in said for w in (v, *re.findall(r"\\w+", v))) if re.search(r"[^\\W\\d_]", w)]
 
     def features(x, p, marks):
@@ -337,8 +346,8 @@ def compare(parts, n, whole=None, field=None):
     for one in seen:
         classes.setdefault("unsure" if unsure(one[0]) else json.dumps(list(one[2].values()), sort_keys=True), []).append(one)
 
-    def same(c):
-        """A field of a text of its own that has too few different texts in this class."""
+    def same(c, n=n):
+        """A field of a text of its own that has no more than n different texts in this class."""
         return next((f for f in free if free_text(c[0][1].get(f)) and len({plain_text(p[f]) for _, p, _ in c}) <= n), None)
 
     def differs(some):
@@ -356,6 +365,10 @@ def compare(parts, n, whole=None, field=None):
         why += [("FIELD", same(c)) for c in large if same(c) is not None] + differs(left if most else seen) if seen else [("FIELD", "")]
     asked = [c for c in most if all(c[0][2][("NUMBER", v)] for _, v in numbers)]
     why += [] if asked else [("NUMBER", v) for _, v in numbers if not all(b[2][("NUMBER", v)] for b in max(classes.values(), key=len, default=()))]
+    # one group that carries all that was said is enough: the others may be hidden, and nothing is said about the moment of its own
+    short = [c for c in most if len(c) < n + 2 or same(c, n + 1) is not None]
+    if short and all(moment(c) for c in most):
+        why.append(("MOMENT", moment(short[0])))
     return [x for c in most for x, _, _ in c], list(dict.fromkeys(why))
 
 
@@ -822,6 +835,7 @@ _WHY = {"FIELD": "the field \"{}\" is not the same in all of them (give it one v
         "REQUEST": "the word \"{}\" of the request for the list is in the texts of some of them only (ask for a word that all of them have)",
         "NAMES": "\"{}\" of the request for the list names one of them, and a product may leave it out or begin there (ask for the list without it)",
         "NUMBER": "\"{}\" of the request for the list is a number, a date or a time of no field that is the same in all of them (send that field with each)",
+        "MOMENT": "\"{}\" of the request for the list may leave out the newest or the oldest of them (make at least two more than the bound allows, or ask without it)",
         "NAMED": "another request says \"{}\", which names some of them and not all (leave that request out, or send it for each of them)", "SENDER": "they were not all sent with the same query",
         "SINCE": "some of them, or the list with them in it, were read or changed after they were made and others were not (make all of them first)",
         "FORM": "entries with other values were sent to \"{}\" after them, and one entry may cancel or replace another (send those others first)",
