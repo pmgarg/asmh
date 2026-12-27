@@ -171,9 +171,9 @@ class H(http.server.BaseHTTPRequestHandler):
         """As little as a product may show for a reason that is not the bound."""
         asked = self.limit(query)
         for k, v in urllib.parse.parse_qsl(query):
-            if re.search(r"(?<!per)(?<!per_)page$|offset|skip|start", k.lower()):
-                if v.isdigit() and int(v) > (1 if k.lower().endswith("page") else 0):
-                    shown = []
+            if v.isdigit() and re.search(r"(?<!per)(?<!per_)page$|offset|skip|start|from|after|since", k.lower()):
+                n = int(v)                                # a page without a size: nothing is on the second one
+                shown = shown[(n - 1) * (len(shown) if asked is None else asked) if k.lower().endswith("page") and n else n:]
             elif not v.isdigit() and not re.search(r"sort|order|dir|format|fields", k.lower()):
                 shown = [x for x in shown if str(x.get(k)) == v]
         return shown if asked is None else shown[:asked]

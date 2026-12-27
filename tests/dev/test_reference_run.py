@@ -47,6 +47,14 @@ def test_the_amount_and_the_claim_decide(n, claim, want):
     assert answer(HEAD + MORE % (n, claim)) == want
 
 
+@pytest.mark.parametrize("path, want", [
+    ("/notes?offset=5", "OPEN"), ("/notes?page=2&limit=5", "SEES"), ("/notes?limit=20", "OPEN"), ("/notes?per_page=20&page=1", "OPEN"), ("/notes?limit=100", "SEES"),
+    ("/notes?sort=text", "SEES")])
+def test_a_request_that_asks_for_less_is_no_proof_of_the_bound(path, want):
+    """25 notes less 5 are 20, also when the product has no bound."""
+    assert answer((HEAD + MORE % (25, "len(rows) == 20")).replace("call('GET', '/notes')", f"call('GET', '{path}')")) == want
+
+
 def test_a_refusal_by_the_product_is_no_proof_of_the_bound():
     careless = (HEAD + MORE % (21, "len(rows) <= 20")).replace("        assert s == 201\n", "")
     found = bounds(careless)
