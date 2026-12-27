@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, body_length
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, body_length, documents
 from asmh.security import gateway as G
 from asmh.security.model_routes import redact_request
 from asmh.security.sandbox import trust_zones
@@ -48,17 +48,31 @@ def _usd(v: Any, what: str) -> float:
     return float(v)
 
 
+CALL_LOG = "calls.jsonl"
+
+
 class SpendBook:
     """What every trial may spend, has spent and holds for calls under way, in a file of the service's own. A call whose end this
     process never saw (it was killed) counts at its highest price."""
 
     def __init__(self, path: Path, *, total_usd: float):
         self.path, self.total, self._lock = Path(path), _usd(total_usd, "total_usd"), threading.Lock()
-        self._rows: dict[str, dict[str, Any]] = json.loads(self.path.read_text()) if self.path.exists() else {}
-        for row in self._rows.values():
-            for session, amount in row["held"].values():
-                row["spent"][session] = row["spent"].get(session, 0.0) + amount
-            row["held"] = {}
+        self._rows: dict[str, dict[str, Any]] = {}
+        if self.path.exists():
+            self._rows = documents.read(self.path, "OWNER: the broker's books", refuse=Unavailable)
+        elif (self.path.parent / CALL_LOG).exists():                  # gone is not new: what was spent would be forgotten
+            raise Unavailable(f"OWNER: the broker's books {self.path} are gone, but {CALL_LOG} beside them says that sessions were served: "
+                              "put the books back (tools/setup_zones.md says how); no session is opened until then")
+        for reservation, row in self._rows.items():
+            try:
+                for session, amount in row["held"].values():
+                    row["spent"][session] = row["spent"].get(session, 0.0) + amount
+                row["held"] = {}
+                if not 0 <= self._used(row) < float("inf") or not row["limit"] > 0:
+                    raise ValueError("not an amount")
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                raise Unavailable(f"OWNER: the broker's books {self.path} cannot be counted at {reservation} ({type(e).__name__}): put them "
+                                  "right (tools/setup_zones.md says how); no session is opened until then") from None
         self._write()
 
     def _write(self) -> None:
@@ -157,7 +171,7 @@ class BrokerService:
         self.desk = SessionDesk(entry["socket"], uids=(uid,), open_=self._open)
 
     def _log(self, **entry: Any) -> None:
-        with open(self.state / "calls.jsonl", "a", encoding="utf-8") as f:
+        with open(self.state / CALL_LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"at": time.time(), **entry}, sort_keys=True) + "\n")
 
     def _open(self, request: dict, pid: int, _uid: int) -> tuple[dict, Any, Any]:

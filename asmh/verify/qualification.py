@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, record_digest
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, documents, record_digest
 from asmh.thread.api import EvidenceRejected
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
@@ -87,7 +87,7 @@ def suite_digest(root: Path) -> str:
 
 
 def load_manifest(root: Path) -> dict:
-    m = json.loads((root / "suite.json").read_text(encoding="utf-8"))
+    m = documents.read(root / "suite.json", "the verifier suite")
     if m.get("format") != SUITE_FORMAT:
         raise ValidationError(f"not a verifier suite ({SUITE_FORMAT})")
     if m.get("kind") not in SUITE_KINDS or not isinstance(m.get("id"), str) or not m["id"]:

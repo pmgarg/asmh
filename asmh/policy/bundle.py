@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, check_expiry, key_counts, record_digest
+from asmh.core.api import ValidationError, bytes_digest, check_expiry, documents, key_counts, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
 from asmh.core.api import workdirs
@@ -252,7 +252,10 @@ class PolicyTrust:
 
     @classmethod
     def from_file(cls, path: Path) -> "PolicyTrust":
-        return cls.from_records(json.loads(Path(path).read_text("utf-8")).get("signers", []))
+        doc = documents.read(path, "the policy signers' register", refuse=BundleRefused)
+        if not isinstance(doc.get("signers"), list):
+            raise BundleRefused(f"{path} names no list of policy signers")
+        return cls.from_records(doc["signers"])
 
     def current(self) -> dict[str, SignerEntry]:
         """The entries whose key counts now. `entries` keeps the revoked and expired ones for the register's own checks only."""

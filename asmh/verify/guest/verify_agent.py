@@ -156,7 +156,7 @@ def bridge(listener, connect):
 
 
 def wait_tcp(port, deadline):
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
             return True
@@ -222,8 +222,8 @@ def stop_and_list(proc, d, control):
             os.killpg(proc.pid, 15)
         except OSError:
             pass
-        end = time.time() + 5
-        while proc.poll() is None and time.time() < end:
+        end = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < end:
             time.sleep(0.1)
         subprocess.run(["pkill", "-KILL", "-u", str(CAND_UID)], capture_output=True)   # also any detached process
         proc.wait()
@@ -252,7 +252,7 @@ def service(job):
                             start_new_session=True)
     if control is not None:
         threading.Thread(target=stop_and_list, args=(proc, d, control), daemon=True).start()
-    ready = wait_tcp(port, time.time() + float(job.get("ready_s", 60)))
+    ready = wait_tcp(port, time.monotonic() + float(job.get("ready_s", 60)))
     write("ready", "1\n" if ready else "0\n")
     if not ready:
         return 3
@@ -275,13 +275,13 @@ def driver(job):
         s.connect((HOST_CID, vport))
         s.settimeout(None)
         return s
-    deadline = time.time() + float(job.get("ready_s", 60))
+    deadline = time.monotonic() + float(job.get("ready_s", 60))
     while True:                     # listen only once the host relay (and through it the candidate) answers
         try:
             up().close()
             break
         except OSError:
-            if time.time() > deadline:
+            if time.monotonic() > deadline:
                 write("ready", "0\n")
                 return 3
             time.sleep(0.3)
