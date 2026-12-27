@@ -1,6 +1,6 @@
 """One start of the paid pipeline baseline as a process of its own, for tests/dev/test_ir2_vc_paid_restart.py: the real executor, paid gateway,
-governed ledger and reservation registry. Stand-ins: the provider's transport and key, the identity and replay gates, the microVM session and
-the grade. No network, no cost. argv: JSON {work, reservation, die: [trial, "during the call" | "after the call"] | null, key, leak, price}."""
+governed ledger and reservation registry. Stand-ins: the provider's transport and key, the identity and replay gates, the owner's two
+signatures (tests/dev/test_p2_owner_paid_tool.py has those), the microVM session and the grade. No network, no cost. argv: JSON {work, reservation, die: [trial, "during the call" | "after the call"] | null, key, leak, price}."""
 import json
 import os
 import subprocess
@@ -19,6 +19,7 @@ from asmh.core.api import PolicyDenied  # noqa: E402
 from asmh.evals import execution_identity, replay_gate  # noqa: E402
 from asmh.security import reservation_registry  # noqa: E402
 from asmh.security.gateway import Price  # noqa: E402
+from tests.dev import owner_paid_tool  # noqa: E402
 
 M, ENV, T = "claude-haiku-5-5", "sha256:" + "e" * 64, "md-table-injection"
 ANSWER = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": M, "content": [{"type": "text", "text": "hi"}],
@@ -72,6 +73,7 @@ def grade(task, snaps, start, admitted):
 def main():
     reservation_registry.WITNESS_ROOT = W / "wit"
     replay_gate.require_gate_pass = lambda **k: {"stand-in": 1}
+    owner_paid_tool.require_owner = lambda *a, **k: {"stand-in": 1}
     execution_identity._VERIFIED = ({"stand-in": 1}, {})
     pb._Upstream, pb.grade_attempt, pb.visible_score = Upstream, grade, lambda *a: 0
     pb.file_secret, pb.read_secret_file = (lambda f: lambda: HOW.get("key", "k")), (lambda f: HOW.get("key", "k"))

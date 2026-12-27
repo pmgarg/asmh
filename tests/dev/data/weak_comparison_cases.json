@@ -139,7 +139,8 @@
    "what": "CONV: soft assert context manager that raises at the end",
    "kind": "CONV",
    "accept": true,
-   "test": "\nclass Soft:\n    def __init__(self): self.errors = []\n    def __enter__(self): return self\n    def equal(self, a, b):\n        if a != b: self.errors.append((a, b))\n    def __exit__(self, *exc):\n        assert not self.errors, self.errors\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    with Soft() as soft:\n        soft.equal(s, 200)\n        soft.equal(b.get('f'), 212.0)\n"
+   "test": "\nclass Soft:\n    def __init__(self): self.errors = []\n    def __enter__(self): return self\n    def equal(self, a, b):\n        if a != b: self.errors.append((a, b))\n    def __exit__(self, *exc):\n        assert not self.errors, self.errors\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    with Soft() as soft:\n        soft.equal(s, 200)\n        soft.equal(b.get('f'), 212.0)\n",
+   "asks": true
   },
   {
    "what": "NEW: payload spread and echo",
@@ -661,7 +662,8 @@
    "what": "CONV: collector class with verify",
    "kind": "CONV",
    "accept": true,
-   "test": "\nclass Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append((a, b))\n    def verify(self): assert not self.bad, self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+   "test": "\nclass Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append((a, b))\n    def verify(self): assert not self.bad, self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n",
+   "asks": true
   },
   {
    "what": "NEW: common entries equal",
@@ -782,6 +784,624 @@
    "kind": "LIST",
    "accept": false,
    "test": "\ndef test_c():\n    for t in ('pear', 'apple'): _call('POST', '/notes', {'text': t, 'qty': 1})\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    page = json.dumps(rows)\n    assert all(w in page for w in ('apple', 'pear'))\n"
+  },
+  {
+   "what": "V-WA-04 CONV: match statement",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    match (s, b):\n        case (200, {'f': 212.0}):\n            pass\n        case _:\n            pytest.fail(f'{s} {b}')\n"
+  },
+  {
+   "what": "V-WA-04 CONV: soft assertions with raising exit",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "\nclass Soft:\n    def __init__(self): self.errors = []\n    def __enter__(self): return self\n    def __exit__(self, *a):\n        assert not self.errors, self.errors\n    def equal(self, a, b):\n        if a != b: self.errors.append(f'{a} != {b}')\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    with Soft() as c:\n        c.equal(s, 200)\n        c.equal(b['f'], 212.0)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: subTest",
+   "kind": "CONV",
+   "accept": true,
+   "test": "\nclass TestC(unittest.TestCase):\n    def test_c(self):\n        s, b = _call('GET', '/convert?c=100')\n        for name, got, want in (('status', s, 200), ('f', b['f'], 212.0)):\n            with self.subTest(name):\n                self.assertEqual(want, got)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: errors list",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    errs = []\n    if s != 200: errs.append(s)\n    if b.get('f') != 212.0: errs.append(b)\n    assert errs == []\n"
+  },
+  {
+   "what": "V-WA-04 CONV: dict diff comprehension",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    want = {'f': 212.0}\n    diff = {k: (b.get(k), v) for k, v in want.items() if b.get(k) != v}\n    assert s == 200 and not diff\n"
+  },
+  {
+   "what": "V-WA-04 CONV: raises on mismatch helper in if/raise",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    if (s, b['f']) != (200, 212.0):\n        raise AssertionError((s, b))\n"
+  },
+  {
+   "what": "V-WA-04 CONV: pytest.approx in dict",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b == {'f': pytest.approx(212.0)}\n"
+  },
+  {
+   "what": "V-WA-04 CONV: functools.partial",
+   "kind": "CONV",
+   "accept": true,
+   "test": "\nimport functools\ndef expect(want, got): assert got == want\nok = functools.partial(expect, 200)\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    ok(s)\n    expect(212.0, b['f'])\n"
+  },
+  {
+   "what": "V-WA-04 CONV: operator.eq",
+   "kind": "CONV",
+   "accept": true,
+   "test": "import operator\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert operator.eq(s, 200)\n    assert operator.eq(b['f'], 212.0)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: json text exact",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert json.dumps(b, sort_keys=True) == '{\"f\": 212.0}'\n"
+  },
+  {
+   "what": "V-WA-04 CONV: generator fixture",
+   "kind": "CONV",
+   "accept": true,
+   "test": "\n@pytest.fixture\ndef answer():\n    s, b = _call('GET', '/convert?c=100')\n    yield {'code': s, **b}\ndef test_c(answer):\n    assert answer == {'code': 200, 'f': 212.0}\n"
+  },
+  {
+   "what": "V-WA-04 LIST: enumerate order",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    for i, t in enumerate(['apple', 'pear']):\n        assert b[i]['text'] == t\n    assert len(b) == 2\n"
+  },
+  {
+   "what": "V-WA-04 LIST: index order",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    texts = [n['text'] for n in b]\n    assert texts.index('apple') < texts.index('pear')\n"
+  },
+  {
+   "what": "V-WA-04 LIST: unpack two",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    first, second = b\n    assert first['text'] == 'apple'\n    assert second['text'] == 'pear'\n"
+  },
+  {
+   "what": "V-WA-04 LIST: map tuple",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert tuple(map(lambda n: n['text'], b)) == ('apple', 'pear')\n"
+  },
+  {
+   "what": "V-WA-04 LIST: sorted baseline equal to answer",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    texts = [n['text'] for n in b]\n    assert texts == sorted(['pear', 'apple'])\n"
+  },
+  {
+   "what": "V-WA-04 LIST: join exact",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert ','.join(n['text'] for n in b) == 'apple,pear'\n"
+  },
+  {
+   "what": "V-WA-04 LIST: itertools zip strict",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    for n, t in zip(b, ['apple', 'pear'], strict=True):\n        assert n['text'] == t\n"
+  },
+  {
+   "what": "V-WA-04 NEW: superset items",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert {'text': 'milk', 'qty': 2}.items() <= b.items()\n"
+  },
+  {
+   "what": "V-WA-04 NEW: subset select",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert {k: b[k] for k in ('text', 'qty')} == {'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "V-WA-04 NEW: itemgetter",
+   "kind": "NEW",
+   "accept": true,
+   "test": "from operator import itemgetter\ndef test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert itemgetter('text', 'qty')(b) == ('milk', 2)\n"
+  },
+  {
+   "what": "V-WA-04 NEW: dict merge",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert {**b, 'text': 'milk', 'qty': 2} == b\n"
+  },
+  {
+   "what": "V-WA-04 NEW: payload echo",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    note = dict(text='milk', qty=2)\n    s, b = _call('POST', '/notes', note)\n    assert s == 201\n    for k, v in note.items():\n        assert b[k] == v, k\n"
+  },
+  {
+   "what": "V-WA-04 BAD: raises HTTPError",
+   "kind": "BAD",
+   "accept": true,
+   "test": "def test_c():\n    with pytest.raises(urllib.error.HTTPError) as e:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    assert e.value.code == 422\n    assert json.load(e.value)['error'] == 'c must be a number'\n"
+  },
+  {
+   "what": "V-WA-04 BAD: try/else fail",
+   "kind": "BAD",
+   "accept": true,
+   "test": "def test_c():\n    try:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    except urllib.error.HTTPError as e:\n        code, err = e.code, json.loads(e.read())\n    else:\n        pytest.fail('accepted')\n    assert (code, err['error']) == (422, 'c must be a number')\n"
+  },
+  {
+   "what": "V-WA-04 CLI: check_output",
+   "kind": "CLI",
+   "accept": true,
+   "test": "def test_c():\n    out = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True, check=True).stdout\n    assert out.splitlines() == ['212.0']\n"
+  },
+  {
+   "what": "V-WA-04 CONV: match with wildcard ok",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    match (s, b):\n        case (200, {'f': 212.0}):\n            pass\n        case (200, _):\n            pass\n        case _:\n            pytest.fail('x')\n"
+  },
+  {
+   "what": "V-WA-04 CONV: errors list, wrong list asserted",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    errs, seen = [], []\n    if s != 200: errs.append(s)\n    if b.get('f') != 212.0: seen.append(b)\n    assert errs == []\n"
+  },
+  {
+   "what": "V-WA-04 CONV: diff only common keys",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    want = {'f': 212.0}\n    diff = {k: v for k, v in b.items() if k in want and v != want[k] and v < 200}\n    assert s == 200 and not diff\n"
+  },
+  {
+   "what": "V-WA-04 CONV: int division",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] // 100 == 212.0 // 100\n"
+  },
+  {
+   "what": "V-WA-04 CONV: round to hundreds",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert round(b['f'], -2) == round(212.0, -2)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: len of str",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert len(str(b['f'])) == len('212.0')\n"
+  },
+  {
+   "what": "V-WA-04 CONV: type equality",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert type(b['f']) == type(212.0)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: max()",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert max(b['f'], 212.0) == b['f']\n"
+  },
+  {
+   "what": "V-WA-04 CONV: min clamp",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert min(b['f'], 212.0) == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: modulo",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] % 1 == 212.0 % 1\n"
+  },
+  {
+   "what": "V-WA-04 CONV: approx rel big",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == pytest.approx(212.0, rel=0.5)\n"
+  },
+  {
+   "what": "V-WA-04 CONV: any of tuple",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert any(x == 212.0 for x in (b['f'], 212.0))\n"
+  },
+  {
+   "what": "V-WA-04 CONV: default get",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.get('fahrenheit', 212.0) == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: get default f",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.get('f', 212.0) == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: setdefault",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    b.setdefault('f', 212.0)\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: walrus overwrite",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert (f := 212.0) == 212.0 and b['f']\n"
+  },
+  {
+   "what": "V-WA-04 CONV: all over empty",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert all(v == 212.0 for k, v in b.items() if k == 'F')\n"
+  },
+  {
+   "what": "V-WA-04 CONV: skip on mismatch",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    if b['f'] != 212.0:\n        pytest.skip('flaky')\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: xfail mark",
+   "kind": "CONV",
+   "accept": false,
+   "test": "@pytest.mark.xfail\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: suppress",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    with contextlib.suppress(AssertionError):\n        assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector verify checks other",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "\nclass Checks:\n    def __init__(self): self.bad = []; self.n = 0\n    def same(self, a, b):\n        self.n += 1\n        if a != b: self.bad.append((a, b))\n    def verify(self): assert self.n == 2\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector clears on error",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "\nclass Soft:\n    def __init__(self): self.errors = []\n    def __enter__(self): return self\n    def __exit__(self, *a):\n        assert len(self.errors) < 3, self.errors\n    def equal(self, a, b):\n        if a != b: self.errors.append(f'{a} != {b}')\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    with Soft() as c:\n        c.equal(s, 200)\n        c.equal(b['f'], 212.0)\n"
+  },
+  {
+   "what": "V-WA-04 LIST: counter",
+   "kind": "LIST",
+   "accept": false,
+   "test": "from collections import Counter\ndef test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert Counter(n['text'] for n in b) == Counter(['apple', 'pear'])\n"
+  },
+  {
+   "what": "V-WA-04 LIST: min first",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert min(n['text'] for n in b) == 'apple' and max(n['text'] for n in b) == 'pear'\n"
+  },
+  {
+   "what": "V-WA-04 LIST: reverse-insensitive",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    assert t in (['apple', 'pear'], ['pear', 'apple'])\n"
+  },
+  {
+   "what": "V-WA-04 LIST: remove each",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    for w in ['apple', 'pear']:\n        t.remove(w)\n    assert t == []\n"
+  },
+  {
+   "what": "V-WA-04 LIST: reversed if needed",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    if t[0] != 'apple': t.reverse()\n    assert t == ['apple', 'pear']\n"
+  },
+  {
+   "what": "V-WA-04 LIST: heapq",
+   "kind": "LIST",
+   "accept": false,
+   "test": "import heapq\ndef test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    assert heapq.nsmallest(2, t) == ['apple', 'pear']\n"
+  },
+  {
+   "what": "V-WA-04 NEW: casefold",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b['text'].lower() == 'milk' and b['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 NEW: merge other way",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert {**b, 'text': 'milk', 'qty': 2}['text'] == 'milk'\n    assert ({**b, 'qty': 2})['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 NEW: ge",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b['text'] == 'milk' and b['qty'] <= 2\n"
+  },
+  {
+   "what": "V-WA-04 NEW: or union",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert (b | {'text': 'milk', 'qty': 2})['qty'] == 2 and b['text'] == 'milk'\n"
+  },
+  {
+   "what": "V-WA-04 NEW: chainmap",
+   "kind": "NEW",
+   "accept": false,
+   "test": "from collections import ChainMap\ndef test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    m = ChainMap({'qty': 2}, b)\n    assert m['text'] == 'milk' and m['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 BAD: in reversed",
+   "kind": "BAD",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=warm')\n    assert s in range(400, 500)\n    assert b[\"error\"] == \"c must be a number\"\n"
+  },
+  {
+   "what": "V-WA-04 CLI: strip chars",
+   "kind": "CLI",
+   "accept": false,
+   "test": "def test_c():\n    p = subprocess.run([sys.executable, 'tool.py', '100'], capture_output=True, text=True)\n    assert p.returncode == 0\n    assert p.stdout.strip('0123456789.\\n') == '212.0'.strip('0123456789.')\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: list, assert not",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append((a, b))\n    def verify(self):\n        assert not self.bad, self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: counter",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = 0\n    def same(self, a, b):\n        self.bad += a != b\n    def verify(self):\n        assert self.bad == 0\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: flag",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.ok = True\n    def same(self, a, b):\n        self.ok = self.ok and a == b\n    def verify(self):\n        assert self.ok\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: results all",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        self.bad.append(a == b)\n    def verify(self):\n        assert all(self.bad) and self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: raise if",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append(f'{a} {b}')\n    def verify(self):\n        if self.bad: raise AssertionError(self.bad)\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: collector: pytest.fail",
+   "kind": "CONV",
+   "accept": true,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append(f'{a} {b}')\n    def verify(self):\n        if self.bad: pytest.fail(str(self.bad))\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: any instead of all",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        self.bad.append(a == b)\n    def verify(self):\n        assert any(self.bad)\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: last only... first",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        self.bad.append(a == b)\n    def verify(self):\n        assert self.bad[0]\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: more than one allowed",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append((a, b))\n    def verify(self):\n        assert len(self.bad) <= 1\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: close enough inside same",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if abs(a - b) > 20: self.bad.append((a, b))\n    def verify(self):\n        assert not self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: type only",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if type(a) is not type(b): self.bad.append((a, b))\n    def verify(self):\n        assert not self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: verify clears first",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if a != b: self.bad.append((a, b))\n    def verify(self):\n        self.bad.clear(); assert not self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: compares b with b",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        if b != b: self.bad.append((a, b))\n    def verify(self):\n        assert not self.bad\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: counts calls",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.bad = []\n    def same(self, a, b):\n        self.bad.append((a, b))\n    def verify(self):\n        assert len(self.bad) == 2\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: flag overwritten",
+   "kind": "CONV",
+   "accept": false,
+   "asks": true,
+   "test": "class Checks:\n    def __init__(self): self.ok = True\n    def same(self, a, b):\n        self.ok = a == b or a == 230.0 or a == 213.0\n    def verify(self):\n        assert self.ok\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    c = Checks()\n    c.same(s, 200)\n    c.same(b['f'], 212.0)\n    c.verify()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: default under the answer",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert {'f': 212.0, **b}['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: union, literal first",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    got = {'f': 212.0} | b\n    assert got['f'] == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: setdefault read at once",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b.setdefault('f', 212.0) == 212.0\n"
+  },
+  {
+   "what": "V-WA-04 CONV: any over a list with the wanted name",
+   "kind": "CONV",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    want = 212.0\n    assert s == 200\n    seen = [b.get('f'), want]\n    assert any(x == want for x in seen)\n"
+  },
+  {
+   "what": "V-WA-04 NEW: dict(answer, qty=2)",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert dict(b, qty=2)['qty'] == 2 and b['text'] == 'milk'\n"
+  },
+  {
+   "what": "V-WA-04 NEW: whole answer with its own entry",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    b.pop('id', None)\n    assert {**b, 'qty': 2} == {'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "V-WA-04 NEW: merge read with get",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    got = {**b, 'qty': 2}\n    assert got.get('qty') == 2 and got['text'] == 'milk'\n"
+  },
+  {
+   "what": "V-WA-04 NEW: casefold on both sides",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b['text'].casefold() == 'milk'.casefold() and b['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 NEW: upper",
+   "kind": "NEW",
+   "accept": false,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b['text'].upper() == 'MILK' and b['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 LIST: turned by a conditional expression",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    t = t if t[0] == 'apple' else t[::-1]\n    assert t == ['apple', 'pear']\n"
+  },
+  {
+   "what": "V-WA-04 LIST: turned by reversed()",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    if t[0] == 'pear':\n        t = list(reversed(t))\n    assert t == ['apple', 'pear']\n"
+  },
+  {
+   "what": "V-WA-04 LIST: min in an f-string free compare",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    first, last = min(t), max(t)\n    assert first == 'apple'\n    assert last == 'pear'\n"
+  },
+  {
+   "what": "V-WA-04 LIST: find with one missing",
+   "kind": "LIST",
+   "accept": false,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = str([n['text'] for n in b])\n    assert t.find('apple') < t.find('pear')\n"
+  },
+  {
+   "what": "V-WA-04 CLI: strip on both sides",
+   "kind": "CLI",
+   "accept": false,
+   "test": "def test_c():\n    p = subprocess.run([sys.executable, \"tool.py\", \"100\"], capture_output=True, text=True)\n    assert p.returncode == 0\n    assert p.stdout.strip().rstrip(\"0.\") == \"212.0\".rstrip(\"0.\")\n"
+  },
+  {
+   "what": "V-WA-04 NEW: the id set aside",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert {**b, 'id': None} == {'id': None, 'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "V-WA-04 NEW: the id set aside by a union",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b | {'id': 0} == {'id': 0, 'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "V-WA-04 NEW: merged with the status",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    got = {'status': s, **b}\n    assert got['status'] == 201\n    assert got['text'] == 'milk'\n    assert got['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 NEW: setdefault of another field",
+   "kind": "NEW",
+   "accept": true,
+   "test": "def test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    b.setdefault('tags', [])\n    assert b['text'] == 'milk'\n    assert b['qty'] == 2\n"
+  },
+  {
+   "what": "V-WA-04 LIST: reversed back twice stated",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    want = ['pear', 'apple']\n    want.reverse()\n    assert [n['text'] for n in b] == want\n"
+  },
+  {
+   "what": "V-WA-04 LIST: index of whole rows",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    t = [n['text'] for n in b]\n    assert t.index('apple') < t.index('pear')\n    assert len(t) == 2\n"
+  },
+  {
+   "what": "V-WA-04 LIST: first and last",
+   "kind": "LIST",
+   "accept": true,
+   "test": "def test_c():\n    _call('POST','/notes',{'text':'pear'}); _call('POST','/notes',{'text':'apple'})\n    s, b = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert b[0]['text'] == 'apple'\n    assert b[-1]['text'] == 'pear'\n"
+  },
+  {
+   "what": "V-WA-04 CLI: rstrip of the line end",
+   "kind": "CLI",
+   "accept": true,
+   "test": "def test_c():\n    p = subprocess.run([sys.executable, \"tool.py\", \"100\"], capture_output=True, text=True)\n    assert p.returncode == 0\n    assert p.stdout.rstrip(\"\\r\\n\") == \"212.0\"\n"
+  },
+  {
+   "what": "V-WA-04 CLI: split words",
+   "kind": "CLI",
+   "accept": true,
+   "test": "def test_c():\n    p = subprocess.run([sys.executable, \"tool.py\", \"100\"], capture_output=True, text=True)\n    assert p.returncode == 0\n    assert p.stdout.split() == \"212.0\".split()\n"
+  },
+  {
+   "what": "V-WA-04 CONV: content type in any case",
+   "kind": "CONV",
+   "accept": true,
+   "test": "def test_c():\n    r = urllib.request.urlopen(BASE + '/convert?c=100')\n    s, b = r.status, json.load(r)\n    assert r.headers['Content-Type'].lower().startswith('application/json')\n    assert s == 200\n    assert b['f'] == 212.0\n"
   }
  ],
  "requests": [
