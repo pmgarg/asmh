@@ -106,7 +106,7 @@ def _trial(records: dict, meta: dict, report: dict, budget: float):
 def test_a_resumed_generation_is_compared_with_the_provider_money_of_the_whole_trial():
     """The verifier's probe: records 0.01, gateway calls 0.01 + 3.00. Before, a resumed generation skipped the comparison and said ok."""
     meta = _generation(_generation({}, _paid(0.01)), _paid(0.02, 0.03))
-    assert meta["carried"]["provider"] == {"calls": 5, "usd": 0.062, "probe_usd": 0.002}
+    assert meta["carried"]["provider"] == {"calls": 5, "usd": 0.062, "upper_usd": 0.062, "uncertain_usd": 0.0, "probe_usd": 0.002}
     recs = {"r1": [_rec("r1/1", 0.01)], "r2": [_rec("r2/1", 0.02), _rec("r2/2", 0.03)], "r3": [_rec("r3/1", 0.04)]}
     a = _trial(recs, meta, _paid(0.04), 0.1)
     assert a["ok"] and a["trial"] == {"calls": 7, "usd": 0.103, "probe_usd": 0.003} and a["provider"]["usd"] == 0.041, a["problems"]
