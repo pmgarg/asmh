@@ -237,7 +237,7 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason")}
+        self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
         cut = call.get("stop_reason") in CUT_OFF
         if cut:                                        # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
@@ -693,7 +693,7 @@ class Runtime:
             cls = "POLICY"
         if cls is None and isinstance(status, int):
             cls = {413: "POLICY", 403: "POLICY", 429: "INFRASTRUCTURE"}.get(status) or (
-                "INFRASTRUCTURE" if status >= 500 else None)
+                "INFRASTRUCTURE" if status >= 500 or c.get("lost") else None)   # V-SBB-02: whatever the provider called it
         return {"class": cls or "UNKNOWN", "detail": (f"no answer: the last model call failed (status {status}, {c.get('error')})"
                                                    + (f": {c['error_message']}" if c.get("error_message") else ""))[:2000]}
 
