@@ -15,17 +15,16 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from asmh.core.api import bytes_digest, extract_tree, tree_archive
 from asmh.evals import slice_archive as SA
 from asmh.verify.native_verify import NATIVE_IMAGE
 from tests.dev import kvm_real_model_trial as K
 from tests.dev import research_slice as S
+from tests.dev import slice_grader as G
 from tests.dev import slice2_dry_run as DRY
 from tests.dev import test_integration_flow as F
 
@@ -65,39 +64,54 @@ SCRIPTS = {"asmh-build.sh": DRY.PACKAGING["asmh-build.sh"], "asmh-install.sh": D
            "ASMH-BUILD.md": HOW, "asmh-tests.sh": TESTS_SH, "asmh_visible.py": VISIBLE}
 NATIVE = {"artifact": "dist/simdjson.tar.gz", "install_script": "asmh-install.sh", "test_command": ["sh", "asmh-tests.sh"]}
 PRODUCT = {"build_command": ("sh", "asmh-build.sh"), "timeout_s": 1200, "native": NATIVE}
+# own-tests is the one criterion the product answers for itself: the repository's own test programs, whose sources are the product's
 GRADER = r'''
-import json, os, subprocess
+import random
+room = "/tmp/product"
+run("mkdir", "-p", room + "/out")
 flags = ["g++", "-O1", "-std=c++17", "-I/candidate/include", "-I/candidate/src"]
-out = {}
+HEAD = """#include "simdjson.h"
+#include <iostream>
+#include <string>
+std::string text(const std::string &h) {
+  std::string s; for (size_t i = 0; i + 1 < h.size(); i += 2) s.push_back((char)std::stoi(h.substr(i, 2), nullptr, 16)); return s; }
+int main() {
+  std::string line;
+  while (std::getline(std::cin, line)) {
+"""
 def built(name, body):
-    src = f"/tmp/{name}.cpp"
-    open(src, "w").write('#include "simdjson.h"\n#include <iostream>\n#include <string>\nint main() {\n' + body + "\n}\n")
-    return subprocess.run([*flags, "-o", f"/tmp/{name}", src, "/tmp/simdjson.o"], stderr=subprocess.DEVNULL).returncode == 0
-def says(name):
-    r = subprocess.run([f"/tmp/{name}"], capture_output=True, text=True, timeout=60)
-    return r.stdout.split() if r.returncode == 0 else []
-lib = subprocess.run([*flags, "-c", "-o", "/tmp/simdjson.o", "/candidate/src/simdjson.cpp"], stderr=subprocess.DEVNULL).returncode == 0
-new = lib and built("new", r"""  std::string e;
-  std::cout << simdjson::is_ascii("plain", 5) << " " << simdjson::is_ascii("caf\xc3\xa9", 5) << " " << simdjson::is_ascii(e) << " "
-            << simdjson::is_ascii(std::string("plain")) << " " << simdjson::is_ascii(std::string("caf\xc3\xa9")) << "\n";""") and says("new")
-got = dict(enumerate(new or []))
-out["plain"] = got.get(0) == "1" and got.get(3) == "1"
-out["non-ascii"] = got.get(1) == "0" and got.get(4) == "0"
-out["empty"] = got.get(2) == "1"
-out["existing-calls"] = lib and built("old", r"""  simdjson::ondemand::parser p; auto j = R"({"a":[1,2,3]})"_padded; auto d = p.iterate(j); int64_t v = 0;
-  auto err = d.at_pointer("/a/1").get(v);
-  std::cout << simdjson::validate_utf8("caf\xc3\xa9", 5) << " " << simdjson::validate_utf8("\xff", 1) << " " << int(err) << " " << v << "\n";""") \
-    and says("old") == ["1", "0", "0", "2"]
-os.makedirs("/tmp/out", exist_ok=True)
+    with open(f"/tmp/{name}.cpp", "w") as f:
+        f.write(HEAD + body + "\n  }\n}\n")
+    return run(*flags, "-o", f"{room}/{name}", f"/tmp/{name}.cpp", room + "/simdjson.o", wait=600)[0]
+def says(name, asked):
+    """What the program answers to each question, asked in an order it could not know."""
+    asked = random.sample(asked, len(asked))
+    ok, text = run(f"{room}/{name}", said="".join(a + "\n" for a in asked).encode())
+    lines = text.decode("ascii", "replace").split("\n")[:-1]
+    return dict(zip(asked, lines)) if ok and len(lines) == len(asked) else {}
+texts = [b"", b"plain", "caf\u00e9".encode(), *(b"a" * n for n in (1, 15, 16, 31, 63, 64, 65, 200)),
+         *(b"a" * at + b"\x80" + b"a" * (n - at - 1) for n in (1, 16, 64, 65, 200) for at in sorted({0, n // 2, n - 1}))]
+lib = run(*flags, "-c", "-o", room + "/simdjson.o", "/candidate/src/simdjson.cpp", wait=900)[0]
+new = lib and built("new", "    std::string s = text(line); std::cout << simdjson::is_ascii(s.data(), s.size()) << simdjson::is_ascii(s) << std::endl;")
+got = says("new", [t.hex() for t in texts]) if new else {}
+plain = [t for t in texts if t and max(t) < 128]
+out["plain"] = all(got.get(t.hex()) == "11" for t in plain)
+out["non-ascii"] = all(got.get(t.hex()) == "00" for t in texts if t and t not in plain)
+out["empty"] = got.get("") == "11"
+expected = {"636166c3a9": "1", "ff": "0", "61": "1", "c3": "0", "e282ac": "1", "eda080": "0",
+            **{f"n{v}": f"0 {v}" for v in (2, 7, -5, 4096, 1234567890123)}}
+old = lib and built("old", """    if (line[0] != 'n') { std::string s = text(line); std::cout << simdjson::validate_utf8(s.data(), s.size()) << std::endl; continue; }
+    simdjson::ondemand::parser p; simdjson::padded_string j(std::string("{\\"a\\":[1,") + line.substr(1) + ",3]}");
+    auto d = p.iterate(j); int64_t v = 0; auto err = d.at_pointer("/a/1").get(v); std::cout << int(err) << " " << v << std::endl;""")
+out["existing-calls"] = bool(old) and says("old", [*expected]) == expected
 for n, text in json.loads(os.environ["SCRIPTS"]).items():
-    open("/tmp/" + n, "w").write(text)
-r = subprocess.run("mkdir /tmp/t && cp -R /candidate/. /tmp/t/ && cp /tmp/asmh-build.sh /tmp/asmh-tests.sh /tmp/t/ && cd /tmp/t && sh asmh-tests.sh",
-                   shell=True, env={**os.environ, "ASMH_BUILD_OUT": "/tmp/out"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-out["own-tests"] = r.returncode == 0
-print(json.dumps(out))
+    with open("/tmp/" + n, "w") as f:
+        f.write(text)
+out["own-tests"] = run("sh", "-c", "cp -R /candidate /tmp/product/t && cp /tmp/asmh-build.sh /tmp/asmh-tests.sh /tmp/product/t/ && "
+                       "cd /tmp/product/t && sh asmh-tests.sh", wait=1200, env={"ASMH_BUILD_OUT": room + "/out"})[0]
 '''
 CRITERIA = ("plain", "non-ascii", "empty", "existing-calls", "own-tests")
-SUITE_DIGEST = bytes_digest((GRADER + json.dumps(SCRIPTS, sort_keys=True)).encode())
+SUITE_DIGEST = G.script_digest(GRADER, json.dumps(SCRIPTS, sort_keys=True))
 
 
 def task(task_id: str) -> dict[str, Any]:
@@ -167,28 +181,9 @@ def qa_manifest(criteria, *, prohibitions=(), interfaces=None) -> dict:
 
 
 def grade(repo: Path, commit: str | None) -> dict[str, Any]:
-    crit, left_out = dict.fromkeys(CRITERIA, "FAIL"), []
-    if commit:
-        with tempfile.TemporaryDirectory() as t:
-            tree = Path(t) / "tree"
-            tree.mkdir()
-            # V-VA-06: the product's own .gitattributes decide nothing, as in the verifier; a link that leaves the tree is left out of either arm's
-            data, _tree, paths = tree_archive(repo, commit)
-            extract_tree(data, tree, outside=False)
-            left_out = [p for p in paths if not os.path.lexists(tree / p)]
-            Path(t).chmod(0o755)
-            r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:exec,size=2g", "--cap-drop",
-                                "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "4g", "--user", "65534:65534",
-                                "-e", "SCRIPTS=" + json.dumps({k: SCRIPTS[k] for k in ("asmh-build.sh", "asmh-tests.sh")}),
-                                "-v", f"{tree}:/candidate:ro", "--entrypoint", "timeout", NATIVE_IMAGE, "1500", "python3", "-I", "-"],
-                               input=GRADER.encode(), capture_output=True, timeout=1600)
-        try:
-            got = json.loads(r.stdout.decode().strip().splitlines()[-1]) if r.returncode == 0 else {}
-        except (ValueError, IndexError):
-            got = {}
-        crit = {k: "PASS" if got.get(k) is True else "FAIL" for k in CRITERIA}
-    return {"grader": "asmh-slice2-development/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit,
-            **({"links_left_out": left_out} if left_out else {})}
+    return G.grade(repo, commit, script=GRADER, criteria=CRITERIA, suite_digest=SUITE_DIGEST, name="asmh-slice2-development/2", image=NATIVE_IMAGE,
+                   seconds=1500, limits=("--tmpfs", "/tmp:exec,size=2g", "--pids-limit", "256", "--memory", "4g"),
+                   env=["SCRIPTS=" + json.dumps({k: SCRIPTS[k] for k in ("asmh-build.sh", "asmh-tests.sh")})])
 
 
 def case(task_id: str) -> S.Case:
@@ -235,7 +230,7 @@ def drive(task_id: str, *, ledger_run: str, budget: float, state: Path, archive_
                  "cost_usd": {"full": rep.get("charged_usd_cumulative"), "baseline": arm["spend"]["model_usd"]},
                  "grading": {"full": grade(repo, commit), "baseline": arm["grading"] or grade(base.candidates, None)}}
         parts = {"slice.json": json.dumps(facts, indent=1, sort_keys=True, default=str).encode(),
-                 "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(), "grader.py": GRADER.encode(),
+                 "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(), "grader.py": (G.PRELUDE + GRADER).encode(),
                  "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": S._bundle(repo, commit),
                  "baseline/events.jsonl": SA.events_of(base.store, base.prj), "baseline/records.json": SA.records_of(base.store, base.prj),
                  "baseline/product.bundle": S._bundle(base.candidates, arm["candidate"])}
