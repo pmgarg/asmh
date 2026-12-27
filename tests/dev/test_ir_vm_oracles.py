@@ -15,6 +15,7 @@ from asmh.security import drive_tree as DT
 from asmh.verify import microvm as MV
 from asmh.verify import oracles as OR
 from asmh.verify.service import ExecutorUnavailable
+from tests.dev.test_ir2_p0a_lost_runs import _drive
 
 needs_ext4 = pytest.mark.skipif(not (shutil.which("debugfs") and shutil.which("mkfs.ext4")), reason="e2fsprogs is not installed")
 NAMES = ['say "hi".txt', "two words.txt", "line\nbreak", "-R", "<12>", "tab\there", "été", "back\\slash", "#1", "debugfs: ls -p <2>", "\ndebugfs: ls -p <2>"]
@@ -36,6 +37,11 @@ def fill(d: Path) -> None:
     (d / "closed").chmod(0o555)
 
 
+def opened(d: Path) -> dict:
+    """What a copy out of a drive is: everything as it was, and open to its owner."""
+    return {n: (oct(int(m, 8) | (0o700 if (d / n).is_dir() and not (d / n).is_symlink() else 0o400)), c) for n, (m, c) in tree(d).items()}
+
+
 def tree(d: Path) -> dict:
     return {str(p.relative_to(d)): (oct(p.lstat().st_mode), os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None)
             for p in d.rglob("*")}
@@ -55,7 +61,7 @@ def drive(tmp_path):
 def test_every_name_comes_back_as_it_was(drive):
     image, seed, host, out = drive
     AV._copy_back(image, host, out)
-    assert tree(host) == tree(seed) and not out.exists()                # names, contents, modes and links; nothing old, nothing extra
+    assert tree(host) == opened(seed) and not out.exists()              # names, contents, modes and links; nothing old, nothing extra
 
 
 @needs_ext4
@@ -67,9 +73,14 @@ def test_a_folder_that_a_run_closed_is_replaced_by_the_next_run(drive):
     (host / "closed" / "a" / "b" / "f").write_text("1")
     for d in ("closed/a/b", "closed/a", "closed"):
         (host / d).chmod(0o555)
+    (seed / "none.py").write_text("x = 1\n")
+    (seed / "none.py").chmod(0)
+    (seed / "closed" / "in").chmod(0)
+    _drive(image, seed)
     AV._copy_back(image, host, out)
+    AV.make_drive(image, host, spare_mib=16)                            # the next run gets it as its workspace
     AV._copy_back(image, host, out)
-    assert tree(host) == tree(seed) and not out.exists()
+    assert (host / "none.py").read_text() == "x = 1\n" and (host / "closed" / "in").read_text() == "1" and not out.exists()
 
 
 @needs_ext4
@@ -105,14 +116,14 @@ def test_a_copy_that_differs_from_the_drive_replaces_nothing(drive, monkeypatch,
 @needs_ext4
 def test_the_hosts_disk_filling_up_leaves_the_host_folder_as_it_was(drive, monkeypatch):
     image, _seed, host, out = drive
-    before, n, move = tree(host), [], AV.move
+    before, n, move = tree(host), [], shutil.move
 
     def full(src, dst):
         n.append(src)
         if len(n) == 3:
             raise OSError(28, "No space left on device")
-        move(src, dst)
-    monkeypatch.setattr(AV, "move", full)
+        return move(src, dst)
+    monkeypatch.setattr(AV.shutil, "move", full)
     with pytest.raises(OSError, match="No space"):
         AV._copy_back(image, host, out)
     assert tree(host) == before
@@ -125,7 +136,7 @@ def test_a_build_is_collected_completely_or_not_a_finished_build(tmp_path):
     (job / ".asmh/out/io/build/build").mkdir()                          # a folder of the same name inside is only a folder
     AV.make_drive(tmp_path / "job.ext4", job, spare_mib=16)
     MV.collect_build(tmp_path / "job.ext4", tmp_path / "o", tmp_path / "s")
-    assert tree(tmp_path / "o") == tree(job / ".asmh/out/io/build")
+    assert tree(tmp_path / "o") == opened(job / ".asmh/out/io/build")
     (job / ".asmh/out/io/build").chmod(0o555)                           # the build closed its own output folder
     AV.make_drive(tmp_path / "shut.ext4", job, spare_mib=16)
     MV.collect_build(tmp_path / "shut.ext4", tmp_path / "o1", tmp_path / "s1")

@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree, move
+from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw, workdirs
 
 KIND = "microvm"
@@ -915,7 +915,7 @@ def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
     incoming.mkdir()
     try:
         for p in scratch.iterdir():
-            move(p, incoming / p.name)
+            shutil.move(p, incoming / p.name)
     except BaseException:
         workdirs.remove_tree(incoming)
         raise
@@ -928,7 +928,7 @@ def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
         else:
             p.unlink()
     for p in list(incoming.iterdir()):
-        move(p, host_dir / p.name)
+        shutil.move(p, host_dir / p.name)
     incoming.rmdir()
     scratch.rmdir()
 
