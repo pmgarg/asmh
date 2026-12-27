@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from asmh.core.workdirs import remove_tree
 from asmh.evals import trial_resume as TR
 from tests.dev.test_ir_core_stop_resume import BASE, ROOT, drill, entry_problems, runner  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
@@ -185,7 +186,7 @@ def test_the_drill_can_be_dispatched_as_the_workflow_starts_it(runner, monkeypat
         assert code == 0 and "resumed; PASS" in text and '"cancelled_job": "77"' in text, text[-3000:]
         assert not at.exists(), "the next drill begins anew"
     finally:
-        shutil.rmtree(at, ignore_errors=True)
+        remove_tree(at)
 
 
 def with_grace(step: subprocess.Popen, seconds: float, family: Family) -> None:

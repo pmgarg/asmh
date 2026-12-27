@@ -33,7 +33,7 @@ DATA = {"pi_smoke": ("the synthetic calculator task of the smoke run", ("tools/p
 
 
 # what a tool lets its caller choose beside budget and model; the owner signs it with the run (V-ZA-04)
-SETTINGS = {"pipeline_baseline": {"mode", "tasks", "trials", "upstream", "price"}}
+SETTINGS = {"pipeline_baseline": {"mode", "tasks", "trials", "upstream", "price", "continue"}}
 
 
 def data_digest(tool: str, root: Path = ROOT) -> str:
