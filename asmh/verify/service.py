@@ -97,6 +97,9 @@ BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; im
 
 
 # ------------------------------------------------------------------ frozen candidate (FR-VR-14)
+UNREAD_TREE = "not established: the repository was refused"
+
+
 @dataclass(frozen=True)
 class FrozenCandidate:
     commit: str
@@ -1043,8 +1046,12 @@ class VerifierService:
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
-            with agent_repository(repo) as own:
-                fc = FrozenCandidate(commit, _git(own.dir, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
+            try:
+                with agent_repository(repo) as own:
+                    tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+            except TreeRefused:        # V-VA-07: the repository itself is refused, so nobody can say which tree the commit has
+                tree = UNREAD_TREE
+            fc = FrozenCandidate(commit, tree, base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []

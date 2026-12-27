@@ -287,6 +287,7 @@ class VmExecutor:
             be.require_paid_identity()           # cold review 1 C1-02: before the provider key is read
         if session is None:                      # checkpoint 24 review CP23-06: the paid executor's composition is gated
             be.require_replay_gate(reservation)  # itself (not only main), before the provider key is read
+            be.require_owner_signatures("pipeline_baseline", reservation)
         _plain_folder(out)
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
@@ -652,6 +653,7 @@ def main(argv=None) -> int:
     be.require_paid_identity()
     be.require_replay_gate(a.reservation)   # FEVALS-05 / CP23-06: the $0 replay passed for this commit, run attempt,
     #                                         reservation and the current governance, in this dispatch
+    be.require_owner_signatures("pipeline_baseline", a.reservation)
     if a.cmd == "calibrate":
         return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
