@@ -237,12 +237,12 @@ def _valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mappin
     return ok, notes
 
 
-def _weighted_score(scored: list[ItemOutcome], by_id: Mapping[str, GateItem]) -> tuple[float, str]:
+def _weighted_score(scored: list[ItemOutcome], passed: frozenset[str], by_id: Mapping[str, GateItem]) -> tuple[float, str]:
     """The lowest weighted score of the core's items, of these with the first addition's, and so on, and which it is. An addition only adds
     (FR-AD-01): items that pass easily never lift what the gate says without them (V-P0-02)."""
     def share(of: list[ItemOutcome]) -> float:
         total = sum(float(o.weight or 0) for o in of)
-        return 1.0 if total == 0 else sum(float(o.weight or 0) for o in of if o.result == "PASS") / total
+        return 1.0 if total == 0 else sum(float(o.weight or 0) for o in of if o.item in passed) / total
     sources = list(dict.fromkeys(sorted((by_id[o.item].source for o in scored), key=lambda s: s != "core")))
     best = (share(scored), "")
     for n in range(1, len(sources)):
@@ -321,7 +321,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
 
     mandatory_ok = all(o.result == "PASS" for o in outcomes if o.mandatory)
     scored = [o for o in outcomes if not o.mandatory]
-    score, among = _weighted_score(scored, by_id)
+    score, among = _weighted_score(scored, frozenset(o.item for o in scored if o.result == "PASS"), by_id)
     if mandatory_ok and score >= threshold:
         return out("PASS", ["every mandatory item PASS", f"weighted score {score:.4f} >= threshold {threshold}"],
                    outcomes, score, True)
