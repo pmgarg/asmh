@@ -26,6 +26,7 @@ from typing import Any, Mapping
 from asmh.core.api import AsmhError, Unavailable
 from tests.dev import protected_ref
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT
+from tests.dev.trial_accounting import CONTEXT_MANAGEMENT
 
 SUITES_PATH, SUITES_FORMAT = "governance/acceptance-suites.json", "asmh-acceptance-suites/1"
 QA_SIGNERS_PATH = "governance/reviewers/qa-signers.json"
@@ -161,7 +162,10 @@ _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security
           "accounting": ("ok", "provider", "provider_runs", "synthetic", "earlier", "trial", "budget", "accepted_by_owner"),
           "acceptance": ("suite", "digest", "file_sha256", "checks", "qa", "manifest", "waiting", "verdict_packet"),
           "resumed_from": ("github_run", "ledger_run", "ended", "recovery", "charged_usd_before", "unaccounted_usd"),
-          "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "evidence_signing": ("mode", "keys", "project_id"),
+          "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",),
+          "evidence_signing": ("mode", "keys", "project_id", "signed", "signatures", "service_uid"),
+          "separation": ("trial_uid", "service_uids"), "sandbox_proof": ("commit", "run", "conclusion"),
+          "broker": ("agrees", "calls", "spent_usd", "before_usd", "service_uid"), "protocol_review": ("key",), "data_admission": ("key",),
           "security_boundaries": ("verdict", "tests", "exit"), "model_inventory": ("in_force",)}
 
 
@@ -194,6 +198,7 @@ def public_summary(report: Mapping) -> dict:
     for part, names in _PARTS.items():
         if isinstance(report.get(part), Mapping):
             out[part] = {k: _plain(report[part][k], hidden) for k in names if k in report[part]}
+    out["context_management"] = dict(CONTEXT_MANAGEMENT)         # the harness's own words, nothing of the run
     signed = (out.get("acceptance") or {}).get("manifest")
     if isinstance(signed, dict) and isinstance(signed.get("acceptance"), dict) and isinstance(signed["acceptance"].get("checks"), list):
         signed["acceptance"]["checks"] = len(signed["acceptance"]["checks"])                 # how many, never which

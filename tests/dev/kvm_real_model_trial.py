@@ -65,7 +65,7 @@ from tests.dev import test_integration_flow as F  # noqa: E402
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401,E402 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Evidence  # noqa: E402
 from tests.dev.test_pi_composed import pi_image  # noqa: F401,E402 (fixture)
-from tests.dev.trial_accounting import earlier_generations, provider_total  # noqa: E402
+from tests.dev.trial_accounting import CONTEXT_MANAGEMENT, earlier_generations, provider_total  # noqa: E402
 
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
@@ -1052,10 +1052,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "protocol_review": protocol.as_report() if protocol is not None else
                     {"key": "SYNTHETIC (labelled free development run)", "scope": []},
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
-    # owner decision 22 of 2026-12-27 (E2E-09): said in every report, so that a run is never read as evidence for it
-    report["context_management"] = {"FR-CX-02": "NOT MET", "deferred_to": "phase 2",
-                                    "why": "the agent runtime summarises its own history; the plane's context guard and archived "
-                                           "compaction are not wired into runs"}
+    report["context_management"] = dict(CONTEXT_MANAGEMENT)
     if acceptance is not None:
         report["qa_manifest"] = "signed by the QA person for this project's requirements and design, over an independent suite"
     report.update(prechecks or {})

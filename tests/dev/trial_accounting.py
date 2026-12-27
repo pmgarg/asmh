@@ -14,6 +14,10 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 EXACT_USD = 1e-6
+# owner decision 22 of 2026-12-27 (E2E-09): said in every trial report, so that no run is read as evidence for this requirement
+CONTEXT_MANAGEMENT = {"FR-CX-02": "NOT MET", "deferred_to": "phase 2",
+                      "why": "the agent runtime summarises its own history; the plane's context guard and archived compaction are not wired "
+                             "into runs"}
 SYNTHETIC, PROVIDER = "TEST_DOUBLE", "PROVIDER"
 
 
