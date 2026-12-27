@@ -110,7 +110,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, open_to_owner, workdirs
+from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, holes, open_to_owner, workdirs
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
@@ -337,13 +337,14 @@ def _special(src: str, names: list[str]) -> set[str]:
 def drop_holes(workspace: Path) -> str | None:
     """Why the files a session left in ``workspace`` cannot be taken over, None: they can. A microVM's drive has a size, and files that
     claim more stay on it (asmh.security.drive_tree); here the workspace is the host's own folder, so what claims the space is emptied:
-    a copy of a file made of holes would fill the disk."""
-    found = [(st.st_size, p) for at, _dirs, files in os.walk(workspace) for n in files
+    a file made of holes, and one no tool reads whole. What the session closed against its own user is opened first."""
+    open_to_owner(workspace)
+    found = [(st, p) for at, _dirs, files in os.walk(workspace) for n in files
              if stat.S_ISREG((st := os.lstat(p := os.path.join(at, n))).st_mode)]
-    if sum(n for n, _p in found) <= MAX_KEPT:
+    if sum(st.st_size for st, _p in found) <= MAX_KEPT:
         return None
-    for size, p in found:
-        if size > MAX_READ:
+    for st, p in found:
+        if st.st_size > MAX_READ or st.st_size > 2 * holes.on_disk(st) + 4096:
             os.chmod(p, 0o600)
             os.truncate(p, 0)
     return f"it holds files larger than {MAX_KEPT >> 20} MB together"
@@ -384,7 +385,7 @@ class NamespaceIsolation:
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
         open_to_owner(source)                               # what an agent closed against its own user (V-YDD-03)
-        shutil.copytree(source, dest, symlinks=True, ignore=_special)
+        shutil.copytree(source, dest, symlinks=True, ignore=_special, copy_function=holes.copy_file)
         return dest
 
     def open(self, key: str, workspace: Path, *, masked: Sequence[str]) -> "NamespaceSandbox":

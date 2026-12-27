@@ -12,7 +12,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ValidationError, holes
 
 # read from the start, one whole entry after the other: a name can hold anything but "/", also a line like debugfs' own
 _LINE = re.compile(rb"/(\d+)/(\d{6})/\d+/\d+/([^/]*)/(\d*)/\n|debugfs: ls -p <(\d+)>\n|\n")
@@ -155,6 +155,9 @@ def dump_tree(image: Path, path: str, dest: Path) -> dict[bytes, int]:
         wrong = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))
         raise ValidationError(f"the copy of {path} is not what the drive holds: {len(wrong)} of {len(want)} entries differ, "
                               f"for example {wrong[0].decode('utf-8', 'replace')[:120]!r}")
+    for rel, (kind, size) in have.items():               # debugfs wrote every hole out; each session could add a drive full of them (V-YEE-03)
+        if kind == "file" and size >= holes.SMALL and stat.S_ISREG(os.lstat(at := os.path.join(os.fsencode(dest), rel)).st_mode):
+            holes.dig(at)
     return was
 
 
