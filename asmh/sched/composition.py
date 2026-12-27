@@ -4953,7 +4953,8 @@ class ControlPlane:
         current design record without a usable protected test."""
         return ProtectedTestJobs(self.engine, self.clock.iso, dict(budget), self.protected_store_of,
                                  approvals=self.approvals,
-                                 waits=self.waits)   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
+                                 waits=self.waits,   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
+                                 owner_folder=self.requirement_review_dir)   # the owner's own, as for the requirement review
 
     def _approved_criteria(self, project_id: str) -> list[str]:
         with self.store.read() as u:

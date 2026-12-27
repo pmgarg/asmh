@@ -9,6 +9,8 @@ own store. None of them answers with a body or a line of one.
   The owner fetches the file; what they sign covers each body by its digest, so it answers the packet of both sides. The file is the one place
   where the tests lie unsealed, so it goes (`drop_packet`) once nothing in it is asked any more, when the owner revokes or shreds the project's
   keys, and when the period of any of the project's tests ends; while something is still asked the control plane has it written again.
+* **owner_questions**: the test that the owner of the project is asked about before it is accepted (CR-0024 amendment 1; V-TCA-02): one file for
+  each, with the words of the question and the text of the test, in the same folder and under the same rules. It answers with where they lie.
 
 What a caller can still learn: by asking about guessed texts, whether a guess is in a test. Every read is in the store's access log."""
 from __future__ import annotations
@@ -23,7 +25,8 @@ from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_di
 from asmh.verify.protected_store import CONTROLLER
 
 SCAN, REVIEW = "CONTEXT_LEAK_SCAN", "CR-0024 qualification test-review packet"
-PACKET_FILE = "test-review-packet.json"
+PACKET_FILE, QUESTION_FILE = "test-review-packet.json", "test-question-{}.txt"
+_QUESTIONS = QUESTION_FILE.split("{")[0]
 
 
 def test_bodies(store: Any, purpose: str) -> dict[str, bytes]:
@@ -74,6 +77,40 @@ def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, sort_keys=True, default=list))
 
 
+def write_questions(folder: Path, store: Any, asked: Mapping[str, str], keep: Sequence[str]) -> dict[str, str]:
+    """One file per test in ``asked`` (handle: the words of the question) with the text of the test; where each lies. The files of all other
+    tests but those in ``keep`` go: nobody is asked about them any more."""
+    out = {}
+    for handle, words in asked.items():
+        text = f"{words}\n\n{'=' * 20} the text of protected test {handle} {'=' * 20}\n\n{body_text(store, handle)}".encode()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)       # the store knows the handle, so it is a name and no path
+        path = folder / QUESTION_FILE.format(handle)
+        if not path.is_file() or path.read_bytes() != text:
+            _write(path, text)
+        out[handle] = str(path)
+    left = {QUESTION_FILE.format(h) for h in (*asked, *keep)}
+    for p in folder.iterdir() if folder.is_dir() else ():
+        if _QUESTIONS in p.name and p.name not in left:
+            p.unlink(missing_ok=True)
+    return out
+
+
+def owner_questions(session: Any, *, asked: Mapping[str, str], keep: Sequence[str]) -> dict[str, str]:
+    folder = packet_dir(session.service, session.project)
+    before = set(packet_files(session.service, session.project))
+    out = write_questions(folder, session.store, asked, keep)
+    after = set(packet_files(session.service, session.project))
+    if before != after:
+        session.service.ledger(session.project, {"kind": "OWNER_QUESTIONS", "session": session.id,
+                                                 "files": sorted(p.name for p in after if p.name != PACKET_FILE)})
+    if session.project in session.service.withheld:                  # the owner's order came while this was written
+        drop_packet(session.service, session.project)
+        raise PolicyDenied("the project's keys were revoked or destroyed: there is no test to read")
+    if folder.is_dir() and not after:
+        folder.rmdir()
+    return out
+
+
 def packet_dir(service: Any, project: str) -> Path:
     return service.state / "review" / project
 
@@ -107,7 +144,12 @@ def review_packet(session: Any, *, packet: Mapping[str, Any] | None) -> str:
     """Writes the packet with its bodies and answers where; one packet of a project is open at a time, so it takes the earlier one's place. The
     control plane asks as long as the person has something to answer, and None when they have not: then the file goes."""
     if packet is None:
-        if drop_packet(session.service, session.project):
+        mine = [p for p in packet_files(session.service, session.project) if _QUESTIONS not in p.name]       # the owner's question stays
+        for p in mine:
+            p.unlink(missing_ok=True)
+        if mine:
+            if not packet_files(session.service, session.project):
+                mine[0].parent.rmdir()
             session.service.ledger(session.project, {"kind": "REVIEW_PACKET", "session": session.id, "packet": None})
         return ""
     store = session.store
@@ -150,6 +192,6 @@ def _write(path: Path, data: bytes) -> None:
         raise
 
 
-BODY_CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (context_inventory, context_leaks, context_words, review_packet)}
+BODY_CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (context_inventory, context_leaks, context_words, review_packet, owner_questions)}
 
-__all__ = ["BODY_CALLS", "PACKET_FILE", "body_text", "drop_packet", "packet_files", "packet_test", "test_bodies"]
+__all__ = ["BODY_CALLS", "PACKET_FILE", "body_text", "drop_packet", "packet_files", "packet_test", "test_bodies", "write_questions"]
