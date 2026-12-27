@@ -57,7 +57,7 @@ from asmh.core.api import workdirs
 from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/19"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result
+ANALYSIS_VERSION = "cr0024-test-analysis/20"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -1150,7 +1150,7 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
                                         int(timeout_s), **({"launch_env": dict(launch_env)} if launch_env else {}))
                 o, _c, _d = _suite_outcome(res, declared_tests(src), expected=expected)
                 stops = re.findall(r"test_null\.py:(\d+): (\w+)", res.junit or "")
-                return "TIMEOUT" if _c == "TIMEOUT" else _ran(o, _c), set(re.findall(rf"{nonce} ([A-Z]+)", res.log_tail)), "line {} ({})".format(*stops[-1]) if stops else ""
+                return "TIMEOUT" if _c == "TIMEOUT" else _ran(o, _c), set(re.findall(rf"{nonce} ([A-Z0-9]+)", res.log_tail)), "line {} ({})".format(*stops[-1]) if stops else ""
             try:
                 bounds = _bounds(caps, ast.parse(src), against)
             except (ExecutorUnavailable, OSError) as e:
