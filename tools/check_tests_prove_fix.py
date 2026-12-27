@@ -6,9 +6,10 @@
 In a scratch clone the new and changed tests of the commit run twice: as committed, where each must pass, and with every file outside
 tests/ put back to the parent commit, where at least one must fail. A test that passes both times is listed for a person to read: it is
 the control with honest input, or it proves nothing. A test file that cannot even be loaded without the fix, and a test that ends there
-because it imports or uses a name that is not there yet, shows only that a name is new; it does not count as failing (a commit of new
-files only has no earlier state and is told so). --each-file puts back one file at a time and names those whose loss no test notices.
-Exit code 0: shown. 1: not shown, with the reason. The repository itself is not touched."""
+because it misses a name, an attribute or an argument, shows no more than that something is new, or it is just the fault that was fixed: only
+a person can tell, so it is listed as "read it" and does not count as failing (a commit of new files only has no earlier state and is told
+so). What a test says in words of its own (hasattr, a child process) is taken as it is. --each-file puts back one file at a time and names those whose loss no test notices.
+Exit code 0: shown. 1: not shown, with the reason. 2: only tests to read. The repository itself is not touched."""
 from __future__ import annotations
 
 import argparse
@@ -61,14 +62,15 @@ def changed(repo: Path, commit: str) -> tuple[list[tuple[str, str]], list[str]]:
     return product, tests
 
 
-MISSING = "missing"                                              # the test ended because a name of the product is not there
-_NO_NAME = re.compile(r"(?:\w+\.)*(?:(?:ImportError|ModuleNotFoundError)\b|AttributeError: (?:module|type object) |AttributeError: '(\w+)' object has no )")
+MISSING = "missing"                                              # the test ended because a name is not there
+_NO_NAME = re.compile(r"(?:\w+\.)*(?:(?:ImportError|ModuleNotFoundError|NameError)\b|AttributeError: '(\w+)' object has no |AttributeError: .* has no attribute "
+                      r"|TypeError: .*(?:unexpected keyword argument|positional arguments? but \d+ (?:was|were) given|takes no (?:keyword )?arguments))")
 
 
 def outcome(case: ET.Element) -> str:
     for kind in ("error", "failure", "skipped"):
         if (at := case.find(kind)) is not None:
-            m = _NO_NAME.match((at.get("message") or "").removeprefix("failed on setup with ").lstrip('"'))
+            m = _NO_NAME.match((at.get("message") or "").removeprefix("failed on setup with ").removeprefix("failed on teardown with ").lstrip('"'))
             new = m is not None and not (m.group(1) and (m.group(1) == "NoneType" or hasattr(builtins, m.group(1))))
             return MISSING if new and kind != "skipped" else kind
     return "passed"
@@ -130,10 +132,11 @@ def check(repo: Path, commit: str, *, each_file: bool = False, timeout: float = 
         put_back(tree, commit, product, f"{commit}^")
         without = run(tree, tests, timeout)
         fail = [t for t, got in without.items() if t not in bad and got & {"failure", "error"}]
+        read = [t for t, got in without.items() if t not in bad and t not in fail and (not got or MISSING in got)]
         for t in tests:
             print("  " + (f"FAILS WITH THE FIX    {t}" if t in bad else f"skipped here          {t}" if t in skipped else
                           f"fails without the fix {t}" if t in fail else
-                          f"NOT LOADED without it {t}" if not without[t] or MISSING in without[t] else f"passes both ways      {t}"))
+                          f"a name is missing: read it {t}" if t in read else f"passes both ways      {t}"))
         unseen = []
         if each_file and not bad and fail:
             put_back(tree, commit, product, commit)
@@ -148,6 +151,9 @@ def check(repo: Path, commit: str, *, each_file: bool = False, timeout: float = 
     if not bad and not fail and all(state == "A" for state, _ in product) and all(o <= {MISSING} for o in without.values()):
         print("  only new files, which the tests need to load: there is no earlier state to compare with")
         return 0
+    if read and not bad and not fail:
+        print("  A PERSON MUST READ IT: without the fix its tests end only at a name that is not there")
+        return 2
     if bad or not fail or unseen:
         print("  NOT SHOWN: " + ("a test of the commit does not pass as committed" if bad else
                                  "no test of the commit fails without its fix" if not fail else "a part of the fix is tested by nothing"))
