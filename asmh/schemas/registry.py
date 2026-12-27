@@ -4,18 +4,27 @@ runtime message, policy message and API request against them and rejects invalid
 The JSON Schema files under `asmh/schemas/k5/` are verbatim copies of the frozen baseline
 (`design/baseline/05-contracts/schemas/`); a developer test fails on any drift. Validation is JSON Schema 2020-12 with
 format assertion (`date-time` RFC 3339, `uri` RFC 3986) and never modifies the instance.
+
+P0C-06: `validator_for` is the one way this code base validates against a JSON Schema. Python's own matcher and number types accept
+values the contract forbids, so the validator differs from the library's in three points: `$` in a pattern is the end of the
+value (ECMA 262), not also the place before a final newline; the same for the two formats; NaN and the infinities are no number.
 """
 from __future__ import annotations
 
 import copy
 import json
+import math
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator, Mapping
 
+import attrs
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import ValidationError as InstanceError
+from jsonschema.validators import extend
 from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 
@@ -23,7 +32,74 @@ from asmh.core.interfaces import ValidationError
 
 K5_PACKAGE = "asmh.schemas"
 K5_DIR = "k5"
-_FORMATS = FormatChecker(formats=("date-time", "uri"))
+
+
+@lru_cache(maxsize=None)
+def ecma_pattern(pattern: str) -> re.Pattern[str]:
+    """The pattern with each `$` assertion (not an escaped one, nor one in a character class) as the end of the value."""
+    # an escaped character, a character class (a `]` in first place is a member of it), or any one character
+    parts = re.findall(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|.", pattern, re.S)
+    return re.compile("".join(r"\Z" if p == "$" else p for p in parts))
+
+
+def _pattern(validator: Any, pattern: str, instance: Any, schema: Any) -> Iterator[InstanceError]:
+    if validator.is_type(instance, "string") and not ecma_pattern(pattern).search(instance):
+        yield InstanceError(f"{instance!r} does not match {pattern!r}")
+
+
+def _pattern_properties(validator: Any, patterns: Mapping[str, Any], instance: Any, schema: Any) -> Iterator[InstanceError]:
+    if validator.is_type(instance, "object"):
+        for pattern, sub in patterns.items():
+            for k, v in instance.items():
+                if ecma_pattern(pattern).search(k):
+                    yield from validator.descend(v, sub, path=k, schema_path=pattern)
+
+
+def _additional_properties(validator: Any, allowed: Any, instance: Any, schema: Mapping[str, Any]) -> Iterator[InstanceError]:
+    # the library's rule, told which names patternProperties covers in the same reading of `$` as above
+    if schema.get("patternProperties"):
+        schema = {**schema, "patternProperties": {ecma_pattern(p).pattern: s for p, s in schema["patternProperties"].items()}}
+    yield from Draft202012Validator.VALIDATORS["additionalProperties"](validator, allowed, instance, schema)
+
+
+def _finite(checker: Any, instance: Any) -> bool:
+    return Draft202012Validator.TYPE_CHECKER.is_type(instance, "number") and (isinstance(instance, int) or math.isfinite(instance))
+
+
+_Validator = extend(Draft202012Validator, {"pattern": _pattern, "patternProperties": _pattern_properties,
+                                           "additionalProperties": _additional_properties},
+                    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("number", _finite))
+_LIBRARY = Draft202012Validator.META_SCHEMA["$id"]
+
+
+def _evolve(self: Any, **changes: Any) -> Any:
+    # the library goes on with ITS validator as soon as a $ref leads to a schema that names its dialect, as every K5 schema does
+    schema = changes.setdefault("schema", self.schema)
+    if isinstance(schema, dict) and schema.get("$schema", _LIBRARY).rstrip("#") != _LIBRARY:
+        raise SchemaError(f"not a JSON Schema 2020-12 schema: {schema['$schema']!r}")
+    for f in attrs.fields(_Validator):
+        if f.init:
+            changes.setdefault(f.alias, getattr(self, f.name))
+    return _Validator(**changes)
+
+
+_Validator.evolve = _evolve
+
+
+def _formats() -> FormatChecker:
+    out = FormatChecker(formats=())
+    for name in ("date-time", "uri"):
+        check, _ = FormatChecker.checkers[name]
+        out.checks(name)(lambda v, check=check: not (isinstance(v, str) and v.endswith("\n")) and check(v))
+    return out
+
+
+_FORMATS = _formats()
+
+
+def validator_for(schema: Mapping[str, Any], *, registry: Registry | None = None) -> Draft202012Validator:
+    """A validator of `schema` (JSON Schema 2020-12, formats asserted) that accepts what the contract does, see above."""
+    return _Validator(schema, registry=registry if registry is not None else Registry(), format_checker=_FORMATS)
 
 
 @dataclass(frozen=True)
@@ -92,7 +168,7 @@ class SchemaSet:
         key = self.key_for(key_or_id)
         v = self._validators.get(key)
         if v is None:
-            v = Draft202012Validator(self._by_key[key], registry=self.registry, format_checker=_FORMATS)
+            v = validator_for(self._by_key[key], registry=self.registry)
             self._validators[key] = v
         return v
 

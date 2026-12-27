@@ -142,3 +142,23 @@ def test_the_cr0006_pipeline_baseline_report_verifies_and_cannot_promote():
     assert verify_report_digest(r) and r["purpose"] == "DESCRIPTIVE"
     got = sr23_promotion(r, "plain_agent")
     assert got["decision"] == "REJECT" and any("advisory only" in e for e in got["errors"])
+
+
+# ---------------------------------------------------------------- internal review P0A-09
+@pytest.mark.parametrize("key", ["middleware.optional", "profiles.extra_checks", "scheduler.policy", "scheduler.retry_budget",
+                                 "verifier.repair_strategy"])
+def test_a_setting_the_owner_added_to_the_optimisable_ones_can_be_promoted(real_policy_register, svc, key):
+    """The approved overlay CR-0002 names these five; the check read the frozen contract file alone and refused them."""
+    r, cc, bc = world(change={key: 3})
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "PROMOTE" and got["changed_keys"] == sorted(["planner.max_objectives", key]), got["errors"]
+
+
+def test_the_promotion_check_uses_the_registry_in_force_and_nothing_wider(real_policy_register):
+    from asmh.core.api import config_model
+    from asmh.evals import promotion
+    opt, mandatory = promotion._registry()
+    m = config_model()
+    assert opt == {k for v in m.optimisable.values() for k in v} and mandatory == set(m.mandatory) and not opt & mandatory
+    _, errors = promotion._config_changes(*(lambda r, cc, bc: (r, "cand", {**cc, "made.up": 1}, bc))(*world()))
+    assert any("outside the optimisable registry ['made.up']" in e for e in errors)

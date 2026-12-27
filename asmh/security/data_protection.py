@@ -83,6 +83,8 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 # runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
 # rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
 _EVIDENCE_AUDIT += ("runtime_rejection",)
+# V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)
+_EVIDENCE_AUDIT += ("approval_waiter",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

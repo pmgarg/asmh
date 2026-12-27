@@ -50,7 +50,7 @@ from asmh.security.pep508 import (default_environment, eval_marker, parse_requir
                                   satisfies, version_key)
 
 CONTROLLER_ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
-_SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 # ------------------------------------------------------------------------------------------------ registry
@@ -376,7 +376,7 @@ class DependencyController:
             raise InstallRefused(f"the review of this exact dependency view was {prior[1].lower()} "
                                  "(expiry counts as deny)")
         if prior:
-            return None, prior[0]
+            return None, self.approvals.wait_for(prior[0], who, author)          # V-TA-02: its expiry is this run's DENY too
         rid = self.approvals.request(
             project_id=self.project_id, kind="ASK", required_role="security_approver",
             scope={"action": ADMIT_SCOPE[0], "target": ADMIT_SCOPE[1], "params_digest": view_digest},

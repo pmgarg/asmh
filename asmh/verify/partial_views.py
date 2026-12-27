@@ -4,7 +4,9 @@ A manifest has no word for such a view, so what the product showed decides, and 
 (asmh.verify.journeys, asmh.verify.explorer_job). A record a view leaves out is explained, never a fault, when
 
 * the view is a second list whose name narrows another list of the same entity (``list_overdue_invoices`` beside ``list_invoices``);
-* the view showed the record until an accepted change of that record (a page of open expenses after ``settle_expense``);
+* the view showed the record until an accepted change of that record that took no value but the id (a page of open expenses after
+  ``settle_expense``), or that took values while another view still shows the record. A plain list (``list_expenses``) that drops a
+  record whose values were edited, and an edit after which no view shows it, are faults (V-TB-01);
 * every new record the view ever showed had been changed before it appeared there, and this one was not (an archive);
 * the record is older than the exploration, and the view was seen to drop another one when that was changed.
 
@@ -33,37 +35,63 @@ def narrowed_lists(ops: Iterable[Mapping[str, Any]]) -> set[str]:
     return {n for n, ent, words in lists if any(e == ent and other < words for m, e, other in lists if m != n)}
 
 
+def plain_lists(ops: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The list operations whose name says nothing but their entity: they show every record, whatever its values are."""
+    return {str(o["name"]) for o in ops if isinstance(o, Mapping) and o.get("name") and o.get("entity") and o.get("kind") == "list"
+            and not _words(o["name"]) - _words(o["entity"])}
+
+
 class ShownSoFar:
     """What each view of an entity showed, and which records were made or changed while somebody watched. A record nobody saw being made
     is older than the watching: what happened to it before is not known."""
 
-    def __init__(self) -> None:
+    def __init__(self, plain: Iterable[str] = ()) -> None:
+        self.plain = set(plain)                                       # plain_lists
         self._made: dict[str, set[str]] = {}
-        self._changed: dict[str, set[str]] = {}
-        self._shown: dict[tuple[str, str], dict[str, bool]] = {}      # (entity, view) -> record -> was it changed when last shown
-        self._drops: set[tuple[str, str]] = set()                     # views that stopped showing a record when it was changed
+        self._changes: dict[tuple[str, str], list[bool]] = {}         # (entity, record) -> per change: did it take only the id
+        self._shown: dict[tuple[str, str], dict[str, int]] = {}       # (entity, view) -> record -> its changes when last shown
+        self._gone: dict[tuple[str, str], set[str]] = {}              # (entity, view) -> records it stopped showing at a change
 
     def make(self, ent: str, rid: Any) -> None:
         self._made.setdefault(ent, set()).add(str(rid))
 
-    def change(self, ent: str, rid: Any) -> None:
-        self._changed.setdefault(ent, set()).add(str(rid))
+    def change(self, ent: str, rid: Any, body: Any) -> None:
+        """An accepted change of the record, asked for with ``body``."""
+        values = [k for k in body if k != "id"] if isinstance(body, Mapping) else []
+        self._changes.setdefault((ent, str(rid)), []).append(not values)
 
     def changed(self, ent: str, rid: Any) -> bool:
-        return str(rid) in self._changed.get(ent, ())
+        return (ent, str(rid)) in self._changes
 
     def old(self, ent: str, rid: Any) -> bool:
         return str(rid) not in self._made.get(ent, ())
 
     def show(self, ent: str, view: str, ids: Iterable[Any]) -> None:
         seen, now = self._shown.setdefault((ent, view), {}), {str(i) for i in ids}
-        if any(self.left(ent, view, r) for r in seen.keys() - now):
-            self._drops.add((ent, view))
-        seen.update({i: self.changed(ent, i) for i in now})
+        self._gone.setdefault((ent, view), set()).update(r for r in seen.keys() - now if self._since(ent, view, r))
+        self.hold(ent, view, now)
 
-    def left(self, ent: str, view: str, rid: Any) -> bool:
-        """The view showed the record as it was before a change, and not since."""
-        return self._shown.get((ent, view), {}).get(str(rid)) is False and self.changed(ent, rid)
+    def hold(self, ent: str, view: str, ids: Iterable[Any]) -> None:
+        """The view showed these records; it says nothing about any other (an operation that reads one record)."""
+        self._shown.setdefault((ent, view), {}).update({str(i): len(self._changes.get((ent, str(i)), ())) for i in ids})
+
+    def _since(self, ent: str, view: str, rid: Any) -> list[bool]:
+        """The changes of the record since the view showed it last ([]: none, or the view never showed it)."""
+        n = self._shown.get((ent, view), {}).get(str(rid))
+        return [] if n is None else self._changes.get((ent, str(rid)), [])[n:]
+
+    def left(self, ent: str, view: str, rid: Any, elsewhere: "bool | ShownSoFar | None" = None) -> bool:
+        """The view showed the record until a change that explains why it shows it no longer. ``elsewhere``: whether another view shows
+        the record since then, or who knows it (default: this record of what was shown)."""
+        since = self._since(ent, view, rid)
+        if not since or any(since):
+            return bool(since)
+        if view in self.plain:
+            return False
+        if isinstance(elsewhere, bool):
+            return elsewhere
+        n = self._shown[(ent, view)][str(rid)]
+        return any(e == ent and v not in (view, "db") and seen.get(str(rid), -1) > n for (e, v), seen in (elsewhere or self)._shown.items())
 
     def seen_unchanged(self, ent: str, view: str) -> bool:
         """The view showed a new record nobody had changed: it is no view of changed records only."""
@@ -72,7 +100,8 @@ class ShownSoFar:
     def explains(self, ent: str, view: str, rid: Any, changed: bool) -> bool:
         """Whether what the view showed until now explains that it leaves the record out, which was ``changed`` by then or not."""
         only_changed = any(self._shown.get((ent, view), {}).values()) and not self.seen_unchanged(ent, view)
-        return self.left(ent, view, rid) or (self.old(ent, rid) and (ent, view) in self._drops) or (not changed and only_changed)
+        drops = self.old(ent, rid) and any(self.left(ent, view, r) for r in self._gone.get((ent, view), ()))
+        return self.left(ent, view, rid) or drops or (not changed and only_changed)
 
 
-__all__ = ["ShownSoFar", "narrowed_lists"]
+__all__ = ["ShownSoFar", "narrowed_lists", "plain_lists"]

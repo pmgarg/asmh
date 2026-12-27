@@ -73,7 +73,7 @@ from typing import Any, Mapping
 MAX_RUN_USD = 10.0              # per-run maximum, owner message 2026-12-15 14:02 UTC
 EPS = 1e-9
 LEGACY_RESUME_SUFFIX = "-resume"
-_NUMBERED = re.compile(r"^(?P<base>.+)-resume-(?P<n>[1-9][0-9]{0,5})$", re.DOTALL)
+_NUMBERED = re.compile(r"^(?P<base>.+)-resume-(?P<n>[1-9][0-9]{0,5})\Z", re.DOTALL)
 _RESUME_WORD = re.compile(r"-resume(?:-|$)")
 
 

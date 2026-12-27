@@ -41,7 +41,7 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 from asmh.security.dsse import CosignKeySigner, generate_key_pair, sign_envelope
 from asmh.security.signer import SigningService, accepted_identities
 
-PROJECT_ID = re.compile(r"^prj_[0-9A-Z]{26}$")
+PROJECT_ID = re.compile(r"^prj_[0-9A-Z]{26}\Z")
 PROJECT_SAN_PREFIX = "urn:asmh:project:"
 
 

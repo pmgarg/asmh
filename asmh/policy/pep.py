@@ -233,7 +233,7 @@ class PolicyEnforcementPoint:
                                             decision=denied, approval_id=prior[0], run_id=run_id, suspend_run=True)
             raise PolicyDenied(msg, decision=denied, approval_id=prior[0])
         if prior:
-            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+            self._waits_for(prior[0], inp, d)
         self._request(inp, d)
 
     def known_ask_outcome(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -264,6 +264,13 @@ class PolicyEnforcementPoint:
             return False
         return self.approvals.may_ask_again(rid, asker(inp.get("subject") or {}))
 
+    def _waits_for(self, rid: str, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        """Another run opened the request: its expiry is this run's DENY too, also after a third run asked again (V-TA-02)."""
+        from asmh.policy.approvals import asker
+        subj = inp.get("subject") or {}
+        raise ApprovalRequired("the action is waiting for its approval", decision=d,
+                               approval_id=self.approvals.wait_for(rid, asker(subj), _requester(subj)["id"]))
+
     def _ask_again(self, rid: str, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
         from asmh.policy.approvals import asker
         subj = inp.get("subject") or {}
@@ -288,7 +295,7 @@ class PolicyEnforcementPoint:
         if prior and prior[1] == "EXPIRED":         # not a known outcome above, so this run may ask it again
             self._ask_again(prior[0], inp, d)
         if prior:
-            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+            self._waits_for(prior[0], inp, d)
         self._request(inp, d)
 
     def _request(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:

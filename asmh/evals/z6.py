@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import shutil
 import tarfile
 from dataclasses import dataclass
@@ -127,6 +128,26 @@ def _safe_members(data: bytes) -> dict[str, bytes]:
     return out
 
 
+def _manifest_problem(m: Any) -> str:
+    """What keeps a manifest from being one (its signature and digests are checked apart)."""
+    if not isinstance(m, dict):
+        return "not an object"
+    if not all(isinstance(m.get(k), str) and m[k] for k in ("set_id", "package_id", "author")):
+        return "set_id, package_id and author are texts"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m["set_id"]):
+        return "set_id is a plain name"
+    tasks = m.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        return "it lists no tasks"
+    for t in tasks:
+        if not isinstance(t, dict) or not isinstance(t.get("task_id"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", t["task_id"]) \
+                or not isinstance(t.get("files"), dict) or not t["files"]:
+            return "each task names its task_id and its files"
+        if not all(isinstance(h, str) and rel.startswith(f"tasks/{t['task_id']}/") for rel, h in t["files"].items()):
+            return f"a file of {t['task_id']} is not in its folder"
+    return "" if len({t["task_id"] for t in tasks}) == len(tasks) else "a task is listed twice"
+
+
 def _public_fingerprints(public_corpus: Path) -> tuple[set[str], set[str]]:
     ids, hashes = set(), set()
     for t in corpus.load_corpus(public_corpus):
@@ -166,8 +187,13 @@ class Z6Ingestor:
             raise
         if MANIFEST not in members:
             self._refuse(ident, "package", "package manifest missing", ValidationError)
-        manifest = json.loads(members.pop(MANIFEST))
-        set_id = str(manifest.get("set_id", ""))
+        try:
+            manifest = json.loads(members.pop(MANIFEST))
+        except (ValueError, RecursionError) as e:
+            self._refuse(ident, "package", f"package manifest is not JSON ({type(e).__name__})", ValidationError)
+        if why := _manifest_problem(manifest):
+            self._refuse(ident, "package", f"package manifest is malformed: {why}", ValidationError)
+        set_id = manifest["set_id"]
         body = {k: v for k, v in manifest.items() if k != "signature"}
         if self._verify_author is not None:
             try:
@@ -197,8 +223,19 @@ class Z6Ingestor:
             self._refuse(ident, set_id, f"contaminated: task ids {clash} or files {reused[:5]} appear in the "
                                         f"public corpus")
         dest = self.root / set_id
+        done = f"package {manifest['package_id']} by {manifest['author']}; manifest {record_digest(manifest)}"
         if dest.exists():
-            self._refuse(ident, set_id, f"{set_id} already ingested", ValidationError)
+            entry, logged = self.registry.get(set_id), self._logged(set_id)
+            if entry is not None and logged is not None:
+                self._refuse(ident, set_id, f"{set_id} already ingested", ValidationError)
+            # P0B-07: a stop between the store, the registry and the log: finished when the store holds exactly this package
+            if self._stored_problem(dest, manifest) or entry is not None and (entry.kind != "SEALED" or sorted(entry.tasks) != sorted(ids)):
+                self._refuse(ident, set_id, f"{set_id} is in the store with other content than this package", ValidationError)
+            digests = {tid: task_digest(corpus._load(dest / "tasks" / tid, sealed=True)) for tid in ids}
+            if entry is None:
+                self.registry.register(credential, set_id, "SEALED", ids)
+            self.log.append(ident, "ingest", set_id, True, done + " (finished after a stop)")
+            return IngestResult(set_id, manifest["package_id"], manifest["author"], tuple(ids), digests, dest)
         tmp = self.root / f".{set_id}.incoming"
         shutil.rmtree(tmp, ignore_errors=True)
         try:
@@ -217,11 +254,47 @@ class Z6Ingestor:
             raise
         digests = {t.id: task_digest(corpus._load(dest / "tasks" / t.id, sealed=True)) for t in loaded}
         self.registry.register(credential, set_id, "SEALED", ids)
-        self.log.append(ident, "ingest", set_id, True, f"package {manifest['package_id']} by {manifest['author']}")
+        self.log.append(ident, "ingest", set_id, True, done)
         return IngestResult(set_id, manifest["package_id"], manifest["author"], tuple(ids), digests, dest)
 
+    def _logged(self, set_id: str) -> str | None:
+        """The access log's entry of the set's ingestion (its reason), or None."""
+        return next((e["reason"] for e in reversed(self.log.entries())
+                     if e.get("action") == "ingest" and e.get("resource") == set_id and e.get("granted") is True), None)
+
+    def _stored_problem(self, dest: Path, manifest: Mapping[str, Any], task_id: str | None = None) -> str:
+        """How the stored set (or one task of it) differs from the manifest: no missing, altered or added file."""
+        try:
+            if json.loads((dest / MANIFEST).read_text(encoding="utf-8")) != manifest:
+                return "another manifest"
+        except (OSError, ValueError):
+            return "no readable manifest"
+        want = {rel: h for t in manifest["tasks"] if task_id in (None, t["task_id"]) for rel, h in t["files"].items()}
+        base = dest / "tasks" / (task_id or "")
+        have = {p.relative_to(dest).as_posix(): p for p in base.rglob("*") if p.is_symlink() or not p.is_dir()}
+        if set(have) != set(want):
+            return f"files differ: {sorted(set(have) ^ set(want))[:5]}"
+        bad = [r for r, h in want.items() if have[r].is_symlink() or hashlib.sha256(have[r].read_bytes()).hexdigest() != h]
+        return f"altered files: {sorted(bad)[:5]}" if bad else ""
+
+    def _load_problem(self, set_id: str, task_id: str) -> str:
+        """P0B-07: why a stored task may not be used: its set is not registered and logged, or its files are no longer those the
+        author signed. The log (hash-chained) names the manifest; an entry from before it did leaves the stored one."""
+        entry, logged = self.registry.get(set_id), self._logged(set_id)
+        if entry is None or logged is None or task_id not in entry.tasks:
+            return "the ingestion of its set is not registered and logged"
+        try:
+            manifest = json.loads((self.root / set_id / MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "its set has no readable manifest"
+        if why := _manifest_problem(manifest):
+            return f"the stored manifest is malformed: {why}"
+        if "; manifest sha256:" in logged and f"; manifest {record_digest(manifest)}" not in logged:
+            return "the stored manifest is not the ingested one"
+        return self._stored_problem(self.root / set_id, manifest, task_id)
+
     def load(self, credential: str, set_id: str, task_id: str) -> corpus.TaskPackage:
-        """Evaluator-only loader for an ingested sealed task (authenticated, logged)."""
+        """Evaluator-only loader for an ingested sealed task (authenticated, logged; the set registered, the files unchanged)."""
         ident, why = _who(self.auth, credential)
         if ident is None or ident not in ZONE_POLICY["Z6"]:
             self.log.append(ident or "unauthenticated", "load", f"{set_id}/{task_id}", False, why or "not Z6")
@@ -230,6 +303,9 @@ class Z6Ingestor:
         if self.root.resolve() not in root.parents or not root.is_dir():
             self.log.append(ident, "load", f"{set_id}/{task_id}", False, "unknown task")
             raise ValidationError(f"{set_id}/{task_id} not in the Z6 store")
+        if why := self._load_problem(set_id, task_id):
+            self.log.append(ident, "load", f"{set_id}/{task_id}", False, why)
+            raise PolicyDenied(f"{set_id}/{task_id}: {why}")
         self.log.append(ident, "load", f"{set_id}/{task_id}", True)
         return corpus._load(root, sealed=True)
 

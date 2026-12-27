@@ -60,15 +60,17 @@ def _blob(cwd: Path, stage: int, path: str) -> str:
 ORDER = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED")
 
 
-def merge_requirement(o: dict, t: dict) -> dict | None:
-    """Both sides advanced one requirement: union the references, keep the less advanced status."""
+def merge_requirement(o: dict, t: dict, b: dict | None = None) -> dict | None:
+    """Both sides changed one requirement (`b`: as it was before): union the references. The status is that of the side that
+    changed it; when both did, the less advanced one (P0B-09)."""
     if set(o) - {"status", "code_refs", "evidence", "note", "independent_review"} or \
        set(t) - {"status", "code_refs", "evidence", "note", "independent_review"} or \
        o.get("independent_review") != t.get("independent_review") or \
        o.get("status") not in ORDER or t.get("status") not in ORDER:
         return None
-    started = [x["status"] for x in (o, t) if x["status"] != "NOT_STARTED"] or ["NOT_STARTED"]
-    out = {"status": min(started, key=ORDER.index)}
+    was = (b or {}).get("status")
+    changed = [x["status"] for x in (o, t) if x["status"] != was] or [o["status"]]
+    out = {"status": min(changed, key=ORDER.index)}
     for k in ("code_refs", "evidence"):
         out[k] = sorted(set(o.get(k, [])) | set(t.get(k, [])))
     out["independent_review"] = o.get("independent_review")
@@ -96,14 +98,14 @@ def merge_ledger(base: dict, ours: dict, theirs: dict, owner_of, their_ws: str |
             b, o, t = b_entries.get(key), o_entries.get(key), t_entries.get(key)
             if t == o or t == b:
                 continue
-            if o == b:
+            if o == b or section == "stories" and their_ws and owner_of(key) == their_ws:
                 merged[section][key] = t
-            elif section == "stories" and their_ws and owner_of(key) == their_ws:
-                merged[section][key] = t
+                if t is None:
+                    del merged[section][key]               # deleted there: gone, not null
             elif section == "stories" and owner_of(key) not in (None, their_ws):
                 continue                                    # ours belongs to the owner (or an earlier head)
             elif section == "requirements" and isinstance(o, dict) and isinstance(t, dict) \
-                    and (both := merge_requirement(o, t)) is not None:
+                    and (both := merge_requirement(o, t, b if isinstance(b, dict) else None)) is not None:
                 merged[section][key] = both
             else:
                 problems.append(f"{section}.{key}: changed on both sides")

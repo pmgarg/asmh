@@ -1465,6 +1465,7 @@ class ControlPlane:
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or not grant.get("authorization"):
             raise PolicyDenied(f"project key {operation}: the authorization names no decider, nonce or digest")
+        self._require_plane_owner(grant["decided_by"], f"project key {operation}")
         for r in self._key_status_rows():
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"project key {operation}: this owner authorization (or its nonce) was already "
@@ -1473,6 +1474,11 @@ class ControlPlane:
                        "decision_ref": str(grant.get("decision_ref"))},
                 "authorization": grant["authorization"], "nonce": grant["nonce"],
                 "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
+
+    def _require_plane_owner(self, who: Any, what: str) -> None:
+        """P0B-01: the owner register says whose key signed; this plane's directory says who its owners are. Both are needed."""
+        if "owner" not in self.directory.human_roles(str(who)):
+            raise PolicyDenied(f"{what}: {who} is no human owner of this plane's directory")
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None) -> str:
@@ -1534,6 +1540,7 @@ class ControlPlane:
         grant = dp.owner_authorizer(authorization, request)
         if not isinstance(grant, Mapping) or not all(grant.get(k) for k in ("decided_by", "nonce", "authorization")):
             raise PolicyDenied(f"legal hold {operation}: the authorization names no decider, nonce or digest")
+        self._require_plane_owner(grant["decided_by"], f"legal hold {operation}")
         for r in self._security_rows("legal_hold", "legal hold"):
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"legal hold {operation}: this owner authorization (or its nonce) was already used "
@@ -2762,7 +2769,7 @@ class ControlPlane:
                                + "; ".join(problems[:5])[:2000])
 
     def uncertain_charges(self) -> list[dict]:
-        """The plane's charges at their maximum that wait for the owner (CR-0074; asmh.api.usage.uncertain_charges); [] on a
+        """The plane's charges, not proven or above their reservation, that wait for the owner (CR-0074; asmh.api.usage.uncertain_charges); [] on a
         plane without a paid model route, where nothing is charged."""
         if not self._paid_models:
             return []
@@ -2774,15 +2781,15 @@ class ControlPlane:
         """Before every paid call of every live run (owner decision 15, CR-0074 clause 3): PolicyDenied while a charge of the plane is not
         proven and not resolved. The runs end as an outage, no task is leased (scheduler), and the owner is asked."""
         if held := self.uncertain_charges():
-            raise PolicyDenied(f"[ACCOUNTING] no further paid call: {len(held)} model charge(s) of this plane are booked at their maximum "
-                               f"without proof ({', '.join(str(h['usage_record']) for h in held[:3])}) until the owner resolves them "
+            raise PolicyDenied(f"[ACCOUNTING] no further paid call: {len(held)} model charge(s) of this plane are booked without "
+                               f"proof or above their reservation ({', '.join(str(h['usage_record']) for h in held[:3])}) until the owner resolves them "
                                "(USAGE_RESOLUTION)", gateway_error=ACCOUNTING_HOLD)
 
     def charge_needs(self, project_id: str) -> list[dict]:
         """The conductor's human dependency: each charge of the project that only the owner can resolve."""
         return [{"kind": "UNCERTAIN_CHARGE", **{k: v for k, v in c.items() if k != "project"},
                  "action": "the owner signs an owner operation USAGE_RESOLUTION / accept naming the usage record, its digest and a reason "
-                           "(tools/reviewer_cli.py owner-operation); the charge stays booked at its maximum"}
+                           "(tools/reviewer_cli.py owner-operation); the charge stays booked as it is"}
                 for c in self.uncertain_charges() if c["project"] == project_id]
 
     def model_inventory(self, project_id: str) -> Any:

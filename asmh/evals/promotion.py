@@ -10,7 +10,7 @@ PROMOTE only when ALL of these hold; anything missing or failing is REJECT with 
 3. Control changes derived here, not supplied: the candidate's and the plain baseline's configuration documents
    must reproduce the configuration digests in the report (validate_config, which also enforces the mandatory
    floors and ACTIVE policies); the changed keys are computed from the two documents and must all be optimisable
-   keys of the registry contract (asmh/core/contracts/optimisable-capabilities.yaml), never mandatory keys. The
+   keys of the registry in force (optimisable-capabilities.yaml with the approved overlays), never mandatory keys. The
    mandatory-controls digests in the report must be equal. A candidate whose source tree differs from the
    baseline's is REJECTED in phase 0: code-level changes need the mandatory-control path map of the harness
    optimiser (C17.6, a later phase), so they cannot be shown free of mandatory controls here.
@@ -22,13 +22,9 @@ This module decides; it installs nothing. CR-0006's baseline is DESCRIPTIVE and 
 from __future__ import annotations
 
 import hmac
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Mapping
 
-import yaml
-
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, validate_config
+from asmh.core.api import PolicyDenied, ValidationError, config_model, record_digest, validate_config
 from asmh.evals.admission import _mac
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
 from asmh.evals.runner import grading_problem, verify_report_digest
@@ -38,14 +34,13 @@ SR23_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
 BUDGET_TOLERANCE = 0.05
 EVIDENCE_FIELDS = ("report_digest", "spec_digest", "candidate", "candidate_config_digest", "sealed_use",
                    "candidate_tree", "baseline_tree")
-_REGISTRY = Path(__file__).resolve().parents[1] / "core" / "contracts" / "optimisable-capabilities.yaml"
 
 
-@lru_cache(maxsize=1)
 def _registry() -> tuple[frozenset[str], frozenset[str]]:
-    doc = yaml.safe_load(_REGISTRY.read_text())
-    opt = frozenset(k for keys in doc["optimisable"].values() for k in keys)
-    return opt, frozenset(doc["mandatory_config_keys"])
+    """(optimisable keys, mandatory keys) of the registry in force: the frozen contract with the owner's approved overlays, from the one
+    place that merges them (P0A-09: read here from the contract file alone, the five keys of CR-0002 were refused)."""
+    m = config_model()
+    return frozenset(k for keys in m.optimisable.values() for k in keys), frozenset(m.mandatory)
 
 
 def evaluation_evidence(report: Mapping, candidate: str, *, candidate_tree: str, baseline_tree: str) -> dict:
