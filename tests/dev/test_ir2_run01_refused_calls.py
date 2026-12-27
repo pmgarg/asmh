@@ -6,6 +6,7 @@ and one of them stopped every later paid run of the plane for good. An answer th
 stops every further paid call and run of the plane (owner decision 15) until the owner resolves it with a signed file."""
 from __future__ import annotations
 
+import io
 import json
 import socket
 import threading
@@ -105,6 +106,9 @@ def test_only_a_connection_that_did_not_open_counts_as_not_sent(monkeypatch):
 
             def settimeout(self, _s):
                 pass
+
+            def makefile(self, *a, **k):
+                return io.BytesIO()                         # and no answer is behind it
         monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Broken())
         monkeypatch.setattr(t, "context", type("C", (), {"wrap_socket": lambda self, raw, **k: raw})())
         with pytest.raises(BrokenPipeError):
