@@ -908,6 +908,8 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "security/broker_zone:_ended": "a line that does not read ends no session, so what was spent since counts: "
+                                   "test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working (test_service_backup.py)",
     "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
                                                  "add a refusal, and an unreadable line of it is for people",
     **dict.fromkeys(("adapters/middleware:baseline", "adapters/proposal_tool:_contract", "core/intents:operations", "core/statemachines:guard_predicates",
@@ -940,6 +942,7 @@ ELSEWHERE = {
     "evals/execution_identity:bytecode_matches": "any fault is False: the bytecode is not accepted (tests/dev/test_execution_identity*.py)",
     "evals/execution_identity:_locked_packages": LOCK, "evals/trusted_manifest:read_lock": LOCK, "evals/trusted_manifest:_lock_data": LOCK,
     "evals/trusted_manifest:_pyproject": LOCK, "evals/trusted_manifest:_project_scripts": LOCK, "evals/trusted_manifest:_editable_problems": LOCK,
+    "verify/controller_bodies:_written": "the service's own packet of tests: one that is absent or not whole is written again",
     "evals/qa_review:QaManifestChannel._answered": "moves aside what was asked, by its bytes; nothing in them is read",
     "evals/requirement_review:SignedRequirementReview._settle": "decisions already recorded in the store; one that does not read is asked again",
     "evals/requirement_review:owner_steps": "test_one_bad_among_three_good_ones[requirement packets]",

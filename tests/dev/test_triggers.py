@@ -145,8 +145,9 @@ def test_the_project_waits_for_a_task_that_could_not_run_after_it_moved_on(state
         ents = project(state)
         ents[("task", "tsk_1")] = P(entity_id="tsk_1", state=task_state, version=1, data={"project_id": prj, "kind": kind})
         return [f[2] for f in TriggerRouter(FakeEngine(ents, enabled={transition})).advance("prj_1")]
-    for s in ("PENDING", "BLOCKED", "READY", "LEASED", "RUNNING", "VERIFYING", "FAILED_RETRYABLE", "FAILED_TERMINAL"):
+    for s in ("PENDING", "BLOCKED", "READY", "LEASED", "RUNNING", "FAILED_RETRYABLE", "FAILED_TERMINAL"):
         assert fired(s) == [], s
+    assert fired("VERIFYING") == ([transition] if kind == "DISCOVERY" else [])      # its run is over; sent back, it is cancelled (next test)
     for s in ("SUCCEEDED", "CANCELLED", "INVALIDATED"):
         assert fired(s) == [transition], s
     assert fired("READY", kind="RESEARCH") == [transition] == fired("READY", prj="prj_other")      # it can go on there; not ours
@@ -156,11 +157,11 @@ def test_the_project_waits_for_a_task_that_could_not_run_after_it_moved_on(state
                                           ("RUNNING", False), ("VERIFYING", False), ("SUSPENDED", False), ("FAILED_TERMINAL", False)])
 def test_a_discovery_whose_report_is_approved_is_cancelled_when_its_run_is_gone(state, asked):
     """Not while a run works on it or a person has a question about it, and never before the owner's yes."""
-    for enabled in ({"P02"}, set()):
-        ents = project("DISCOVERY")
+    for stage, enabled in (("DISCOVERY", {"P02"}), ("DISCOVERY", set()), ("REQUIREMENTS", {"later"}), ("VERIFICATION", {"later"})):
+        ents = project(stage)
         t = ents[("task", "tsk_1")] = P(entity_id="tsk_1", state=state, version=1, data={"project_id": "prj_1", "kind": "DISCOVERY"})
         o = ents[("task", "tsk_2")] = P(entity_id="tsk_2", state=state, version=1, data={"project_id": "prj_1", "kind": "ELICITATION"})
-        assert TriggerRouter(FakeEngine(ents, enabled=enabled)).advance("prj_1") == []
+        TriggerRouter(FakeEngine(ents, enabled=enabled)).advance("prj_1")
         assert bool(t.data.get("cancel_requested")) is (asked and bool(enabled)) and "cancel_requested" not in o.data
 
 

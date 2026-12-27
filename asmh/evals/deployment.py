@@ -168,6 +168,11 @@ def key_file(path: str | os.PathLike) -> bytes:
     return _held.get(os.fspath(path)) or Path(path).read_bytes()
 
 
+def signers_key(path: str | os.PathLike) -> bool:
+    """Whether root took this key from the signer's own file (`leave_root`)."""
+    return os.fspath(path) in _held
+
+
 def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     """(the custodian key, the KMS wrapping key) of a data-protection file without problems."""
     return key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE])

@@ -1103,7 +1103,7 @@ class ControlPlane:
         # T19 guard run_cancelled), so an owner's cancel of a VERIFYING task (K4 :cancel, P17 tasks.cancel_all) ends it
         self.verification_controller: Any = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
-        self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
+        self.triggers = TriggerRouter(self.engine, self._requirements_changed)        # condition-triggered K2 transitions (advance after each step)
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
@@ -4220,6 +4220,18 @@ class ControlPlane:
         except PolicyDenied as e:
             return str(e)
         return None
+
+    def _requirements_changed(self, project_id: str) -> None:
+        """V-P1B-04: the project went back to REQUIREMENTS for a new or withdrawn requirement version. What the capability register says is
+        derived again, so that the next planning run is shown it (a VERIFIED capability whose new version has no evidence yet is not)."""
+        if self.capabilities.register(project_id) is None:
+            return
+        with self.store.read() as u:
+            version = u.projections.get("project", project_id).version
+        try:
+            self.capabilities.on_evidence(project_id, idempotency_key=f"requirements-changed:{version}")
+        except Unavailable:              # the evidence cannot be read now: the planning cycle and P10 derive it again themselves
+            pass
 
     def evidence_revoked(self, project_id: str, evidence_id: str) -> None:
         """FR-TG-08: signed evidence of the project was revoked outside T12, so the capability register is derived

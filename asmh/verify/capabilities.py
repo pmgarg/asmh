@@ -56,8 +56,9 @@ import builtins
 import re
 from typing import Any, Callable, Mapping
 
+from asmh.core.api import says_none
 from asmh.verify.behaviour import concurrent_steps, expectations, other_steps
-from asmh.verify.disk import side_effect_problems, side_effects
+from asmh.verify.disk import FILE_EFFECT_FORM, OTHER_EFFECTS, file_effect, side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
 from asmh.verify.quality_route import unseen
@@ -190,7 +191,9 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
-    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT")},
+    # V-P1B-03: an effect or event whose words do not say for certain what it is: said again by the design's author, never put to the owner
+    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT", "NEED_EFFECT_SAID",
+                                  "NEED_EVENT_SAID")},
 }
 
 
@@ -1678,12 +1681,48 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, own: 
     return out
 
 
+NO_FILE = re.compile(r"no (?:other )?file is written to the working directory\.?")
+
+
+def _said(obligation: Mapping) -> Mapping:
+    """The obligation without the entries of `contract.expected` that only say "none" (V-P1B-03)."""
+    c = obligation.get("contract")
+    e = c.get("expected") if isinstance(c, Mapping) else None
+    if not isinstance(e, Mapping):
+        return obligation
+    kept = {k: [x for x in v if not says_none(x)] if isinstance(v, (list, tuple)) else v for k, v in e.items()}
+    return {**obligation, "contract": {**c, "expected": kept}}
+
+
+def _effect_needs(route: str, oid: Any, obligation: Mapping) -> list[Reason | None]:
+    """The problems of the expected side effects. What the entry says for certain and the route cannot see is a capability gap for the
+    owner; what only its words suggest goes back to the design's author with the words to use."""
+    unsaid, gaps = (side_effect_problems(obligation, declared=x) for x in (False, True))
+    out = [_r("NEED_EFFECT_SAID", f"{oid}: " + "; ".join(unsaid) + f". Say it for certain: a file as {FILE_EFFECT_FORM}; an effect that "
+              f"really happens elsewhere with its class in front, one of {', '.join(OTHER_EFFECTS)} (`DATABASE: one row is added`; no "
+              "phase 1 verifier sees it, so the owner is then asked). Nothing happens: [], or `no file is written to the working directory` when "
+              "a criterion says so. What the product only does while it runs (it "
+              "starts, answers, prints a log line) is no side effect: leave it out") if unsaid else None,
+           _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(gaps)) if gaps else None]
+    gone = [e for e in side_effects(obligation) if removal_effect(e)] if route == PRODUCT_JOURNEY else []
+    sure = [e for e in gone if file_effect(e) or NO_FILE.fullmatch(" ".join(e.lower().split()))]
+    view = "the controller's before/after view of the working directory; a journey only checks that named files exist with the expected content"
+    if unsure := [e[:80] for e in gone if e not in sure]:
+        out.append(_r("NEED_EFFECT_SAID", f"{oid}: side effects {unsure} read as if they need {view}. Name each file it must find as "
+                                          f"{FILE_EFFECT_FORM}, and leave out what no criterion asks for. If a criterion does ask that a "
+                                          "file goes or that no other file appears, write exactly `removes PATH in the working directory` "
+                                          "or `no other file is written to the working directory`; the owner is then asked"))
+    out.append(_r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in sure]} need {view}") if sure else None)
+    return out
+
+
 def _coverage(route: str, obligation: Mapping, compilation: Mapping,
               criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> list[tuple[str, Reason | None]]:
     """(need class, problem or None) for every check of every need class, in the order route_needs reports them."""
     if route == BLACK_BOX_TEST:
         obligation, criteria_texts = judged_apart(obligation, compilation, criteria_texts, phase, timing)
     oid = obligation.get("id")
+    obligation = _said(obligation)
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     out: list[tuple[str, Reason | None]] = []
@@ -1713,18 +1752,19 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     out.append(("assertion", _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
                 if bad_ops else None))
     expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
-    out.append(("event", _r("NEED_EVENTS", f"{oid}: expected events_emitted needs an event bus the verifier can "
-                            "observe") if expected.get("events_emitted") else None))
+    # an event is certain when the design has an interface that carries events; without one the entry may be a log line or an answer
+    bus = any(isinstance(i, Mapping) and i.get("kind") == "EVENT_MESSAGE" for i in compilation.get("interfaces") or ())
+    out.append(("event", None if not expected.get("events_emitted") else
+                _r("NEED_EVENTS", f"{oid}: expected events_emitted needs an event bus the verifier can observe") if bus else
+                _r("NEED_EVENT_SAID", f"{oid}: expected events_emitted {_strings(expected['events_emitted'])[:3]} would need an event bus "
+                   "the verifier can observe, but the design has no interface of kind EVENT_MESSAGE. If the product publishes no event for "
+                   "other programs, write []; answers and log lines are no events. If it does, add that interface (the owner is then "
+                   "asked, because no phase 1 verifier observes it)")))
     unseen = sorted(k for k in ("outputs", "state_changes", "errors", "side_effects")
                     if expected.get(k) and k not in OBSERVES[route])
     out.append(("observation", _r("NEED_OBSERVATION", f"{oid}: the {route} route cannot observe the expected "
                                   f"{unseen}") if unseen else None))
-    se = side_effect_problems(obligation)
-    out.append(("side_effect", _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(se)) if se else None))
-    gone = [e for e in side_effects(obligation) if removal_effect(e)] if route == PRODUCT_JOURNEY else []
-    out.append(("side_effect", _r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in gone]} need the "
-                                  "controller's before/after view of the working directory; a journey only checks "
-                                  "that named files exist with the expected content") if gone else None))
+    out += [("side_effect", why) for why in _effect_needs(route, oid, obligation)]
     # cold review P2-4/N2-13: a restart need anywhere in the contract (steps, fixtures, expected results, assertions,
     # inputs) or in the text of a criterion the obligation covers
     if not cap.get("restart"):

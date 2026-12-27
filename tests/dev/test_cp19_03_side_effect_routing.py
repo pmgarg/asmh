@@ -40,7 +40,7 @@ def test_a_working_directory_effect_routes_to_the_black_box_disk_view(text):
 def test_every_other_effect_is_a_capability_gap_never_a_snapshot(text, cls):
     assert side_effect_class(text) == cls and cls in SIDE_EFFECT_CLASSES
     route, why = obligation_route(ob(side=(text,)), comp(), criteria_texts=NEUTRAL_TEXTS)
-    assert route is None and f"is a {cls} effect" in why, why
+    assert route is None and f"a {cls} effect" in why, why
     # the gap reaches the design check and refuses a test of it at submission, disk expectation or not
     assert any(cls in w for w in unroutable({"interfaces": comp()["interfaces"], "test_obligations": [ob(side=(text,))]}, criteria_texts=NEUTRAL_TEXTS))
     assert "no verification route" in route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW},
@@ -50,7 +50,7 @@ def test_every_other_effect_is_a_capability_gap_never_a_snapshot(text, cls):
 def test_one_unsupported_effect_makes_the_obligation_a_gap_and_names_only_it():
     o = ob(side=(SUPPORTED[0], "sends an email to the manager"))
     route, why = obligation_route(o, comp(), criteria_texts=NEUTRAL_TEXTS)
-    assert route is None and "NETWORK" in why and SUPPORTED[0] not in why
+    assert route is None and "NETWORK" in why and repr(SUPPORTED[0]) not in why
 
 
 def test_a_tier_1_side_effect_is_never_left_to_an_in_process_test():

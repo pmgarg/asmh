@@ -181,6 +181,7 @@ class Kms:
                     raise KeyUnavailable("this KMS file is wrapped under another master key", status="LOCKED")
                 for project, key in self._c.execute("SELECT project, key FROM kek WHERE length(key)=?", (LEGACY_BYTES,)).fetchall():
                     self._c.execute("UPDATE kek SET key=? WHERE project=?", (self._stored(project, self._legacy(key)), project))
+            self._mark = self._mark_now()
             self._c.execute("COMMIT")
         except BaseException:
             self._c.execute("ROLLBACK")
@@ -190,6 +191,16 @@ class Kms:
         # rotate_backups) left the journal's pages with the keys as they were
         self._scrub_journal()
 
+    def _mark_now(self) -> bytes | None:
+        row = self._c.execute("SELECT wrapped FROM master_check").fetchone()
+        return None if row is None else row[0]
+
+    def _require_same_master(self) -> None:
+        """V-OAA-03: the wrapping key this process opened the file with is still the file's. After a renewal it would keep a new project key
+        and seal a key copy under keys that nobody has any more. No verdict on any key: a new process with the new keys opens them all."""
+        if self._mark_now() != self._mark:
+            raise Unavailable("the wrapping keys were renewed since this process opened the KMS file: end it and start it again")
+
     def renew_master(self, new: bytes) -> list[str]:
         """V-RAA-03: wrap every project key under another wrapping key, all or none. Returns the projects whose key did not open under the old
         one: forged or damaged, so it opened nothing before either, and stays as it is."""
@@ -197,6 +208,7 @@ class Kms:
         with self._lock:
             self._c.execute("BEGIN IMMEDIATE")
             try:
+                self._require_same_master()
                 for project, key in self._c.execute("SELECT project, key FROM kek").fetchall():
                     try:
                         self._c.execute("UPDATE kek SET key=? WHERE project=?", (keys.wrap(project, self._plain(project, key)), project))
@@ -207,7 +219,7 @@ class Kms:
             except BaseException:
                 self._c.execute("ROLLBACK")
                 raise
-            self._keys = keys
+            self._keys, self._mark = keys, keys.mark()
         self._scrub_journal()
         return bad
 
@@ -226,10 +238,12 @@ class Kms:
 
     def _plain(self, project: str, stored: bytes) -> bytes:
         if not self._keys.wraps:
+            self._require_same_master()
             return stored
         try:
             return self._keys.unwrap(project, stored)
         except NotWrapped as e:
+            self._require_same_master()
             raise KeyUnavailable("a project key in the KMS file is not wrapped under its master key: forged or damaged",
                                  status="MISSING") from e
 
@@ -299,7 +313,9 @@ class Kms:
         return self._plain(project, row[0])
 
     def _new_kek(self, project: str) -> bytes | None:
-        """A new project key, or None when there is one now: from the custodian, or another process made it meanwhile."""
+        """A new project key, or None when there is one now: from the custodian, or another process made it meanwhile.
+        Called with the KMS alone (`_alone`), so no renewal of the wrapping keys can come in between."""
+        self._require_same_master()
         if self._c.execute("SELECT 1 FROM kek WHERE project=?", (project,)).fetchone() or self._recover(project):
             return None
         self._usable(project)
@@ -676,7 +692,7 @@ class Kms:
     def export_state(self) -> dict[str, Any]:
         """Every project key, wrapped data key and project key status (for the custodian's encrypted backup only)."""
         with self._lock:
-            return {"master": self._keys.wraps,          # V-SB-08: KmsCustody.require_same_binding
+            state = {"master": self._keys.wraps,          # V-SB-08: KmsCustody.require_same_binding
                     WRAPPED: self._keys.wraps,           # owner choice A: who opens a copy has no project key yet
                     "kek": [[p, k.hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
                     "dek": [[r, p, w.hex()] for r, p, w in
@@ -687,6 +703,8 @@ class Kms:
                     "dek_destroyed": [list(r) for r in self._c.execute(
                         "SELECT record, at FROM dek_destroyed ORDER BY record")],
                     "undated": [list(r) for r in self._c.execute("SELECT project, what, since FROM undated ORDER BY project, what")]}
+            self._require_same_master()              # after the reading: then every key above was read before any renewal
+            return state
 
     def _from_copy(self, copy: Mapping[str, Any], project: str, key: str) -> bytes:
         """A project key of a key copy as this file stores it. It must be this project's under this wrapping key; one from a copy of

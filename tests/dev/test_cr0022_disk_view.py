@@ -417,6 +417,11 @@ class _Proc:
         return 0
 
 
+class _Log:
+    def settle(self):
+        return True
+
+
 def test_the_guest_stops_every_candidate_process_before_it_lists(monkeypatch):
     a = _agent()
     calls = []
@@ -430,7 +435,7 @@ def test_the_guest_stops_every_candidate_process_before_it_lists(monkeypatch):
     class _L:
         def accept(self):
             return guest, None
-    t = threading.Thread(target=a.last_request, args=(_Proc(), {"start": "empty", "mib": 8}, _L()))
+    t = threading.Thread(target=a.last_request, args=(_Proc(), {"start": "empty", "mib": 8}, _L(), _Log()))
     t.start()
     host.sendall(b"stop\n")
     assert host.recv(16) == b"done\n"
@@ -451,7 +456,7 @@ def test_the_guest_without_a_disk_request_only_puts_its_log_on_the_drive(monkeyp
         def accept(self):
             return guest, None
     host.sendall(asked)
-    a.last_request(_Proc(), None, _L())
+    a.last_request(_Proc(), None, _L(), _Log())
     assert host.recv(16) == answer and len(syncs) == synced
 
 

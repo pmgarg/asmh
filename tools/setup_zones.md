@@ -137,7 +137,15 @@ Tools that read the key file themselves (`tools/pi_smoke.py`, the benchmark tool
 ## 4. The keys of data protection
 
 The two wrapping keys (`kms-wrapping.key`, `kms-custodian.key`) open every project key. They are made here, for the signer's user alone; the
-runner's user never has them. With no trial running:
+runner's user never has them. No program may have the KMS file open meanwhile, because it would go on under the old keys. So first let no trial
+run, stop the runner service, and as the runner's user stop the daily job with its timer (`tools/restore.md`, "The standing job"; if it is
+installed):
+
+```bash
+systemctl --user stop asmh-data-protection.timer asmh-data-protection.service
+```
+
+Then:
 
 ```bash
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py wrapping-keys
@@ -146,12 +154,14 @@ sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
 
 The first command makes the two files and names them in `/etc/asmh/zones.json`. When it finds keys that your user made (a setup from before
 27 December 2026), it makes new ones, puts the project keys and the key copies under them (`renew-keys`, as your user) and replaces the
-old files. When it is cut off, run it again, also after a
-`recover-keys` in between: it goes on where it stopped. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
-Later installs keep this. After a `recover-keys` run both commands again.
+old files. It refuses while a program has the KMS file open, and names it. When it is cut off, run it again, also
+after a `recover-keys` in between: it goes on where it stopped. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
+Later installs keep this. After a `recover-keys` run both commands again. When it names files that end in `.next` as not used, a renewal had
+failed before, or a program of the runner's user put them there: delete them when all works.
 
 **Now make the copy of the keys** on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2). An older copy does
-not open what is under the new keys. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job").
+not open what is under the new keys. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job"). Then
+start the timer again (`systemctl --user daemon-reload && systemctl --user start asmh-data-protection.timer`), and the runner service.
 
 ## 5. The protected tests
 

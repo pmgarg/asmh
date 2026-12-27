@@ -227,6 +227,61 @@ def test_a_renewal_that_is_cut_off_goes_on_with_the_same_new_keys(custody, monke
 
 
 @needs_root
+def test_old_keys_that_came_back_after_a_loss_are_replaced_too(custody):
+    """V-OAA-02: root's settings still name the two files as the signer's, and `renew-keys` takes no key of anybody else under that name."""
+    custody.take(Steps())
+    for f in S.WRAPPING_KEYS.values():
+        (custody.dir / f).unlink()
+    custody.runners()
+    old, named = custody.keys(), []
+
+    class Look(Steps):
+        def run(self, *argv, **kw):
+            named.append(custody.named())
+            super().run(*argv, **kw)
+    custody.take(Look())
+    _the_signers(custody)
+    assert named == [None] and not set(old) & set(custody.keys())
+
+
+@needs_root
+def test_new_keys_of_a_renewal_that_failed_never_replace_the_right_ones(custody, capsys):
+    """V-OBB-04: the renewal failed, and the owner put the signer's keys back by hand."""
+    custody.runners()
+    with pytest.raises(S.Refused, match="cut off"):
+        custody.take(Steps(dies=True))
+    for f in S.WRAPPING_KEYS.values():
+        os.chown(custody.dir / f, custody.signer, custody.signer)
+    before, do = {p: p.read_bytes() for p in custody.dir.iterdir()}, Steps()
+    assert len(before) == 4
+    custody.take(do)
+    assert {p: p.read_bytes() for p in custody.dir.iterdir()} == before and do.ran == [] and custody.named()
+    said = capsys.readouterr().out
+    assert "NOT USED" in said and all(f"{custody.dir / f}.next" in said for f in S.WRAPPING_KEYS.values())
+
+
+@needs_root
+def test_no_renewal_while_a_program_has_the_kms_file_open(custody):
+    """V-OAA-03, by the kernel's word: any program, also one of an older version."""
+    import subprocess
+    custody.runners()
+    kms = custody.root / "data/data/kms.sqlite"
+    kms.parent.mkdir(parents=True)
+    kms.write_bytes(b"x")
+    before, do = custody.keys(), Steps()
+    with subprocess.Popen(["sleep", "60"], stdin=open(kms, "rb")) as p:
+        try:
+            with pytest.raises(S.Refused, match=rf"process {p.pid} \(sleep\).*timer"):
+                custody.take(do)
+        finally:
+            p.kill()
+    assert custody.keys() == before and do.ran == [] and custody.named() is None
+    custody.take(do)
+    _the_signers(custody)
+    assert len(do.ran) == 1 and S._users_of(custody.root / "nothing") == []
+
+
+@needs_root
 @pytest.mark.parametrize("again", [False, True], ids=["", "cut off a second time"])
 def test_a_renewal_goes_on_after_the_old_keys_were_put_back(custody, again):
     """V-OBB-04: nobody can see which of the two pairs what is stored is under, so the new files take no place before the renewal ran to its end."""
@@ -235,8 +290,10 @@ def test_a_renewal_goes_on_after_the_old_keys_were_put_back(custody, again):
     with pytest.raises(S.Refused, match="cut off"):
         custody.take(Steps(dies=True))
     staged = [(custody.dir / (f + ".next")).read_bytes() for f in S.WRAPPING_KEYS.values()]
-    for f in S.WRAPPING_KEYS.values():                                                        # what recover-keys leaves: the old keys, the signer's
-        os.chown(custody.dir / f, custody.signer, custody.signer)
+    for f, key in zip(S.WRAPPING_KEYS.values(), old):                                         # what recover-keys leaves: the old keys, the runner's (V-OAA-02)
+        (custody.dir / f).unlink()
+        custody.runners(f)
+        (custody.dir / f).write_bytes(key)
     if again:
         with pytest.raises(S.Refused, match="cut off"):
             custody.take(Steps(dies=True))
@@ -248,15 +305,14 @@ def test_a_renewal_goes_on_after_the_old_keys_were_put_back(custody, again):
 
 
 @needs_root
-@pytest.mark.parametrize("how", ["a link", "a second name", "another's"])
-def test_a_key_is_handed_back_only_when_it_is_the_file_that_was_looked_at(custody, how):
-    f, other = custody.dir / "k", custody.root / "other"
-    other.write_bytes(b"x" * 32)
-    os.chown(other, custody.signer if how != "another's" else 0, 0)
-    {"a link": lambda: f.symlink_to(other), "a second name": lambda: os.link(other, f), "another's": lambda: os.rename(other, f)}[how]()
-    with pytest.raises((S.Refused, OSError)):
-        S._hand_back(f, custody.signer, pwd.getpwuid(65534))
-    assert (f if how == "another's" else other).stat().st_uid == (0 if how == "another's" else custody.signer)
+def test_a_file_that_the_runner_puts_there_gives_it_no_key(custody, capsys):
+    """V-OBB-04: the runner's user can make files on the custody volume, so a `.next` file never changes whose the keys are."""
+    custody.take(Steps())
+    keys, do = custody.keys(), Steps()
+    custody.runners("kms-custodian.key.next")
+    custody.take(do)
+    assert {(custody.dir / f).stat().st_uid for f in S.WRAPPING_KEYS.values()} == {custody.signer} and custody.keys() == keys and do.ran == []
+    assert "NOT USED" in capsys.readouterr().out
 
 
 @needs_root

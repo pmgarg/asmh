@@ -30,6 +30,7 @@ MIN_PASSPHRASE = 16
 KEY_BYTES = 32
 _SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}            # fixed: a copy that names a weaker or a costlier setting is refused
 _HEADER = frozenset({"format", "scrypt", "salt", "fingerprints", "made_at"})
+SIGNERS = "signers_from_the_start"             # V-OAA-02: only in a copy whose keys the runner's user never had
 
 
 def key_fingerprint(name: str, key: bytes) -> str:
@@ -45,15 +46,15 @@ def _aad(header: Mapping[str, Any]) -> bytes:
     return json.dumps(dict(header), sort_keys=True, separators=(",", ":")).encode()
 
 
-def seal_recovery_copy(keys: Mapping[str, bytes], passphrase: str, *, made_at: str) -> bytes:
-    """The file with `keys` (name -> 32 bytes) under `passphrase`."""
+def seal_recovery_copy(keys: Mapping[str, bytes], passphrase: str, *, made_at: str, signers: bool = False) -> bytes:
+    """The file with `keys` (name -> 32 bytes) under `passphrase`. `signers`: they were the signer's user's from their first byte."""
     if not keys or any(not isinstance(k, bytes) or len(k) != KEY_BYTES for k in keys.values()):
         raise ValidationError(f"a recovery copy holds {KEY_BYTES}-byte keys")
     if len(passphrase) < MIN_PASSPHRASE or len(set(passphrase)) < 6:
         raise ValidationError(f"the passphrase of a recovery copy has at least {MIN_PASSPHRASE} characters, six of them different")
     salt, nonce = os.urandom(16), os.urandom(12)
     header = {"format": COPY_FORMAT, "scrypt": _SCRYPT, "salt": salt.hex(), "made_at": made_at,
-              "fingerprints": {n: key_fingerprint(n, k) for n, k in sorted(keys.items())}}
+              "fingerprints": {n: key_fingerprint(n, k) for n, k in sorted(keys.items())}, **({SIGNERS: True} if signers else {})}
     plain = json.dumps({n: k.hex() for n, k in keys.items()}).encode()
     sealed = nonce + AESGCM(_seal_key(passphrase, salt)).encrypt(nonce, plain, _aad(header))
     return json.dumps({**header, "sealed": base64.b64encode(sealed).decode()}, indent=1, sort_keys=True).encode() + b"\n"
@@ -63,9 +64,9 @@ def open_recovery_copy(raw: bytes, passphrase: str) -> dict[str, bytes]:
     """The keys of a recovery copy. PolicyDenied when the passphrase is wrong or the file was altered."""
     try:
         doc = json.loads(raw)
-        header = {k: doc[k] for k in _HEADER}
+        header = {k: doc[k] for k in _HEADER | ({SIGNERS} & set(doc))}
         sealed, salt = base64.b64decode(doc["sealed"], validate=True), bytes.fromhex(header["salt"])
-        known = set(doc) == _HEADER | {"sealed"} and header["format"] == COPY_FORMAT and header["scrypt"] == _SCRYPT
+        known = set(doc) == set(header) | {"sealed"} and header.get(SIGNERS, True) is True and header["format"] == COPY_FORMAT and header["scrypt"] == _SCRYPT
     except (KeyError, TypeError, ValueError, binascii.Error):
         known = False
     if not known:
@@ -80,4 +81,9 @@ def open_recovery_copy(raw: bytes, passphrase: str) -> dict[str, bytes]:
     return keys
 
 
-__all__ = ["COPY_FORMAT", "MIN_PASSPHRASE", "key_fingerprint", "open_recovery_copy", "seal_recovery_copy"]
+def signers_copy(raw: bytes) -> bool:
+    """Whether a copy that `open_recovery_copy` opened says that its keys were never the runner's user's. The passphrase vouches for the line."""
+    return SIGNERS in json.loads(raw)
+
+
+__all__ = ["COPY_FORMAT", "MIN_PASSPHRASE", "key_fingerprint", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]

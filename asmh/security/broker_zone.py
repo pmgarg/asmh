@@ -78,7 +78,7 @@ class SpendBook:
                 for session, amount in row["held"].values():
                     row["spent"][session] = row["spent"].get(session, 0.0) + amount
                 row["held"] = {}
-                if not 0 <= self._used(row) < float("inf") or not row["limit"] > 0:
+                if not 0 <= self._used(row) <= self._of_limit(row) < float("inf") or not row["limit"] > 0:
                     raise ValueError("not an amount")
             except (AttributeError, KeyError, TypeError, ValueError) as e:
                 raise Unavailable(f"OWNER: the broker's books {self.path} cannot be counted at {reservation} ({type(e).__name__}): put them "
@@ -110,15 +110,23 @@ class SpendBook:
     def _used(row: Mapping[str, Any]) -> float:
         return sum(row["spent"].values()) + sum(amount for _, amount in row["held"].values())
 
+    @classmethod
+    def _of_limit(cls, row: Mapping[str, Any]) -> float:
+        """What counts for the trial's own limit: also what the owner named as spent since the backup these books came back from, when a
+        session of this trial may have spent it (spent_by_hand). In the total that amount stands once, as a reservation of its own."""
+        return cls._used(row) + row.get("since_backup", 0.0)
+
     def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False) -> dict[str, float]:
         """The trial's limit is the lowest budget any of its sessions named: a later one never raises it. Refused unless the whole rest of
         that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened."""
         with self._lock:
             row = self._rows.get(reservation) or {"limit": budget, "spent": {}, "held": {}}
-            limit, used = min(row["limit"], budget), self._used(row)
+            limit, used = min(row["limit"], budget), self._of_limit(row)
             left = self.total - sum(map(self._used, self._rows.values()))
             if limit - used <= 0:
-                raise PolicyDenied(f"OWNER: the broker's books say that {reservation} has spent its limit (USD {used:.4f} of {limit})")
+                raise PolicyDenied(f"OWNER: the broker's books say that {reservation} has spent its limit (USD {used:.4f} of {limit})" +
+                                   (f"; USD {since} of it is what was named as spent since a backup, when this trial had a session open: begin a new "
+                                    "trial under a new reservation" if (since := row.get("since_backup")) else ""))
             if limit - used > left + 1e-9:
                 raise PolicyDenied(f"OWNER: the broker's total limit (USD {self.total}) has USD {max(left, 0.0):.4f} left, and {reservation} may "
                                    f"still spend USD {limit - used:.4f}: raise the total (tools/setup_zones.md)")
@@ -144,7 +152,7 @@ class SpendBook:
     def reserve(self, reservation: str, amount: float, session: str = "") -> str:
         with self._lock:
             row = self._rows[reservation]
-            if self._used(row) + amount > row["limit"] + 1e-9:
+            if self._of_limit(row) + amount > row["limit"] + 1e-9:
                 raise PolicyDenied(f"the broker's limit of this trial (USD {row['limit']}) leaves no room for USD {amount:.4f}")
             if sum(map(self._used, self._rows.values())) + amount > self.total + 1e-9:
                 raise PolicyDenied(f"the broker's total limit (USD {self.total}) leaves no room for USD {amount:.4f}: the owner sets it")
@@ -173,11 +181,29 @@ def kept_books(state: Path) -> dict[str, Any]:
     return {"reservations": len(book._rows)}
 
 
+def _ended(state: Path) -> set[str]:
+    """The sessions whose end the log names. A line that does not read names none, so its session counts as open."""
+    out = set()
+    for line in (state / CALL_LOG).read_bytes().splitlines() if (state / CALL_LOG).exists() else ():
+        try:
+            entry = json.loads(line)
+            if entry["event"] == "end":
+                out.add(str(entry["session"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
 def spent_by_hand(state: Path, reservation: str, usd: float) -> float:
-    """What the owner says was spent after the books in a backup, as a reservation of its own: it counts for the total."""
+    """What the owner says was spent after the books in a backup, as a reservation of its own: it counts for the total. It counts for the limit of
+    each trial too whose last session these books do not know to have ended (V-OAA-01): that one may have spent it, and nobody can say how much of it."""
     if usd > 0:
         path = state / "spend.json"
         rows = documents.read(path, "the broker's books", refuse=Unavailable) if path.exists() else {}
+        ended = _ended(state)
+        for row in rows.values():
+            if (row.get("sessions") or [None])[-1] not in ended:
+                row["since_backup"] = row.get("since_backup", 0.0) + usd
         _put(path, {**rows, reservation: {"limit": usd, "spent": {"by hand": usd}, "held": {}}})
     return usd
 

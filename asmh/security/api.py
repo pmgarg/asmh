@@ -167,7 +167,7 @@ from asmh.security.drive_tree import NoFolder, dump_tree, listing as drive_listi
 
 __all__ += ["NoFolder", "drive_listing", "drive_size_problem", "dump_tree"]
 # SEC-09: the owner's recovery copy of the wrapping keys
-from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
+from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy, signers_copy  # noqa: F401,E402
 
 from asmh.security.restore import copy_database  # noqa: F401,E402
 from asmh.security.wrapping import RemoteWrappingKeys, WrappingKeys, key_file_facts, keys_of_files  # noqa: F401,E402
@@ -187,4 +187,4 @@ __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised",
             "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state",
             "RESTORING", "kept_books", "kept_records", "keys_after_a_loss", "spent_by_hand"]
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
-            "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy"]
+            "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy", "signers_copy"]

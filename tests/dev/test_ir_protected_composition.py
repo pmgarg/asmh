@@ -277,6 +277,34 @@ def test_a_lost_generation_whose_session_the_books_do_not_know_stops_a_paid_tria
         generation(first, lost=True)
 
 
+def test_a_killed_trial_does_not_get_back_what_it_spent_after_the_backup(services, tmp_path):
+    """V-OAA-01: the backup was made while the trial's paid session was open, so the books that come back know the session but not what it spent then."""
+    from asmh.security.broker_zone import spent_by_hand
+    from tests.dev.test_zones import Provider
+    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+               sessions=tmp_path / PC.SESSIONS)
+    state = services.path.parent / "b"
+    service = Z.start_broker(services.path, Provider())
+    b = PC.Broker(**ask)
+    old = {n: (state / n).read_bytes() for n in ("spend.json", "calls.jsonl")}
+    service.book.settle("reservation:x", service.book.reserve("reservation:x", 1.5, b.session.answer["session"]), 1.5)
+    b.close()                                                             # killed: the trial has no figure
+    service.close()
+    for n, raw in old.items():
+        (state / n).write_bytes(raw)
+    spent_by_hand(state, "since-the-backup", 1.5)                         # as restore-services does with --spent-since
+    service = Z.start_broker(services.path, Provider())
+    try:
+        b = PC.Broker(**ask)
+        PC.require_whole_books(b, None, lost=True)                        # it goes on, with what is really left
+        assert b.session.answer["spent_usd"] == 1.5
+        with pytest.raises(PolicyDenied, match="leaves no room"):
+            service.book.reserve("reservation:x", 0.6, "s")
+        b.close()
+    finally:
+        service.close()
+
+
 def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothing(services, made, tmp_path, monkeypatch):
     """V-XA-02: both made a correct trial's count differ, so its evidence was refused."""
     from asmh.security import signer_server
