@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError, new_id, record_digest, thaw
+from asmh.core.api import ValidationError, is_one_of, new_id, record_digest, thaw
 from asmh.req.linter import lint_criteria, vague_words
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
@@ -116,7 +116,7 @@ def apply_quality_review(requirements: Mapping[str, Mapping[str, Any]], result: 
         raise ValidationError("quality review must come from a REQUIREMENT_REVIEW verification job")
     reviewer = result.get("reviewer") or {}
     for rid, d in requirements.items():
-        if (d.get("created_by") or {}).get("id") == reviewer.get("id"):
+        if is_one_of(reviewer.get("id"), [(d.get("created_by") or {}).get("id")]):
             raise ValidationError(f"the author of {rid} cannot review it (independent review, C06.7)")
     verdicts = result.get("verdicts") or {}
     expected = quality_items(requirements)

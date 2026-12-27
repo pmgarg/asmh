@@ -92,5 +92,5 @@ __all__ += ["bounded", "line_log", "listing", "workdirs", "SharedConnection", "b
 from asmh.core.authority import check_proposal, violations as authority_violations  # noqa: F401,E402
 
 __all__ += ["authority_violations", "check_proposal"]
-from asmh.core.signer_keys import check_expiry, expired, key_counts, utc_of  # noqa: F401,E402
-__all__ += ["check_expiry", "expired", "key_counts", "utc_of"]
+from asmh.core.signer_keys import check_expiry, expired, is_one_of, key_counts, one_person, utc_of  # noqa: F401,E402
+__all__ += ["check_expiry", "expired", "is_one_of", "key_counts", "one_person", "utc_of"]

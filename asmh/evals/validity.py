@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Iterable
 
 from asmh.core.api import workdirs
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import ValidationError, is_one_of, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
 from asmh.core.api import bounded
 
@@ -818,7 +818,7 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
     if rec.get("task_digest") != task_digest(task):
         p.append("review is bound to a different task digest (task changed after review)")
     reviewer = str(rec.get("reviewer") or "")
-    if not reviewer or reviewer.lower() in BUILDER_IDENTITIES:
+    if not reviewer or is_one_of(reviewer, BUILDER_IDENTITIES):
         p.append("review must be by an independent reviewer, not the builder")
     verdicts = rec.get("tests") or {}
     ids = {t.id for t in task.tests}

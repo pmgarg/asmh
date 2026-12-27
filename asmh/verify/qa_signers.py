@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, key_counts, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, is_one_of, key_counts, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -144,14 +144,14 @@ class QaSignerRegister:
 def person_of(entry: Mapping | None) -> str:
     """Who holds the key of this register entry (QA signers or reviewers) by the owner's own statement, "" if it states nobody."""
     p = (entry or {}).get("person")
-    return " ".join(unicodedata.normalize("NFKC", p).casefold().split()) if isinstance(p, str) else ""
+    return one_person(p) if isinstance(p, str) else ""
 
 
 def independence_problem(author: Mapping | None, approver: Mapping | None) -> str | None:
     """Why ``approver`` is not shown to be another human than ``author`` (register entries, as they are now); None if they are two."""
     if author is None or approver is None:
         return "the author's or the approver's key is not ACTIVE in its register now"
-    if author.get("identity") == approver.get("identity"):
+    if is_one_of(approver.get("identity"), [author.get("identity")]):
         return f"{approver.get('identity')} wrote the replacement: its author never approves it"
     a, b = person_of(author), person_of(approver)
     if not a or not b:

@@ -36,7 +36,7 @@ from importlib import resources
 
 import jsonschema
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, is_one_of, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
 from asmh.req.api import pending_changes, spec_binding
 from asmh.schemas import k5, validator_for
@@ -276,7 +276,7 @@ class ThreatModelRegistry:
         r = next((x for x in reversed(self._log) if x.id == record_id), None)
         if r is None:
             raise ValidationError(f"no threat model {record_id}")
-        if r.author == who:
+        if is_one_of(who, [r.author]):
             raise PolicyDenied("separation of duties: the author cannot review their own threat model")
         if r.reviewed_by is not None:
             raise ValidationError("threat model already reviewed")
