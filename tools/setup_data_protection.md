@@ -27,20 +27,26 @@ The custody volume is a separate dm-crypt device, as the plane requires for the 
 passphrase or a key and refuses any argument that looks like one; it refuses to run `setup` or `open` without an
 interactive terminal. Use two **different** passphrases and keep them in your password manager, the custody one
 separately. Without the custody volume no content opens any more, also not from a backup: the wrapping key is only there and in
-your recovery copy. So make the recovery copy right after the setup (`tools/restore.md`, "The recovery copy of the keys").
+your recovery copy. So make the recovery copy right after the setup (`tools/restore.md`, "Before a paid run").
 
 A deployment that was set up before 27 December 2026 has no `kms-wrapping.key`. Run `setup` once more: it keeps the volumes and the
 custodian key, makes the missing key and adds it to the file. The next trial wraps the existing project keys with it.
 
 ## Steps
 
+Take the script from root's own copy, never from a checkout of the runner's user: every program of that user can change a file there, and
+would be root with your next `sudo`. The script refuses a copy that is not root's. `tools/setup_zones.md` uses the same copy later.
+What the script makes in the runner's folders it makes as the runner's user.
+
 ```bash
-cd ~/actions-runner/_work/asmh/asmh          # or any checkout of pmgarg/asmh on the runner
+sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src        # once: root's own copy of the code
+sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
+sudo chmod -R go-w /opt/asmh-zones
 uname -r                                     # the script checks dm-crypt itself and stops with a message if absent
-sudo tools/setup_data_protection.sh selftest                       # optional: dm-crypt end to end on a throwaway
+sudo /opt/asmh-zones/src/tools/setup_data_protection.sh selftest                       # optional: dm-crypt end to end on a throwaway
                                              # 32M container (type any throwaway passphrase); deleted after
-sudo tools/setup_data_protection.sh setup --dry-run --user RUNNER   # shows every step, changes nothing
-sudo tools/setup_data_protection.sh setup --user RUNNER             # type YES and each passphrase when asked
+sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --dry-run --user RUNNER   # shows every step, changes nothing
+sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER             # type YES and each passphrase when asked
 ```
 
 Then, in the runner service's environment (the GitHub runner's `.env` file in its install directory, or the profile
@@ -55,11 +61,14 @@ TMPDIR=/srv/asmh/data/tmp
 Check, as the runner user (no root; uses the repo's own loader and the kernel's dm device tree):
 
 ```bash
-tools/setup_data_protection.sh verify
+/opt/asmh-zones/src/tools/setup_data_protection.sh verify --python CHECKOUT/.venv/bin/python
 ```
 
+`CHECKOUT` is any checkout of the runner's user with its environment; without `--python` it needs `/opt/asmh-zones/venv`, which
+`tools/setup_zones.md` makes. `selftest` takes the same option, and runs that Python as the runner's user.
+
 `VERIFY PASS` is required. After every reboot or `wsl --shutdown` the volumes are locked again:
-`sudo tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
+`sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
 
 Running `setup` again is safe: existing containers, file systems, mounts, the key and the operations project are
 kept; an existing file that is not a LUKS container stops the script.

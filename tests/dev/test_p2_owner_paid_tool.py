@@ -61,13 +61,14 @@ def test_anything_else_is_refused(tmp_path, what):
 
 @pytest.mark.parametrize("change,ok", [
     ({}, True), ({"tasks": ["md-table-injection", "rate-limiter"]}, True), ({"cmd": "calibrate"}, False), ({"tasks": ["rate-limiter"]}, False), ({"trials": 3}, False),
-    ({"upstream": "openrouter"}, False), ({"price": [0.5, 2.6]}, False), ({"long_price": [1.0, 5.0, 100000]}, False)])
+    ({"upstream": "openrouter"}, False), ({"price": [0.5, 2.6]}, False), ({"long_price": [1.0, 5.0, 100000]}, False), ({"price": [0.5, 2.5000001]}, False),
+    ({"continue_run": "run-1"}, False)])
 def test_the_owner_signs_what_the_command_line_of_the_baseline_chose(tmp_path, change, ok):
     """V-ZA-04: one signature covered every task list, number of trials and provider."""
     pb = tool("pipeline_baseline")
     a = NS(cmd="run", tasks=["rate-limiter", "md-table-injection"], trials=2, upstream="anthropic", price=[0.5, 2.5], long_price=None)
     signed = PaidRun(RUN, 1.0, "pipeline_baseline", MODEL, pb.owner_settings(a))
-    assert str(signed).endswith(",mode=run,tasks=md-table-injection+rate-limiter,trials=2,upstream=anthropic,price=0.5/2.5")
+    assert str(signed).endswith(",mode=run,tasks=md-table-injection+rate-limiter,trials=2,upstream=anthropic,price=0.5/2.5,continue=none")
     kw = {"signed": signed, "admission": admission(tmp_path, "pipeline_baseline"), "settings": pb.owner_settings(NS(**{**vars(a), **change}))}
     if ok:
         assert ask("pipeline_baseline", **kw)

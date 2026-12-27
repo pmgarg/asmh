@@ -1,12 +1,13 @@
 """The owner's three commands (tools/owner_round.py) where the verification controller has its own account (owner decision I of 27 December
-2026): the QA person's signed manifest goes to that account and never into a folder of the runner's. ``sudo`` is played by a call of the
-same program in this process; the controller's side is its own code over its own directory. Synthetic only."""
+2026): the QA person's signed manifest goes to that account and never into a folder of the runner's. The person's own command (tools/setup_zones.md)
+is played by a call of its program while ``deliver`` waits; the controller's side is its own code over its own directory. Synthetic only."""
 from __future__ import annotations
 
 import contextlib
 import json
 import os
 import pwd
+import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from asmh.evals import qa_review as Q
 from asmh.evals import test_review_packet as TRP
 from asmh.security import zones as Z
 from asmh.verify import controller_acceptance as A
+from asmh.verify import controller_reading as R
 from asmh.verify.acceptance_suite import outline
 from asmh.verify.api import CONTROLLER
 from tests.dev import test_cp33_independent_qa as I
@@ -39,15 +41,9 @@ class Controller:
         ch, loaded = world.ch, world.loaded                                  # noqa: F811
         me = pwd.getpwuid(os.geteuid()).pw_name
         self.zones = {"python": "/opt/x/python", "controller": {"user": me, "state": str(self.state)}}
-        self.digest, self.ran, self.rc, self.taken = loaded["digest"], [], 0, None
+        self.digest, self.taken = loaded["digest"], None
         ch.answers, world.pv.remote = self.answer, object()                  # the products too run in that service
         ch.suite = {k: v for k, v in loaded.items() if k != "suite"}
-
-    def sudo(self, argv):
-        self.ran.append(argv)
-        if self.rc == 0:
-            A.give(argv[-1], self.zones["controller"])
-        return SimpleNamespace(returncode=self.rc)
 
     def answer(self, packet):
         for f in self.box.glob("answer-*.json"):
@@ -62,8 +58,8 @@ class Controller:
 
 
 class Round:
-    def __init__(self, tmp, controller):
-        self.tmp, self.at = tmp, controller
+    def __init__(self, tmp, controller, world):
+        self.tmp, self.at, self.world, self.said = tmp, controller, world, []
         self.args = (tmp / "state", tmp / "reviews", "runner")
 
     def collect(self):
@@ -73,8 +69,21 @@ class Round:
         got = self.collect()
         return O.sign(self.tmp / "b.json", "/no/owner/key", self.tmp / "a.json", ask=I.typed(got["code"], *typed), qa=qa)
 
-    def deliver(self):
-        return O.deliver(self.tmp / "b.json", self.tmp / "a.json", *self.args, self.tmp / "register.json", zones=self.at.zones, run=self.at.sudo)
+    def give(self):
+        """The person's own command of tools/setup_zones.md, in another window, over the answers file."""
+        return A.give(self.tmp / "a.json", self.at.zones["controller"])
+
+    def deliver(self, give=True, wait_s=10.0):
+        """``give``: the person gives the file while deliver waits. The run takes its next step each time deliver looks again."""
+        t = [0.0]
+
+        def pause(s):
+            t[0] += s
+            if give and t[0] == s:
+                self.give()
+            self.said += self.world.ch.step(self.world.pv, self.world.prj)
+        return O.deliver(self.tmp / "b.json", self.tmp / "a.json", *self.args, self.tmp / "register.json", zones=self.at.zones, wait_s=wait_s, sleep=pause,
+                         clock=lambda: t[0])
 
     def open(self):
         return sorted(O.pending(*self.args[:2]))
@@ -82,7 +91,7 @@ class Round:
 
 @pytest.fixture
 def r(run, tmp_path):  # noqa: F811
-    return Round(tmp_path, Controller(tmp_path, run))
+    return Round(tmp_path, Controller(tmp_path, run), run)
 
 
 def _private(root, *but):
@@ -90,66 +99,72 @@ def _private(root, *but):
     return [f for f in sorted(root.rglob("*")) if f.is_file() and not any(f.is_relative_to(b) for b in but) and b"/add?a=2" in f.read_bytes()]
 
 
-def test_the_signed_manifest_goes_to_the_controllers_account_and_leaves_none_of_its_checks_here(run, r, tmp_path):  # noqa: F811
+def test_the_signed_manifest_goes_to_the_controllers_account_and_leaves_none_of_its_checks_here(run, r, tmp_path, capsys):  # noqa: F811
     name, d = f"qa-manifest/{run.prj}", run.ch.folder(run.prj)
     assert r.sign(_qa(tmp_path), "", "1,2")["signed"] == [name]
     assert b"/add?a=2" in (tmp_path / "a.json").read_bytes()
     assert r.deliver() == {"delivered": [name], "not_delivered": {}}
-    (argv,) = r.at.ran
-    assert argv[:-1] == ["sudo", "/opt/x/python", "-I", "-B", "-m", "asmh.verify.controller_acceptance"] and not os.path.exists(argv[-1])
+    said = capsys.readouterr().out
+    assert "YOUR TURN" in said and "tools/setup_zones.md" in said and "sudo" not in said
     (given,) = r.at.box.iterdir()
-    assert given.name == f"answer-{run.prj}.json" and stat.S_IMODE(given.stat().st_mode) == 0o600
+    assert given.name == f"read-answer-{run.prj}.json" and stat.S_IMODE(given.stat().st_mode) == 0o600
     (tmp_path / "suite.zip").unlink()                                        # the person's own machine
     assert _private(tmp_path, r.at.state) == [] and not (d / Q.DECISION_FILE).exists()
-    assert r.open() == []                                                    # given, not read yet: nobody is asked twice
-    assert any("registered, signed by" in x for x in run.ch.step(run.pv, run.prj)) and run.pv.manifest_ready(run.prj)[0]
-    assert r.open() == [] and not (d / Q.GIVEN_FILE).exists() and run.ch.step(run.pv, run.prj) == []
+    assert any("registered, signed by" in x for x in r.said) and run.pv.manifest_ready(run.prj)[0]
+    assert r.open() == [] and run.ch.step(run.pv, run.prj) == []
 
 
-def test_an_answer_the_account_did_not_take_stays_with_the_person_and_is_asked_again(run, r, tmp_path):  # noqa: F811
+def test_an_answer_nobody_gave_stays_with_the_person_and_is_asked_again(run, r, tmp_path):  # noqa: F811
     name = f"qa-manifest/{run.prj}"
     r.sign(_qa(tmp_path), "", "1,2")
-    r.at.rc = 1                                                              # a wrong password
-    got = r.deliver()
-    assert got["delivered"] == [] and "did not take it (exit 1)" in got["not_delivered"][name] and r.open() == [name]
-    assert not (run.ch.folder(run.prj) / Q.DECISION_FILE).exists()
-    r.at.rc = 0
+    got = r.deliver(give=False)
+    assert got["delivered"] == [] and "has not read it" in got["not_delivered"][name] and r.open() == [name]
+    assert not (run.ch.folder(run.prj) / Q.DECISION_FILE).exists() and b"/add?a=2" in (tmp_path / "a.json").read_bytes()
     assert r.deliver()["delivered"] == [name] and r.open() == []             # the same file again
 
 
+def test_an_answer_given_before_deliver_runs_is_taken_out_of_the_file_all_the_same(run, r, tmp_path):  # noqa: F811
+    r.sign(_qa(tmp_path), "", "1,2")
+    r.give()
+    assert any("registered" in x for x in run.ch.step(run.pv, run.prj)) and r.open() == []
+    assert r.deliver(give=False)["delivered"] == [f"qa-manifest/{run.prj}"] and json.loads((tmp_path / "a.json").read_text())["answers"] == {}
+    with pytest.raises(ValidationError, match="no signed runtime manifest"):
+        r.give()
+
+
 def test_an_answer_the_controller_refuses_is_asked_again_with_the_reason(run, r, tmp_path):  # noqa: F811
-    other = I.write_zip(tmp_path / "other.zip", suite={**I.SUITE, "checks": I.SUITE["checks"][:1]})
-    r.sign(_qa(tmp_path, suite=other), "", "1")
-    r.deliver()
-    assert r.open() == [] and "was refused" in run.ch.step(run.pv, run.prj)[0] and r.open() == [f"qa-manifest/{run.prj}"]
+    name, other = f"qa-manifest/{run.prj}", I.write_zip(tmp_path / "other.zip", suite={**I.SUITE, "checks": I.SUITE["checks"][:1]})
+    for _ in range(2):                                                       # the same refusal twice is a new one each time
+        r.sign(_qa(tmp_path, suite=other), "", "1")
+        assert "another acceptance suite" in r.deliver()["not_delivered"][name] and r.open() == [name]
     r.collect()
     assert "another acceptance suite" in json.loads((tmp_path / "b.json").read_text())["items"][0]["refused_before"]
     r.sign(_qa(tmp_path), "", "1,2")
-    r.deliver()
-    assert "registered" in run.ch.step(run.pv, run.prj)[0]
+    assert r.deliver()["delivered"] == [name] and "registered" in r.said[-1]
 
 
-def test_an_answer_to_an_earlier_packet_does_not_hide_the_new_one(run, r, tmp_path):  # noqa: F811
-    r.sign(_qa(tmp_path), "", "1,2")
-    r.deliver()
-    f = run.ch.folder(run.prj) / Q.PACKET_FILE
-    f.write_text(json.dumps({**json.loads(f.read_text()), "requirements_digest": "sha256:new"}))
-    assert r.open() == [f"qa-manifest/{run.prj}"]
-
-
-def test_a_manifest_of_another_project_is_not_given(run, r, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("change,why", [({"project_id": f"prj_{'0' * 26}"}, "another project than"), ({"project_id": "prj_x; sudo sh"}, "names no project")])
+def test_a_manifest_of_another_project_is_not_given(run, r, tmp_path, change, why):  # noqa: F811
     r.sign(_qa(tmp_path), "", "1,2")
     a = json.loads((tmp_path / "a.json").read_text())
     (signed,) = a["answers"].values()
-    signed["signed"]["body"]["project_id"] = "prj_other"
+    signed["signed"]["body"].update(change)
     (tmp_path / "a.json").write_text(json.dumps(a))
-    assert "another project" in r.deliver()["not_delivered"][f"qa-manifest/{run.prj}"] and r.at.ran == []
+    with pytest.raises(ValidationError, match=why):
+        r.give()
+    assert list(r.at.box.iterdir()) == []
+
+
+def test_the_tool_of_the_runners_account_runs_no_program_as_root(capsys):
+    """V-XDD-03: it lies in a folder that account can change, so a password typed into it, or a command it shows, is the account's too."""
+    text = (Path(__file__).resolve().parents[2] / "tools" / "owner_round.py").read_text(encoding="utf-8")
+    assert "subprocess" not in text and text.count("sudo") == 1                 # the sentence that says so
 
 
 def test_a_replacement_shown_by_digests_is_approved_with_the_authors_own_answers(c, tmp_path):  # noqa: F811
     from unittest import mock
     c.ch.dir = tmp_path / "state" / "requirement-review"
-    c.d, r = c.ch.folder(c.prj), Round(tmp_path, Controller(tmp_path, c))
+    c.d, r = c.ch.folder(c.prj), Round(tmp_path, Controller(tmp_path, c), c)
     c.d.mkdir(parents=True)
     r.at.taken, name = c.answer, f"qa-replacement/{c.prj}"
     assert "waits for an independent approval" in c.ch.step(c.pv, c.prj)[0] and r.open() == [name]
@@ -162,13 +177,13 @@ def test_a_replacement_shown_by_digests_is_approved_with_the_authors_own_answers
         assert r.sign(qa, "it shows it")["left_open"] == [name]                                              # digests alone show nobody a check
         assert r.sign({**qa, "answers": [tmp_path / "none.json"]}, "it shows it")["left_open"] == [name]
         assert r.sign({**qa, "answers": [tmp_path / "author.json"]}, "it shows it")["signed"] == [name]
-    assert r.deliver()["delivered"] == [name] and r.at.ran == []             # an approval holds no check: beside its request as before
+    assert r.deliver(give=False)["delivered"] == [name] and list(r.at.box.iterdir()) == []      # an approval holds no check: beside its request as before
     assert "registered" in c.ch.step(c.pv, c.prj)[0] and r.open() == []
 
 
 def test_a_request_about_an_answer_that_is_no_longer_in_force_is_withdrawn(c, tmp_path):  # noqa: F811
     c.ch.dir = tmp_path / "state" / "requirement-review"
-    r = Round(tmp_path, Controller(tmp_path, c))
+    r = Round(tmp_path, Controller(tmp_path, c), c)
     c.ch.folder(c.prj).mkdir(parents=True)
     r.at.taken = c.answer
     c.ch.step(c.pv, c.prj)
@@ -185,8 +200,11 @@ def test_the_review_of_the_tests_is_told_and_its_packet_never_copied(tmp_path):
         (d / TRP.PACKET_FILE).write_text("{}")
         if decided:
             (d / f"{TRP.DECISION_FILE}.applied-x").touch()
+    odd = reviews / "prj_1; sudo sh x" / "gen-1"
+    odd.mkdir(parents=True)
+    (odd / TRP.PACKET_FILE).write_text("{}")
     (note,) = O.by_hand(reviews, z)
-    assert "/srv/c/review/prj_1/test-review-packet.json (read it with sudo)" in note and str(reviews / "prj_1" / "gen-10") in note
+    assert "Protected tests that wait for your review" in note and "sudo" not in note and str(reviews / "prj_1" / "gen-10") in note
     assert str(reviews / "prj_1" / "gen-10" / TRP.PACKET_FILE) in O.by_hand(reviews, None)[0]
     with pytest.raises(ValidationError, match="wait for your review"):
         O.collect(tmp_path / "state", reviews, "r", tmp_path / "b.json", settle_s=0.0, zones=z)
@@ -208,7 +226,7 @@ def test_a_deployment_that_cannot_be_read_is_an_error_and_never_none(tmp_path, m
     assert Z.DEPLOYMENT
 
 
-def test_a_person_reads_the_body_of_a_test_where_only_root_does(held, tmp_path, capsys):  # noqa: F811
+def test_a_person_reads_the_body_of_a_test_where_only_root_does(held, tmp_path, monkeypatch, capsys):  # noqa: F811
     """An approval about one protected test: before, its packet asked the runner's account for a body it no longer has."""
     h = held.store.inventory(CONTROLLER, purpose="t")[0]
     rows = SimpleNamespace(projections=SimpleNamespace(list=lambda *_: [], get=lambda _t, _i: None))
@@ -226,4 +244,34 @@ def test_a_person_reads_the_body_of_a_test_where_only_root_does(held, tmp_path, 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(O, "nobody_signs", lambda _p: "")
         got = O.collect(tmp_path / "state", tmp_path / "reviews", "r", tmp_path / "b.json", settle_s=0.0)
-    assert [n for n in got["notes"] if f"sudo cat {f}" in n]
+    (note,) = got["notes"]
+    assert f"the protected test {h['handle']}." in note and "sudo" not in note and "body_digest" in note and str(f) not in note
+    # the person's own command: what waits, then this test, with the digest they sign
+    zones = {"controller": {"state": str(f.parents[2])}}
+    monkeypatch.setattr(R.S, "deployment", lambda _p: zones)
+    monkeypatch.setattr(R.S, "PROJECT_ID", re.compile(r"[a-z_0-9A-Z]+"))
+    assert R.main([]) == 0 and f"{h['handle']}  {t['body_digest']}" in capsys.readouterr().out
+    assert R.main([h["handle"]]) == 0
+    said = capsys.readouterr().out
+    assert BODIES[h["criterion"]].decode() in said and t["body_digest"] in said
+
+
+def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_path, monkeypatch, capsys):
+    a, b, one = (tmp_path / "review" / f"prj_{x * 26}" for x in "012")
+    for d in (a, b):
+        d.mkdir(parents=True)
+        (d / "t_0123456789ab.txt").write_bytes(b"x = 1\x1b[2J\r# fine\n\xff")
+    (a / R.PACKET_FILE).write_text('{"tests": []}')
+    (a / "t_ffffffffffff.txt").symlink_to("/etc/hostname")
+    (a / "notes; sudo sh.txt").write_text("odd")
+    one.symlink_to(a)
+    monkeypatch.setattr(R.S, "deployment", lambda _p: {"controller": {"state": str(tmp_path)}})
+    names = [(p, n) for p, n, _f in R.waiting({"state": str(tmp_path)})]
+    assert names == [(a.name, "t_0123456789ab"), (a.name, "t_ffffffffffff"), (a.name, "packet"), (b.name, "t_0123456789ab")]
+    assert R.main(["t_0123456789ab"]) == 1 and "name the project too" in capsys.readouterr().err
+    assert R.main(["t_0123456789ab", b.name]) == 0
+    said = capsys.readouterr().out
+    assert "\\x1b[2J\\x0d# fine\n\\xff" in said and "\x1b" not in said                         # it cannot draw over the terminal
+    assert R.main(["packet", a.name]) == 0 and json.loads(capsys.readouterr().out) == {"tests": []}
+    assert R.main(["t_ffffffffffff"]) == 1 and R.main(["../../etc/passwd"]) == 1
+    assert "no '../../etc/passwd' waits here" in capsys.readouterr().err

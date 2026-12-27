@@ -31,6 +31,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Outage, ValidationError, record_digest
 from asmh.core.api import bounded
+from asmh.security.api import folder_tree
 from asmh.verify import allowed_skips as SK
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
@@ -142,6 +143,7 @@ class NativeSession:
     instrument: Mapping | None = None            # decision 7: the C++ profile's compiler switches (asmh.verify.cxx_profile)
     _sb: Any = field(default=None, repr=False)
     _library: str | None = None
+    _archives: list = field(default_factory=list, repr=False)          # what :meth:`_test_archives` placed: admission and git tree
 
     def __enter__(self) -> "NativeSession":
         man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
@@ -200,7 +202,7 @@ class NativeSession:
             return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"no readable {REPORT}: {tail}", {}
         by = {s: sorted(c[1] for c in cases if c[2] == s) for s in ("PASS", "FAIL", "ERROR", "SKIPPED")}
         facts = {"cases": len(cases), "passed": len(by["PASS"]), "failed": by["FAIL"] + by["ERROR"], "skipped": by["SKIPPED"],
-                 **({"test_archives": list(self.native["test_archives"])} if data else {})}
+                 **({"test_archives": self._archives} if data else {})}
         if facts["failed"]:
             return "FAIL", "TEST_FAILED", f"{len(facts['failed'])} of {len(cases)} failed: {facts['failed'][:10]}"[:500], facts
         if r.returncode != 0:
@@ -242,13 +244,16 @@ class NativeSession:
             raise ValidationError("the product names source archives but no source archive controller is composed")
         if not self._sb.output("../test-data").exists():
             from asmh.verify.product_deps import INSTALL_SUBJECT
-            root = self._sb.output("../test-data")
+            root, placed = self._sb.output("../test-data"), []
             try:
                 for n, aid in enumerate(ids):
                     self.tool.place_archive(aid, root / str(n), subject=dict(INSTALL_SUBJECT))
+                    # what the suite is given, by git's own name for its files: the admitted version is "<commit>.<this tree>"
+                    placed.append({"admission": aid, "tree": folder_tree(root / str(n))})
             except BaseException:
                 shutil.rmtree(root, ignore_errors=True)          # all of them or none
                 raise
+            self._archives = placed
         return "test-data"
 
     def own_coverage(self) -> tuple[dict[str, list[str]], str]:

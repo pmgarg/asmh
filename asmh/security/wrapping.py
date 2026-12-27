@@ -263,14 +263,15 @@ def service(keys: WrappingKeys) -> Callable[..., bytes]:
     return handle
 
 
-def key_file_facts(paths: Mapping[str, str | os.PathLike], *, status: Callable[..., Mapping[str, Any]] | None = None) -> dict[str, Any]:
+def key_file_facts(paths: Mapping[str, str | os.PathLike], *, status: Callable[..., Mapping[str, Any]] | None = None,
+                   read: Callable[[str | os.PathLike], bytes] = lambda path: Path(path).read_bytes()) -> dict[str, Any]:
     """The facts of the key files as their holder sees them: {name: {fingerprint, device, encrypted, reason, uid, mode}}."""
     from asmh.security.data_protection import encryption_status
     from asmh.security.key_recovery import key_fingerprint
     out = {}
     for name, path in paths.items():
         st, on = os.stat(path), (status or encryption_status)(path)
-        out[name] = {"fingerprint": key_fingerprint(name, Path(path).read_bytes()), "device": on["device"], "encrypted": bool(on["encrypted"]),
+        out[name] = {"fingerprint": key_fingerprint(name, read(path)), "device": on["device"], "encrypted": bool(on["encrypted"]),
                      "reason": str(on.get("reason") or ""), "uid": st.st_uid, "mode": st.st_mode & 0o777}
     return {"keys": out}
 

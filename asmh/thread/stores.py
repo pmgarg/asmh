@@ -107,6 +107,15 @@ class ArtifactStore:
                 self._write(p, self._stored(digest, tag, bytes(data)))          # last: with it, the object is there
         if new:
             return digest
+        try:
+            return self._put_again(p, digest, tag, data, data_class)
+        except (NotFound, FileNotFoundError):              # its period ended just now, by the job of another trial: a new object
+            if os.path.lexists(p):
+                raise
+            return self.put(data, data_class=data_class)
+
+    def _put_again(self, p: Path, digest: str, tag: str, data: bytes, data_class: str | None) -> str:
+        """`put` of bytes that are there."""
         if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
             # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
             self._require_listed(str(self.cipher.scope_of(p.read_bytes())))
@@ -196,6 +205,8 @@ class ArtifactStore:
                 try:
                     with open(p, "rb") as f:
                         scopes.add(str(self.cipher.scope_of(f.read(1024))))
+                except FileNotFoundError:
+                    scopes |= set(self._ended(p))           # deleted since the look: its note, which comes first, says with what
                 except PolicyDenied:
                     pass                                    # not sealed: reported where the boundary is checked, refused where it is read
             for scope in scopes:
@@ -210,6 +221,7 @@ class ArtifactStore:
         p = self._path(digest)
         try:
             st = os.lstat(p)
+            data = p.read_bytes() if stat.S_ISREG(st.st_mode) else b""
         except FileNotFoundError:
             ended = [s for s in self._ended(p) if self.cipher is not None and self.cipher.expired(self.project_id, s)]
             for scope in ended:
@@ -219,7 +231,6 @@ class ArtifactStore:
             raise NotFound(f"artifact {digest} not found") from None
         if not stat.S_ISREG(st.st_mode):
             raise Conflict(f"artifact {digest} is not a regular file")
-        data = p.read_bytes()
         if self.cipher is not None:
             scope = self.cipher.scope_of(data)
             if self.cipher.expired(self.project_id, scope):

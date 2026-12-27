@@ -27,6 +27,7 @@ import gzip
 import hashlib
 import io
 import shutil
+import stat
 import tarfile
 import zlib
 from datetime import datetime, timezone
@@ -113,8 +114,32 @@ def archive_files(blob: bytes) -> dict[str, tuple[bool, bytes]]:
 
 def git_tree(files: Mapping[str, tuple[bool, bytes]]) -> str:
     """The git tree id of these files."""
+    return _tree({p: (exe, _object("blob", data)) for p, (exe, data) in files.items()})
+
+
+def folder_tree(folder: Path) -> str:
+    """The git tree id of the files below ``folder`` (nothing but files and folders in it), read in parts."""
+    blobs = {}
+    for f in sorted(Path(folder).rglob("*")):
+        st = f.lstat()
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            raise InstallRefused(f"source archive: {f.name!r} is no plain file")
+        h, size = hashlib.sha1(f"blob {st.st_size}".encode() + b"\0"), 0      # noqa: S324 (git's object id)
+        with f.open("rb") as src:
+            while part := src.read(1 << 20):
+                h.update(part)
+                size += len(part)
+        if size != st.st_size:
+            raise InstallRefused(f"source archive: {f.name!r} changed while it was read")
+        blobs[f.relative_to(folder).as_posix()] = (bool(st.st_mode & 0o111), h.digest())
+    return _tree(blobs)
+
+
+def _tree(files: Mapping[str, tuple[bool, bytes]]) -> str:
     root: dict[str, Any] = {}
-    for path, (exe, data) in files.items():
+    for path, (exe, blob) in files.items():
         *dirs, name = path.split("/")
         node = root
         for d in dirs:
@@ -123,7 +148,7 @@ def git_tree(files: Mapping[str, tuple[bool, bytes]]) -> str:
                 raise InstallRefused(f"source archive: {path!r} is below a file")
         if name in node:
             raise InstallRefused(f"source archive: {path!r} is both a file and a folder")
-        node[name] = ("100755" if exe else "100644", _object("blob", data))
+        node[name] = ("100755" if exe else "100644", blob)
 
     def write(node: dict) -> bytes:
         rows = [(n + "/", "40000", n, write(v)) if isinstance(v, dict) else (n, v[0], n, v[1]) for n, v in node.items()]

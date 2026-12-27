@@ -443,6 +443,14 @@ def _(tmp, mp):
     return f, read
 
 
+@row("data-protection file, by an owner's command that sudo runs", "evals/deployment:leave_root")
+def _(tmp, mp):
+    from asmh.evals import deployment as D
+    f = put(tmp / "dp.json", _dp_doc(tmp))
+    mp.setattr(D, "os", SimpleNamespace(geteuid=lambda: 0, fstat=lambda fd: SimpleNamespace(st_uid=0)))            # root's own: only read
+    return f, lambda: D.leave_root(f)
+
+
 @row("demonstration of the key recovery", "evals/key_recovery:_demonstration", "evals/key_recovery:recovery_problems")
 def _(tmp, mp):
     from asmh.evals import key_recovery as KR
@@ -547,11 +555,11 @@ def _(tmp, mp):
     return f, lambda: Q.load_manifest(tmp)
 
 
-@row("admissions a candidate declares", "verify/product_deps:declared_admissions", absent="nothing", names="asmh.deps.json")
+@row("admissions a candidate declares", "verify/product_deps:declared_closures", absent="nothing", names="asmh.deps.json")
 def _(tmp, mp):
     from asmh.verify import product_deps as PD
     f = put(tmp / PD.DEPS_FILE, {"format": PD.DEPS_FORMAT, "dependencies": []})
-    return f, lambda: PD.declared_admissions(tmp)
+    return f, lambda: PD.declared_closures(tmp)
 
 
 @row("relevance record of a task", "evals/validity:relevance_review", absent="nothing", names="relevance")

@@ -2,7 +2,8 @@
 (asmh/verify/controller_service.py; CP33-IR04; owner decision I of 2026-12-27). The control plane gets the task, the digests and the outline of the
 manifest (asmh/verify/acceptance_suite.py); requests and expected answers stay in the service's state.
 
-  sudo python -m asmh.verify.controller_acceptance FILE        # the owner, on the computer of the service: a suite file or decision.json
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_acceptance FILE
+        # the owner, on the computer of the service: a suite file, a decision.json, or the ANSWERS.json of tools/owner_round.py sign
 
 The owner's command puts the file into the service's directory ``acceptance``, where neither the runner's account nor a candidate reads. Suite files
 are found by their hash, which the protected governance ref names; an answer is accepted for exactly the packet the control plane asks about."""
@@ -26,6 +27,7 @@ from asmh.verify.acceptance_suite import ANSWER_FORMAT, load_suite, outline, res
 from asmh.verify.manifest import obligation_digest
 
 MAX_BYTES = 4_000_000
+ROUND_ANSWERS = "asmh-owner-round-answers/1"      # tools/owner_round.py ANSWERS
 
 
 def _suite(service: Any, *, sha256: str) -> dict[str, Any]:
@@ -92,8 +94,8 @@ def full(session: Any, manifest: Mapping) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- the owner's command
-def give(path: str | os.PathLike, entry: Mapping[str, Any]) -> Path:
-    """Put a suite or an answer into the directory of the service named by ``entry`` (the deployment's "controller")."""
+def give(path: str | os.PathLike, entry: Mapping[str, Any]) -> list[Path]:
+    """Put a suite or the signed manifests of an answer into the directory of the service named by ``entry`` (the deployment's "controller")."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
@@ -105,13 +107,32 @@ def give(path: str | os.PathLike, entry: Mapping[str, Any]) -> Path:
         doc = json.loads(raw)
     except ValueError:
         doc = None
-    if isinstance(doc, dict) and doc.get("format") == ANSWER_FORMAT:
-        project = str((((doc.get("signed") or {}).get("body") or {})).get("project_id"))
-        if not S.PROJECT_ID.fullmatch(project):
-            raise ValidationError("the answer names no project")
-        name = f"answer-{project}.json"
+    if isinstance(doc, dict) and doc.get("format") == ROUND_ANSWERS:
+        said = doc.get("answers") if isinstance(doc.get("answers"), dict) else {}
+        signed = {name.partition("/")[2]: a for name, a in said.items() if name.startswith("qa-manifest/")}
+        if not signed:
+            raise ValidationError(f"{path} holds no signed runtime manifest (it was given already, or none was signed)")
+        put = {f"answer-{_project(a, named)}.json": json.dumps(a).encode() for named, a in signed.items()}
+    elif isinstance(doc, dict) and doc.get("format") == ANSWER_FORMAT:
+        put = {f"answer-{_project(doc)}.json": raw}
     else:
-        name = f"suite-{hashlib.sha256(raw).hexdigest()}"
+        put = {f"suite-{hashlib.sha256(raw).hexdigest()}": raw}
+    return [_put(name, data, entry) for name, data in sorted(put.items())]
+
+
+def _project(answer_: Any, named: str | None = None) -> str:
+    """The project the signature of the answer names; ``named``: the one its file says, which has to be the same."""
+    body = (answer_.get("signed") or {}).get("body") if isinstance(answer_, dict) and answer_.get("format") == ANSWER_FORMAT \
+        and isinstance(answer_.get("signed"), dict) else None
+    project = str(body.get("project_id")) if isinstance(body, dict) else ""
+    if not S.PROJECT_ID.fullmatch(project):
+        raise ValidationError("the answer names no project")
+    if named not in (None, project):
+        raise ValidationError(f"the signed manifest names another project than {str(named)[:40]!r}")
+    return project
+
+
+def _put(name: str, raw: bytes, entry: Mapping[str, Any]) -> Path:
     user, d = pwd.getpwnam(entry["user"]), Path(entry["state"]) / "acceptance"
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != user.pw_uid or st.st_mode & 0o077:
@@ -137,11 +158,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--deployment", default=str(S.DEPLOYMENT))
     a = ap.parse_args(argv)
     try:
-        got = give(a.file, S.deployment(a.deployment)["controller"])
+        S.refuse_foreign_code_as_root()
+        got = ", ".join(p.name for p in give(a.file, S.deployment(a.deployment)["controller"]))
     except (AsmhError, OSError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
-    print(f"the verification service has it as {got.name}. Now delete {a.file} and every other copy on this computer.")
+    print(f"the verification service has it as {got}. Now delete {a.file} and every other copy on this computer (an ANSWERS.json that "
+          "tools/owner_round.py deliver still needs: afterwards; it takes the private checks out itself).")
     return 0
 
 

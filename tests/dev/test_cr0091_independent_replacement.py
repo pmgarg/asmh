@@ -17,7 +17,7 @@ from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, 
 from asmh.evals import qa_review as Q
 from asmh.sched.api import OwnerOperations
 from asmh.verify.api import register_entry, replacement_approval_body, sign_attestation
-from asmh.verify.manifest import RuntimeManifestRegistry, manifest_obligations, view_obligations
+from asmh.verify.manifest import RuntimeManifestRegistry, declared_obligations, manifest_obligations, replaced_obligations
 from tests.dev import test_cp33_independent_qa as T
 from tests.dev import test_product_validation as TPV
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
@@ -410,12 +410,55 @@ def registry(first):
 def test_a_view_that_may_leave_out_more_than_before_needs_another_person(before, after):
     """The verifier's note on V-ZE-01: a declaration excuses what an earlier version called a fault, so it is replaced like a check."""
     reg = registry(before)
-    with pytest.raises(ValidationError, match="changes or drops view view:page:expenses of v1 without a listed replacement"):
+    with pytest.raises(ValidationError, match="changes or drops declaration view:page:expenses of v1 without a listed replacement"):
         reg.register(after, REQV, produced_by=QA)
     listed = {**after, "replacements": ALWAYS}
     with pytest.raises(ValidationError, match="FR-POL-06"):
         reg.register(listed, REQV, produced_by=QA, decided_by=QA, reason="the page shows open expenses")
     assert reg.register(listed, REQV, produced_by=QA, decided_by=QB, reason="checked with the design").version == 2
+
+
+def _declares(change):
+    m = views()
+    m["interfaces"]["page_views"] = {"expenses": "expense"}
+    m["dependencies"] = [{"name": "ledger", "role": "EXTERNAL_READWRITE"}]
+    change(m)
+    return m
+
+
+def _op(m, name):
+    return next(o for o in m["interfaces"]["api"] if o["name"] == name)
+
+
+@pytest.mark.parametrize("change, what", [
+    (lambda m: m["interfaces"]["page_views"].update(expenses="other"), "view:page:expenses"),
+    (lambda m: _op(m, "settle_expense").update(kind="action"), "operation:settle_expense"),
+    (lambda m: _op(m, "settle_expense").update(entity="other"), "operation:settle_expense"),
+    (lambda m: _op(m, "settle_expense").update(required=[]), "operation:settle_expense"),
+    (lambda m: _op(m, "settle_expense").update(transform={"note": ["casefold"]}), "operation:settle_expense"),
+    (lambda m: m["dependencies"][0].update(role="CACHE"), "dependency:ledger")],
+    ids=["a page of another entity", "another kind", "another entity", "nothing required", "a transform", "another role"])
+def test_a_changed_declaration_is_replaced_by_another_person(change, what):
+    """V-XDD-04: a page said to show another entity was compared with nothing from then on, and nobody was asked or told."""
+    old, new = _declares(lambda m: None), _declares(change)
+    got = [p["id"] for p, _keep in replaced_obligations(manifest_obligations(old, 1), new, [], [])]
+    assert got == [what] and replaced_obligations(manifest_obligations(old, 1), _declares(lambda m: None), [], []) == []
+    reg = registry(old)
+    listed = {**new, "replacements": [{"obligation": what, "by": [what], "reason": "the design says so"}]}
+    with pytest.raises(ValidationError, match=f"changes or drops declaration {what} of v1 without a listed replacement"):
+        reg.register(new, REQV, produced_by=QA)
+    with pytest.raises(ValidationError, match="FR-POL-06"):
+        reg.register(listed, REQV, produced_by=QA, decided_by=QA, reason="the design says so")
+    assert reg.register(listed, REQV, produced_by=QA, decided_by=QB, reason="checked with the design").version == 2
+
+
+@pytest.mark.parametrize("change, what", [
+    (lambda m: m["interfaces"]["api"].remove(_op(m, "settle_expense")), "drops declared operation"),
+    (lambda m: m["profile"]["oracles"].remove("STATE_MODEL"), "drops declared oracle"),
+    (lambda m: m["dependencies"].clear(), "drops declared dependency")])
+def test_what_was_declared_is_never_dropped(change, what):
+    with pytest.raises(ValidationError, match=what):
+        registry(_declares(lambda m: None)).register(_declares(change), REQV, produced_by=QA)
 
 
 def test_the_same_declaration_in_other_words_order_or_with_a_new_view_needs_nobody():
@@ -432,7 +475,7 @@ def test_the_author_and_the_approver_read_what_the_views_may_leave_out(c, monkey
     real = Q.build_manifest
 
     def declared(packet, *a):
-        m = real({**packet, "previous": [o for o in packet["previous"] if o["kind"] != "view"]}, *a)         # its own has no list
+        m = real({**packet, "previous": [o for o in packet["previous"] if o["kind"] != "declaration"]}, *a)         # its own has no list
         m["interfaces"] = {**m["interfaces"], "api": views([PAID])["interfaces"]["api"], "page_views": {"expenses": "expense"}}
         return {**m, "replacements": Q.replacements(packet, m, a[-1])}
     monkeypatch.setattr(Q, "build_manifest", declared)
@@ -440,9 +483,9 @@ def test_the_author_and_the_approver_read_what_the_views_may_leave_out(c, monkey
     packet["previous"].append(next(o for o in manifest_obligations(views(), 1) if o["id"] == "view:page:expenses"))
     shown, ask = [], T.typed("", "2")
     a = Q.answer(packet, c.loaded, ask=lambda t: (shown.append(t), ask(t))[1], **T.signer(), replaced=WHY)
-    assert said in shown[-1] and "view:page:expenses is replaced by view:page:expenses" in shown[-1]
-    now = {o["id"]: o for o in [*a["manifest"]["checks"], *view_obligations(a["manifest"])]}
-    old = {o["id"]: o for o in [*c.request["manifest"]["checks"], *view_obligations(views())]}
+    assert said in shown[-1] and "\n  page:expenses shows the records of expense\n" in shown[-1] and "view:page:expenses is replaced by view:page:expenses" in shown[-1]
+    now = {o["id"]: o for o in [*a["manifest"]["checks"], *declared_obligations(a["manifest"])]}
+    old = {o["id"]: o for o in [*c.request["manifest"]["checks"], *declared_obligations(views())]}
     first = {r["obligation"]: r["before"] for r in c.request["replaced"]}
     request = {**c.request, "manifest": a["manifest"], "packet": packet, "signed_body": a["signed"]["body"], "author": a["signed"]["body"]["qa"],
                "signed_manifest": record_digest(a["signed"]["body"]),

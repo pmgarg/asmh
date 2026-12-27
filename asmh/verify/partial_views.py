@@ -79,16 +79,16 @@ def entity_of_controls(controls: Any, entities: Mapping[str, Any]) -> str | None
     return next(iter(found)) if len(found) == 1 else None
 
 
-def _operations(interfaces: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def operations_of(interfaces: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [o for o in interfaces.get("api") or () if isinstance(o, Mapping) and isinstance(o.get("name"), str) and o["name"]]
 
 
 def views_by_entity(interfaces: Mapping[str, Any]) -> dict[str, list[str]]:
     """The lists and pages of the interface that show an entity. A page's is the one ``page_views`` names, or what its controls work on, as the
     exploration reads it of the running page (asmh.verify.journeys.ShadowModel.page_entity)."""
-    entities = {o["name"]: o["entity"] for o in _operations(interfaces) if isinstance(o.get("entity"), str) and o["entity"]}
+    entities = {o["name"]: o["entity"] for o in operations_of(interfaces) if isinstance(o.get("entity"), str) and o["entity"]}
     out: dict[str, list[str]] = {}
-    for o in _operations(interfaces):
+    for o in operations_of(interfaces):
         if o.get("kind") == "list" and o["name"] in entities:
             out.setdefault(entities[o["name"]], []).append(o["name"])
     said = interfaces.get("page_views") if isinstance(interfaces.get("page_views"), Mapping) else {}
@@ -112,7 +112,7 @@ def _problems_of(o: Mapping[str, Any], member: str, own: list[str]) -> list[str]
 def declaration_problems(interfaces: Mapping[str, Any]) -> list[str]:
     """What the interface leaves open about its lists and pages. Asked of every operation that changes a record some list or page shows."""
     views, out = views_by_entity(interfaces), []
-    for o in _operations(interfaces):
+    for o in operations_of(interfaces):
         own = views.get(o["entity"], []) if isinstance(o.get("entity"), str) else []
         if o.get(TAKES) is not None:
             out += _problems_of(o, TAKES, own)
@@ -126,11 +126,11 @@ def declaration_problems(interfaces: Mapping[str, Any]) -> list[str]:
 
 def views_in_words(interfaces: Mapping[str, Any]) -> dict[str, list[str]]:
     """{list or page of the interface: what is declared of the records it leaves out, one sentence each}, for the person who signs it. A view
-    nothing is declared of has no sentence: it shows every record it ever showed."""
+    nothing is declared of has no sentence here: it shows every record it ever showed."""
     def when(w: Mapping[str, Any]) -> str:
         return " when " + " and ".join(f"{f} is {' or '.join(sorted(map(str, vs)))}" for f, vs in sorted(w.items())) if w else ""
     out: dict[str, list[str]] = {v: [] for views in views_by_entity(interfaces).values() for v in views}
-    for o in _operations(interfaces):
+    for o in operations_of(interfaces):
         for v, w in takes_out_of(o):
             out.setdefault(v, []).append(f"after {o['name']}{when(w)}, {v} may leave out the {o.get('entity')}, and that is no fault")
         for v, w in takes_out_of(o, PUTS):

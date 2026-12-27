@@ -35,7 +35,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
 from asmh.evals import away_backup
-from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, hand_over
+from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, key_bytes, key_file
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/2"
 DEMONSTRATION_FILE = "key-recovery.json"
@@ -45,7 +45,7 @@ CUSTODY_ROOT = "kms_custody_root"
 OWN_PASSPHRASE = "own"
 ATTESTED: Mapping[str, str] = {"kept": "where you keep the copy of the keys", "backup_kept": "where you keep the backup, away from the computer",
                                "custody_passphrase": OWN_PASSPHRASE}
-_STEP = "tools/restore.md, 'The recovery copy of the keys'"
+_STEP = "tools/restore.md, 'Before a paid run'"
 
 
 def _status(port: Callable[..., Any] | None) -> Callable[..., Any]:
@@ -61,7 +61,7 @@ def _facts(doc: Mapping[str, Any], keys: Any = None, encryption_status: Callable
             raise PolicyDenied("the key service says nothing about the two key files")
         return dict(said)
     from asmh.security.api import key_file_facts
-    return key_file_facts({n: doc[n] for n in KEY_FILES}, status=_status(encryption_status))["keys"]
+    return key_file_facts({n: doc[n] for n in KEY_FILES}, status=_status(encryption_status), read=key_file)["keys"]
 
 
 def _fingerprints(doc: Mapping[str, Any], keys: Any = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, str]:
@@ -227,7 +227,7 @@ def make_away_backup(config: str | os.PathLike, to: str | os.PathLike, *, checko
     if not to.is_dir():
         raise ValidationError(f"{to} is no directory: is the drive connected?")
     _apart(to, doc, _status(encryption_status))
-    return away_backup.make(doc, to, Path(doc[KEY_FILE]).read_bytes(), backups=SM.backups(config, checkout=checkout), now=now())
+    return away_backup.make(doc, to, key_bytes(doc)[0], backups=SM.backups(config, checkout=checkout), now=now())
 
 
 def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
@@ -237,7 +237,7 @@ def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str,
     from asmh.security.api import seal_recovery_copy
     doc, to, check = _doc(config, checkout), Path(to).expanduser(), _status(encryption_status)
     _apart(to.parent, doc, check)
-    raw = seal_recovery_copy({name: Path(doc[name]).read_bytes() for name in KEY_FILES}, passphrase,
+    raw = seal_recovery_copy({name: key_file(doc[name]) for name in KEY_FILES}, passphrase,
                              made_at=now().strftime("%Y-%m-%dT%H:%M:%SZ"))
     _write_new(to, raw)
     return {"written": os.fspath(to), "copy": _digest(raw), "keys": _fingerprints(doc)}
@@ -302,7 +302,6 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     path = Path(config).expanduser().parent / DEMONSTRATION_FILE
     path.unlink(missing_ok=True)                       # an older demonstration; its attestation names it and stops counting
     _write_new(path, json.dumps(demo, indent=1, sort_keys=True).encode() + b"\n")
-    hand_over(path.parent, path)
     return {**demo, "written": os.fspath(path)}
 
 
@@ -347,7 +346,6 @@ def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         raise PolicyDenied("; ".join(bad), issues=bad)
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     head = away_backup.unpack(Path(away).expanduser(), to, keys[KEY_FILE], project=doc[OPERATIONS_PROJECT])
-    hand_over(to.parent, to, *to.rglob("*"))
     return {"written": os.fspath(to), "made_at": head["made_at"],
             "backups": [p.name for p in listing.entries(to / away_backup.BACKUPS, "backup-*")],
             "kms_copies": len(listing.entries(to / away_backup.CUSTODY, "kms-custody-*.bin"))}
@@ -358,7 +356,7 @@ def update_keys(config: str | os.PathLike, *, checkout: Path | str | None = None
     wrapped so that each names its project. The service opens nothing older, because it could not tell whose key it gives out."""
     from asmh.security.api import Kms, KmsCustody
     doc = _doc(config, checkout)
-    custodian, master = (Path(doc[n]).read_bytes() for n in KEY_FILES)
+    custodian, master = key_bytes(doc)
     live = Path(doc["data_root"]) / "kms.sqlite"
     if not live.is_file():
         return {"kms": "none yet", "copies": 0}
@@ -366,10 +364,7 @@ def update_keys(config: str | os.PathLike, *, checkout: Path | str | None = None
     custody.require_same_binding(live)
     kms = Kms(live, master=master)
     kms.custody = custody
-    out = {"kms": "up to date", "copies": custody.update(kms), "unreadable_copies": custody.unreadable()}
-    hand_over(Path(doc["data_root"]), *Path(doc["data_root"]).glob("kms.sqlite*"))
-    hand_over(Path(doc[CUSTODY_ROOT]), *Path(doc[CUSTODY_ROOT]).glob("kms-custody-*.bin"))
-    return out
+    return {"kms": "up to date", "copies": custody.update(kms), "unreadable_copies": custody.unreadable()}
 
 
 def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
@@ -383,7 +378,7 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     bad = unencrypted_paths({n: Path(doc[n]).parent for n in KEY_FILES}, status=encryption_status)
     bad += [f"{n} ({doc[n]}) is there and is another key" for n in KEY_FILES if Path(doc[n]).exists()
-            and key_fingerprint(n, Path(doc[n]).read_bytes()) != key_fingerprint(n, keys[n])]
+            and key_fingerprint(n, key_file(doc[n])) != key_fingerprint(n, keys[n])]
     bad = bad or _foreign(doc, keys, Path(config))
     if bad:
         raise PolicyDenied("nothing was written: " + "; ".join(bad), issues=bad)

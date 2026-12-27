@@ -39,12 +39,11 @@ from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, set
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
                              ReplacementApprovalNeeded, filled_in, load_suite, obligation_content, parse_public_key, project_attestation_body,
                              replaced_obligations, replacement_approval_body, sign_attestation, suite_checks, suite_problems, template_digest,
-                             verdict_body, verify_attestation, view_obligations, withheld)
+                             verdict_body, verify_attestation, declared_obligations, withheld)
 
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
 CORRECTION_FILE = "correction-packet.json"
-GIVEN_FILE = "given-to-service.json"          # tools/owner_round.py gave the answer to this packet to the service: nobody is asked for it again meanwhile
 REPLACEMENT_FILE, APPROVAL_FILE, APPROVAL_REFUSAL_FILE = "replacement-request.json", "replacement-approval.json", "approval-refused.txt"
 VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
 SOURCE_ITEM = "the source and the packaged product satisfy criterion "
@@ -126,7 +125,7 @@ def replacements(packet: Mapping, manifest: Mapping, given: Iterable[Mapping] = 
                                           packet.get("open_defects") or ()):
         keeps.setdefault(old["id"], set()).update(keep)
         versions.setdefault(old["id"], set()).add(old["version"])
-    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"], *view_obligations(manifest)] if o.get("mandatory", True)}
+    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"], *declared_obligations(manifest)] if o.get("mandatory", True)}
     out = [{k: r[k] for k in ("obligation", "by", "reason")} for r in given]
     for i, keep in sorted(keeps.items()):
         if any(r["obligation"] == i for r in out):
@@ -163,10 +162,13 @@ class QaManifestChannel:
             return []
         ready = not pv.manifest_problems(project_id)    # EV2-01: raises Unavailable in an outage: nobody is asked for anything
         cf = d / CORRECTION_FILE
-        if ready and packet.get("open_defects") and not holds(cf, packet):
+        doubts = pv.manifest_doubts(project_id) if ready and not packet.get("open_defects") else []
+        if ready and (packet.get("open_defects") or doubts) and not holds(cf, packet):
             d.mkdir(parents=True, exist_ok=True)        # VER-04: nothing is asked, but a QA who finds their manifest wrong needs it
             write_json_atomic(cf, packet)
-            self.log(f"A defect ticket is about {packet['open_defects']}. If the manifest and not the product is wrong, the QA person "
+            self.log((f"A defect ticket is about {packet['open_defects']}." if not doubts else
+                      f"The product check of the merged tree is undecided: {'; '.join(doubts)[:500]}.")
+                     + " If the manifest and not the product is wrong, the QA person "
                      f"answers {cf} (asmh.evals.qa_review answer)")
         got = placed(f, self.log) if self.answers is None else None
         if ready and self.answers is None and got is None:
@@ -206,7 +208,7 @@ class QaManifestChannel:
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def _answered(self, d: Path) -> None:
-        for x in (REPLACEMENT_FILE, APPROVAL_FILE, GIVEN_FILE, PACKET_FILE):          # nothing is asked any more; a changed design asks again
+        for x in (REPLACEMENT_FILE, APPROVAL_FILE, PACKET_FILE):          # nothing is asked any more; a changed design asks again
             if (there := placed(d / x, self.log)) is not None:
                 move_aside(d / x, there[0], "answered")
 
@@ -229,8 +231,7 @@ class QaManifestChannel:
             raise
         except AsmhError as exc:
             self._refused.add(sent)
-            for x in (REPLACEMENT_FILE, GIVEN_FILE):                 # the person is asked again
-                (d / x).unlink(missing_ok=True)
+            (d / REPLACEMENT_FILE).unlink(missing_ok=True)           # the person is asked again
             (d / REFUSAL_FILE).write_text(f"{type(exc).__name__}: {exc}"[:2000], encoding="utf-8")
             return ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         self._answered(d)
@@ -384,9 +385,10 @@ def _confirm(body: Mapping, ask: Callable[[str], str], what: str) -> None:
 
 
 def _left_out(manifest: Mapping) -> str:
-    """In plain words what the manifest excuses: the records its lists and pages may leave out. Nobody signs it unread."""
-    said = [s for o in view_obligations(manifest) for s in o["leaves_out"]]
-    return "The manifest says which records its lists and pages may leave out:\n" + "".join(f"  {s}\n" for s in said) if said else ""
+    """In plain words what the manifest says its lists and pages show and may leave out. Nobody signs it unread."""
+    said = [s for o in declared_obligations(manifest) if o["id"].startswith("view:")
+            for s in (f"{o['id'].removeprefix('view:')} shows the records of {o['shows']}", *o["leaves_out"])]
+    return "The manifest says what its lists and pages show and what they may leave out:\n" + "".join(f"  {s}\n" for s in said) if said else ""
 
 
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
@@ -447,7 +449,7 @@ def request_problems(request: Mapping) -> list[str]:
         out.append("the packet shown is not the one its author answered")
     if body["qa"] != request["author"]:
         out.append("it names another author than the signature")
-    new, old = {o["id"]: o for o in [*m["journeys"], *(m.get("checks") or []), *view_obligations(m)]}, {}
+    new, old = {o["id"]: o for o in [*m["journeys"], *(m.get("checks") or []), *declared_obligations(m)]}, {}
     for p in packet.get("previous") or []:
         old.setdefault(p["id"], []).append((p["version"], p["content"]))
     if not rows:                 # one left out here is refused by the plane: the approval names exactly what is shown
@@ -569,5 +571,5 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["GIVEN_FILE", "QaManifestChannel", "answer", "approve", "build_manifest", "decide", "key_id_of", "load_suite", "readiness_problems", "request_problems", "signed_with",
+__all__ = ["QaManifestChannel", "answer", "approve", "build_manifest", "decide", "key_id_of", "load_suite", "readiness_problems", "request_problems", "signed_with",
            "suite_checks", "suite_problems", "verdict_packet", "verdict_problems"]

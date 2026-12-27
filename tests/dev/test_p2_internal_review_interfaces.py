@@ -142,7 +142,8 @@ def test_p2a_02_the_author_is_told_in_the_run():
     ("CLI_COMMAND", {"command": "PORT=80 app export csv", "arguments": [], "exit_codes": [0]}),
     ("NUMERIC_ROUTINE", {"inputs": [], "outputs": ["pi"], "units": [], "tolerance": 0}),
     ("NUMERIC_ROUTINE", {"inputs": [], "outputs": ["v: number"], "units": {"v": "m/s"}, "tolerance": {"relative": 1e-6}}),
-    ("NUMERIC_ROUTINE", {"inputs": [], "outputs": [{"name": "v"}], "units": {"v": "m/s"}, "tolerance": "1e-6 relative"})])
+    ("NUMERIC_ROUTINE", {"inputs": [], "outputs": [{"name": "v"}], "units": {"v": "m/s"}, "tolerance": "1e-6 relative"}),
+    *(("NUMERIC_ROUTINE", {**NUMERIC, "tolerance": t}) for t in ({"y": 0}, [0.1, 0], {"y": {"abs": 0, "rel": 1e-6}}, "0", {"y": "1e-6"}))])
 def test_p2a_03_an_ordinary_signature_is_complete(kind, sig):
     assert compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems == []
 
@@ -169,7 +170,10 @@ def test_p2a_03_a_signature_that_says_nothing_is_still_refused(kind, sig, lacks)
     ("NUMERIC_ROUTINE", {**NUMERIC, "units": {}}, "units", "only where there are no inputs"),
     ("NUMERIC_ROUTINE", {**NUMERIC, "inputs": [], "units": {"mass": "kg", "result": "m"}}, "inputs", "units name ['mass']"),
     *(("NUMERIC_ROUTINE", {**NUMERIC, "tolerance": t}, "tolerance", "0 or more and finite") for t in (
-        float("nan"), float("inf"), -1, "-1", "nan", {"absolute": -1e-9}))])
+        float("nan"), float("inf"), -1, "-1", "nan", {"absolute": -1e-9},
+        # V-XDD-05: nothing stated is nothing stated, also inside an object and in words
+        {"y": None}, {"y": "x"}, {"y": ""}, {"y": True}, {"y": 0.1, "z": None}, {"y": {}}, {"y": {"abs": None}}, [0.1, None], [[]], "none", "n/a", " ",
+        True))])
 def test_none_is_refused_where_the_signature_itself_shows_something(kind, sig, lacks, why):
     """V-ZA-07, the owner's condition on CR-0076: a declared absence does not leave out what is needed. The refusal says what it read."""
     (said,) = sr08_interface(iface("IF-X", kind, sig, ["C1", "C2"]))

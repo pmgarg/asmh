@@ -20,7 +20,9 @@ asks over it (asmh/verify/controller_client.py):
 What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the plan, the tests it
 admits, the approvals of their reviews, the person's answer to a level 4 review, the policy bundle in force and the plane's time. All of
 it is in the service's ledger, by digest, and the plan itself in the sealed log. A lying control plane can so have the wrong thing verified;
-it cannot have a result that no run here gave, nor another program than the candidate's own started for it (:func:`start_command_problem`)."""
+it cannot have a result that no run here gave, and the command that starts the product must begin with a file of the candidate
+(:func:`start_command_problem`). What this does not stop (V-XCC-02): when the candidate itself has a script that runs its arguments, such as
+the usual ``docker-entrypoint.sh`` with ``exec "$@"``, a lying control plane can hand it another program. The command is in the sealed log."""
 from __future__ import annotations
 
 import argparse
@@ -453,8 +455,15 @@ def _evidence_id(envelope: Mapping[str, Any]) -> str:
     return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
 
 
-# what may stand between the interpreter and the candidate's own file: switches that bring no program of their own
-_SWITCH = re.compile(r"-[bBdEIOPqsSuv]+|-jar|-m")
+# what may stand between an interpreter and the candidate's own file: (switches alone, switches with a value). None brings a program.
+_NONE: tuple[str, str] = (r"(?!)", r"(?!)")
+_SHELL = (r"-[eux]+", r"-[eux]*o")
+_SWITCHES = {"python": (r"-[bBdEIOPqsSuv]+", r"-[WX]"), "sh": _SHELL, "bash": _SHELL, "dash": _SHELL, "java": (r"-jar|-ea|-Xm[sx]\d+[kKmMgG]?", r"(?!)"),
+             "node": (r"--(enable-source-maps|no-warnings|no-deprecation|trace-warnings|max-old-space-size=\d+)", r"(?!)")}
+# variables by which an interpreter, the loader or npm takes in code or options: never set by a start command
+_LOADS = re.compile(r"(?i)(PYTHON|NODE|NPM|LD_|BASH|JAVA|JDK|_JAVA|PERL|RUBY|GCONV|GLIBC).*|.*(PATH|_OPTIONS|_OPTS|OPT)|ENV|IFS|SHELLOPTS|PS4")
+FORMS = ("accepted are a file of the candidate, or an interpreter with a file, a folder with __main__.py or -m and a module of the candidate; "
+         "`npm start` or `npm run NAME` with the candidate's package.json; `env NAME=value` before any of them")
 
 
 def _files(repo: Path, commit: str) -> frozenset[str]:
@@ -467,21 +476,41 @@ def start_command_problem(argv: Sequence[str], files: Collection[str]) -> str:
     """V-YAA-01 (HLD section 8, FR-VR-01): why this command would not start the candidate's own program, or "". A black-box test asks
     whatever the plan starts, so the first thing that the command gives its interpreter must be a file of the candidate's tree; what comes
     after it is that program's. The plan's word is not enough: a command can carry a whole program of its own (``python -c``)."""
-    argv = [str(a) for a in argv]
+    why = _start_problem([str(a) for a in argv], files)
+    return f"{why}; {FORMS}" if why else ""
 
+
+def _start_problem(argv: list[str], files: Collection[str]) -> str:
     def own(name: str) -> bool:
         return PurePosixPath(name.removeprefix("/ws/")).as_posix() in files
-    if not argv or own(argv[0]):
-        return "" if argv else "it is empty"
+    if not argv:
+        return "it is empty"
+    if own(argv[0]):
+        return ""
     if not re.fullmatch(r"(/usr/(local/)?bin/|/bin/)?[A-Za-z][A-Za-z0-9.+_-]*", argv[0]):
         return f"{argv[0]:.80} is neither a file of the candidate nor an installed program"
-    for n, a in enumerate(argv[1:], 1):
-        if argv[n - 1] == "-m":
-            at = a.replace(".", "/")
-            return "" if own(f"{at}.py") or own(f"{at}/__main__.py") else f"the module {a:.80} is not in the candidate"
-        if own(a):
+    program, rest = argv[0].rsplit("/", 1)[-1], argv[1:]
+    if program == "env":
+        while rest and (name := re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", rest[0])):
+            if _LOADS.fullmatch(name[1]):
+                return f"{name[1]:.80} can bring another program"
+            rest = rest[1:]
+        return _start_problem(rest, files) if rest and not rest[0].startswith("-") else "env takes NAME=value and a command only"
+    if program == "npm":                                             # the candidate's package.json says what runs
+        run = re.fullmatch(r"start|run [A-Za-z0-9:._]+[A-Za-z0-9:._-]*", " ".join(rest[:rest.index("--")] if "--" in rest else rest))
+        return "" if run and own("package.json") else "npm starts what the candidate's package.json names, with arguments after -- only"
+    python = re.fullmatch(r"python[0-9.]*", program) is not None
+    alone, valued = _SWITCHES.get("python" if python else program, _NONE)
+    words = iter(rest)
+    for a in words:
+        if python and a == "-m":
+            at = (module := next(words, "")).replace(".", "/")
+            return "" if own(f"{at}.py") or own(f"{at}/__main__.py") else f"the module {module:.80} is not in the candidate"
+        if own(a) or python and own(f"{a}/__main__.py"):
             return ""
-        if not _SWITCH.fullmatch(a):
+        if re.fullmatch(valued, a):
+            next(words, "")
+        elif not re.fullmatch(alone, a):
             return f"{a:.80} comes before any file of the candidate"
     return "it names no file of the candidate"
 

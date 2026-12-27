@@ -43,7 +43,7 @@ from asmh.security.api import VIEW_RECORD
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
-BODY_AT = "body_at"                      # on the runner's computer; the person reads it there: sudo cat FILE
+BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
 # required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",

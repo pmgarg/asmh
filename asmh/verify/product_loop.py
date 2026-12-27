@@ -709,17 +709,42 @@ class ProductValidation:
                     "(a human reviewer decides; CR-0017)")
         return None
 
-    def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
-        """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
-        s = self._merge_session(project_id, host, tree=tree, target_revision=target_revision, candidate=candidate)
+    def undecided(self, project_id: str, session: Session) -> list[str]:
+        """Why nobody can say whether the product is right after this session (V-XDD-01): its reasons, when it is neither PASS nor FAIL, waits
+        for no review and left no defect to repair. Running it again answers the same, so a person has to change something."""
+        if session.verdict != "UNVERIFIABLE" or self.awaiting_review(project_id, session) \
+                or self.service(project_id).open_mandatory_defects(session.record["binding"]["artifact"]):
+            return []
+        return [str(r) for r in session.record.get("reasons") or []] or ["the session gave no reason"]
+
+    def _first(self, project_id: str, session: Session) -> bool:
+        """Whether the session is the only one of its stage, tree, manifest and environment."""
+        def of(s):
+            return s.record["stage"], s.record["binding"]["artifact"], s.manifest_digest, s.environment
+        return sum(of(s) == of(session) for s in self.service(project_id).sessions if s.executed) == 1
+
+    def manifest_doubts(self, project_id: str) -> list[str]:
+        """The reasons of the newest merge session, when it is undecided under the manifest in force: QA may answer them with another one."""
+        ma = self.registry(project_id).latest_active()
+        last = next((s for s in reversed(self.service(project_id).sessions) if s.record["stage"] == "MERGE_CANDIDATE"), None)
+        return self.undecided(project_id, last) if last is not None and ma is not None and last.manifest_digest == ma.digest else []
+
+    def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str,
+                            again: str | None = None) -> Session:
+        """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``). The first undecided one is
+        run once more; ``again``: the undecided session the owner lets run once more."""
+        s = self._merge_session(project_id, host, tree=tree, target_revision=target_revision, candidate=candidate, again=again)
+        if self.undecided(project_id, s) and self._first(project_id, s):       # what passes by (a machine under load) costs nobody a question
+            s = self._merge_session(project_id, host, tree=tree, target_revision=target_revision, candidate=candidate, again=s.id)
         if s.verdict == "PASS" and self.compat is not None:
             self.compat.analyse(project_id, tree=tree, target_revision=target_revision, candidate=candidate)
         return s
 
-    def _merge_session(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
+    def _merge_session(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str,
+                       again: str | None = None) -> Session:
         svc, req, env = self.service(project_id, host.repo), self.requirements(project_id), self.environment(project_id)
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
-        if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
+        if s is not None and s.id != again and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
             return s
         # CP33-IR01: a session an earlier process ended during is ABORTED (never current) before the tree runs again
         recover_attempts(self.engine, project_id, kind="product_session", live=LIVE, clock=self.clock)

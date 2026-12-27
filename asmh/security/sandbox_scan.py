@@ -34,6 +34,7 @@ import base64
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -124,30 +125,33 @@ def scan_filesystem(pid: int, ns: dict[bytes, str]) -> tuple[list[str], list[str
 
 
 def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
-    """Host directories mounted into the sandbox (its workspace, stores, sockets' directories). A program in the sandbox can close
-    a file or folder of its own; what cannot be read is reported, never left out. Returns (hits, unreadable)."""
+    """Host directories and single files mounted into the sandbox (its workspace, stores, sockets' directories, a configuration
+    file). A program in the sandbox can close a file or folder of its own; what cannot be read is reported, never left out.
+    Returns (hits, unreadable)."""
     hits, unreadable = [], []
 
     def closed(e: OSError) -> None:
         if not isinstance(e, FileNotFoundError):
             unreadable.append(f"mount:{os.fspath(e.filename)}:{type(e).__name__}")
+
+    def look(p: str) -> None:
+        try:
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                return
+            found = _scan_file(p, ns)
+        except FileNotFoundError:
+            return                                  # removed between listing and reading: holds nothing any more
+        except OSError as e:
+            unreadable.append(f"mount:{p}:{type(e).__name__}")
+            return
+        hits.extend(f"mount:{p}:{label}" for label in sorted(found))
     for root in paths:
-        for d, _, files in os.walk(root, onerror=closed):
-            for fn in files:
-                p = os.path.join(d, fn)
-                if os.path.islink(p) or not os.path.isfile(p):
-                    continue
-                s = _Stream(ns)
-                try:
-                    with open(p, "rb") as f:
-                        while chunk := f.read(CHUNK):
-                            s.feed(chunk)
-                except FileNotFoundError:
-                    continue                        # removed between listing and reading: holds nothing any more
-                except OSError as e:
-                    unreadable.append(f"mount:{p}:{type(e).__name__}")
-                    continue
-                hits += [f"mount:{p}:{label}" for label in sorted(s.found)]
+        if os.path.isdir(root):
+            for d, _, files in os.walk(root, onerror=closed):
+                for fn in files:
+                    look(os.path.join(d, fn))
+        else:
+            look(os.path.realpath(root))            # one file, by itself or through the link the mount was given as
     return hits, unreadable
 
 

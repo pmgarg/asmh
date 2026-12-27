@@ -509,8 +509,11 @@ def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = 
             p = Path(dirpath) / f
             if Path(f.removesuffix(".tmp")).suffix in skip_suffixes or p.is_symlink() or not p.is_file():
                 continue
-            with open(p, "rb") as fh:
-                head = fh.read(len(MAGIC) * 2)
+            try:
+                with open(p, "rb") as fh:
+                    head = fh.read(len(MAGIC) * 2)
+            except FileNotFoundError:                                # deleted or put in its place meanwhile: another trial's job or writer
+                continue
             if f.endswith(".sealed.log"):
                 try:
                     ok = all(is_sealed_bytes(base64.b64decode(line, validate=True)[:len(MAGIC)])

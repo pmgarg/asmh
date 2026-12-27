@@ -442,9 +442,10 @@ class IntegrationWorker:
         """Checkpoint 23 B7: count a silent wait of the request, escalate a spent return bound, clear on progress."""
         if self.waits is None:
             return a
-        if a.get("action") == "ESCALATION_NEEDED":
+        if a.get("action") in ("ESCALATION_NEEDED", "UNDECIDED"):
             b = self.waits.escalate(project_id, key, str(a.get("reason") or "integration return bound spent"),
                                     details={"merge_request": a.get("merge_request"), "task": a.get("task"),
+                                             **({"session": a["session"]} if a.get("session") else {}),
                                              "reasons": [str(r)[:300] for r in a.get("reasons") or ()][:10]})
             return dict(a, bound=b, escalation=b.get("escalation"))
         if self._counted(a) and not a.get("owner_ask") and not a.get("task_bounded"):
@@ -456,6 +457,12 @@ class IntegrationWorker:
             return a
         self.waits.clear(project_id, key)
         return a
+
+    def _run_again(self, project_id: str, key: str) -> str | None:
+        """The undecided product session the owner's GRANTED escalation of this request names: it runs once more."""
+        if self.waits is None or not self.waits.owner_granted(project_id, key):
+            return None
+        return (((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}).get("session")
 
     def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
         # cold review 4 N4-03: a request that is no longer for its task's current candidate is closed SUPERSEDED (no
@@ -518,7 +525,8 @@ class IntegrationWorker:
             # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
             s = self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
                                                  target_revision=cur.record["target_revision"],
-                                                 candidate=mr.requested_commit)
+                                                 candidate=mr.requested_commit,
+                                                 again=self._run_again(project_id, f"merge:{mr_id}"))
             # run 39 (CR-0017): a session left UNVERIFIABLE by a human source review still REQUESTED waits for the human
             # (authorise would refuse the request for good); once decided, validate_merge_tree runs the session again
             pending = self.product.awaiting_review(project_id, s)
@@ -526,6 +534,10 @@ class IntegrationWorker:
                 return {"action": "WAITING", "reason": f"awaiting the human judged review of the source (approvals "
                                                        f"{pending}) on merge-tree session {s.id}",
                         "owner_ask": list(pending)}          # an explicit human ask is open (bounded by its expiry)
+            if (doubts := self.product.undecided(project_id, s)):      # V-XDD-01: the same session every round, so it is asked now
+                return {"action": "UNDECIDED", "session": s.id, "reasons": doubts,
+                        "reason": f"the product check of the merged tree is undecided (session {s.id}): {'; '.join(doubts)[:600]}. GRANTED runs "
+                                  "it once more; before that QA can sign a runtime manifest that decides it (correction-packet.json)"}
             # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
             ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}

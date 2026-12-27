@@ -117,7 +117,7 @@ def test_dry_run_prints_the_two_luks2_volumes_and_changes_nothing(tmp_path):
         assert f"[dry-run] cryptsetup luksFormat --type luks2 --verify-passphrase {tmp_path}/containers/{v}.luks" in out
         assert f"[dry-run] cryptsetup open --type luks2 {tmp_path}/containers/{v}.luks {v}" in out
     for name in ("kms-custodian.key", "kms-wrapping.key"):
-        assert f"chmod 0600 {tmp_path}/base/custody/{name}" in out
+        assert f"chmod 0600 '{tmp_path}/base/custody/{name}.new'" in out
     assert f"ASMH_DATA_PROTECTION_CONFIG={tmp_path}/cfg/data-protection.json" in out
     assert not (tmp_path / "base").exists() and not (tmp_path / "containers").exists()
     assert not (tmp_path / "cfg").exists()

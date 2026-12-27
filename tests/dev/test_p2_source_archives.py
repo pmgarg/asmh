@@ -326,7 +326,8 @@ def test_only_the_test_command_sees_the_archive_read_only(base_registry, host, t
         ok, why, _ = s.build()
         assert ok, why
         got = s.own_tests()
-        assert got[0] == "PASS" and got[3]["test_archives"] == [aid], got
+        assert got[0] == "PASS" and got[3]["test_archives"] == [
+            {"admission": aid, "tree": lock[0]["version"].partition(".")[2]}], got          # V-XDD-02: what the suite was given
         assert not list((s._sb._work / "prefix").rglob("a"))                                      # not in the installed product
     ctl.revoke(aid, reason="withdrawn", by={**OWNER, "role": "owner"})
     for tool in (NativeToolchain(place_archive=ctl.place), NativeToolchain()):                    # revoked; no controller

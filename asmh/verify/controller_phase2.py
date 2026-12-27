@@ -8,15 +8,17 @@ repository's own command there, and nothing of it in the control plane's account
 
 A product session's own part of phase 2 is in asmh/verify/controller_product.py.
 
-What the control plane says and the service cannot check: the deployed phase, which admission a dependency or a source archive has (it hands
-their files over), and that it handed over every calibration it holds. The files' digest and the calibration are in the ledger; the phase shows in
-the environment that the evidence names. A calibration counts only with a QA person's signature under this service's own register, on
+What the control plane says and the service cannot check: the deployed phase, that a package or a source archive is admitted, and that it handed
+over every calibration it holds. A package's wheels are the ones the candidate's commit lists by sha256; a source archive's git tree is in the
+result (asmh.verify.native_verify), so a reader can hold it against the admission. The files' digest and the calibration are in the ledger; the
+phase shows in the environment that the evidence names. A calibration counts only with a QA person's signature under this service's own register, on
 this machine and with the harness in force; the first one a candidate is measured under stays its only one. An allowance to leave a test of the
 library's own suite out counts only with the signature of somebody in this service's own reviewer register (:func:`signers`), and so does a
 decision that a finding of the exploration is no defect (:func:`decisions`)."""
 from __future__ import annotations
 
 import io
+import shutil
 import tarfile
 import threading
 from pathlib import Path
@@ -51,21 +53,43 @@ def recorders(phase: int) -> dict[str, str]:
 # ------------------------------------------------------------------------------------------------------ files from the control plane
 def handed(job: Any, kind: str) -> Callable[..., None]:
     """``install`` or ``source_archive`` as the verifier calls it: ``(admission_id, target, subject=, ...)``. The control plane's controller
-    re-establishes the admission and answers with the files, which are written here."""
-    def place(admission_id: str, target: Path, **about: Any) -> None:
+    re-establishes the admission and answers with the files, which are written here. For ``install`` these are wheels: only those the candidate's
+    commit lists by sha256 are unpacked (V-XDD-02: before, whatever tree the trial handed over was imported beside the product)."""
+    def place(admission_id: str, target: Path, *, declared: Sequence[tuple[str, str, str]] | None = None, **about: Any) -> None:
+        if kind == "install":
+            if declared is None:
+                raise ValidationError("an install names what the candidate's commit lists")
+            about = {**about, "declared": [list(e) for e in declared]}
         got = job.ask(kind, admission_id=admission_id, **about)
         if not isinstance(got, Mapping) or not isinstance(got.get("files"), bytes):
             if isinstance(got, Mapping) and got.get("error") == "ExecutorUnavailable":
                 raise ExecutorUnavailable(str(got.get("detail"))[:600])      # its source or its machine failed: waited out, no result
             raise S.call_raised(got) if isinstance(got, Mapping) else ValidationError(f"the control plane has no {kind} for this verification")
-        Path(target).mkdir(parents=True, exist_ok=True)
-        try:
-            with tarfile.open(fileobj=io.BytesIO(got["files"]), mode="r:") as t:
-                t.extractall(target, filter="data")
-        except (tarfile.TarError, EOFError, ValueError) as e:
-            raise ValidationError(f"the files of {admission_id} are refused: {type(e).__name__}: {e}"[:400]) from None
+        if kind == "install":
+            with workdirs.held("wheels") as d:
+                _unpacked(got["files"], Path(d), admission_id)
+                try:
+                    S.place_wheels(Path(d), declared, Path(target))
+                except S.InstallRefused:
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise
+                except ValidationError as e:   # the plane found the entries admitted, so other files are its fault and say nothing of the product
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise ExecutorUnavailable(f"the control plane handed over other files than the candidate lists for {admission_id}: "
+                                              f"{e.detail}"[:600]) from None
+        else:
+            _unpacked(got["files"], Path(target), admission_id)
         job.took.append({"kind": kind, "admission": admission_id, "files": bytes_digest(got["files"])})
     return place
+
+
+def _unpacked(files: bytes, target: Path, admission_id: str) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(files), mode="r:") as t:
+            t.extractall(target, filter="data")
+    except (tarfile.TarError, EOFError, ValueError) as e:
+        raise ValidationError(f"the files of {admission_id} are refused: {type(e).__name__}: {e}"[:400]) from None
 
 
 # ------------------------------------------------------------------------------------------------------ calibrations

@@ -187,6 +187,12 @@ def test_at_nfr_se_03_what_a_sandbox_closed_is_unreadable_never_left_out(tmp_pat
     ws = _closed_folder(tmp_path)
     ns = sandbox_scan.needles(["a-secret-of-ours"])
     assert sandbox_scan.scan_paths([ws], ns) == ([], [])
+    # a single file can be a mount too (the agent VM's config.json); before, a folder was taken for granted and the file never read
+    one = tmp_path / "config.json"
+    one.write_text('{"k": "a-secret-of-ours"}')
+    assert sandbox_scan.scan_paths([one], ns) == ([f"mount:{one}:secret#0"], [])
+    (tmp_path / "gone").symlink_to(tmp_path / "nowhere")
+    assert sandbox_scan.scan_paths([tmp_path / "gone"], ns) == ([], [])
     real_scandir, real_open = os.scandir, open
 
     def scandir(path="."):
@@ -198,6 +204,14 @@ def test_at_nfr_se_03_what_a_sandbox_closed_is_unreadable_never_left_out(tmp_pat
         if str(path).endswith("/b.txt"):
             raise PermissionError(13, "Permission denied", str(path))
         return real_open(path, *a, **kw)
+    def lstat(path, *a, **kw):
+        if str(path).startswith("/closed/"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lstat(path, *a, **kw)
+    real_lstat = os.lstat
+    monkeypatch.setattr(sandbox_scan.os, "lstat", lstat)
+    assert sandbox_scan.scan_paths(["/closed/config.json"], ns) == ([], ["mount:/closed/config.json:PermissionError"])
+    monkeypatch.setattr(sandbox_scan.os, "lstat", real_lstat)
     monkeypatch.setattr(sandbox_scan.os, "scandir", scandir)
     monkeypatch.setattr(sandbox_scan, "open", opened, raising=False)
     hits, unreadable = sandbox_scan.scan_paths([ws], ns)

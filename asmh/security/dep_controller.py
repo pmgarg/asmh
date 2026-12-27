@@ -42,7 +42,7 @@ from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, 
 from asmh.security.admission import NA, OrgContext, admit_closure
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource, json_answer, usable
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
-                                       _EXACT, _norm, bind_closure, install_admitted, wheel_metadata)
+                                       _EXACT, _norm, bind_closure, hand_over_wheels, install_admitted, listed_problem, wheel_metadata)
 from asmh.security.pep740 import verify_provenance
 from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, requirement_extras,  # noqa: F401
                                   satisfies, version_key)
@@ -500,20 +500,26 @@ class DependencyController:
         return ca
 
     def install(self, admission_id: str, target: Path, *, subject: Mapping[str, Any], purpose: str = "product",
-                python: str | None = None) -> InstallReport:
+                python: str | None = None, declared: Sequence[tuple[str, str, str]] | None = None, wheels: bool = False) -> InstallReport:
         """Install the admitted closure after re-establishing current authority (`current`). `purpose` is what the
         install is for: a product install (the product's build environment) needs a product-scope admission; a
-        scratch admission (A-R3-4, research experiments) never installs into a product."""
+        scratch admission (A-R3-4, research experiments) never installs into a product. `declared`: what a candidate
+        lists under the admission, refused when it is anything else. `wheels`: the wheels themselves, not an installed tree (`hand_over_wheels`)."""
         if purpose not in ("product", "scratch_experiment"):
             raise ValidationError("purpose is product or scratch_experiment")
         ca = self.admissions.load(admission_id)
         if purpose == "product" and ca.scope != "product":
             raise InstallRefused(f"admission {admission_id} is a {ca.scope} admission: never a product install")
+        if declared is not None and (why := listed_problem(ca, declared)):
+            raise InstallRefused(f"admission {admission_id}: {why}")
         self.current(admission_id, subject=subject)
+
+        def place() -> InstallReport:
+            if wheels:
+                return hand_over_wheels(admission_id, admissions=self.admissions, wheelhouse=self.wheelhouse, target=target)
+            return install_admitted(admission_id, admissions=self.admissions, wheelhouse=self.wheelhouse, target=target, python=python)
         # checkpoint 28 (CP27-02): the install is admitted for the requester's run immediately before it runs
-        return self._admitted(self.admissions.requester(admission_id),
-                              lambda: install_admitted(admission_id, admissions=self.admissions,
-                                                       wheelhouse=self.wheelhouse, target=target, python=python), None)
+        return self._admitted(self.admissions.requester(admission_id), place, None)
 
     def revoke(self, admission_id: str, *, reason: str, by: Mapping[str, Any]) -> None:
         """Revoke a committed admission (a security approver's or the owner's decision, or the controller's on a
