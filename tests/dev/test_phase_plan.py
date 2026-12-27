@@ -74,7 +74,7 @@ def test_shared_files_have_explicit_owners(branch):
 
 @pytest.mark.parametrize("path", [".github/workflows/ci.yml", "governance/plans/phase1-workstreams.json",
                                   "tools/check_phase_plan.py", "governance/policies/x.json", "acceptance/S1.1.1.json",
-                                  "governance/change-requests/CR-0009.md"])
+                                  "governance/change-requests/CR-0009.md", "asmh/core/contracts/approved-policies.json"])
 def test_protected_paths_are_refused_on_every_workstream_branch(path):
     for b in ("phase1/ws-a-core", "phase1/ws-b-policy"):
         assert "protected path" in "\n".join(cpp.check_changes(PLAN, b, [path]))
@@ -165,7 +165,7 @@ INTEG = PLAN["integration_branch"]
 REFS = {"origin/phase1/ws-c-api": {"asmh/api/server.py": "c1", "asmh/adapters/sdk.py": "c2"},
         "origin/phase1/ws-b-policy": {"asmh/api/server.py": "b1", "asmh/policy/engine.py": "b2"},
         "origin/phase1/ws-d-batch-14": {"asmh/sched/integration/githost.py": "d1"},
-        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1"},
+        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1", "asmh/core/contracts/approved-policies.json": "g1"},
         "origin/governance/self-made": {".github/workflows/ci.yml": "mine", "governance/policies/x.json": "mine"}}
 
 
@@ -223,6 +223,9 @@ def test_one_thread_owns_all_phase1_code(fake_git, path, blob, ok):
     ("governance/policies/x.json", "mine", False),
     (".github/workflows/ci.yml", None, False),            # deleted here, kept there
     ("tools/requirement_verdict.py", "x", False),         # on no governance branch
+    ("asmh/core/contracts/approved-policies.json", "g1", True),      # the owner's record beside the verbatim copies: as merged, or not
+    ("asmh/core/contracts/approved-policies.json", "x", False),
+    ("asmh/core/contracts/approved-policies.json", None, False),
     ("asmh/sched/composition.py", "x", True)])
 def test_a_branch_in_no_lane_changes_protected_paths_only_as_on_a_governance_branch(fake_git, branch, path, blob, ok):
     """SW4-06: a claude/* branch had no check at all of the protected paths of the plan."""

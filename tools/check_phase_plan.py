@@ -9,7 +9,8 @@ Fails (exit 1) when:
  3. a story of a phase that is not authorised has left NOT_STARTED, or risk R31 is no longer OPEN without treatment
     evidence and an owner decision (release, deploy and operations stay disabled until phases 4 and 6);
  4. with --changed (PR mode): a workstream branch changes a path outside its own packages, the shared paths and the
-    extra paths of its own stories, or any branch changes a forbidden path or a path disabled until a later phase;
+    extra paths of its own stories, or any branch changes a forbidden path (one the plan names as protected is judged by
+    rules 5 and 5b) or a path disabled until a later phase;
  5. (owner review 2026-12-12) a phase branch whose name is not a recognised workstream or governance branch; a workstream
     branch that changes a protected path (plan, CI, policies, acceptance, risk decisions), another workstream's owned
     file, or an existing shared file it does not own; a workstream branch whose ledger change touches another
@@ -417,7 +418,9 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
     for f, st in changes:
         for p, why in plan.get("forbidden_paths", {}).items():
-            if _under(f, p) and not _verbatim_addition(plan, f, st, p, head):
+            # a file the plan names as protected inside such a directory (approved-policies.json: no baseline copy, the owner's record)
+            # goes the way of every protected path: changed on the governance line, elsewhere exactly as merged there
+            if _under(f, p) and f not in plan.get("protected_paths", []) and not _verbatim_addition(plan, f, st, p, head):
                 errors.append(f"{f}: forbidden path ({why})")
         for p, ph in plan.get("disabled_until_phase", {}).items():
             if _under(f, p) and phase < ph:
