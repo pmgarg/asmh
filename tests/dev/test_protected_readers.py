@@ -958,7 +958,6 @@ ELSEWHERE = {
     "evals/z6:Z6Ingestor._stored_problem": "every fault is a problem by name: tests/dev/test_z6*.py",
     "evals/z6:Z6Ingestor._load_problem": "every fault is a problem by name: tests/dev/test_z6*.py",
     "evals/z6:Z6Ingestor.admissions": "after load() checked the same manifest against the log",
-    "verify/controller_bodies:_written": "False for whatever does not read or is not the packet whole: it is written again",
     "evals/review_files:holds": "False for whatever does not read: the packet is written again",
     "gates/catalogue:read_gate_item_overlay": PACKAGED, "gates/standards:control_records": PACKAGED,
     "gates/profiles:read_bundle": "every file against the digests of the bundle's manifest: tests/dev/test_profiles*.py",

@@ -456,7 +456,7 @@ def test_a_held_settled_unfinished_task_is_not_completed(p):  # noqa: F811
     vc.recover = lambda pid: []
     vc.pending = lambda pid: []
     vc.settled_unfinished = lambda pid: ["tsk_x"]
-    vc.complete = lambda tid: pytest.fail("a held verification must not be completed")
+    vc.complete = lambda tid, **k: pytest.fail("a held verification must not be completed")
     assert [o["action"] for o in vc.work(p.prj)] == ["HELD"]
 
 

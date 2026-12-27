@@ -112,7 +112,9 @@ jobs:
         run: |
           ALLOWANCE="$(uv run --frozen python -I -B tools/trial_allowance.py --reservation "$LEDGER_RUN" --budget "$BUDGET")"
           echo "allowance_usd=$ALLOWANCE" >> "$GITHUB_OUTPUT"
-          echo "dispatch budget USD $BUDGET, this generation's allowance USD $ALLOWANCE"
+          WHOLE="$(uv run --frozen python -I -B tools/trial_allowance.py --whole --reservation "$LEDGER_RUN" --budget "$BUDGET")"
+          echo "trial_budget_usd=$WHOLE" >> "$GITHUB_OUTPUT"
+          echo "dispatch budget USD $BUDGET, this generation's allowance USD $ALLOWANCE of the whole trial's USD $WHOLE"
       - name: Aggregate model budget bound to the dispatch's reservation (owner cap across all workstreams and runners)
         env:
           BUDGET: ${{ steps.allowance.outputs.allowance_usd }}
@@ -196,11 +198,12 @@ jobs:
           done
       - name: Scale preflight, strict (USD 0; real Pi runtime, scripted model; any size finding stops the paid run)
         # cold review P1-7: tools/scale_preflight.py as the paid run's gate, for the dispatch's own model and this
-        # generation's allowance (N2-14; --strict also refuses to run without them). Prints sizes, counts and reasons
-        # only, never a prompt
+        # generation's allowance (N2-14; --strict also refuses to run without them). A task's share is a share of the
+        # whole trial's budget, on a resume too (V-P1B-05). Prints sizes, counts and reasons only, never a prompt
         env:
           ASMH_MODEL_ID: ${{ inputs.model }}
           ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
+          ASMH_TRIAL_BUDGET_USD: ${{ steps.allowance.outputs.trial_budget_usd }}
         run: uv run --frozen python tools/scale_preflight.py --strict --report "$RUNNER_TEMP/scale-preflight.json"
       - name: "Execution identity again just before the paid trial (USD 0, CP21-04): earlier steps left nothing in the checkout"
         run: .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"

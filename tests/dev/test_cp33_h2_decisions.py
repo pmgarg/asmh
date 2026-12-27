@@ -75,7 +75,9 @@ def test_sw3_01_an_unanswered_discovery_is_open_for_a_week_then_asked_again_and_
         assert new.data[k] == old.data[k]
     assert later(p, hours=2) == ["DISCOVERY"] and len(asks(p, "DISCOVERY")) == 2       # asked once per lapse
     p.grant(new.entity_id)
-    assert later(p, hours=1) == [] and p.state("project", p.prj) == "REQUIREMENTS"
+    assert later(p, hours=1) == []
+    p.tick()                                                    # the run is long gone: its task is cancelled, and the project moves
+    assert later(p, minutes=1) == [] and p.state("project", p.prj) == "REQUIREMENTS"
 
 
 def test_sw3_01_a_no_is_never_asked_again_and_neither_is_a_question_about_an_older_report(p):
