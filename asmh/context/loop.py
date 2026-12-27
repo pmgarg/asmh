@@ -59,7 +59,7 @@ def fingerprint(tool: str, args: Mapping[str, Any]) -> str:
 
 
 # what a run writes beside its work, never a state of it: caches, logs, what a test command reports, a finished build, its own notes
-_NO_WORK_DIRS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".venv", "venv", "htmlcov",
+_NO_WORK_DIRS = frozenset({".git", ".asmh", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".venv", "venv", "htmlcov",
                            ".nyc_output"})
 _NO_WORK_TOP = frozenset({"tmp", "logs", "dist", "coverage"})               # only at the top: src/logs is a source folder
 _NO_WORK_FILES = re.compile(r"\.(?:log|tmp|temp|pyc|swp|bak|orig|rej|pid)$|~$|^nohup\.out$|^\.coverage"
