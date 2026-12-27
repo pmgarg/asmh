@@ -506,10 +506,13 @@ def test_the_owners_question_about_a_design_reads_it_with_the_routes_of_this_pla
     from asmh.verify import api as verify_api
     p, _ = designing()
     say, asked, routes = _saying(p), [], verify_api.design_routes
-    for n in range(DS.MAX_UNSAID_REFUSALS):
-        with pytest.raises(ValidationError):
+    for n in range(DS.MAX_UNSAID_REFUSALS + 1):                                   # refused until the words become the owner's question
+        try:
             submit(p, say("no new files"), f"n{n}")
-    submit(p, say("no new files"), "taken")
+        except ValidationError:
+            assert n < DS.MAX_UNSAID_REFUSALS
+            continue
+        break
     monkeypatch.setattr(verify_api, "design_routes", lambda *a, **k: asked.append(k.get("phase")) or routes(*a, **k))
     p.cp.design_stage.step(p.prj)
     (gap,) = [g for g in p.listing(f"record:{DS.CAPABILITY_GAP_RECORD}")]

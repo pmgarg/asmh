@@ -285,6 +285,11 @@ class RunnerApprovalReviewer:
             return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
         if item.get("kind") in STATED_BY_API:
             return f"{item['kind']}: {item.get('action')}. The signing round has no item for this; the run is resumed after it"
+        if item.get("kind") == "STAGE_WORK_REFUSED":           # it only tells what the task's escalation is about: answered with that one
+            with self.p.store.read() as u:
+                asked = any(a.state == "REQUESTED" and a.data.get("kind") == "ESCALATION" and thaw(a.data.get("subject")) == {
+                    "type": "task", "id": item.get("task")} for a in u.projections.list("approval"))
+            return "" if asked else f"{item['kind']}: {item.get('refused')}. The owner's no to its escalation stands: the requirement behind it has to change"
         return next((w["sign"] for w in self.waiting() if w["approval"] == item.get("approval") and not w["signer_roles"]), "")
 
     @staticmethod
