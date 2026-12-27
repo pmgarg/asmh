@@ -257,7 +257,7 @@ def test_the_signing_round_shows_a_ticket_and_a_question_and_takes_each_answer_t
             waits.clear()
             return {"ticket": target["ticket"], "closed_by": target["session"]}
     question = {"consultation": "cns-1", "digest": "sha256:" + "1" * 64, "question": "Which port?", "options": ["8080", "9090"], "task": "tsk-1"}
-    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(
+    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(engine=ops.cp.engine,
         open_questions=lambda project: [question] if len(seen) < 2 else [],
         answer_question=lambda project, target, who: (seen.append((dict(target), who["id"])), {"id": "cns-1", "task": "tsk-1", "answer": target["choice"]})[1]))
     ops.cp.products[ops.prj] = Products()
