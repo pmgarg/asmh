@@ -182,6 +182,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.allowed_skips:mandatory_texts": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
+                                            "decides nothing",
     "verify.recovery_qualification:_main": "CLI exit code for the person running a report; the decision is "
                                            "verify.recovery_qualification:accuracy_report (registered)",
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "

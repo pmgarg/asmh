@@ -16,12 +16,13 @@ import tarfile
 import pytest
 
 from asmh.arch.quality import quality_gate
-from asmh.core.api import PreconditionFailed, ReadView, record_digest
+from asmh.core.api import PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.sched.integration.worker import merge_checks
 from asmh.sched.phase2_gates import NOTHING_MEASURES
 from asmh.verify.api import latency, measures, of_run
 from asmh.verify.behaviour import measured
 from asmh.verify.microvm import peak_memory_of
+from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
@@ -96,9 +97,20 @@ def test_a_missed_target_refuses_the_merge_although_every_test_passes(flow, targ
 
 
 @needs_grader
-def test_the_design_is_refused_for_a_target_nothing_measures(flow):  # noqa: F811
+def test_the_design_is_refused_for_a_target_nothing_measures(flow, monkeypatch):  # noqa: F811
+    """CR-0090: its author is told once and may show the same criterion another way; the same design again stops at its gate."""
+    design, told = IF.accepted_design, []
+
+    def again(*args, **kw):
+        try:
+            return design(*args, **kw)
+        except ValidationError as e:
+            told.append(str(e))
+            return design(*args, **kw)
+    monkeypatch.setattr(IF, "accepted_design", again)
     with pytest.raises(PreconditionFailed) as e:
         flow(nfrs=[("reliability", "availability >= 99.9 %")])
+    assert len(told) == 1 and "needs a measurement harness" in told[0] and "Never leave the criterion out" in told[0]
     assert "needs a measurement harness" in str(e.value.extensions["failed"])
 
 
