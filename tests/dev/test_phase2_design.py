@@ -228,7 +228,9 @@ def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_and_neve
     assert criterion in str(e.value) and current(p) is None
     submit(p, say("none"), "s2")
     assert not DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
-    submit(p, say("DATABASE: one row is added"), "s3")                             # said for certain: the owner's question, as before
+    with pytest.raises(ValidationError):                                            # said for certain: one attempt at a verifiable form (CR-0090),
+        submit(p, say("DATABASE: one row is added"), "s3")
+    submit(p, say("DATABASE: one row is added"), "s4")                              # then the owner's question
     assert DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
 
 
