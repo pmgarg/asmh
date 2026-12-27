@@ -53,7 +53,7 @@ class People:
         return r["id"]
 
     def result(self, rid):
-        code, r = self.run("olivia", "artifacts", "get", self.p.prj, rid)
+        code, r = self.run("olivia", "requests", "status", self.p.prj, rid)
         assert code == 0, r
         return r["status"], r.get("result")
 
@@ -260,11 +260,17 @@ def test_a_reviewer_decides_a_regression_scenario_at_the_terminal(people):
     wait = [x.data for x in p.listing("record:persistent_wait") if x.data["key"] == "regression-scenario-review"][0]
     assert first in wait["escalation"]["reason"] and "asmh regressions review" in wait["escalation"]["reason"]
     # ---- the reviewer reads it with the bindings it can take; a contributor learns nothing
-    code, view = h.run("rita2", "artifacts", "get", p.prj, first)
-    assert code == 0 and view["status"] == "PROPOSED" and view["scenario"]["id"] == first and view["defect"]
+    code, views = h.run("rita2", "regressions", "list", p.prj)
+    assert code == 0, views
+    (view,) = [v for v in views["items"] if v["id"] == first]
+    assert view["status"] == "PROPOSED" and view["scenario"]["id"] == first and view["defect"]
     assert TD.binding(p) in view["bindings"]
-    code, r = h.run("carl", "artifacts", "get", p.prj, first)
-    assert code == 1 and first not in json.dumps(r).replace(f"artifact {first} not found", "")
+    code, r = h.run("carl", "regressions", "list", p.prj)
+    assert code == 1 and first not in json.dumps(r)
+    code, r = h.run("rita2", "artifacts", "get", p.prj, first)                       # it is no K5 artifact (decision 11)
+    assert code == 1 and r["status"] == 404
+    code, r = h.run("olivia", "requests", "status", p.prj, "art_none")
+    assert code == 1 and r["status"] == 404
 
     def review(who, sid, **body):
         code, r = h.run(who, "regressions", "review", p.prj, sid, "--body", json.dumps(body))

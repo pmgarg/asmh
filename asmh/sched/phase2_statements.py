@@ -15,8 +15,8 @@ What it trusts: the record the API wrote as the authenticated caller. The writer
 person it names, a human, and nobody may have written the record since. That person decides when the plane's directory gives them
 the role (the token's role alone is not enough); a statement of anybody else asks the person who has the role for a REVIEW
 bound to the statement's exact digest, and only that grant applies it, as the approver's decision. A statement older than the
-registry in force, or than an applied one about the same basis or rule, changes nothing. The outcome and its reason are written on the request (APPLIED or REFUSED), which
-``asmh artifacts get`` shows; it cannot be accepted as a product request."""
+registry in force, or than an applied one about the same basis or rule, changes nothing. The outcome and its reason are written on the
+request (APPLIED or REFUSED), which ``asmh requests status`` shows; it cannot be accepted as a product request."""
 from __future__ import annotations
 
 import json
@@ -221,8 +221,8 @@ class Statements:
         if asked and asked.get("scenarios") != ids:
             self.cp.waits.settle(pid, WAIT_SCENARIOS)                        # the open ask names other scenarios
         self.cp.waits.escalate(pid, WAIT_SCENARIOS, (
-            f"{len(ids)} regression scenarios wait for a person's review: {', '.join(ids[:8])}. Read one with `asmh artifacts get "
-            f"{pid} <scenario id>` (QA, reviewer or owner) and decide it with `asmh regressions review {pid} <scenario id> --body "
+            f"{len(ids)} regression scenarios wait for a person's review: {', '.join(ids[:8])}. Read them with `asmh regressions list "
+            f"{pid}` (QA, reviewer or owner) and decide it with `asmh regressions review {pid} <scenario id> --body "
             "'{\"decision\": \"ACCEPT\", \"reason\": \"...\", \"criterion\": \"<criterion id>\", \"obligation_id\": \"<obligation id>\"}'` "
             "(or REJECT or SPEC_GAP with a reason)"), details={"scenarios": ids}, hold=False)
         return [{"action": "SCENARIO_REVIEW_NEEDED", "scenarios": ids}]

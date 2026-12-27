@@ -633,10 +633,6 @@ class ApiApp:
                 owner = None if p is None else self._project_of(u, p)
             if p is not None and owner == req.project_id:
                 return Response(200, artifact_record(self.engine.store, p, kind, req.project_id))
-        said = self.c.get("statements")                 # S2.8.3: the regression scenario a reviewer decides
-        view = None if said is None else said.scenario(req.project_id, aid, req.actor)
-        if view is not None:
-            return Response(200, view)
         raise NotFound(f"artifact {aid} not found in this project")
 
     def h_get_v1_projects_projectid_trace(self, req: Request) -> Response:

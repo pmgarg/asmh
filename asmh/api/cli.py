@@ -13,6 +13,8 @@ The command table is checked against the enforced OpenAPI (frozen K4 + approved 
 operation without a command. `environments state`, `architecture basis`, `architecture rule` (<project>) and
 `regressions review <project> <scenario>` are shorthands
 of `requests submit`: they send their body as the statement a phase 2 plane applies (asmh.sched.phase2_statements).
+`requests status <project> <request>` reads the project's events and shows how the request stands: a statement is APPLIED or
+REFUSED, and why.
 """
 from __future__ import annotations
 
@@ -85,6 +87,7 @@ STATEMENTS: dict[tuple[str, str], str] = {
     ("architecture", "rule"): "architecture_rule_spec",
     ("regressions", "review"): "regression_scenario/{id}",
 }
+OUTCOME = ("requests", "status")                          # no operation of its own: read from `events list`
 PARAM = re.compile(r"\{([A-Za-z]+)\}")
 
 
@@ -166,6 +169,28 @@ def call(url: str, token: str | None, method: str, path: str, body: Any, headers
             return e.code, {"detail": raw.decode(errors="replace")}
 
 
+def outcome(url: str, token: str | None, ids: Sequence[str]) -> tuple[int, Any]:
+    """How a request stands, by the newest event about it. (404, problem) when the project has none."""
+    if len(ids) != 2:
+        raise SystemExit("requests status needs 2 id(s): projectId requestId")
+    after, last = 0, None
+    while True:
+        method, path, body, headers = build_request("events", "list", ids[:1], None, [f"afterSeq={after}"], None)
+        status, events = call(url, token, method, path, body, headers)
+        if status != 200:
+            return status, events
+        for e in events:
+            if (e.get("subject") or {}).get("type") == "record:project_request" and e["subject"].get("id") == ids[1]:
+                last = e
+        if not events:
+            break
+        after = events[-1]["seq"]
+    if last is None:
+        return 404, {"status": 404, "detail": f"request {ids[1]} not found in this project"}
+    data = ((last.get("payload") or {}).get("projection") or {}).get("data") or {}
+    return 200, {"id": ids[1], "at": last["ts"], **{k: data.get(k) for k in ("change_of", "status", "result", "submitted_by", "decided_by")}}
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)",
                                 epilog="The reason of `approvals deny` is read by agents: never quote a hidden test in it.")
@@ -192,6 +217,15 @@ def main(argv: Sequence[str] | None = None, out=sys.stdout) -> int:
     except (ValueError, OSError) as e:
         print(f"asmh: bad body: {e}", file=sys.stderr)
         return 2
+    if (a.group, a.verb) == OUTCOME:
+        try:
+            status, resp = outcome(a.url, a.token, a.ids)
+        except (SystemExit, urllib.error.URLError) as e:
+            print(f"asmh: {e}", file=sys.stderr)
+            return 2
+        json.dump(resp, out, indent=2, sort_keys=True)
+        out.write("\n")
+        return 0 if status == 200 else 1
     try:
         method, path, body, headers = build_request(a.group, a.verb, a.ids, body, a.query, a.idempotency_key, a.if_match)
     except SystemExit as e:
