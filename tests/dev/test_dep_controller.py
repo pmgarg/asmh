@@ -130,7 +130,7 @@ class Registry:
         r = p.get(parts[2])
         if r is None:
             return None
-        return json.dumps({"info": {"name": parts[1], "version": parts[2], "license_expression": r["licence"]},
+        return json.dumps({"info": {"name": parts[1], "version": parts[2], "license_expression": r["licence"], **r.get("info", {})},
                            "urls": [r["file"]], "vulnerabilities": r["vulns"]}).encode()
 
     def close(self):
