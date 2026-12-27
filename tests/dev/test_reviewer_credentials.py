@@ -1,6 +1,7 @@
 """Review 04: reviewer provisioning and signing. SYNTHETIC keys only, generated in temporary directories by the
 tests themselves; no real credential exists in the repository, CI or the builder's context. Builder tests."""
 import json
+import shutil
 import os
 import pathlib
 
@@ -265,6 +266,43 @@ def test_cli_end_to_end_with_synthetic_keys(tmp_path, capsys):
     assert cli.main(["verify", "--registry", str(reg_file), "--register", str(register), "--credential-file",
                      str(cred), "--record", str(sig)]) == 2
     assert "revoked" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["register.json", "qa-signers.json"])
+def test_the_owner_states_who_holds_a_key(tmp_path, capsys, name):
+    """CR-0083, CR-0091: the committed registers name nobody yet. The command changes the one line and nothing else of the file."""
+    cli = _cli()
+    from asmh.verify.api import QaSignerRegister
+    from asmh.verify.qa_signers import person_of
+    for f in ("register.json", "qa-signers.json"):
+        shutil.copy(ROOT / "governance/reviewers" / f, tmp_path / f)
+    f = tmp_path / name
+    before = f.read_text()
+    e = json.loads(before)["entries"][-1]
+    say = lambda *a, who="Anna Example": cli.main(["person", "--register", str(f), "--person", who, *a])  # noqa: E731
+    assert say("--identity", "nobody") == 2 and say("--key-id", "x") == 2 and say("--identity", e["identity"], who="\u200b") == 2
+    assert say("--identity", e["identity"], who="Ann\u0430") == 2 and f.read_text() == before               # a Cyrillic letter
+    assert say("--identity", f" {e['identity'].upper()}") == 0
+    after, kept = f.read_text(), before.splitlines()
+    new = [x for x in after.splitlines() if x not in kept]
+    assert len(after.splitlines()) == len(kept) + 1 and [x.strip(" ,") for x in new if '"person"' in x] == ['"person": "Anna Example"']
+    assert [x for x in json.loads(after)["entries"] if x.pop("person", None)] == [e]
+    entries = (QaSignerRegister if name.startswith("qa") else ReviewerRegister).load(f).entries
+    assert person_of(entries[-1]) == "annaexample"
+    out = capsys.readouterr().out
+    assert e["key_id"] in out and "names nobody yet" in out and not (tmp_path / f"{name}.new").exists()
+    assert say("--key-id", e["key_id"], who="Anna Other") == 0 and "Anna Example" not in f.read_text()       # put right
+    f.write_text(before.replace("asmh-", "other-", 1))
+    assert say("--identity", e["identity"]) == 2                                                            # no register: not touched
+    assert f.read_text() == before.replace("asmh-", "other-", 1)
+
+
+def test_a_new_key_may_name_its_person(tmp_path, capsys):
+    cli = _cli()
+    a = ["provision", "--role", "OWNER_APPROVER", "--identity", "anna", "--credential-file", str(tmp_path / "c")]
+    assert cli.main([*a, "--person", " "]) == 2 and not (tmp_path / "c").exists()
+    assert cli.main([*a, "--person", "Anna Example"]) == 0
+    assert ReviewerRegister([json.loads(capsys.readouterr().out)]).entries[0]["person"] == "Anna Example"
 
 
 def test_cli_never_takes_a_key_and_signing_needs_a_terminal(tmp_path, monkeypatch):

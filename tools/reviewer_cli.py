@@ -1,7 +1,7 @@
 """Reviewer provisioning and signing CLI (review 04). Run on the owner's separate evaluation account, never by the
 builder. No command accepts a key: keys live only in credential files (mode 0600) or a secret-manager mount.
 
-  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH [--algorithm SSH-ED25519]
+  reviewer_cli.py provision --role ROLE --identity ID --credential-file PATH [--algorithm SSH-ED25519] [--person NAME]
         create a new key in PATH (never overwritten) and print the PUBLIC register entry to add to
         governance/reviewers/register.json (HMAC-SHA256 by default; SSH-ED25519 makes a new dedicated OpenSSH key
         next to PATH, so anyone can verify from the register alone). Then
@@ -18,6 +18,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         verify against the current registry and register (HMAC: the verifier needs the key)
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
+  reviewer_cli.py person --register PATH --person NAME (--identity ID | --key-id KID)
+        write who holds a key into its entry, in governance/reviewers/register.json or qa-signers.json (CR-0083, CR-0091): all entries of
+        ID, or the one of KID. The same human is written with the same NAME in both files; an author never approves their own work, whatever
+        key they use, and a key whose entry names nobody approves no replacement and no changed requirement. It needs no key and signs
+        nothing: the owner puts the changed file on the protected branch by a request of their own, and it counts from its merge
   reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
         [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]]...
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
@@ -255,7 +260,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, one_person  # noqa: E402
+from asmh.evals.api import write_text_atomic  # noqa: E402
+from asmh.verify.api import QaSignerRegister  # noqa: E402
 from asmh.evals.reviewers import (ALGORITHMS, EVALUATION_SERVICE, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
                                   ReviewerTrust, load_credential, prepare_record, provision, sign_record,
                                   verify_record)
@@ -437,6 +444,41 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
 # V-SDD-04: said where the words are written (asmh.context.task_context words_reveal checks them)
 NOTES_HELP = ("why, in your own words. After a denial an agent reads them to correct its work, so name no protected test and no "
               "value only a test holds: such sentences are withheld from the agent")
+
+
+def _keys_of(register: Path) -> list[Mapping]:
+    """The entries of either register, checked by its own rules."""
+    body = documents.read(register, "the register")
+    return (QaSignerRegister if str(body.get("format")).startswith("asmh-qa-signer-register/") else ReviewerRegister).load(register).entries
+
+
+def state_person(register: Path, person: str, *, identity: str | None = None, key_id: str | None = None) -> str:
+    """Write `person` into the entries of one identity or key and say which keys that person holds now, in both registers."""
+    check_name(person, "--person")
+    body = documents.read(register, "the register")
+    _keys_of(register)                                     # a register that is damaged is not made worse
+    hit = [e for e in body["entries"] if key_id is not None and e["key_id"] == key_id
+           or identity is not None and one_person(e["identity"]) == one_person(identity)]
+    if not hit:
+        raise ValidationError(f"{register} has no entry of {identity or key_id}")
+    for e in hit:
+        in_order = list(e) == sorted(e)
+        e["person"] = person
+        for k in sorted(e) if in_order else ():            # the owner's request shows one new line, not a new file
+            e[k] = e.pop(k)
+    tried = register.with_name(register.name + ".new")
+    write_text_atomic(tried, json.dumps(body, indent=1, ensure_ascii=False) + "\n")
+    try:
+        _keys_of(tried)
+        os.replace(tried, register)
+    finally:
+        tried.unlink(missing_ok=True)
+    said = [f"{person} holds, by {register.name} and the register beside it:"]
+    for f in sorted({register, *(p for n in ("register.json", "qa-signers.json") if (p := register.with_name(n)).is_file())}):
+        said += [f"  {f.name}: {e['identity']} ({e['role']}, {e['status']}) {e['key_id']}" for e in _keys_of(f)
+                 if one_person(e.get("person", "")) == one_person(person)]
+        said += [f"  {f.name}: {e['identity']} ({e['role']}) names nobody yet" for e in _keys_of(f) if "person" not in e and e["status"] == "ACTIVE"]
+    return "\n".join(said)
 
 
 def _ask_verdict(item: str) -> str:
@@ -857,6 +899,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--expires-at", help="the key counts until this time (YYYY-MM-DDTHH:MM:SSZ); without it, until it is revoked")
     p.add_argument("--credential-file", required=True)
     p.add_argument("--algorithm", default=HMAC, choices=ALGORITHMS)
+    p.add_argument("--person", help="the human who holds the key, as in every other entry of theirs")
     p = sub.add_parser("prepare")
     for a in ("--registry", "--task", "--review-author", "--review-ref", "--signer", "--key-id", "--out"):
         p.add_argument(a, required=True)
@@ -875,6 +918,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--register", required=True)
     p.add_argument("--key-id", required=True)
     p.add_argument("--reason", required=True)
+    p = sub.add_parser("person")
+    p.add_argument("--register", required=True)
+    p.add_argument("--person", required=True)
+    of = p.add_mutually_exclusive_group(required=True)
+    of.add_argument("--identity")
+    of.add_argument("--key-id")
     p = sub.add_parser("protocol-review")
     p.add_argument("--credential-file")
     p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
@@ -1024,6 +1073,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         if args.cmd == "provision":
             until = {"expires_at": args.expires_at} if args.expires_at is not None else {}
             check_expiry(until)                                    # before a key is made
+            if args.person is not None:
+                check_name(args.person, "--person")
+                until["person"] = args.person
             entry = {**provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm), **until}
             print(json.dumps(entry, indent=1, sort_keys=True))
         elif args.cmd == "prepare":
@@ -1276,6 +1328,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)
             path.write_text(json.dumps(new.dump(), indent=1, sort_keys=True) + "\n", encoding="utf-8")
             print(f"revoked {args.key_id}")
+        elif args.cmd == "person":
+            print(state_person(Path(args.register), args.person, identity=args.identity, key_id=args.key_id))
     except (PolicyDenied, ValidationError, TrialStateError, FileExistsError, FileNotFoundError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
