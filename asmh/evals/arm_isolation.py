@@ -32,7 +32,7 @@ from typing import Any, Sequence
 from asmh.core.api import workdirs
 from asmh.evals import arm_guest
 from asmh.evals.arm_guest import IsolationRefused, recv_frame, send_frame
-from asmh.evals.arm_runner import IsolationUnavailable, _special
+from asmh.evals.arm_runner import IsolationUnavailable, SessionEnded, _special
 from asmh.security.api import MicrovmRuntime
 
 WORKSPACE, TOOLS_DIR, SOCK_DIR, SOCK = "/arm/workspace", "/arm/tools", "/arm/sock", "tools.sock"
@@ -81,6 +81,7 @@ class SessionVm:
         self.name = self.run_id = None
         self.state = "NEW"                                  # NEW -> RUNNING -> FINISHED | ENDED
         self.conn: socket.socket | None = None
+        self.ended_by_command = False
         self.sockets: Path | None = None
 
     def exposed_host_paths(self) -> list[str]:
@@ -154,12 +155,32 @@ class SessionVm:
             if code == 125:                                 # the runtime's own: the command never ran
                 raise IsolationUnavailable(f"the sandbox could not run the command: {out[-500:]}")
             return code, out
-        code, out = self._ask(timeout, op="run", argv=list(argv), timeout=float(timeout))
+        try:
+            code, out = self._ask(timeout, op="run", argv=list(argv), timeout=float(timeout))
+        except IsolationUnavailable as e:
+            if not self._a_signal_ended_it():
+                raise
+            self.ended_by_command = True
+            raise SessionEnded("the command ended every process of the session, the sandbox's tool program too") from e
         return int(code), str(out)
+
+    def _a_signal_ended_it(self) -> bool:
+        """The tool program runs as the session's own user, so ``pkill python`` or ``kill -9 -1`` of a command ends it (P0D-01). Nobody but a
+        command can send it a signal in there, and the sandbox then ends by itself and says so. A sandbox the host stopped or lost leaves no
+        such exit code: that stays a failure of the harness."""
+        deadline = time.monotonic() + EXIT_S
+        while self.iso.runtime.running(self.name):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        status = self.iso.runtime.status(self.name) or {}
+        code = status.get("exit_code")
+        return not status.get("error") and isinstance(code, int) and (code < 0 or 128 < code < 193)
 
     def finish(self) -> None:
         """The session's work is over: the VM exits by itself, its workspace is on the host and its record has ended."""
-        self._ask(GRACE_S, op="exit")
+        if not self.ended_by_command:
+            self._ask(GRACE_S, op="exit")
         rt, deadline = self.iso.runtime, time.monotonic() + EXIT_S
         while rt.running(self.name):
             if time.monotonic() > deadline:
@@ -168,7 +189,8 @@ class SessionVm:
         if self.iso.QUALIFIED:                              # a container has no such record, and never qualifies
             status = rt.status(self.name) or {}
             record = (rt.recorder.current(self.run_id)[0] or {}).get("status")
-            if status.get("error") or status.get("exit_code") != 0 or record != "EXITED":
+            in_order = self.ended_by_command or status.get("exit_code") == 0       # by a command: its exit code was read in run()
+            if status.get("error") or not in_order or record != "EXITED":
                 raise IsolationUnavailable(f"the session's microVM did not end in order: {status}, record {record}")
         self.state = "FINISHED"
         self._release()
