@@ -16,7 +16,7 @@ paid trial included. The numbers are the conditions under which the owner accept
 
 The attestation is a KEY_RECOVERY record signed with the owner's key (tools/reviewer_cli.py owner-operation) that names the demonstration.
 The demonstration and the attestation lie beside the data-protection file. Commands: tools/data_protection_job.py recovery-copy,
-away-backup, recovery-demo, recover-keys, update-keys. How the owner uses them: tools/restore.md.
+away-backup, recovery-demo, recover-keys. How the owner uses them: tools/restore.md.
 
 Trust anchors: the attestation counts by its signature against the owner's register on the protected governance ref; the
 demonstration counts because the attestation names its digest; the keys in use are read and compared by fingerprint. ABSENT:
@@ -28,14 +28,15 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
-from asmh.evals import away_backup
-from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, key_bytes, key_file, \
-    keys_of_the_signer
+from asmh.evals import away_backup, deployment
+from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, STAGED, data_protection_config_problems, \
+    key_bytes, key_file, keys_of_the_signer, signers_key_paths
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/2"
 DEMONSTRATION_FILE = "key-recovery.json"
@@ -200,11 +201,13 @@ def _doc(config: Any, checkout: Any) -> dict[str, Any]:
     return doc
 
 
-def _write_new(path: Path, raw: bytes) -> None:
-    """The whole file or none, never over another one, for this user alone."""
+def _write_new(path: Path, raw: bytes, owner: pwd.struct_passwd | None = None) -> None:
+    """The whole file or none, never over another one, for this user alone, or for `owner`, whose it is before anything is in it."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            if owner is not None:
+                os.fchown(f.fileno(), owner.pw_uid, owner.pw_gid)
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
@@ -400,46 +403,100 @@ def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
             "kms_copies": len(listing.entries(to / away_backup.CUSTODY, "kms-custody-*.bin"))}
 
 
-def update_keys(config: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
-    """Once, with the key files at hand, before their service takes over: the project keys in the KMS file and in the custodian's copies are
-    wrapped so that each names its project. The service opens nothing older, because it could not tell whose key it gives out."""
+def staged_keys() -> dict[str, bytes]:
+    """The two new key files that `setup_zones.py wrapping-keys` made for the signer's user, read by root."""
+    from asmh.evals import service_backup
+    zoned = service_backup.zones()
+    if zoned is None:
+        raise PolicyDenied("the signer's service is not set up (tools/setup_zones.md)")
+    files = {n: p + STAGED for n, p in signers_key_paths(zoned).items()}
+    return {n: key for n, (_path, key) in keys_of_the_signer({**zoned, "signer": {**zoned["signer"], "key_files": files}}).items()}
+
+
+def renew_keys(config: str | os.PathLike, new: Mapping[str, bytes], *, checkout: Path | str | None = None) -> dict[str, Any]:
+    """V-RAA-03: a key that the runner's user once owned is not used any more. The project keys in the KMS file and in the custodian's copies,
+    which are under the old two keys, are wrapped and sealed under the two `new` ones; each then names its project. Can be repeated after a crash
+    at any place: what is under the new keys already stays."""
     from asmh.security.api import Kms, KmsCustody
-    doc = _doc(config, checkout)
-    custodian, master = key_bytes(doc)
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="away")
+    if doc is None or bad:
+        raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
+    # a deployment from before 27 December 2026 has no wrapping key: its project keys lie in the KMS file as they are
+    custodian, master = key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE]) if os.path.lexists(doc[MASTER_KEY_FILE]) else None
+    if {custodian, master} & set(new.values()):
+        raise PolicyDenied("a new key is one of the old ones")
     live = Path(doc["data_root"]) / "kms.sqlite"
-    if not live.is_file():
-        return {"kms": "none yet", "copies": 0}
-    custody = KmsCustody(doc[CUSTODY_ROOT], custodian, master=master)
-    custody.require_same_binding(live)
-    kms = Kms(live, master=master)
-    kms.custody = custody
-    return {"kms": "up to date", "copies": custody.update(kms), "unreadable_copies": custody.unreadable()}
+    old, now = (KmsCustody(doc[CUSTODY_ROOT], c, master=m) for c, m in ((custodian, master), (new[KEY_FILE], new[MASTER_KEY_FILE])))
+    if live.is_file():
+        old.require_same_binding(live)
+        now.require_same_binding(live)
+        try:
+            bad = Kms(live, master=master).renew_master(new[MASTER_KEY_FILE])
+        except PolicyDenied as e:
+            try:
+                Kms(live, master=new[MASTER_KEY_FILE])                                    # a run before this one came as far as here
+            except PolicyDenied:
+                raise e from None
+    return {"kms": "renewed" if live.is_file() else "none yet", "copies": old.renew(new[KEY_FILE], new[MASTER_KEY_FILE]),
+            "unreadable_copies": now.unreadable(), "keys_that_opened_nothing": bad}
 
 
 def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
                  encryption_status: Callable[..., Any] | None = None) -> dict[str, str]:
     """After the loss of the custody volume: the missing key files, from the recovery copy. A key file that is there is never
-    replaced, and nothing is written to a directory that is on no encrypted volume (a closed volume looks like that)."""
+    replaced, and nothing is written to a directory that is on no encrypted volume (a closed volume looks like that). With the services set
+    up they are files of the signer's user from their first byte, which only root can make; what the runner's user could have prepared is
+    looked at as that user."""
+    from asmh.evals import service_backup
+    zoned = service_backup.zones()
+    if zoned is not None and os.geteuid() not in (0, pwd.getpwnam(zoned["signer"]["user"]).pw_uid):
+        raise PolicyDenied("the two keys are the signer's: run this with sudo from root's copy (tools/restore.md)")
+    keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
+    if zoned is None:                                                                      # a development deployment: its own keys
+        doc = _to_recover(config, keys, checkout, encryption_status)
+        return {n: _put_key(Path(doc[n]), keys[n], None) for n in KEY_FILES}
+    signer, paths = pwd.getpwnam(zoned["signer"]["user"]), signers_key_paths(zoned)
+    there = {**zoned, "signer": {**zoned["signer"], "key_files": paths}}
+    try:
+        held = {path: key for path, key in keys_of_the_signer(there, lost=True).values()}
+    except PolicyDenied as e:
+        raise PolicyDenied(f"nothing was written: {e}. A key file that is not the signer's is never completed: move both away, then this command "
+                           "again, then `setup_zones.py wrapping-keys`") from None
+
+    def look(_out: Any) -> None:
+        deployment._held.update(held)
+        doc = _to_recover(config, keys, checkout, encryption_status)
+        if {n: doc[n] for n in KEY_FILES} != paths:
+            raise PolicyDenied(f"OWNER: nothing was written: {config} names other key files than the signer's ({', '.join(paths.values())})")
+    with service_backup.as_user(pwd.getpwuid(zoned["runner_uid"]), look):
+        pass
+    return {n: _put_key(Path(paths[n]), keys[n], signer) for n in KEY_FILES}
+
+
+def _to_recover(config: Any, keys: Mapping[str, bytes], checkout: Any, encryption_status: Any) -> dict[str, Any]:
+    """The data-protection document when the copy's keys belong to this deployment and may be written; else refused."""
     from asmh.security.api import key_fingerprint, unencrypted_paths
     doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="held")
     if doc is None or any(not isinstance(doc.get(n), str) or not os.path.isabs(doc[n]) for n in KEY_FILES):
         raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
-    keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
     bad = unencrypted_paths({n: Path(doc[n]).parent for n in KEY_FILES}, status=encryption_status)
     bad += [f"{n} ({doc[n]}) is there and is another key" for n in KEY_FILES if Path(doc[n]).exists()
             and key_fingerprint(n, key_file(doc[n])) != key_fingerprint(n, keys[n])]
     bad = bad or _foreign(doc, keys, Path(config))
     if bad:
         raise PolicyDenied("nothing was written: " + "; ".join(bad), issues=bad)
-    out = {}
-    for n in KEY_FILES:
-        out[n] = "kept" if Path(doc[n]).exists() else "written"
-        if out[n] == "written":
-            Path(doc[n]).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _write_new(Path(doc[n]), keys[n])
-    return out
+    return doc
+
+
+def _put_key(path: Path, key: bytes, owner: pwd.struct_passwd | None) -> str:
+    if path.exists():
+        return "kept"
+    if owner is None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _write_new(path, key, owner)
+    return "written"
 
 
 __all__ = ["ATTESTATION_FILE", "DEMONSTRATION_FILE", "attestation_target", "custody_problems", "demonstrate", "make_away_backup", "make_copy",
-           "problems", "readable_here", "recover_keys", "recovery_problems", "restore_services", "separation_problems", "services_part", "try_services",
-           "unpack_away", "update_keys"]
+           "problems", "readable_here", "recover_keys", "recovery_problems", "renew_keys", "restore_services", "separation_problems", "services_part", "staged_keys",
+           "try_services", "unpack_away"]

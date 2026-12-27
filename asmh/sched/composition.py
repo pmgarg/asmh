@@ -1707,13 +1707,13 @@ class ControlPlane:
                                    reason=str(rec["reason"]), **at)
 
     def undone_there(self, project_id: str | None = None) -> list[dict[str, Any]]:
-        """V-TBB-02: the recorded revocations and shreds of the service's project that the verification controller's service does not know (any more:
+        """V-TBB-02: the recorded key orders of the service's project that the verification controller's service does not know (any more:
         it was put back from a backup older than the order), of `project_id` only when one is given. Raises Unavailable when it does not answer.
         It is not asked when nothing is recorded."""
         expiry = self._require_dp().expiry
         if expiry.service is None:
             return []
-        mine = [r for r in self._key_status_records() if r["subject_project"] == expiry.service.project and r["status"] in ("REVOKED", "SHREDDED")
+        mine = [r for r in self._key_status_records() if r["subject_project"] == expiry.service.project and r["status"] in ("REVOKED", "SHREDDED", "ACTIVE")
                 and project_id in (None, r["subject_project"])]
         if not mine:
             return []
@@ -1723,8 +1723,19 @@ class ControlPlane:
                 raise Unavailable(f"nobody can say whether the verification controller's service knows that the keys of {expiry.service.project} are "
                                   f"{mine[-1]['status']}: {expiry.silent}")
         # a revocation from before there was such a service keeps no order to send: it is owed only while there is something to withhold
-        return [r for r in mine if (there["keys"] if r["status"] == "SHREDDED" else there.get("status") != "REVOKED"
-                                    and (r.get("envelope") is not None or there["keys"] or there["items"]))]
+        lacks = {"SHREDDED": bool(there["keys"]), "ACTIVE": there.get("status") == "REVOKED"}              # V-RAA-02: reinstated since the backup
+        return [r for r in mine if lacks.get(r["status"], there.get("status") != "REVOKED"
+                                             and (r.get("envelope") is not None or bool(there["keys"] or there["items"])))]
+
+    def orders_to_repeat(self) -> list[dict[str, Any]]:
+        """Of `undone_there` what the data_lifecycle job can do with the order it has. The rest waits for the owner's new one: a reinstatement
+        counts only while it is in force, an order to shred for 30 days, and one from before the service keeps no envelope. The check names
+        them; a trial that waits is not written to every day for them."""
+        from asmh.verify.api import SHRED_DAYS
+        kept = {x["_id"]: x for x in self._key_status_rows()}
+        now = self._require_dp().cipher.today()
+        return [r for r in self.undone_there() if r["status"] != "ACTIVE" and (o := kept.get(r.get("intent"), r)).get("envelope") is not None
+                and (r["status"] == "REVOKED" or now <= (o.get("verified_at") or 0) + SHRED_DAYS * 86400)]
 
     def finish_key_status(self, project_id: str | None = None) -> list[str]:
         """What a recorded revocation or shred of the project (default: of every one) still owes: a shred that did not end, and the same status
@@ -1762,7 +1773,8 @@ class ControlPlane:
         from asmh.core.api import recover as _recover
         dp = self._require_dp()
         decision = self._owner_key_decision("reinstate", project_id, authorization, actor)
-        if dp.kms.project_status(project_id) != "REVOKED":
+        here = dp.kms.project_status(project_id)
+        if here != "REVOKED" and not (here == "ACTIVE" and self.undone_there(project_id)):         # V-RAA-02: revoked only there, by an older backup
             raise PolicyDenied(f"project {project_id}'s key is not revoked (a shredded key is never reinstated)")
         cps, key = (), None
         if self.log_anchor is not None:
@@ -1770,15 +1782,18 @@ class ControlPlane:
         dp.cipher.unblock(project_id)              # its content takes part in the check (withheld until now)
         report = _recover(self.store, checkpoints=cps, checkpoint_key=key)
         if report.read_only:
-            dp.cipher.block(project_id, "REVOKED")
+            if here == "REVOKED":
+                dp.cipher.block(project_id, "REVOKED")
             raise Unavailable(f"reinstate of {project_id} refused: {report.reason or 'chain verification failed'} "
                               f"(the store is read-only; human restore required; the key stays revoked)")
         try:                                       # there first: while it does not answer nothing is reinstated, and the owner's file is tried again
             self._ordered_there(project_id, "reinstate", {**decision, "reason": reason})
         except BaseException:
-            dp.cipher.block(project_id, "REVOKED")
+            if here == "REVOKED":
+                dp.cipher.block(project_id, "REVOKED")
             raise
-        dp.kms.reinstate_project(project_id, reason=reason)
+        if here == "REVOKED":
+            dp.kms.reinstate_project(project_id, reason=reason)
         return self._record_key_status(project_id, "ACTIVE", reason, decision)
 
     def shred_project(self, project_id: str, *, reason: str, authorization: Any = None,
@@ -2190,7 +2205,8 @@ class ControlPlane:
                            f"owner's authorization it keeps verifies and no legal hold remains)")
         try:
             out += [f"project {r['subject_project']}: the verification controller's service does not know that its keys are {r['status']} ({r['_id']}): "
-                    f"it was put back from an older backup. The data_lifecycle job orders it again" for r in self.undone_there()]
+                    "it was put back from an older backup. " + ("OWNER: sign the reinstatement once more (tools/reviewer_cli.py owner-operation)"
+                    if r["status"] == "ACTIVE" else "The data_lifecycle job orders it again, or says that you sign it once more") for r in self.undone_there()]
         except AsmhError as e:
             out.append(f"what the verification controller's service knows of a revoked or shredded project cannot be said: {e}")
         shredded = {r["subject_project"] for r in statuses if r["status"] in ("SHREDDED", "SHRED_PENDING")}

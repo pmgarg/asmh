@@ -55,11 +55,16 @@ def _ciphers(service: Any) -> tuple[Any, ...]:
     return service.cipher, service.details.cipher, service.qa.cipher
 
 
+def ordered_status(service: Any, project: str) -> str | None:
+    """REVOKED or SHREDDED when that is the owner's last order, by the ledger: `service.withheld` is empty after a new start (V-P1A-02)."""
+    last = _last(service, project)
+    return None if last is None or last["status"] == "ACTIVE" else last["status"]
+
+
 def prepare(service: Any, project: str) -> str | None:
     """Before anything of the project is read: what the ledger says of its keys holds, whatever the KMS file says (it may be an older copy).
     REVOKED or SHREDDED when nothing of it may be read."""
-    last = _last(service, project)
-    status = None if last is None or last["status"] == "ACTIVE" else last["status"]
+    last, status = _last(service, project), ordered_status(service, project)
     if status is not None:
         _withhold(service, project, status)
         if status == "SHREDDED" and (not last["done"] or service.kms.project_status(project) != status):
@@ -208,4 +213,4 @@ def revoke_evidence(session: Any, *, envelope: Mapping[str, Any], evidence_id: s
 
 CALLS = {"project_key": project_key, "revoke_evidence": revoke_evidence}
 
-__all__ = ["CALLS", "WHILE_WITHHELD", "prepare", "project_key", "refuse", "revoke_evidence"]
+__all__ = ["CALLS", "WHILE_WITHHELD", "ordered_status", "prepare", "project_key", "refuse", "revoke_evidence"]

@@ -17,8 +17,8 @@ Two keys on the custody volume open everything: `kms-wrapping.key` (the project 
 KMS copies). Both volumes are files on one disk. So a paid or qualified trial is refused until all of this holds:
 
 * the custody volume opens with a passphrase of its own (`setup` checks it), which you know and which is not stored on the computer;
-* the runner's user cannot read the two keys: they belong to the signer's user, whose service uses them for the runner
-  (`tools/setup_zones.md`);
+* the runner's user never had the two keys: they are made for the signer's user, whose service uses them for the runner
+  (`tools/setup_zones.md`, section 4, which comes before step 2);
 * you have a copy of the two keys away from the computer;
 * you have a backup away from the computer, not older than seven days;
 * you restored a trial from these two things alone, and signed that you did.
@@ -67,20 +67,21 @@ keep elsewhere, and when you stop making new ones, delete the last one after sev
 
 The copy of the keys holds the two wrapping keys only, no project key.
 
-### Once: the keys move to the signer's user
+### Keys from before the services
 
-`tools/setup_zones.md`, section 4, gives the keys to the signer's user, with no trial running. Before that its command runs
-`tools/data_protection_job.py update-keys` as the runner's user. It wraps every project key so that it names its project. The service
-refuses a KMS file that did not go through this, and says so.
+Until 27 December 2026 the setup made the two keys as the runner's user. Such keys are not used any more: `tools/setup_zones.md`, section 4,
+makes new ones for the signer's user, with no trial running, and puts every project key and every key copy under them. A copy of the old keys
+opens none of that. So make the copy of the keys, the backup, the try-out and the signature again afterwards, and then delete the old
+copy and the old backup. Until the new copy exists, the custody volume is the only place of the new keys: make it at once.
 
 ### The custody volume is lost
 
 1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
-   `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
-2. `sudo $JOB recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
-   never replaced. Run `setup` again.
+   `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and says that the keys are missing.
+2. `sudo $JOB recover-keys --config CONFIG --copy FILE` writes the two keys, as files of the signer's user. A key that is there is
+   never replaced. Do not run `setup_zones.py wrapping-keys` before this: new keys would open nothing (it refuses while it sees the KMS file).
 3. The signer's records, the broker's books and the controller's `seal.key` were on that volume too: put them back as the next section says,
-   then give the two keys to the signer's user again (`tools/setup_zones.md`, section 4). Then `tools/setup_data_protection.sh verify`.
+   then name the two keys (`tools/setup_zones.md`, section 4). Then `tools/setup_data_protection.sh verify`.
 4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new
    signing key; the old proofs of deletion stay bound in the logs, but their signature can no longer be checked. The KMS copies on the lost volume are
    gone; this makes new ones from the KMS file on the data volume.
@@ -101,8 +102,9 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
    key, when the broker's directory was lost (section 3), the two wrapping keys (section 4) when the custody volume was, and `start` and `check`.
 5. The restored files do not know what you ordered after the backup was made. The destruction or revocation of a project's keys is carried out
    there again by the next daily job of the trial whose log has it: start the job once by hand. Until then the data protection check names the
-   project. When the order is older than 30 days the job says so, and you sign it once more. Give again yourself: a revocation of evidence
-   (`tools/reviewer_cli.py owner-operation`), a project's retirement, a revoked signing key when the answer says that the register's public copy is
+   project. When the order is older than 30 days, sign it once more. Give again yourself: the reinstatement of a project's keys, which the check
+   names too, because your old order is not in force any more; a revocation of evidence (all three with `tools/reviewer_cli.py
+   owner-operation`); a project's retirement; a revoked signing key when the answer says that the register's public copy is
    "not there", and a suite or a QA decision (`tools/setup_zones.md`, section 5).
 6. Make a new backup, try it and sign ("Before a paid run", from step 3). When all works, delete what you moved away.
 
@@ -117,7 +119,8 @@ You need the copy of the keys and the newest backup from the drive. The loss of 
 it: then the two keys are still there, and of step 1 only `setup` is needed.
 
 1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
-   in the first line of the backup file. Do step 1 and 2 of "The custody volume is lost", so that the old keys are back.
+   in the first line of the backup file. Then `tools/setup_zones.md`, sections 1 and 2 (`install`), without starting the services, because the
+   keys come back as the signer's; then step 2 of "The custody volume is lost". Not section 4 yet.
 2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
    drive's file onto the data volume, for the runner's user.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.

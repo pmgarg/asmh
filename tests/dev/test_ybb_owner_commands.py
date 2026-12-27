@@ -130,9 +130,9 @@ def test_the_setup_script_follows_no_link_of_the_runners_user(tmp_path):
     home.mkdir()
     os.chown(home, 65534, group)
     (base / "data" / "backups").symlink_to(theirs)
-    (base / "custody" / "kms-wrapping.key.new").symlink_to(theirs / "secret.json")
+    (base / "custody" / "kms-wrapping.key").symlink_to(theirs / "secret.json")
     (home / "dp.json").symlink_to(theirs / "secret.json")
-    for link in (base / "data" / "backups", base / "custody" / "kms-wrapping.key.new", home / "dp.json"):
+    for link in (base / "data" / "backups", base / "custody" / "kms-wrapping.key", home / "dp.json"):
         os.chown(link, 65534, group, follow_symlinks=False)
 
     def do(step):
@@ -142,11 +142,13 @@ def test_the_setup_script_follows_no_link_of_the_runners_user(tmp_path):
     assert do("make_dirs").returncode != 0                                                    # stops at the first link
     (base / "data" / "backups").unlink()
     assert do("make_dirs").returncode != 0
-    (base / "custody" / "kms-wrapping.key.new").unlink()
+    (base / "custody" / "kms-wrapping.key").unlink()
     r = do("make_dirs")
     assert r.returncode == 0, r.stderr
-    keys = [base / "custody" / n for n in ("kms-custodian.key", "kms-wrapping.key")]
-    assert all((k.stat().st_size, k.stat().st_uid, k.stat().st_mode & 0o777) == (32, 65534, 0o600) for k in keys)
+    assert [p.name for p in (base / "custody").iterdir()] == ["kms"] and r.stdout.count("wrapping-keys' makes it") == 2         # V-RAA-03: no key
+    (base / "data/data/kms.sqlite").touch()
+    r = do("make_dirs")
+    assert r.returncode == 0 and r.stdout.count("Put it back from your recovery copy") == 2
     r = do("write_config")
     assert r.returncode == 0 and "secret" not in (home / "dp.json").read_text() and (home / "dp.json").stat().st_uid == 65534, r.stderr
     assert {p: (p.stat().st_uid, p.stat().st_mode, p.is_file() and p.read_text()) for p in before} == before
@@ -175,7 +177,7 @@ def runners(dep, tmp_path, monkeypatch):  # noqa: F811
         os.chown(key.parent, 0, 65534)
         key.parent.chmod(0o1771)
     monkeypatch.setattr(zones.sys, "prefix", zones.sys.base_prefix)
-    dep.zoned = {"runner_uid": 65534, "signer": {"user": "daemon", "key_files": {n: str(dep.doc[n]) for n in KR.KEY_FILES}}}
+    dep.zoned = {"runner_uid": 65534, "signer": {"user": "daemon", "state": str(dep.key.parent / "asmh-signer"), "key_files": {n: str(dep.doc[n]) for n in KR.KEY_FILES}}}
     monkeypatch.setattr("asmh.evals.service_backup.zones", lambda *a: dep.zoned)
     import asmh.security.api as A
     monkeypatch.setattr(A, "refuse_foreign_code_as_root", lambda: None)                       # this checkout is not the matter here
@@ -217,7 +219,6 @@ def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(ru
         _copy(d)
         away = _away(d, datetime.now(timezone.utc))
         KR.demonstrate(d.config, d.copy, PASS, away, checkout=ROOT, encryption_status=d.status)
-        KR.update_keys(d.config, checkout=ROOT)
         name = SM.backups(d.config, checkout=ROOT)[0]["backup"]
         SM.restore(d.config, name, d.enc / "restored", checkout=ROOT)
         return os.getresuid(), os.getgroups(), keys
@@ -287,8 +288,9 @@ def test_the_tool_leaves_root_before_any_command(monkeypatch, tmp_path, capsys):
     def refuse(config, _first=None):
         raise PolicyDenied(f"first {config}")
     monkeypatch.setattr(job, "leave_root", refuse)
+    monkeypatch.setattr(job, "refuse_foreign_code_as_root", lambda: refuse(tmp_path / "c"))             # the two that stay root to their end
     for cmd in (["recovery-copy", "--to", "x"], ["away-backup", "--to", "x"], ["recovery-demo", "--copy", "x", "--away", "x"], ["recover-keys", "--copy", "x"],
-                ["unpack-away", "--copy", "x", "--away", "x", "--to", "x"], ["restore", "--backup", "x", "--to", "x"], ["update-keys"], ["backups"], ["run"]):
+                ["unpack-away", "--copy", "x", "--away", "x", "--to", "x"], ["restore", "--backup", "x", "--to", "x"], ["restore-services", "--copy", "x", "--away", "x"], ["renew-keys"], ["backups"], ["run"]):
         assert job.main([*cmd, "--config", str(tmp_path / "c")]) == 1 and "REFUSED: first " in capsys.readouterr().err, cmd
     assert list(tmp_path.iterdir()) == []
 
