@@ -82,7 +82,8 @@ USAGE_PROTOCOL_VERSION = _PROTOCOL.version
 
 __all__ += ["CACHE_WRITE_FACTOR", "CACHE_WRITE_FACTOR_1H", "USAGE_COMPLETE", "SETTLED_AT_MAXIMUM", "SETTLED_MEASURED",
             "TTL_SPLIT_FIELDS", "SUPERSEDED_USAGE_PROTOCOLS", "USAGE_PROTOCOL_VERSION"]
-__all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
+from asmh.security.broker_zone import BrokerTransport  # noqa: F401,E402
+__all__ += ["BrokerTransport", "Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
             "ModelRoute", "RoutedGateway", "RunRequirements", "ScriptedTransport", "choose_route", "load_ledger",
             "redact_request", "require_paid_composition", "reservation_cover", "transport_paid", "DATA_CLASSES"]
 # cold review 2 N2-10: the runner-local consumed-reservation registry (runtime single use, every purpose)

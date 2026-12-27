@@ -133,6 +133,16 @@ def test_every_request_of_a_when_is_sent_and_its_answer_asserted(group):
     assert [k for k, b in g["misses"].items() if [*checks(crit, op, b)] != ["request"]] == []
 
 
+SENT = json.loads((Path(__file__).with_name("data") / "sent_requests_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", SENT, ids=[c["what"] for c in SENT])
+def test_the_ordinary_ways_to_send_a_request_count_and_a_loop_that_leaves_some_out_does_not(case):
+    """V-VA-02 and the rest of V-TB-03: numbers with a minus, names of keywords, texts put together; `break`, `continue`, a slice, the last answer."""
+    refused = checks(case["criterion"], case["operation"], case["body"])
+    assert bool(refused) is not case["taken"], refused
+
+
 def test_the_requests_that_are_missing_are_named():
     crit = {"given": "the service is running", "when": GROUPED["fib"]["when"], "then": "every response status is 400"}
     said = checks(crit, "GET /fib", "def test_c():\n    s, b = _call('GET', '/fib?n=x')\n    assert s == 400\n")["request"]

@@ -16,9 +16,10 @@ have made a copy, tried it, and signed that you did. Do this once, and again aft
 
 1. Have one trial without provider calls run on the deployment, so that there is a backup to restore.
 2. On the runner, in the checkout, with `ASMH_DATA_PROTECTION_CONFIG` set:
-   `.venv/bin/python tools/data_protection_job.py recovery-copy --to /mnt/c/Users/YOU/asmh-recovery.json`. It asks for a new
-   passphrase of at least 16 characters. The file must not be on the two volumes.
-3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy /mnt/c/Users/YOU/asmh-recovery.json`. This restores
+   `.venv/bin/python tools/data_protection_job.py recovery-copy --to ~/asmh-exchange/asmh-recovery.json`. It asks for a new
+   passphrase of at least 16 characters. The file must not be on the two volumes. Windows opens the folder (`mkdir -p -m 700
+   ~/asmh-exchange`) as `\\wsl.localhost\Ubuntu\home\YOU\asmh-exchange`, also when `/mnt/c` is switched off (`tools/setup_zones.md`).
+3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy ~/asmh-exchange/asmh-recovery.json`. This restores
    the newest backup with the keys from the copy alone, deletes the result again, and writes `key-recovery.json` beside the
    data-protection file.
 4. Move the copy away from this machine, for example to a USB stick in a safe place. Keep the passphrase in your password manager,
@@ -106,12 +107,16 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
   later while the timer runs. If the machine was off, or a volume was closed, it goes with the first run after that.
 * A signed legal hold keeps it. The job applies every hold file in `owner-operations/` first. While one of them cannot be applied, for
   example because its hours are over or it is only partly copied, nothing is deleted and the job says which file it is: sign it again or take it away.
-* A trial that waits, was stopped or was killed is not touched until it is resumed. If you give such a trial up, its content stays for
-  good; the job names it on every run.
+* A trial that waits for you, was stopped or was killed is treated the same: what is past its period is deleted, also when nobody ever
+  resumes it. A resume still works afterwards, without the deleted content. The job then says that the archive has a new entry: sign a new
+  archive checkpoint before you resume that trial.
+* All periods count by this computer's clock, and only while it is synchronised with a time server. `timedatectl` must say
+  "System clock synchronized: yes"; if not, `sudo timedatectl set-ntp true`. Without it nothing is deleted, and the job fails and says so.
 * The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
   (`kept_because_in_use`). This is no failure.
-* Each deletion ends with a signed proof. If the signing service does not start, nothing is deleted; the backups, drills and checks still run, and
-  the job ends with a failure that says why.
+* Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
+  of the timer's command: the job then uses that service. If the signing service does not start, nothing is deleted; the backups, drills and
+  checks still run, and the job ends with a failure that says why.
 
 ## Restore after a loss
 

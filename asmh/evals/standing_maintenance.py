@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
+from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
 from asmh.evals import trial_resume as TR
 from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
 from asmh.evals.requirement_review import register_owners
@@ -75,7 +75,8 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
         protected = state / TR.PROTECTED_DIR
         with closing(SqliteStateStore(state / STORE_FILE)) as store:
             _verified(store, anchor)
-            cp = data_protection_plane(store, _owners(owner_trust_of), now, protected if protected.is_dir() else None)
+            owner_trust_of, directory = _owners(owner_trust_of)
+            cp = data_protection_plane(store, directory, now, protected if protected.is_dir() else None)
             st = compose_data_protection(cp, config, signer=signer or NoSigner(), qualified=False, checkout=checkout,
                                          encryption_status=encryption_status, owner_trust_of=owner_trust_of, clock_check=clock_check)
             if not st.composed:
@@ -103,14 +104,29 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             return {**ran, **_unprotected(cp)}
 
 
-def _owners(owner_trust_of: Callable[[], Any]) -> Any:
-    """P0B-01: the directory of this plane, from the owner's protected register as a trial's is. A register that cannot be read
-    names no owner: the owner's operations are refused, the other jobs still run."""
+def _owners(owner_trust_of: Callable[[], Any]) -> tuple[Callable[[], Any], Any]:
+    """P0B-01: (how this round reads the owner's protected register, the directory of the plane it runs on, which has the register's
+    owners as a trial's has). V-VD-03: a register that cannot be read, now or at a later use in the round, is unavailable, so the
+    owner's operations stay in the inbox and wait. When the first read fails, no later one of the round is tried: with a directory that
+    names nobody, a good file would be refused and moved aside. The other jobs still run."""
     from asmh.policy.api import Directory
+
+    def read() -> Any:
+        try:
+            trust = owner_trust_of()
+        except (OSError, ValueError, AsmhError) as e:
+            raise Unavailable(f"the register of the owner's keys cannot be read ({type(e).__name__}: {e})") from e
+        if getattr(trust, "register", None) is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        return trust
     try:
-        return Directory(register_owners(owner_trust_of()))
-    except (OSError, ValueError, Unavailable, ValidationError, PolicyDenied):
-        return Directory()
+        return read, Directory(register_owners(read()))
+    except Unavailable as e:
+        why = str(e)
+
+    def failed() -> Any:
+        raise Unavailable(why)
+    return failed, Directory()
 
 
 def _unprotected(cp: Any) -> dict[str, str]:

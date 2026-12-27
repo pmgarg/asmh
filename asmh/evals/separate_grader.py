@@ -12,11 +12,13 @@ A candidate object compared with a value is a failed test, so nothing of the can
 hidden test hears the events the candidate's process reports about itself, and that process could hide one. So a run of tests that
 listen is `sealed` (V-UC-05): the kernel ends the candidate's process at the first program it starts, connection it opens or file it
 writes, whatever it says about it. What is left to its own word is that it evaluated text inside itself, which reaches nothing.
+Text that the standard library compiles to make a class (`dataclass`, `NamedTuple`) is no event of the candidate's (V-WC-01).
 What the test process refuses, because it would bring the candidate's code or files into it: starting a program, running text or a code
 object that is not the interpreter's or the tests' own, loading a pickle or a module from the workspace. A test that asks for one fails,
 also when it swallows the refusal, so a test that cannot be judged from outside is never passed.
 
 Usage: python -P -s /grader/separate_grader.py <pythonpath, ':' between, relative to /ws> <pytest args...>   < tar of the hidden tests"""
+import collections
 import contextlib
 import dataclasses
 import datetime
@@ -33,6 +35,7 @@ import signal
 import sys
 import tarfile
 import types
+import typing
 import unittest
 
 sys.path.insert(0, "/grader")
@@ -45,6 +48,8 @@ TESTS = "/ws/_asmh_hidden_tests"
 STREAM = {"write", "writelines", "flush", "read", "readline", "readlines", "getvalue", "seek", "tell", "truncate", "isatty", "closed",
           "close", "encoding", "errors", "newlines", "readable", "writable", "seekable"}
 MAX_EVENTS = 50_000
+# V-WC-01: a data class, a named tuple and a type written as text make the standard library compile text of its own while a class is made
+CLASS_MAKERS = {dataclasses.__file__, collections.__file__, typing.__file__}
 STARTED = b"asmh-grader-started\n"                   # said before any candidate code: a container without it never ran
 SEALED = os.environ.pop("ASMH_SEALED", "") == "1"
 MAX_ASKS = int(os.environ.pop("ASMH_MAX_ASKS", 20_000))   # requests of one test: a count, so that a test always ends the same way
@@ -222,6 +227,8 @@ class Candidate:
         return os._exit(0) if req is None else req
 
     def hear(self, event, args):
+        if event == "compile" and sys._getframe(1).f_code.co_filename in CLASS_MAKERS:
+            return                                    # the library's own act: the product evaluated nothing
         if self.watching and len(self.events) < MAX_EVENTS:
             self.watching = False
             try:

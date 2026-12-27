@@ -62,7 +62,8 @@ def _start(a):
     from asmh.security.api import LIFECYCLE, logged_projects, unencrypted_paths
     from asmh.security.project_signer import RemoteSigner
     from asmh.security.signer_deploy import LocalZone
-    if (a.signer is None and a.signer_zone is None) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
+    from asmh.security import zones
+    if (a.signer is None and a.signer_zone is None and not zones.DEPLOYMENT.exists()) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
         return None, None                              # no service named, or a volume is closed: the job says that and touches nothing
     projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
     for db in listing.entries(Path(a.state_root).expanduser(), "*"):
@@ -78,6 +79,13 @@ def _start(a):
                              f"{sorted(projects - set(doc['projects']))}: the job needs {LIFECYCLE} for every project")
         return RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
                             project_id=None), None
+    if a.signer_zone is None:                          # the signer service of this host (tools/setup_zones.md), as long as this job runs
+        session = zones.ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
+        try:
+            return _session_client(zones, session), session
+        except BaseException:
+            session.close()
+            raise
     bad = unencrypted_paths({"the signing service": Path(a.signer_zone).expanduser()})
     if bad:
         raise ValueError("; ".join(bad))
@@ -87,6 +95,14 @@ def _start(a):
     except BaseException:
         zone.close()
         raise
+
+
+def _session_client(zones, session):
+    from asmh.security.api import LIFECYCLE
+    from asmh.security.project_signer import RemoteSigner
+    a, mine = session.answer, session.answer["clients"][LIFECYCLE]
+    return RemoteSigner(tuple(a["address"]), credential=zones.Credential(a["ca_pem"], mine["cert"], mine["key"]),
+                        server_name=a["server_name"], identity=LIFECYCLE, project_id=None)
 
 
 def _passphrase(new: bool) -> str:

@@ -24,6 +24,7 @@ time from variables, sent to a program this module does not know, or given to `e
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import posixpath
 import re
@@ -454,10 +455,12 @@ class _Place:
     root: str | None
     cwd: str | None
     read: list[None] = field(default_factory=list)           # one entry per written script read, shared by the whole line
+    known: set[Any] = field(default_factory=set)             # scripts read here with the same files and variables
+    written: "_Written | None" = None                        # the files this line has written so far
 
     def inside(self) -> "_Place":
         """The same place for a command of its own, whose `cd` does not count outside."""
-        return _Place(self.root, self.cwd, self.read)
+        return _Place(self.root, self.cwd, self.read, self.known, self.written)
 
     def at(self, path: str) -> str | None:
         """Absolute form of a path as the command would use it, None when it depends on something unknown."""
@@ -508,22 +511,44 @@ def _makefile_lines(text: str) -> str:
 _DOCUMENTS = re.compile(r"\.(?:md|rst|txt|html?|css|csv|tsv|json|ya?ml|toml|xml|svg|ini|cfg)$", re.I)
 
 
-class _Written:
-    """The texts a command line writes to files (V-RC-03), by file name: read as commands where the same line runs them."""
+_NO_SCRIPTS = re.compile(r"(?:licen[cs]e|copying|notice|authors|contributors|readme|changelog|changes|todo|dockerfile|containerfile|(?:gnu)?makefile|"
+                         r"procfile|gemfile|rakefile|vagrantfile|jenkinsfile|codeowners)", re.I)
 
-    def __init__(self) -> None:
-        self.texts: dict[str, str] = {}
-        self.named: set[str] = set()                         # texts whose paths were already collected
-        self.vars: dict[str, str] = {}                       # F=a.sh
+
+class _Guess(str):
+    """The text of a file that the line may run: what it holds counts, that it does not parse does not."""
+
+
+class _Written:
+    """The texts a command line writes to files (V-RC-03), by file name: read as commands where the same line runs them, also through
+    a command of its own (`$(sh a.sh)`, `bash -c ./a.sh`) or another written script.
+    LIMIT (the sandbox and the egress control hold there): a file written by a group or a subshell as a whole (`{ echo ..; } > a.sh`),
+    by a filter (`sed .. > a.sh`), by `dd of=` or by a program is not known here."""
+
+    def __init__(self, outer: "_Written | None" = None, without: str | None = None) -> None:
+        self.texts: dict[str, str] = outer.texts if outer else {}           # files stay when a subshell ends, its variables do not
+        self.hidden: frozenset[str] = (outer.hidden if outer else frozenset()) | ({without} if without else frozenset())      # being read
+        self.loops: dict[str, list[str]] = dict(outer.loops) if outer else {}      # for f in *.sh
+        self.bare: set[str] = set(outer.bare) if outer else set()                  # words that may give a variable its value: read f
+        self.named: set[str] = outer.named if outer else set()                     # texts whose paths were already collected
+        self.vars: dict[str, str] = dict(outer.vars) if outer else {}              # F=a.sh
         self.piped: list[str] = []                           # the written texts that earlier stages of the pipe print
 
-    def note(self, c: Command, name: str, args: list[Word], fed: list[Word]) -> None:
-        """What command `c` writes: a here-document or the text the pipe feeds it, or an echo's words. And what it hands on:
-        a variable that names a file, a written file it prints into the pipe."""
-        for w in c.words:
+    def assigned(self, c: Command) -> None:
+        """The variables that command `c` sets, for what it runs and what follows."""
+        for w in c.words[1 if c.words and c.words[0] in ("export", "local", "declare", "readonly", "typeset") else 0:]:
             if not (m := re.fullmatch(r"(\w+)=(.*)", w, re.S)):
                 break
             self.vars[m[1]] = m[2]
+            self.loops.pop(m[1], None)
+        if len(c.words) > 3 and c.words[0] == "for" and c.words[2] == "in":
+            self.vars.pop(c.words[1], None)
+            self.loops[c.words[1]] = list(c.words[3:])
+        self.bare |= {n for w in c.words for n in re.findall(r"(?<![\w$])(?<!\$\{)([A-Za-z_]\w*)|\$\{(\w+):?=", w) for n in n if n}
+
+    def note(self, c: Command, name: str, args: list[Word], fed: list[Word]) -> None:
+        """What command `c` writes: a here-document or the text the pipe feeds it, or an echo's words. And what it hands on: a
+        written file it prints into the pipe."""
         self.piped = [*(self.piped if c.piped else ()), *(self._texts([*args, *c.reads]) if c.pipes_on else ())]
         files = [*c.writes, *([a for a in args if not a.startswith("-")] if name == "tee" else ())]
         text = " ".join(a for a in args if not re.fullmatch(r"-[neE]+", a)).replace("\\n", "\n") if name in ("echo", "printf") else \
@@ -535,17 +560,26 @@ class _Written:
             if len(given) > 1 and (t := self.texts.get(_base(given[-2]))):
                 self.texts[_base(given[-1])] = t
 
-    def _texts(self, files: Iterable[str]) -> list[str]:
-        """The written texts of these files. A name that only the run knows (`$f`, `{}`, `*.sh`) can be any written file but a
-        document: LIMIT, a script under a document's name that is run so is not seen."""
+    def _texts(self, files: Iterable[str], lang: str | None = "sh") -> list[str]:
+        """The written texts of these files. A name that only the run knows (`$f`, `{}`, `*.sh`) can be any written file that it
+        matches and that a shell can run (V-VD-02), or for another interpreter any but a document; such a text is a _Guess. A
+        variable that nothing in the line sets names none of its files. LIMIT: a script under the name of a document or of another
+        language that is run so is not seen."""
         out = []
         for f in files:
             f = re.sub(r"\$\{?(\w+)\}?", lambda m: self.vars.get(m[1], m[0]), f)
-            if (t := self.texts.get(_base(f))) is not None:
-                out.append(t)
-            elif re.search(r"[$`{*?]", _base(f)):
-                out += [t for k, t in self.texts.items() if not _DOCUMENTS.search(k)]
-        return out
+            f = re.sub(r"\$\{\w+:?[=-]([^}]*)\}", r"\1", f)       # ${F:=a.sh}
+            loop = re.fullmatch(r"(.*)\$\{?(\w+)\}?([^/]*)", f, re.S)
+            for g in [loop[1] + v + loop[3] for v in self.loops[loop[2]]] if loop and loop[2] in self.loops else [f]:
+                name = _base(g)
+                if (t := self.texts.get(name)) is not None:
+                    out.append(t)
+                elif re.search(r"[$`{*?]", name) and not any(n not in self.bare for n in re.findall(r"\$\{?([A-Za-z_]\w*)", name)):
+                    any_name = bool(re.search(r"[$`{]", name))
+                    out += [_Guess(t) for k, t in self.texts.items() if (any_name or fnmatch.fnmatchcase(k, name)) and (
+                        lang not in _POSIX_SHELLS and not _DOCUMENTS.search(k) or re.search(r"\.(?:sh|bash|zsh|ksh|dash|command)$", k, re.I)
+                        or "." not in k and not _NO_SCRIPTS.fullmatch(k) or re.match(r"#!.*\b(?:ba|z|k|da)?sh\b", t))]
+        return [t for t in out if t not in self.hidden]
 
     def _handed(self, c: Command, name: str, args: list[Word]) -> list[str]:
         """The written texts an interpreter (or `eval`) gets by another way than its file argument: `sh < a.sh`, `cat a.sh | sh`,
@@ -562,8 +596,9 @@ class _Written:
             for i, a in enumerate(args):
                 if a in ("-exec", "-execdir", "-ok", "-okdir") and (run := _unwrap(list(args[i + 1:]))):
                     run = run[:next((k for k, x in enumerate(run) if x in (";", "+")), len(run))]
-                    if run:
-                        yield from self.run_by(Command(words=run), _base(run[0]), run)
+                    names = [b for k, b in enumerate(args[1:]) if args[k] == "-name"] if not {"!", "-not"} & set(args) else []
+                    for given in ([Word(w.replace("{}", n) if "{}" in w else w, w.subs) for w in run] for n in [f"./{x}" for x in names] or ["{}"]) if run else ():
+                        yield from self.run_by(Command(words=given), _base(given[0]), given)
             return
         if name == "parallel" and args:
             yield from (("sh", t) for t in self._texts(args) if _lang(_base(args[0])))
@@ -579,6 +614,12 @@ class _Written:
                     yield "sh", _makefile_lines(text)
             return
         lang, file = _lang(name), None
+        if lang is None and words and re.fullmatch(r"\$\{?(\w+)\}?", words[0]):         # PY=python3; $PY app.py
+            for v in [self.vars[m]] if (m := words[0].strip("${}")) in self.vars else self.loops.get(m, ()):
+                if v and "$" not in v:
+                    yield from self.run_by(Command(words=[Word(v), *args]), _base(v), [Word(v), *args])
+        if lang in _POSIX_SHELLS and _only_checks(args):
+            return                                           # bash -n a.sh
         if lang:
             how, prog = _invocation(name, args)
             file = prog if how == "file" else None
@@ -586,12 +627,18 @@ class _Written:
             lang, file = "sh", args[0]
         elif words and ("/" in words[0] or "$" in words[0] or words[0] == "{}"):
             file = words[0]
-        for text in self._texts([file]) if file else ():
+        for text in self._texts([file], lang or "sh") if file else ():
             m = None if lang else re.match(r"#!\s*\S*?([\w.]+)(?:\s+([\w.]+))?\s*\n", text)
             yield lang or _lang(m[2] if m and m[1] == "env" and m[2] else m[1] if m else "sh") or "python", text
 
 
-def _named_paths(command: str, depth: int = 0) -> str:
+def _only_checks(args: list[Word]) -> bool:
+    """`bash -n a.sh` reads the file and runs nothing."""
+    first = next((k for k, a in enumerate(args) if not a.startswith("-")), len(args))
+    return any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", a) for a in args[:first])
+
+
+def _named_paths(command: str, depth: int = 0, outer: _Written | None = None) -> str:
     """The command text in which a protected location counts as USED: without what is only searched for or printed (a
     grep pattern, a commit message, an `echo` that feeds nothing, a here-document written to a file that this line does not
     run, a comment)."""
@@ -599,11 +646,12 @@ def _named_paths(command: str, depth: int = 0) -> str:
     if cmds is None or depth > MAX_DEPTH:
         return command
     out: list[str] = []
-    written, fed = _Written(), []
+    written, fed = _Written(outer), []
     for c in cmds:
         run = _unwrap(c.words)
         name, args = _base(run[0]) if run else "", list(run[1:])
-        out += [_named_paths(t, depth + 1) if lang in _POSIX_SHELLS else t for lang, t in written.run_by(c, name, run)
+        written.assigned(c)
+        out += [_named_paths(t, depth + 1, _Written(written, t)) if lang in _POSIX_SHELLS else t for lang, t in written.run_by(c, name, run)
                 if t not in written.named and not written.named.add(t)]
         fed = fed if c.piped else []
         written.note(c, name, args, fed)
@@ -620,9 +668,9 @@ def _named_paths(command: str, depth: int = 0) -> str:
         elif posix:
             how, prog = _invocation(name, args)
             if how == "code" and prog:
-                args = [a for a in args if a is not prog] + [_named_paths(prog, depth + 1)]
-        text = [_named_paths(t, depth + 1) if posix else t for t in c.stdin] if _lang(name) or name in ("at", "batch") or c.pipes_on else []
-        out += [*before, *run[:1], *args, *c.reads, *c.writes, *text, *(_named_paths(b, depth + 1) for b in c.subs)]
+                args = [a for a in args if a is not prog] + [_named_paths(prog, depth + 1, written)]
+        text = [_named_paths(t, depth + 1, written) if posix else t for t in c.stdin] if _lang(name) or name in ("at", "batch") or c.pipes_on else []
+        out += [*before, *run[:1], *args, *c.reads, *c.writes, *text, *(_named_paths(b, depth + 1, written) for b in c.subs)]
     return " ".join(out)
 
 
@@ -672,8 +720,10 @@ def _command_reason(command: str, depth: int = 0, place: _Place | None = None) -
     except ValueError as e:
         return FloorReason("unparseable_command", str(e))
     fed: list[Word] = []                                     # literal text the earlier stages of a pipe print
-    written = _Written()
+    written = _Written(place.written)
+    place.written = written
     for c in cmds:
+        written.assigned(c)
         for body in c.subs:
             r = _command_reason(body, depth + 1, place.inside())
             if r:
@@ -686,10 +736,18 @@ def _command_reason(command: str, depth: int = 0, place: _Place | None = None) -
         else:
             r = _simple_reason(c, words, fed, depth, place)
             for lang, t in () if r else written.run_by(c, _base(words[0]), words):
+                same = (lang, t, place.cwd, tuple(written.vars.items()), tuple(written.texts.items()))
+                if same in place.known:
+                    continue
+                place.known.add(same)
                 place.read.append(None)
                 if len(place.read) > MAX_SCRIPTS:
                     return FloorReason("unparseable_command", "runs too many written scripts")
-                r = r or (_command_reason(t, depth + 1, place.inside()) if lang in _POSIX_SHELLS else _code_reason(t, depth, place))
+                inner = place.inside()
+                inner.written = _Written(written, t)
+                r = r or (_command_reason(t, depth + 1, inner) if lang in _POSIX_SHELLS else _code_reason(t, depth, inner))
+                if r == "unparseable_command" and isinstance(t, _Guess):       # line by line, what can be read
+                    r = next((x for y in t.split("\n") if (x := _command_reason(y, depth + 1, inner.inside())) and x != "unparseable_command"), None)
             written.note(c, _base(words[0]), words[1:], fed)
             if r:
                 return FloorReason(r, getattr(r, "matched", "") or " ".join(words))

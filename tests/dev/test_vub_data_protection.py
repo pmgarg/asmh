@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -454,3 +455,36 @@ def test_the_documented_unit_can_delete():
     (line,) = [x for x in text.splitlines() if x.startswith("ExecStart=")]
     assert line.endswith("run --signer-zone /srv/asmh/custody/signer")
     assert "fetch_policy_tools.py" in text and "delete the old directories, the old `data_root` with its `kms.sqlite` before all others" in text
+
+
+def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tmp_path, monkeypatch, capsys, lifecycle_signer):  # noqa: F811
+    """Owner decision 12 of 2026-12-27: the proofs come from the signer under its own user, for every project of the deployment."""
+    import tempfile
+
+    from asmh.security import zones
+    from asmh.security.api import LIFECYCLE
+    from tests.dev import zone_services as Z
+    from tests.dev.policy_fixtures import ensure_tools
+    from tools import data_protection_job as T
+    ensure_tools()
+    t = _signed_trial(tmp_path, lifecycle_signer)
+    monkeypatch.setattr(T.SM, "deployment_problems", lambda *a, **kw: [])
+    a = SimpleNamespace(signer=None, signer_zone=None, state_root=str(t.state.parent), config=str(t.dep.config))
+    with T._signer(a) as s:
+        assert s is None                                                            # no service on this host: as before
+    with tempfile.TemporaryDirectory(prefix="dj-") as d:                            # short: Unix sockets
+        path = Z.deployment(Path(d))
+        monkeypatch.setattr(zones, "DEPLOYMENT", path)
+        with T._signer(a) as s:
+            assert s is None and "does not run" in capsys.readouterr().err          # said; the job goes on, and deletes nothing
+        service = Z.start_signer(path)
+        try:
+            with T._signer(a) as s:
+                assert s.identity == LIFECYCLE and service._live
+                assert t.run(now=t.later, signer=s)[t.state.name]["data_lifecycle"] == "RAN"
+            until = time.monotonic() + 10
+            while service._live and time.monotonic() < until:
+                time.sleep(0.05)
+            assert not service._live and _counts(t)["content_expiry"] > 0
+        finally:
+            service.close()

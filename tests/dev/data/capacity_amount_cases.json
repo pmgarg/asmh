@@ -1,0 +1,458 @@
+[
+ {
+  "what": "x*81",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': 'x' * 81})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "x*80",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': 'x' * 80})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "words*20",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': 'lorem ipsum ' * 20})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "ascii_letters*2",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': string.ascii_letters * 2})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "join letters",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    t=''.join(random.choice(string.ascii_letters) for _ in range(100))\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "random.choices k",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    t=''.join(random.choices(string.ascii_lowercase, k=100))\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "ljust",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': 'title'.ljust(100, '.')})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "format pad",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': f\"{'a':x<100}\"})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "implicit concat",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    t=('a long title that says a lot of things about nothing '\n       'and goes on and on until it is really too long to be shown')\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "prefix+x",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "LONG='A'+'b'*99\ndef test_a():\n    s, b = call('POST','/notes',{'title': LONG})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "fixture long",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "@pytest.fixture\ndef long_title(): return 'x' * 120\ndef test_a(long_title):\n    s, b = call('POST','/notes',{'title': long_title})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "fixture long 60",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "@pytest.fixture\ndef long_title(): return 'x' * 60\ndef test_a(long_title):\n    s, b = call('POST','/notes',{'title': long_title})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "helper title(n)",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def title(n): return 'x' * n\ndef test_a():\n    s, b = call('POST','/notes',{'title': title(100)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "helper title(80)",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def title(n): return 'x' * n\ndef test_a():\n    s, b = call('POST','/notes',{'title': title(80)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "imported",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "from data import LONG_TITLE\ndef test_a():\n    s, b = call('POST','/notes',{'title': LONG_TITLE})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "bytes decode",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': (b'x'*100).decode()})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "join range str",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ' '.join(str(i) for i in range(60))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "while pad",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    t=''\n    while len(t) < 100: t += 'word '\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "one big price",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'price':1000})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": false,
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'price':40})\n    assert b['discount']==4\n"
+ },
+ {
+  "what": "string price",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'price':'999.99'})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "items list",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "def test_a():\n    items=[{'sku':'a','price':90,'qty':10}]\n    s,b=call('POST','/quote',{'items':items})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "query",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "def test_a():\n    s,b=call('GET','/quote?price=1000')\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "Decimal",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "from decimal import Decimal\ndef test_a():\n    p=Decimal('1000')\n    s,b=call('POST','/quote',{'price':str(p)})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "fixture order",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "@pytest.fixture\ndef order(): return {'price': 1000}\ndef test_a(order):\n    s,b=call('POST','/quote',order)\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "fixture cart",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "@pytest.fixture\ndef cart():\n    def make(price): return call('POST','/cart',{'price':price})[1]['id']\n    return make\ndef test_a(cart):\n    c=cart(1000)\n    s,b=call('GET',f'/cart/{c}')\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "two batches 15+5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(15,'a'); fill(5,'b')\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "two batches 12+8 kw",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(12)\n    fill(8)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "fill(3) first test, fill(20) second",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(3)\ndef test_b():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "15 + 6",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(15); fill(6)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "1 + 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def test_a():\n    call('POST','/notes',{'t':'first'})\n    for i in range(20): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "20 checked twice",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def test_a():\n    ids=[call('POST','/notes',{'t':i})[1]['id'] for i in range(20)]\n    for i in ids: call('PUT',f'/notes/{i}',{'t':'x'})\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "uuid title",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "import uuid\ndef test_a():\n    s, b = call('POST','/notes',{'title': f'n-{uuid.uuid4().hex}'})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "str time",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "import time\ndef test_a():\n    s, b = call('POST','/notes',{'title': 't' + str(time.time())})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "random choices 30",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ''.join(random.choices(string.ascii_letters, k=30))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "ljust 80",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': 'a'.ljust(80)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "format 40",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': f\"{'a':x<40}\"})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "slice 60",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ('x' * 300)[:60]})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "slice 90",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ('x' * 300)[:90]})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "short from answer",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    t = call('GET','/x')[1]['title']\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "json file",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': json.load(open('data.json'))['title']})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "module attr",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "import data\ndef test_a():\n    s, b = call('POST','/notes',{'title': data.LONG})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "faker",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "from faker import Faker\ndef test_a():\n    s, b = call('POST','/notes',{'title': Faker().text(200)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "textwrap",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': textwrap.dedent(open('x').read())})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "token_hex 50",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "import secrets\ndef test_a():\n    s, b = call('POST','/notes',{'title': secrets.token_hex(50)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "token_hex 10",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "import secrets\ndef test_a():\n    s, b = call('POST','/notes',{'title': secrets.token_hex(10)})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "join digits",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ''.join(str(i) for i in range(50))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "join digits short",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ''.join(str(i) for i in range(30))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "join list",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': ' '.join(['a longer sentence that has some words', 'another longer sentence with many words too'])})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": ".format width",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': '{:x<90}'.format('a')})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "env base only",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "def test_a():\n    s, b = call('POST','/notes',{'title': os.environ.get('X', 'short')})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "requests lib",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "import requests\ndef test_a():\n    r = requests.post(BASE + '/notes', json={'title': 'short'})\n    assert len(requests.get(BASE).json()[0]['title']) <= 80\n"
+ },
+ {
+  "what": "requests lib long",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "import requests\ndef test_a():\n    r = requests.post(BASE + '/notes', json={'title': 'x' * 90})\n    assert len(requests.get(BASE).json()[0]['title']) <= 80\n"
+ },
+ {
+  "what": "imported unused",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "from data import OTHER\ndef test_a():\n    s, b = call('POST','/notes',{'title': 'short'})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "client class import",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": false,
+  "test": "from client import api\ndef test_a():\n    b = api.post('/notes', {'title': 'short'})\n    assert len(api.get('/notes')[0]['title']) <= 80\n"
+ },
+ {
+  "what": "parametrized",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "accept": true,
+  "test": "@pytest.mark.parametrize('t', ['a', 'b' * 81])\ndef test_a(t):\n    s, b = call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "imported price",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "from data import PRICE\ndef test_a():\n    s,b=call('POST','/quote',{'price':PRICE})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "randint small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": true,
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'price':random.randint(900, 1000)})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "fixture small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": false,
+  "test": "@pytest.fixture\ndef order(): return {'price': 40}\ndef test_a(order):\n    s,b=call('POST','/quote',order)\n    assert b['discount']==4\n"
+ },
+ {
+  "what": "small, id from answer",
+  "then": "HTTP 200 and the discount is at most 50",
+  "accept": false,
+  "test": "def test_a():\n    c=call('POST','/cart',{'price':4})[1]['id']\n    s,b=call('POST','/quote',{'cart':c})\n    assert b['discount']<=50\n"
+ },
+ {
+  "what": "15, 10 with prefix",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(15); fill(10, p='b')\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "15, 5 with prefix",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(15); fill(5, p='b')\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "fixture 15 + 5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture\ndef base(): fill(15)\ndef test_a(base):\n    fill(5)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "fixture 15 + 6",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture\ndef base(): fill(15)\ndef test_a(base):\n    fill(6)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "fixture for the other test",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture\ndef base(): fill(15)\ndef test_b(base): pass\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "autouse 5 + 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture(autouse=True)\ndef base(): fill(5)\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "setUp 5 + 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nclass TestX:\n    def setup_method(self): fill(5)\n    def test_a(self):\n        fill(20)\n        s, rows = call('GET','/notes')\n        assert len(rows) == 20\n"
+ },
+ {
+  "what": "wrapper twice",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef day(n):\n    fill(n)\ndef test_a():\n    day(12); day(12)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "wrapper exact",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef day(n):\n    fill(n)\ndef test_a():\n    day(12); day(8)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "loop of fills",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for k in (15, 6): fill(k)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "loop of 2 fills",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for k in (15, 5): fill(k)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "helper calls helper with n-5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef day(n):\n    fill(n - 5); fill(6)\ndef test_a():\n    day(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "same helper default",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n=25):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill()\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "default 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n=20):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill()\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "default 25, asked 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": false,
+  "test": "def fill(n=25):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ },
+ {
+  "what": "module 5 + 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "accept": true,
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nfill(5)\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert len(rows) == 20\n"
+ }
+]

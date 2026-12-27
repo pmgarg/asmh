@@ -34,7 +34,7 @@ from typing import Any, Mapping
 from asmh.adapters import proposal_tool as PT
 from asmh.adapters import tools as T
 from asmh.adapters.container.stores import OUTPUTS_ROOT
-from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
+from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, NO_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
@@ -179,17 +179,22 @@ class Runtime:
         self.outputs: dict[str, dict[str, Any]] = {}
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
+        # the harness's own files (.asmh/: long outputs): in the outputs of a run whose workspace is read-only
+        self.files: tuple[Path, str] = (self.ws, "") if cfg.get("workspace_mode") != "ro" else \
+            (OUTPUTS, "outputs/" if cfg.get("outputs") else f"{OUTPUTS}/")
         self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
                                     lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
-                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
+                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
+                                    files_root=self.files[0], files_prefix=self.files[1]),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
-        self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
+        self.last_model_call: dict[str, Any] | None = None   # the last call the model taps saw end, and when it began
+        self._last_asked, self._taps = float("-inf"), []
         self._answered: dict[str, str | None] = {}           # tool call id -> why its call must not run (None: it may)
         self._answers = threading.Condition()
         self.calls: list[dict[str, Any]] = []
@@ -211,6 +216,15 @@ class Runtime:
         if flush:
             self.flush_spans()
 
+    def step_span(self, step: str, details: Mapping[str, Any], *, failed: bool = False) -> None:
+        """A step of the harness itself in the run's trace. K1's telemetry batch has a closed list of span names, and a batch with any
+        other name is refused whole, the model calls in it too: the step is an `asmh.tool` span that took no time of the agent's."""
+        now, args = time.time(), json.dumps(details, sort_keys=True, default=str)
+        self.span("asmh.tool", now, now, {
+            "asmh.tool.name": step, "asmh.tool.args_digest": f"sha256:{hashlib.sha256(args.encode()).hexdigest()}",
+            "asmh.tool.exit_code": int(failed), "asmh.tool.output_bytes": 0,
+            **{f"{step}.{k}": ",".join(map(str, v)) if isinstance(v, (list, tuple)) else v for k, v in details.items()}})
+
     def flush_spans(self) -> None:
         with self._span_lock:
             batch, self._spans = self._spans, []
@@ -222,6 +236,10 @@ class Runtime:
             self.telemetry_errors += 1
             print(f"asmh: telemetry batch lost: {type(e).__name__}: {e} {getattr(e, '__dict__', '')}"[:2000],
                   file=sys.stderr)
+
+    def _tap(self) -> ModelTap:
+        self._taps.append(ModelTap(self.model_call))
+        return self._taps[-1]
 
     def model_call(self, call: Mapping[str, Any]) -> None:
         """One model call observed on the model socket (ModelTap): a gen_ai.client span with the usage split."""
@@ -237,7 +255,9 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
+        if call["start"] >= self._last_asked:          # a connection's end can report a call after the one that repeated it
+            self._last_asked = call["start"]
+            self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
         cut = call.get("stop_reason") in CUT_OFF
         if cut:                                        # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
@@ -584,7 +604,7 @@ class Runtime:
         warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
         self._t_run = time.time()
         stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"],
-                                       tap_factory=lambda: ModelTap(self.model_call))
+                                       tap_factory=self._tap)
         self._serve()
         self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
         before = snapshot(self.ws)
@@ -683,8 +703,11 @@ class Runtime:
     def failed_last_call(self) -> dict[str, str] | None:
         """cp21 scale preflight: Pi 0.73 exits 0 with no output when its last model call failed after a context
         overflow recovery (a 413 request_too_large from the model channel), so an exit code of 0 alone is never
-        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal."""
+        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal, and so does
+        one that ended while a call was still waiting for its answer."""
         c = self.last_model_call
+        if any((asked := t.unanswered()) is not None and asked >= self._last_asked for t in list(self._taps)):
+            c = {"status": None, "error": NO_ANSWER}
         status = c.get("status") if c else None
         if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
             return None
@@ -703,11 +726,14 @@ class Runtime:
         if failure is not None:
             self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
                                                                "asmh.error.detail": failure["detail"]})
-        self.span("asmh.run" if attempt == 0 else "asmh.completion_attempt", self._t_run, time.time(), {
-            "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
-            "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
-            "asmh.startup_s": round(self._t_run - self._t_warm, 3), "asmh.completion_attempt": attempt},
-            root=attempt == 0)
+        if attempt == 0:                                # one run span a run (FR-EV-11)
+            self.span("asmh.run", self._t_run, time.time(), {
+                "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+                "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
+                "asmh.startup_s": round(self._t_run - self._t_warm, 3)}, root=True)
+        else:
+            self.step_span("asmh.completion_attempt", {"attempt": attempt, "status": status, "tool_calls": len(self.calls),
+                                                       "telemetry_errors": self.telemetry_errors}, failed=status == "FAILED")
         self.flush_spans()
         key = f"{self.cfg['run_id']}:result"            # one key per completion attempt and per gate-ended FAILED
         if attempt:
@@ -726,6 +752,7 @@ GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gat
                   ("gateway_unreachable", "INFRASTRUCTURE"),      # the request never left the gateway
                   ("gateway_upstream_error", "INFRASTRUCTURE"),   # the provider's answer was lost
                   (INCOMPLETE_ANSWER, "INFRASTRUCTURE"),          # the answer broke off
+                  (NO_ANSWER, "INFRASTRUCTURE"),                  # the connection ended without one
                   ("overloaded_error", "INFRASTRUCTURE"), ("rate_limit_error", "INFRASTRUCTURE"),   # the provider's own
                   ("api_error", "INFRASTRUCTURE"), ("timeout_error", "INFRASTRUCTURE"),             # documented errors
                   ("authentication_error", "ENVIRONMENT"), ("billing_error", "ENVIRONMENT"),

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import Conflict, PolicyDenied, SqliteStateStore, new_id, thaw
+from asmh.core.api import Conflict, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id, thaw
 from asmh.evals import deployment as D
 from asmh.evals import standing_maintenance as SM
 from asmh.evals import trial_resume as TR
@@ -273,33 +273,59 @@ def test_a_damaged_store_and_a_file_for_a_finished_trial_are_said_and_stop_nothi
     assert left.parent.is_dir() and not left.exists()
 
 
-@pytest.mark.parametrize("who, expected", [("olivia-owner", 1), ("other-owner", 0), (None, 0)])
-def test_the_owners_of_a_finished_trial_come_from_the_protected_register(idle, who, expected):
-    """P0B-01: the job's plane has the owners its register names, as a trial's has; an unreadable register names nobody."""
+def _hold(idle, who, name="op.json"):
+    """A legal hold on the finished trial, signed by `who`, in its inbox."""
+    from tests.dev.owner_signing import owner_key, signed_operation
+    box, now = idle.state / "owner-operations" / idle.dep.ops, datetime.now(timezone.utc)
+    box.mkdir(parents=True, exist_ok=True)
+    (box / name).write_text(json.dumps(signed_operation(
+        {"capability": "LEGAL_HOLD", "operation": "place", "projects": [idle.trial], "decision_ref": "d", "nonce": new_id("evt"),
+         "target": {"plane": idle.dep.ops, "scope": "project", "reason": "litigation"},
+         "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat()}, key=owner_key(who))))
+    return box / name
+
+
+def _holds(idle):
+    with closing(sqlite3.connect(idle.state / "trial.db")) as db:
+        return db.execute("select count(*) from projections where entity_type = 'record:legal_hold'").fetchone()[0]
+
+
+@pytest.mark.parametrize("who, expected", [("olivia-owner", 1), ("other-owner", 0)])
+def test_a_finished_trial_obeys_only_the_owners_it_was_started_with(idle, who, expected):
+    """P0B-01, V-VD-01: the register names both, so the key check passes for both; the project was created with one of them. The
+    other's file is refused and holds no deletion back."""
     from asmh.evals.requirement_review import register_owners
-    from tests.dev.owner_signing import owner_key, owner_register, signed_operation
+    from tests.dev.owner_signing import owner_key, owner_register
 
     assert register_owners(owner_register(owner_key()[0])) == {"olivia-owner": {"kind": "human", "roles": ["owner"]}}
     assert register_owners(None) == {}
     revoked = owner_register(owner_key()[0])
     revoked.register.entries[0]["status"] = "REVOKED"
     assert register_owners(revoked) == {}
-    box, now = idle.state / "owner-operations" / idle.dep.ops, datetime.now(timezone.utc)
-    box.mkdir(parents=True)
-    (box / "op.json").write_text(json.dumps(signed_operation(
-        {"capability": "LEGAL_HOLD", "operation": "place", "projects": [idle.trial], "decision_ref": "d", "nonce": new_id("evt"),
-         "target": {"plane": idle.dep.ops, "scope": "project", "reason": "litigation"},
-         "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat()}, key=owner_key("olivia-owner"))))
+    f = _hold(idle, who)
+    ran = idle.run(owner_trust_of=lambda: owner_register(owner_key("olivia-owner")[0], owner_key("other-owner")[0]))[idle.state.name]
+    assert ran["backup"] == "RAN" and ran["data_lifecycle"] == "RAN" and _holds(idle) == expected and not f.exists(), ran
+    if not expected:
+        assert "other-owner is not one of the owners" in (f.parent / "refused.txt").read_text()
 
-    def unreadable():
-        raise OSError("no register")
 
-    def holds():
-        with closing(sqlite3.connect(idle.state / "trial.db")) as db:
-            return db.execute("select count(*) from projections where entity_type = 'record:legal_hold'").fetchone()[0]
-    ran = idle.run(owner_trust_of=unreadable if who is None else lambda: owner_register(owner_key(who)[0]))[idle.state.name]
-    assert ran.get("backup") == "RAN" or who is None and "refused" in ran, ran     # without a register the job itself refuses
-    assert holds() == expected, ran
+@pytest.mark.parametrize("fails", [OSError, ValueError, Unavailable, ValidationError, PolicyDenied, None])
+def test_a_register_that_cannot_be_read_once_loses_no_file_of_the_owner(idle, fails):
+    """V-VD-03: the first read of the round fails and the next would work (None: a register that is not there)."""
+    from tests.dev.owner_signing import owner_key, owner_register
+    f, reads = _hold(idle, "olivia-owner"), []
+
+    def flicker():
+        reads.append(1)
+        if len(reads) > 1:
+            return owner_register(owner_key("olivia-owner")[0])
+        if fails is None:
+            return None
+        raise fails("no register")
+    idle.run(owner_trust_of=flicker)
+    assert f.exists() and _holds(idle) == 0
+    idle.run(owner_trust_of=flicker, now=lambda: datetime.now(timezone.utc) + timedelta(minutes=30))
+    assert not f.exists() and _holds(idle) == 1
 
 
 def test_a_backup_keeps_the_locks_of_a_live_evidence_store(lived_in, producer):  # noqa: F811

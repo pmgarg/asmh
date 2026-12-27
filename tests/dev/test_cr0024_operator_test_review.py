@@ -12,7 +12,7 @@ import yaml
 from asmh.evals import operator as O
 from asmh.verify.api import ANALYSIS_VERSION
 
-PASSED = {"version": 1, "ok": True, "body_digest": "sha256:x",
+PASSED = {"version": 1, "ok": True, "body_digest": "sha256:x", "review": [],
           "checks": {"assertion": {"ok": True, "detail": ""}, "values": {"ok": None, "detail": "n/a"}}}
 
 
@@ -37,6 +37,7 @@ def test_missing_or_failed_analysis_never_passes():
     assert "assertion: test functions without an assertion" in why and "8080" in why and "negative_case" not in why
     assert O._analysis_problem({"ok": False, "checks": {}}) == "the controller analysis did not pass"
     assert O._analysis_problem({"ok": "yes", "checks": {}})           # only True passes
+    assert "Checks.verify()" in O._analysis_problem({**PASSED, "review": ["values: not read, for the review of the test: Checks.verify() in line 9"]})
 
 
 def _vac(status, **kw):

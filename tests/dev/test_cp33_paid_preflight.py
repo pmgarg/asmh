@@ -196,8 +196,8 @@ def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualific
     asked, planes = [], []
     monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": True, "problems": []})
     from tests.dev import protected_composition as PC       # the deployed signer has its own tests (test_ir_protected_composition)
-    monkeypatch.setattr(PC, "zone_state", lambda name: (tmp_path, "ops"))
-    monkeypatch.setattr(PC, "SignerZone", lambda state, **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
+    monkeypatch.setattr(PC, "operations_project", lambda: "ops")
+    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
                                                                              close=lambda: None))
     exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
                                      policy=policy, at_probe=planes.append,

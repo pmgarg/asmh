@@ -97,6 +97,9 @@ BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; im
 
 
 # ------------------------------------------------------------------ frozen candidate (FR-VR-14)
+UNREAD_TREE = "not established: the repository was refused"
+
+
 @dataclass(frozen=True)
 class FrozenCandidate:
     commit: str
@@ -315,15 +318,25 @@ class ExecutorUnavailable(RuntimeError):
     """No isolated executor: candidate code is never run elsewhere, and infrastructure trouble is never a FAIL."""
 
 
-def _trusted_report(out: Path) -> str | None:
-    """The JUnit report of the in-process runner, only if the runner (container uid 0) wrote it: res/ and junit.xml
-    owned by uid 0, no symlinks. Anything else (absent, replaced, written by the candidate side) is unreadable output
+def container_root(env: Mapping[str, str]) -> int:
+    """The host uid that a container's uid 0 is for this engine: 0, and in an engine without root rights (rootless Docker) the account
+    that runs it. Every other uid of such a container is a subordinate uid, never this one. The engine is asked, as it is trusted to
+    run the container; no answer is no result."""
+    r = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True, env=dict(env), timeout=60)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ExecutorUnavailable("the Docker engine does not say how it runs")
+    return os.getuid() if "name=rootless" in r.stdout else 0
+
+
+def _trusted_report(out: Path, root: int = 0) -> str | None:
+    """The JUnit report of the in-process runner, only if the runner (container uid 0; ``root`` is that user on the host) wrote it: res/
+    and junit.xml owned by it, no symlinks. Anything else (absent, replaced, written by the candidate side) is unreadable output
     (UNVERIFIABLE), never a result."""
     res, f = out / "res", out / "res" / "junit.xml"
     try:
         if res.is_symlink() or f.is_symlink() or not res.is_dir() or not f.is_file():
             return None
-        if res.lstat().st_uid != 0 or f.lstat().st_uid != 0 or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
+        if res.lstat().st_uid != root or f.lstat().st_uid != root or res.lstat().st_mode & 0o022 or f.lstat().st_mode & 0o022:
             return None
         return BOUNDED.read_text(f)
     except OSError:
@@ -379,7 +392,7 @@ class DockerExecutor:
             self._engine_answers(env)
         junit = None
         if out is not None and flags is IN_PROCESS_FLAGS:
-            junit = _trusted_report(out)
+            junit = _trusted_report(out, container_root(env))
         elif out is not None:
             junit = BOUNDED.read_text(out / "junit.xml")          # candidate code wrote it: no link is followed
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
@@ -1043,8 +1056,12 @@ class VerifierService:
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
-            with agent_repository(repo) as own:
-                fc = FrozenCandidate(commit, _git(own.dir, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
+            try:
+                with agent_repository(repo) as own:
+                    tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+            except TreeRefused:        # V-VA-07: the repository itself is refused, so nobody can say which tree the commit has
+                tree = UNREAD_TREE
+            fc = FrozenCandidate(commit, tree, base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []

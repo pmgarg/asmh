@@ -11,10 +11,11 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import deployment as D
 from asmh.evals import key_recovery as KR
 from asmh.evals import standing_maintenance as SM
@@ -89,6 +90,39 @@ def test_a_deployment_is_protected_only_after_a_tried_and_attested_recovery(dep,
     cp, st = _plane(dep, lifecycle_signer)
     assert st.as_report()["holds"] and _problems(dep) == []
     cp.store.close()
+
+
+def test_an_outage_of_the_register_is_not_the_owners_fault_and_has_time_to_pass(dep, monkeypatch):
+    """V-UD-02: one attempt of three seconds, and its failure read as an attestation that does not count."""
+    from tests.dev import kvm_real_model_trial as K
+    from tests.dev import owner_policy as OP
+    from tests.dev.test_approvals import owner_trust
+    _copy(dep), _demo(dep), _attest(dep)
+
+    def gone():
+        raise Unavailable("the protected governance ref could not be fetched")
+    (said,) = _problems(dep, trust_of=gone)
+    assert "cannot be read now" in said and "OWNER" not in said and "does not count" not in said
+    assert _problems(dep, trust_of=owner_trust) == []
+    asked = []
+
+    def register(root=None, path="", *, patient=True):
+        asked.append(patient)
+        raise OP.OwnerPolicyRefused("not reached")
+    monkeypatch.setattr(OP, "protected_register", register)
+    seen = {}
+    monkeypatch.setattr(KR, "problems", lambda *a, trust_of, **kw: seen.setdefault("before", trust_of) and [])
+    monkeypatch.setattr(D, "data_protection_config_problems", lambda *a, **kw: ({k: "/x" for k in D.PATH_KEYS}, []))
+    monkeypatch.setenv(D.DATA_PROTECTION_ENV, "/x")
+    monkeypatch.setattr("asmh.core.api.workdirs.sweep", lambda *_: [])
+    with pytest.raises(PolicyDenied):                                           # the volumes of this machine
+        K.require_protected_runner()
+    monkeypatch.setattr(D, "compose_data_protection", lambda *a, **kw: seen.update(kw) or SimpleNamespace(as_report=lambda: {"holds": True}))
+    K._data_protection({}, SimpleNamespace(cp=None), None)
+    for trust in (seen["before"], seen["recovery_trust_of"], seen["owner_trust_of"]):
+        with pytest.raises(Unavailable):
+            trust()
+    assert asked == [True, True, False]                                         # the last one is asked inside a turn too
 
 
 def test_the_demonstration_uses_the_keys_of_the_copy_and_not_the_files(dep, monkeypatch):
@@ -256,7 +290,7 @@ def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(dep.enc / "tmp"))
     monkeypatch.setattr(T.tempfile, "gettempdir", lambda: str(dep.enc / "tmp"))
     monkeypatch.setattr(T, "run_state", lambda _r: dep.enc / "state" / "x")
-    monkeypatch.setattr(T, "owner_trust", owner_trust)
+    monkeypatch.setattr(T, "owner_trust", lambda **_kw: owner_trust())
     monkeypatch.setattr(T, "real_time", lambda: LATER + timedelta(days=1))
     monkeypatch.setattr(security, "encryption_status", dep.status)
     monkeypatch.setattr(security, "unencrypted_paths", functools.partial(security.unencrypted_paths, status=dep.status))

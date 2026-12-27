@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import socketserver
 import threading
@@ -105,12 +106,14 @@ def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], An
     return srv, t
 
 
-def _pipe(a: socket.socket, b: socket.socket, tap: Callable[[bytes], None] | None = None) -> None:
+def _pipe(a: socket.socket, b: socket.socket, tap: Callable[[bytes], None] | None = None, *, answer: bool = False,
+          ended: Callable[[], None] | None = None) -> None:
+    """One direction of a relayed connection. The side that answers may refuse a request before it has read all of it and close: the rest
+    is then read and dropped, so that the refusal still arrives, and its end is passed on after its last byte (`answer`: this is the
+    direction to the side that asked). When the side that asked is gone, both ends are closed."""
+    taken = True
     try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
+        while data := a.recv(65536):
             # observed BEFORE it is passed on (cp21 scale preflight, model_channel_overflow seen intermittently as a
             # silent COMPLETED): Pi acts on the last byte of a refused call's response at once (it exits 0 with no
             # output), so a tap that ran after sendall could record the call after the runtime had already judged the
@@ -120,13 +123,24 @@ def _pipe(a: socket.socket, b: socket.socket, tap: Callable[[bytes], None] | Non
                     tap(data)
                 except Exception:                  # telemetry never breaks the model traffic
                     tap = None
-            b.sendall(data)
+            if taken:
+                try:
+                    b.sendall(data)
+                except OSError:
+                    taken = False
+                    if answer:
+                        break
     except OSError:
         pass
     finally:
-        for s in (a, b):
+        if ended is not None:
             try:
-                s.shutdown(socket.SHUT_RDWR)
+                ended()                            # before the other end can see it
+            except Exception:                      # telemetry never breaks the model traffic
+                pass
+        for s, how in ((a, socket.SHUT_RDWR), (b, socket.SHUT_WR if answer and taken else socket.SHUT_RDWR)):
+            try:
+                s.shutdown(how)
             except OSError:
                 pass
 
@@ -147,11 +161,13 @@ def _relay(listener: socket.socket, connect: Callable[[], socket.socket], stop: 
             c.close()
             continue
         tap = tap_factory() if tap_factory else None
-        for x, y, f in ((c, u, tap.request if tap else None), (u, c, tap.response if tap else None)):
-            threading.Thread(target=_pipe, args=(x, y, f), daemon=True).start()
+        threading.Thread(target=_pipe, args=(c, u, tap.request if tap else None), daemon=True).start()
+        threading.Thread(target=_pipe, args=(u, c, tap.response if tap else None),
+                         kwargs={"answer": True, "ended": tap.closed if tap else None}, daemon=True).start()
 
 
 INCOMPLETE_ANSWER = "incomplete_answer"
+NO_ANSWER = "no_answer"                   # the connection ended after a request and before any byte of its answer
 UNREADABLE_ANSWER = "unreadable_answer"   # V-SBB-02: an answer whose shape is none the provider documents; it may have cost its maximum
 NOTHING = "nothing"                    # what a failed call was booked at, in the model channel's own error event
 
@@ -194,13 +210,20 @@ def _whole_message(text: str) -> bool:
     return isinstance(doc, dict) and doc.get("type") == "message" and bool(doc.get("stop_reason"))
 
 
+REQUEST_LINE = re.compile(rb"[A-Z]+ \S+ HTTP/1\.")
+LENGTH = re.compile(rb"(?im)^content-length:[ \t]*([0-9]{1,18})[ \t]*\r?$")
+CHUNKED = re.compile(rb"(?im)^transfer-encoding:.*chunked")
+
+
 class ModelTap:
     """Observes one model connection (HTTP/1.1, Anthropic Messages streaming) without changing a byte, and reports
     one model call per response: start (first request byte), end (response complete), model, the usage split
     from the `message_start` and `message_delta` events, the stop reason, the error type of a refused call, and per tool call
     id whether its input arrived whole (`tools`: Pi repairs a broken input and would run the call; review finding
     RUN-02), and whether a failed call was `lost`: booked at its maximum by the gateway (V-RA-01; the shared rule
-    asmh.core.api.cost_nothing). A 200 answer that is not a whole message is a failed one (V-RA-02). Handles Content-Length and chunked bodies and keep-alive.
+    asmh.core.api.cost_nothing). A 200 answer that is not a whole message is a failed one (V-RA-02). A request whose connection ended
+    before its answer did is a failed call too, `lost` when all of it had been sent; the rest of a request that was refused before it
+    was read is none. Handles Content-Length and chunked bodies and keep-alive.
     Telemetry only: the gateway books the authoritative usage record."""
 
     def __init__(self, on_call: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.time) -> None:
@@ -213,17 +236,57 @@ class ModelTap:
         self._chunked = False
         self._body = b""
         self._status, self._ctype = 0, ""
-        self._req_open = False
+        self._head = b""                           # of the request that is being sent, as far as it is here
+        self._rest: int | None = 0                 # what is still to come of its body (None: it does not say how much)
+        self._ended = False
 
     def request(self, data: bytes) -> None:
         with self._lock:
-            if not self._req_open:                 # first byte of the next request on this connection
-                self._starts.append(self.clock())
-                self._req_open = True
+            while data:
+                if self._rest is None:
+                    if self._starts or not REQUEST_LINE.match(data):
+                        return
+                    self._rest = 0                 # answered, and this is the next one
+                if self._rest:
+                    data, self._rest = data[self._rest:], max(0, self._rest - len(data))
+                    continue
+                if not self._head and self._ended:  # Pi may ask again on another connection
+                    self._ended_call(self.clock(), sent=False)
+                elif not self._head:               # first byte of the next request on this connection
+                    self._starts.append(self.clock())
+                self._head += data
+                head, whole, data = self._head.partition(b"\r\n\r\n")
+                if not whole:
+                    return
+                self._head, length = b"", LENGTH.search(head)
+                self._rest = None if CHUNKED.search(head) else int(length[1]) if length else 0
+
+    def closed(self) -> None:
+        """No more of an answer comes on this connection."""
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            while self._starts:
+                last = len(self._starts) == 1
+                self._ended_call(self._starts.pop(0), sent=not last or not (self._rest or self._head))
+
+    def unanswered(self) -> float | None:
+        """When the oldest request that has no whole answer yet began."""
+        with self._lock:
+            return self._starts[0] if self._starts else None
+
+    def _ended_call(self, start: float, *, sent: bool) -> None:
+        broke = self._state != "head" or bool(self._buf)
+        call = self._call(start)
+        call.update(status=self._status if self._state != "head" else None, error=INCOMPLETE_ANSWER if broke else NO_ANSWER,
+                    error_message="the connection ended before the answer did" if broke else "the connection ended without an answer",
+                    lost=sent)
+        self.on_call(call)
 
     def response(self, data: bytes) -> None:
         with self._lock:
-            if self._state == "lost":
+            if self._state == "lost" or self._ended:
                 return
             self._buf += data
             try:
@@ -297,7 +360,7 @@ class ModelTap:
             self._read(call)
         except Exception as e:  # noqa: BLE001 - V-SBB-02: an answer of an unexpected shape is a failed one that may have cost everything
             call.update(error=call["error"] or UNREADABLE_ANSWER, error_message=f"{type(e).__name__}: {e}"[:300], tools={}, lost=True)
-        self._state, self._body, self._req_open = "head", b"", False
+        self._state, self._body, self._head = "head", b"", b""
         self.on_call(call)
 
     def _call(self, start: float) -> dict[str, Any]:

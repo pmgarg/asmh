@@ -6,12 +6,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from datetime import datetime, timezone
 
 import pytest
 
 from asmh.core.api import InMemoryStateStore, ValidationError
 from asmh.policy.api import (BASE_BUNDLE, REQUIRED_PACKAGES, BundleRefused, PolicyBundleRegistry, PolicyEngine,
                              PolicyTrust, bundle_digest, read_bundle_files)
+from asmh.policy.bundle import check_bundle_signature
 from asmh.schemas import k5
 from tests.dev.policy_fixtures import action_input, copy_base, set_meta, sign
 
@@ -257,6 +259,40 @@ def test_register_well_formedness_check_catches_bad_registers(policy_keys):
     }
     for why, recs in bad.items():
         assert _register_problems(PolicyTrust.from_records(recs)), why
+
+
+@pytest.mark.parametrize("who", ["alice", "sam"])
+@pytest.mark.parametrize("change", [{"expires_at": "2020-01-01T00:00:00Z"}, {"status": "REVOKED"}])
+def test_an_ended_key_no_longer_counts(policy_keys, signed_base, who, change):
+    """V-VA-05: the third register of people's keys follows the rule of the two others."""
+    recs = [{"keyid": policy_keys[n].keyid, "public_key_pem": policy_keys[n].public_key_pem, "principal": n, "kind": "human", "roles": [r],
+             **(change if n == who else {})} for n, r in (("alice", "policy_author"), ("sam", "security_approver"))]
+    trust = PolicyTrust.from_records(recs)
+    assert set(trust.keys()) == {policy_keys[n].keyid for n in ("alice", "sam") if n != who} and len(trust.entries) == 2
+    with pytest.raises(BundleRefused):
+        check_bundle_signature(signed_base, trust)
+    recs[0 if who == "alice" else 1].update(status="ACTIVE", expires_at="2999-01-01T00:00:00Z")
+    assert check_bundle_signature(signed_base, PolicyTrust.from_records(recs))[:2] == ("alice", "sam")
+
+
+@pytest.mark.parametrize("change", [{"expires_at": "next year"}, {"expires_at": None}, {"status": "active"}, {"status": None}])
+def test_an_end_or_a_status_nobody_can_read_refuses_the_register(policy_keys, change):
+    k = policy_keys["alice"]
+    with pytest.raises(ValidationError):
+        PolicyTrust.from_records([{"keyid": k.keyid, "public_key_pem": k.public_key_pem, "principal": "alice", "kind": "human",
+                                   "roles": ["policy_author"], **change}])
+
+
+def test_a_key_that_ends_while_a_process_runs_counts_no_more(policy_keys, signed_base, monkeypatch):
+    from asmh.policy import bundle as B
+    k = {n: policy_keys[n] for n in ("alice", "sam")}
+    trust = PolicyTrust.from_records([{"keyid": k[n].keyid, "public_key_pem": k[n].public_key_pem, "principal": n, "kind": "human", "roles": [r],
+                                       "expires_at": "2999-01-01T00:00:00Z"} for n, r in (("alice", "policy_author"), ("sam", "security_approver"))])
+    check_bundle_signature(signed_base, trust)
+    real = B.key_counts
+    monkeypatch.setattr(B, "key_counts", lambda e: real(e, datetime(2999, 1, 2, tzinfo=timezone.utc)))
+    with pytest.raises(BundleRefused):
+        check_bundle_signature(signed_base, trust)
 
 
 def test_generated_policy_data_in_sync():

@@ -3202,7 +3202,7 @@ class PiRuntime:
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
         else:
             gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
-                                             transports={},
+                                             transports=dict(rm.get("transports") or {}),
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
                                              ledger_path=rm.get("ledger_path"),
                                              reservation_purpose=rm.get("reservation_purpose"),
@@ -3394,7 +3394,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None, project_id=None, protocol_review=None, clock=None):
+          project_owners=None, synthetic_admission=None, project_id=None, protocol_review=None, clock=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3443,7 +3443,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `dev_qa` stand-in: the project waits (a declared human dependency) until the runtime manifest a QA key of the channel's
     register signed is registered; no stand-in writes, attests or registers one.
     `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
-    takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
+    takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request. With `synthetic_admission` that
+    owner does so although owners are given: a development run whose register names the people who sign owner operations (V-VD-01).
     `project_id`: the id a new project gets, when the driver needs it before the plane exists (its signer's certificates name it).
     `protocol_review` (owner decision EV2-09): (protocol, verified ProtocolReview): the evaluation protocol as packaged with the owner's
     own signed review of it (tests/dev/owner_protocol.py), instead of the review a synthetic key signs. No synthetic QA pre-attestation is
@@ -3539,7 +3540,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
-        _new_trial_project(p, proto, runtime, owners=project_owners)
+        _new_trial_project(p, proto, runtime, owners=project_owners, synthetic_admission=synthetic_admission)
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     agents: list = []
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
@@ -3706,8 +3707,14 @@ def _cli_journey_criteria(manifest) -> set:
     return out
 
 
-def _new_trial_project(p, proto, runtime, owners=None):
-    """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
+def _new_trial_project(p, proto, runtime, owners=None, synthetic_admission=None):
+    """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01. `owners` are kept in its
+    record: only they sign owner operations on it (V-VD-01). `synthetic_admission` (default: no owners are given): OWNER's synthetic
+    key admits the data, and OWNER is then one of the owners."""
+    if synthetic_admission is None:
+        synthetic_admission = owners is None
+    if owners and synthetic_admission:
+        owners = [OWNER["id"], *(o for o in owners if o != OWNER["id"])]
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
     REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
@@ -3724,7 +3731,7 @@ def _new_trial_project(p, proto, runtime, owners=None):
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}}))
     # checkpoint 27 CP26-02 (CR-0025): the trial product is the synthetic TRIAL_REQUEST fixture, admitted by its owner
-    if owners is None:
+    if synthetic_admission:
         admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:

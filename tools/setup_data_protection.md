@@ -1,6 +1,7 @@
 # Setup A: encrypted volumes on the runner (NFR-PR-01..04, NFR-PR-07)
 
-Owner decision list 2026-12-23, "Setup A (owner runs)". You run this on the runner **pmgarg** (WSL2, Ubuntu 24.04).
+Owner decision list 2026-12-23, "Setup A (owner runs)". You run this on the computer that runs the paid trials,
+**DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04).
 The builder wrote the script and never runs it, never sees a passphrase and never touches the key it creates.
 
 ## What it makes
@@ -15,7 +16,8 @@ outside the checkout), in the format `asmh-data-protection-deployment/1` that `a
 (`data_protection_config_problems`): `operations_project`, `data_root`, `backups_root`, `drills_root`, `evidence_root`,
 `artifacts_root`, `logs_dir`, `temp_dir`, `kms_custody_root`, `kms_custodian_key_file`,
 `kms_master_key_file`. What you add yourself, such as `retention_days`, stays when `setup` runs again. Every directory is 0700 and
-owned by the runner user. The custody volume is a separate dm-crypt device, as the plane requires for the KMS key
+owned by the runner user, except the top of the custody volume: it is root's (1771), because the signer and the broker keep their own
+directories there (`tools/setup_zones.md`). The custody volume is a separate dm-crypt device, as the plane requires for the KMS key
 backup (`ControlPlane.compose_data_protection` refuses a custodian target inside the data, backups or drills).
 
 ## Passphrases
@@ -70,5 +72,5 @@ WSL2 kernel still lacks it, use a WSL2 kernel built with `CONFIG_DM_CRYPT` and `
 
 ## What stays open after this
 
-The rows NFR-PR-01..04 and NFR-PR-07 stay BLOCKED on OWNER until the volumes exist, `verify` passes on pmgarg and a run
+The rows NFR-PR-01..04 and NFR-PR-07 stay BLOCKED on OWNER until the volumes exist, `verify` passes there and a run
 composes data protection from this file; whole-state rollback still needs the external-anchor CR (known item K1).

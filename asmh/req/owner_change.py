@@ -11,7 +11,8 @@ and submits it. It approves nothing: the new version takes the same way as every
 
 Until then the old version stays APPROVED and the work on it goes on. Once the new one is APPROVED the router fires Q04 (the old
 one is SUPERSEDED, and stays readable) and P06, whose fan-out invalidates the tasks, evidence, gates and approvals that rest on it
-(asmh.sched.replanner). ``withdraw`` drops a change that is not approved yet (Q05); a change withdrawn or refused changed nothing.
+(asmh.sched.replanner). One change is open at a time in a project: every approved set of requirements was then reviewed, and its request
+coverage reported, as exactly that set (V-VC-06). ``withdraw`` drops a change that is not approved yet (Q05); a change withdrawn or refused changed nothing.
 
 Trusts: the caller verified the signature and names the signer; K2's own guards for every transition.
 """
@@ -21,8 +22,9 @@ import hashlib
 import json
 from typing import Any, Mapping
 
-from asmh.core.api import AsmhError, Command, NotFound, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, Command, NotFound, ReadView, ValidationError, new_id, thaw
 from asmh.req import records
+from asmh.req.coverage import pending_changes
 
 CHANGEABLE = ("title", "statement", "kind", "priority", "acceptance_criteria", "prohibitions", "quality_characteristic", "target",
               "source_refs", "assumption_ids", "depends_on")
@@ -68,12 +70,15 @@ def propose(svc: Any, project_id: str, target: Mapping[str, str], owner: Mapping
         mine = u.projections.get("requirement", rid)
         others = [r.entity_id for r in u.projections.list("requirement") if r.data.get("supersedes") == old.entity_id
                   and r.entity_id != rid and r.state != "WITHDRAWN"]
+        elsewhere = sorted(pending_changes(ReadView(u), project_id) - {rid})
     if mine is None:
         if old.state != "APPROVED" or str(d.get("version")) != target["version"]:
             raise ValidationError(f"{old.entity_id} is {old.state} at version {d.get('version')}: only the approved version you name is changed")
         if others:
             raise ValidationError(f"{old.entity_id} already has a next version ({others[0]}): withdraw that one first, or change it "
                                   "once it is approved")
+        if elsewhere:       # approved beside it, neither would have been reported with the versions that are then in force
+            raise ValidationError(f"another change is open ({elsewhere[0]}): approve or withdraw it first, one change at a time")
         body = _changes(target["change"], draft_body(d))
         link = d.get("elicitation_report")
         report = svc.linked_report(old.entity_id) if link else None

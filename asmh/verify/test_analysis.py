@@ -55,7 +55,7 @@ from asmh.core.api import workdirs
 from asmh.verify.test_capacity import not_exceeded
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/12"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03
+ANALYSIS_VERSION = "cr0024-test-analysis/14"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -577,6 +577,9 @@ def _unsent(when: str, tree: ast.Module, flow: Flow, extra: str) -> list[str]:
     return list(dict.fromkeys(missing))
 
 
+_QUESTION = "not read, for the review of the test"
+
+
 def _for_the_review(missing: Iterable[str], tree: ast.Module, flow: Flow) -> str:
     """What the review of the test has to answer for values that the file states but whose assertion is made in a way that is not
     followed (Flow.unread), or "". Nothing of the sort for a value the file does not state, nor beside a comparison known to
@@ -587,7 +590,7 @@ def _for_the_review(missing: Iterable[str], tree: ast.Module, flow: Flow) -> str
     stated = _constants(tree)
     if not all(carried(v, stated) or any(v in s for s in stated if isinstance(s, str)) for v in missing):
         return ""
-    return (f"not read, for the review of the test: {', '.join(flow.unread[:3])}: does the test fail there when the answer lacks "
+    return (f"{_QUESTION}: {', '.join(flow.unread[:3])}: does the test fail there when the answer lacks "
             f"{missing}?")
 
 
@@ -628,7 +631,8 @@ def explicit_requests(when: str) -> list[tuple[str, str, Any]]:
 class _Written:
     """What a test body writes for its requests: literals that are whole, those that something is added to, and the values put in."""
 
-    def __init__(self, tree: ast.Module, kept: Any):
+    def __init__(self, tree: ast.Module, kept: Any, sent: Iterable = (), sent_bodies: Iterable = ()):
+        self.sent, self.sent_bodies = [x for x in sent if isinstance(x, str)], list(sent_bodies)
         parent = {id(c): x for x in ast.walk(tree) for c in ast.iter_child_nodes(x)}
         self.whole: set[str] = set()
         self.parts: set[str] = set()
@@ -639,6 +643,9 @@ class _Written:
         self.no_fields = any(isinstance(x, ast.Dict) and not x.keys or isinstance(x, ast.Call) and call_name(x.func) == "dict" and not x.args and not x.keywords
                              for x in nodes)
         self.no_items = any(isinstance(x, ast.List) and not x.elts for x in nodes)
+        lost = {id(y) for x in nodes if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in ("abs", "len", "bool", "hash", "type")
+                for a in x.args for y in ast.walk(a)}                       # abs(-4) sends 4
+        nodes = [x for x in nodes if id(x) not in lost]
         minus = {id(x.operand): x for x in nodes if isinstance(x, ast.UnaryOp) and isinstance(constant_of(x, {}), (int, float))}      # -5 is one value
         self.values |= {v for x in minus.values() if kept(v := constant_of(x, {}))}
         self.values |= {k.arg for x in nodes if isinstance(x, ast.Call) for k in x.keywords if k.arg and kept(k.arg)}       # get("/fib", n=5)
@@ -659,6 +666,21 @@ class _Written:
             if isinstance(up, ast.Attribute) and up.attr == "format" or isinstance(up, ast.Call) and any(k.arg == "params" for k in up.keywords):
                 cut = True
             (self.parts if cut else self.whole).add(v)
+        self.templates = [t for x in nodes if isinstance(x, ast.JoinedStr) or isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Add, ast.Mod))
+                          or isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == "format"
+                          if not isinstance(parent.get(id(x)), (ast.BinOp, ast.JoinedStr, ast.FormattedValue)) and any(t := _segments(x))]
+        self.bare_target = _sends_the_bare_target(nodes)
+        # {"email": "", "age": 7} written out: the body as a whole; not when the test makes or changes such a body from parts
+        self.bodies, self.made = [], any(isinstance(x, ast.Subscript) and isinstance(x.ctx, ast.Store) or isinstance(x, ast.Dict) and None in x.keys
+                                         or isinstance(x, ast.Attribute) and x.attr in ("update", "setdefault", "pop")
+                                         or isinstance(x, ast.Call) and call_name(x.func) == "dict" or isinstance(x, ast.BinOp) and isinstance(x.op, ast.BitOr)
+                                         for x in nodes)
+        self.open = self.made
+        for x in (x for x in nodes if isinstance(x, ast.Dict) and x.keys):
+            try:
+                self.bodies.append(ast.literal_eval(x))
+            except (ValueError, TypeError, SyntaxError):
+                self.made |= True
 
     def has(self, text: str) -> bool:
         from urllib.parse import unquote_plus
@@ -676,8 +698,15 @@ class _Written:
     def _target(self, target: str) -> bool:
         from urllib.parse import parse_qsl
         path, _q, query = target.partition("?")
-        if target == "/":                                                                    # urlopen(os.environ["ASMH_TARGET"])
+        if len(asked := parse_qsl(query, keep_blank_values=True)) > 1 and self._other_values(path, asked):
+            return False
+        if target == "/" and (self.bare_target or "" in self.whole):                         # urlopen(os.environ["ASMH_TARGET"])
             return True
+        for t in self.templates:                                                             # f"/add?a={a}&b={c}", "/area?" + w + "h=2"
+            for parts in ([t] if t[0] is not None else [t, t[1:]]):                          # what stands first can be the address of the service
+                m = re.fullmatch("".join("(.*?)" if x is None else re.escape(x) for x in parts), target, re.S)
+                if m and any(x and re.search(r"[/?]", x) for x in parts) and all(map(self.has, m.groups())):
+                    return True
         said = lambda q: sorted((k, f"{float(v):g}" if re.fullmatch(r"-?\d+\.\d+", v) else v) for k, v in parse_qsl(q, keep_blank_values=True))   # -300.0 is -300    # noqa: E731
         pairs = said(query)
         ends = lambda v, t: v == t or v.endswith(t) and "?" not in v[:-len(t)] and re.fullmatch(r"(?:https?://[^/]*)?", v[:-len(t)]) is not None      # noqa: E731
@@ -700,6 +729,26 @@ class _Written:
                 return True                                                                  # "/items/%s" % name
         return False
 
+    def _other_values(self, path: str, asked: list[tuple[str, str]]) -> bool:
+        """V-WA-04: the test's text says every query it sends to this path in full, and none of them has these values in these fields:
+        ``add(2, -4)`` for a=-4&b=2, ``params.pop("a")``."""
+        from urllib.parse import parse_qsl
+        said = [t.split("?", 1)[1] for t in self.sent if "?" in t and re.sub(r"^(?:\x00|https?://[^/]*)", "", t.split("?", 1)[0]) == path]
+        names, want = sorted(k for k, _v in asked), {k: _said(_value_of(v)) for k, v in asked}
+        full = [parse_qsl(q, keep_blank_values=True) for q in said if q and "\x00" not in q]
+        if not any(sorted(k for k, _v in q) == names for q in full):
+            return any(before == want and want not in after for before, after in ((
+                {k: str(v) for k, v in _said(b).items()}, [{k: str(v) for k, v in _said(x).items()} for x in a]) for b, a in self.changed))
+        return all(q and "\x00" not in q for q in said) and not any(
+            {k: _said(_value_of(v)) for k, v in q} == want for q in full) and not any(isinstance(b, dict) and _said(b) == want for b in self.sent_bodies)
+
+    def _another_body(self, body: dict) -> bool:
+        """The same for a body: every one with these fields is known in full, and none has these values in them."""
+        same = [b for b in (*self.sent_bodies, *self.bodies) if set(b) == set(body)]
+        if any(_said(b) == _said(body) and _said(body) not in [_said(x) for x in after] for b, after in self.changed):
+            return True
+        return bool(same) and all(isinstance(b, dict) for b in same) and not any(_said(b) == _said(body) for b in same) and not self.open
+
     @property
     def _joins(self) -> bool:
         return "urljoin" in self.names
@@ -715,14 +764,149 @@ class _Written:
                     return True
             except ValueError:
                 pass
+        if isinstance(body, dict) and body and self._another_body(body):
+            return False
         if body in ({}, []):
             return self.no_fields if body == {} else self.no_items
+        if isinstance(body, dict) and not self.made and any(isinstance(b, dict) and set(b) == set(body) for b in self.bodies):
+            return any(_said(b) == _said(body) for b in self.bodies)
 
         def leaves(v: Any) -> Any:
             for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
                 yield from leaves(x) if isinstance(x, (dict, list)) and x else (x,)
         return all((type(v).__name__, v) in self.values if isinstance(v, bool) or v is None else (self.no_fields if v == {} else self.no_items) if v in ({}, [])
                    else self.has(str(v)) for v in leaves(body))
+
+
+def _value_of(text: str) -> Any:
+    return float(text) if re.fullmatch(r"-?\d+(?:\.\d+)?", text) else text
+
+
+def _changed_bodies(tree: ast.Module) -> list[tuple[dict, list[dict]]]:
+    """The dictionaries that a function writes out, gives a name and then changes, one statement after the other, with what they are
+    where they are used: ``body = {"a": -4, "b": 2}; body.update(a=4); send(body)``. Whatever is not plain is left out."""
+    out = []
+    for f in (f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        held: dict[str, tuple[dict, dict, list, bool]] = {}
+        for st in f.body:
+            t = st.targets[0] if isinstance(st, ast.Assign) and len(st.targets) == 1 else None
+            call = st.value if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute) else None
+            on = call.func.value if call is not None else t.value if isinstance(t, ast.Subscript) else st.targets[0].value if isinstance(st, ast.Delete) \
+                and isinstance(st.targets[0], ast.Subscript) else None
+            name = on.id if isinstance(on, ast.Name) else None
+            try:
+                if isinstance(t, ast.Name) and isinstance(st.value, ast.Dict):
+                    first = ast.literal_eval(st.value)
+                    held[t.id] = (dict(first), first, [], False)
+                    out.append((held[t.id][0], held[t.id][2]))
+                    continue
+                if name in held:
+                    first, now, uses, _c = held[name]
+                    if isinstance(t, ast.Subscript):
+                        now[ast.literal_eval(t.slice)] = ast.literal_eval(st.value)
+                    elif isinstance(st, ast.Delete):
+                        now.pop(ast.literal_eval(st.targets[0].slice), None)
+                    elif call.func.attr == "pop":
+                        now.pop(ast.literal_eval(call.args[0]), None)
+                    elif call.func.attr == "update":
+                        for a in call.args:
+                            now.update(ast.literal_eval(a))
+                        now.update({k.arg: ast.literal_eval(k.value) for k in call.keywords})
+                    else:
+                        raise ValueError(call.func.attr)
+                    continue
+            except (ValueError, TypeError, SyntaxError, IndexError):
+                pass
+            for n in {n.id for n in ast.walk(st) if isinstance(n, ast.Name)} & set(held):
+                held[n][2].append(dict(held[n][1]))
+                if n == name or n == getattr(t, "id", None):
+                    held[n][2].append(dict(held[n][0]))                     # changed in a way that is not read: nothing is said of it
+                    del held[n]
+    return [(first, uses) for first, uses in out if uses and any(u != first for u in uses)]
+
+
+def _said(v: Any) -> Any:
+    """A JSON value as the checks compare it: true is no 1, and a number is its text (whether the test may send "5" is the review's)."""
+    if isinstance(v, dict):
+        return {str(k): _said(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_said(x) for x in v]
+    return v if v is None or isinstance(v, bool) else f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _segments(node: ast.AST) -> list[str | None]:
+    """A text that is put together, in its order: what the test writes, and None for what it fills in."""
+    if isinstance(node, ast.Constant):
+        return [node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value if isinstance(node.value, str) else None]
+    form = r"%(?:\(\w*\))?[-#0 +]*\d*(?:\.\d+)?[a-zA-Z]" if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) else \
+        r"\{[^{}]*\}" if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" else None
+    text = getattr(node, "left", None) if isinstance(node, ast.BinOp) else node.func.value if form else None
+    if form and isinstance(text, ast.Constant) and isinstance(text.value, str):                # "/add?a={}&b={}".format(a, b), "/add?a=%d" % a
+        pieces = [x for t in re.split(form, text.value) for x in (None, t)][1:]
+        return [x for x in pieces if x != ""]
+    parts = node.values if isinstance(node, ast.JoinedStr) else [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) else None
+    out: list[str | None] = []
+    for x in (y for p in parts for y in _segments(p)) if parts is not None else [None]:
+        if out and isinstance(out[-1], str) and isinstance(x, str):
+            out[-1] += x
+        else:
+            out.append(x)
+    return out
+
+
+def _sends_the_bare_target(nodes: list[ast.AST]) -> bool:
+    """Whether a call gets the address of the service with nothing after it: urlopen(BASE), Request(os.environ["ASMH_TARGET"])."""
+    def is_target(x: ast.AST) -> bool:
+        while isinstance(x, ast.JoinedStr) and len(x.values) == 1 or isinstance(x, ast.FormattedValue):
+            x = x.values[0] if isinstance(x, ast.JoinedStr) else x.value
+        return isinstance(x, (ast.Name, ast.Attribute)) and getattr(x, "id", getattr(x, "attr", None)) in named or not isinstance(x, (ast.Name, ast.Attribute, ast.Constant)) \
+            and not isinstance(x, (ast.BinOp, ast.JoinedStr)) and any(isinstance(y, ast.Constant) and y.value == "ASMH_TARGET" for y in ast.walk(x)) \
+            and not any(isinstance(y, (ast.BinOp, ast.JoinedStr)) for y in ast.walk(x))
+    named: set = set()
+    named = {getattr(t, "id", getattr(t, "attr", None)) for x in nodes if isinstance(x, ast.Assign) and is_target(x.value) for t in x.targets}
+    return any(is_target(a) for x in nodes if isinstance(x, ast.Call) and call_name(x.func).split(".")[-1] not in ("getenv", "get", "urljoin", "urlsplit", "urlparse")
+               or isinstance(x, ast.Call) and call_name(x.func) == "requests.get" for a in (*x.args, *(k.value for k in x.keywords)))
+
+
+def _loops_cut_short(tree: ast.Module) -> list[str]:
+    """V-TB-03: a loop over requests that does not reach the answer of each: it leaves some out, stops early, or only what the last turn
+    left behind is asserted. A loop over range() waits for something, and what it asks is one request."""
+    def own(body: list, kind: Any, before: tuple = ()) -> Any:                 # (statement, the statements before it in the loop)
+        for i, x in enumerate(body):
+            so_far = (*before, *body[:i])
+            if isinstance(x, kind):
+                yield x, so_far
+            if not isinstance(x, (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for name in ("body", "orelse", "finalbody"):
+                    yield from own(getattr(x, name, []), kind, so_far)
+                for h in getattr(x, "handlers", []):
+                    yield from own(h.body, kind, so_far)
+
+    def names(nodes: Any, ctx: Any) -> set[str]:
+        return {y.id for x in nodes for y in ast.walk(x) if isinstance(y, ast.Name) and isinstance(y.ctx, ctx)}
+
+    asserts = lambda nodes: any(isinstance(y, ast.Assert) for x in nodes for y in ast.walk(x))                                       # noqa: E731
+    out, whole = [], False
+    for f in (f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        for loop in (x for x in ast.walk(f) if isinstance(x, ast.For)):
+            if any(isinstance(y, ast.Call) and call_name(y.func) in ("range", "count", "itertools.count") for y in ast.walk(loop.iter)):
+                continue
+            if not any(isinstance(y, ast.Call) and names([y], ast.Load) & names([loop.target], ast.Store) for x in loop.body for y in ast.walk(x)):
+                continue                                                        # asks nothing with what it loops over
+            line, known = f"the loop in line {loop.lineno}", len(out)
+            if isinstance(loop.iter, ast.Subscript) and isinstance(loop.iter.slice, ast.Slice):
+                out.append(f"{line} takes only a part of its list")
+            if any(True for _ in own(loop.body, ast.Break)):
+                out.append(f"{line} ends before its last request (break)")
+            if any(not asserts(before) for _x, before in own(loop.body, ast.Continue)):
+                out.append(f"{line} leaves requests out (continue)")
+            left = names([x.targets[0] for x in loop.body if isinstance(x, ast.Assign) and any(isinstance(y, ast.Call) for y in ast.walk(x.value))], ast.Store) \
+                - names(loop.body, ast.Load)
+            after = [x for x in ast.walk(f) if isinstance(x, ast.Assert) and x.lineno > (loop.end_lineno or loop.lineno)]
+            if left and not asserts(loop.body) and any(left & names([a.test], ast.Load) for a in after):
+                out.append(f"after {line} only the answer to its last request is asserted")
+            whole |= len(out) == known
+    return [] if whole else out                                                 # another loop does it: one that waits first, say
 
 
 def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> list[str]:
@@ -735,7 +919,8 @@ def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> li
     kept = _constants(tree)
     if re.search(r"\b(?:every|each|all|both)\b", then, re.I):
         kept &= flow.sent | flow.observed
-    w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept)
+    w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept, flow.sent | flow.requests, flow.bodies)
+    w.changed = _changed_bodies(tree)
     w.values |= {v for v in flow.sent if isinstance(v, (int, float)) and not isinstance(v, bool)}          # -3 * 100
     return [f"{m} {t}" + ("" if b is None else f" with the body {json.dumps(b)}") for m, t, b in asked if not w.sends(m, t, b)]
 
@@ -762,7 +947,8 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     ends = [e for e in _class_ends(states) if str(int(e) + 1) not in map(str, values or ())]      # "below 500" states 499
     flow = Flow(tree, helpers, negated=bool(_NEGATED.search(then)), bounded=bool(_BOUND.search(then)),
                 choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[*map(str, values or ()), *ends],
-                ordered=bool(_ORDERED.search(then)), given=str(crit.get("given") or ""), inclusive=_inclusive_limits(then, ends))
+                ordered=bool(_ORDERED.search(then)), given=str(crit.get("given") or ""), inclusive=_inclusive_limits(then, ends),
+                any_case=bool(re.search(r"\bcase\b|capital|upper|lower", " ".join(str(v) for v in crit.values()), re.I)))
     missing = [f.name for f in fns if f.name not in flow.checked and not _real_assertions(f, helpers)]
     checks["assertion"] = {"ok": bool(fns) and not missing,
                            "detail": "no test function" if not fns else
@@ -808,9 +994,12 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                             if miss else unread}
         sent = _unsent(str(crit.get("when") or ""), tree, flow, extra)
         left = _requests_not_sent(str(crit.get("when") or ""), then, tree, flow)
-        checks["request"] = {"ok": not sent and not left, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
+        many = len(explicit_requests(str(crit.get("when") or ""))) > 1 and re.search(r"\b(?:every|each|all|both|any|none|no)\b", then, re.I)
+        cut = _loops_cut_short(tree) if many and not sent and not left else []
+        checks["request"] = {"ok": not sent and not left and not cut, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
                              "request the criterion states, with these fields and values" if sent else
-                             f"requests of the When that the test does not send: {left}: send each of them as the criterion writes it, and assert its answer" if left else ""}
+                             f"requests of the When that the test does not send: {left}: send each of them as the criterion writes it, and assert its answer" if left else
+                             f"not the answer to every request of the When is asserted: {'; '.join(cut)}: assert each answer inside the loop" if cut else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
         followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(states))}
@@ -827,11 +1016,13 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     under = not_exceeded(tree, caps, unread)
     checks["capacity"] = {"ok": not under if caps else None, "detail": "not applicable" if not caps else
                           f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else
-                          f"not read, for the review of the test: {'; '.join(unread)}; does it exceed the bound?" if unread else ""}
+                          f"{_QUESTION}: {'; '.join(unread)}; does it exceed the bound?" if unread else ""}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
-    return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks}
+    # V-WA-01: a check that passed with a question passed only for a person who answers it; a rule must send the test back
+    open_ = [f"{k}: {c['detail']}" for k, c in checks.items() if c["ok"] and str(c["detail"]).startswith(_QUESTION)]
+    return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks, "review": open_}
 
 
 def candidate_modules(body: bytes) -> list[str]:
