@@ -599,7 +599,9 @@ class Round(Phase2):
         self._controllers = {"p": SimpleNamespace(host=host, project_requests=lambda: {m.id: m for m in rows})}
         self.constraints = SimpleNamespace(check=lambda pid, m, *a, **k: self.turn(f"constraints:{m.id}")[0])
         self.gates = SimpleNamespace(check=lambda pid, m, *a: self.turn(f"gates:{m.id}"))
-        self.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=lambda pid: self.turn("trace")))
+        self.counted = {}
+        self.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=lambda pid: self.turn("trace")), waits=SimpleNamespace(
+            observe=lambda pid, key, why: self.counted.update({key: why}), clear=lambda pid, key: self.counted.pop(key, None)))
         self.package = SimpleNamespace(step=lambda pid: self.turn("package"))
 
     def files(self, host, tree):
@@ -630,6 +632,7 @@ def test_what_one_request_or_step_raises_takes_no_others_turn(part, of, error, a
     assert mine == {**of, "action": action, "reason": mine["reason"]} and type(error).__name__ in mine["reason"] and storable(mine)
     others = [x for x in ALL if x != part and not (part.endswith("mr-1") and x.endswith("mr-1"))]
     assert [a["action"] for a in out if a is not mine and a["action"] in others] == others
+    assert r.counted == ({f"phase2-step:{part}": f"the {part} step of the integrated product fails: {mine['reason']}"} if "step" in of else {})      # FR-03-4
 
 
 @pytest.mark.parametrize("outage", [ExecutorUnavailable("no engine"), OSError("disk full"), subprocess.TimeoutExpired("git", 1)])

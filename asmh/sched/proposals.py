@@ -319,7 +319,7 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
                "data_class": "SPEC", "created_at": iso(), "created_by": agent_of(ctx), "status": "PROPOSED"}
         with engine.store.read() as u:                      # findings the author alone can fix, told in-run
             from asmh.core.api import ReadView, ValidationError
-            errs = DS.adr_submission_problems(ReadView(u), ctx.run.project_id, adr)
+            errs = DS.adr_submission_problems(ReadView(u), ctx.run.project_id, adr, now=clock())
         if errs:
             raise ValidationError("; ".join(errs))
         rec = DS.submit_adr(engine, adr, project_id=ctx.run.project_id, actor=agent_of(ctx),

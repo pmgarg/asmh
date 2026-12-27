@@ -25,14 +25,20 @@ def approver_of(data: Mapping[str, Any]) -> dict[str, str] | None:
 
 def standing(cp: Any, view: Any, project_id: str, subject: tuple[str, str], role: str
              ) -> tuple[str | None, dict[str, str] | None, int]:
-    """(GRANTED | DENIED | REQUESTED | None, the deciding human, number of asks so far) for the subject's current
+    """(GRANTED | DENIED | REQUESTED | None, the deciding human, number of asks so far): see `standing_approval`."""
+    return standing_approval(cp, view, project_id, subject, role)[:3]
+
+
+def standing_approval(cp: Any, view: Any, project_id: str, subject: tuple[str, str], role: str
+                      ) -> tuple[str | None, dict[str, str] | None, int, str | None]:
+    """(GRANTED | DENIED | REQUESTED | None, the deciding human, number of asks so far, its approval's id) for the subject's current
     binds. A grant or an ask past its `expires_at` does not stand, whether or not the sweeper has reached it."""
     from asmh.policy.api import binds_digest
     from asmh.sched.design_stage import _parse
     now = cp.clock.dt()
     provider = cp.subject_binds.get(subject[0])
     binds = provider(view, subject[1]) if provider else None
-    asked, best = 0, (None, None)
+    asked, best = 0, (None, None, None)
     rank = {"DENIED": 3, "GRANTED": 2, "REQUESTED": 1}
     for a in view.projections("approval"):
         d = thaw(a.data)
@@ -50,8 +56,8 @@ def standing(cp: Any, view: Any, project_id: str, subject: tuple[str, str], role
         if a.state != "DENIED" and not (d.get("expires_at") and _parse(d["expires_at"]) > now):
             continue
         if rank.get(a.state, 0) > rank.get(best[0], 0):
-            best = (a.state, who)
-    return best[0], best[1], asked
+            best = (a.state, who, a.entity_id)
+    return best[0], best[1], asked, best[2]
 
 
 def review(cp: Any, project_id: str, subject: tuple[str, str], *, role: str) -> tuple[str | None, dict[str, str] | None]:
@@ -70,4 +76,4 @@ def review(cp: Any, project_id: str, subject: tuple[str, str], *, role: str) -> 
     return "REQUESTED", None
 
 
-__all__ = ["SERVICE", "approver_of", "review", "standing"]
+__all__ = ["SERVICE", "approver_of", "review", "standing", "standing_approval"]

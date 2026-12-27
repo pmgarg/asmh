@@ -304,17 +304,23 @@ def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_pat
         d.mkdir(parents=True)
         (d / "t_0123456789ab.txt").write_bytes(b"x = 1\x1b[2J\r# fine\n\xff")
     (a / R.PACKET_FILE).write_text('{"tests": []}')
+    (a / "test-question-t_0123456789ab.txt").write_bytes(b"May it stand?\x1b[2J")         # FR-05-1: before, it was not listed and refused
+    (a / "test-question-x.txt").write_text("odd")
     (a / "t_ffffffffffff.txt").symlink_to("/etc/hostname")
     (a / "notes; sudo sh.txt").write_text("odd")
     one.symlink_to(a)
     monkeypatch.setattr(R.S, "deployment", lambda _p: {"controller": {"state": str(tmp_path)}})
     monkeypatch.setattr(R.S, "refuse_foreign_code_as_root", lambda: None)             # this test's checkout is not the matter
     names = [(p, n) for p, n, _f in R.waiting({"state": str(tmp_path)})]
-    assert names == [(a.name, "t_0123456789ab"), (a.name, "t_ffffffffffff"), (a.name, "packet"), (b.name, "t_0123456789ab")]
+    assert names == [(a.name, "t_0123456789ab"), (a.name, "t_ffffffffffff"), (a.name, "question-t_0123456789ab"),
+                     (a.name, "packet"), (b.name, "t_0123456789ab")]
     assert R.main(["t_0123456789ab"]) == 1 and "name the project too" in capsys.readouterr().err
     assert R.main(["t_0123456789ab", b.name]) == 0
     said = capsys.readouterr().out
     assert "\\x1b[2J\\x0d# fine\n\\xff" in said and "\x1b" not in said                         # it cannot draw over the terminal
+    assert R.main(["question-t_0123456789ab"]) == 0
+    said = capsys.readouterr().out
+    assert "May it stand?\\x1b[2J" in said and "\x1b" not in said and "body_digest" not in said
     assert R.main(["packet", a.name]) == 0 and json.loads(capsys.readouterr().out) == {"tests": []}
     assert R.main(["t_ffffffffffff"]) == 1 and R.main(["../../etc/passwd"]) == 1
     assert "no '../../etc/passwd' waits here" in capsys.readouterr().err
@@ -327,6 +333,7 @@ def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_pat
         return found
     monkeypatch.setattr(R, "waiting", answered_meanwhile)
     body = first.read_bytes()
+    (a / "test-question-t_0123456789ab.txt").unlink()
     assert R.main([]) == 0 and capsys.readouterr().out.count("t_0123456789ab") == 1          # the other project's is still told
     first.write_bytes(body)
     assert R.main(["t_0123456789ab", a.name]) == 1 and "does not wait here any more: the service takes a text away once" in capsys.readouterr().err

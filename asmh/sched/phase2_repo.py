@@ -48,6 +48,8 @@ from asmh.verify.api import ExecutorCommandRunner, ExecutorUnavailable
 INDEX_RECORD = "repository_index"
 INTAKE = "intake"                      # the "baseline" of an index made before discovery: the repository a project starts on
 IMPACT_RECORD = "impact_analysis"
+MACHINE = (OSError, subprocess.SubprocessError, MemoryError)      # the machine's fault (a full disk, no memory), not the repository's
+NEEDS_INDEX = ("INTAKE", "DISCOVERY", "RESEARCH", "DESIGN")       # what these stages end with names the index or the reuse it shows
 INDEXER = {"id": "asmh-repository-indexer", "kind": "service"}
 IMPACT_SCHEMA = "artifacts/impact-analysis-report.schema.json"
 
@@ -60,6 +62,8 @@ def _stable(kind: str, *parts: str) -> str:
 
 def _git(root: Path, *a: str) -> str:
     r = subprocess.run(["git", "-C", str(root), *a], capture_output=True)
+    if r.returncode < 0:
+        raise OSError(f"git {a[0]} was ended by signal {-r.returncode}")
     if r.returncode != 0:
         raise ValidationError(f"git {a[0]}: {git_text(r.stderr).strip()[:300]}")
     return git_text(r.stdout).strip()
@@ -150,11 +154,11 @@ class RepositoryUnderstanding:
                  executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
                  trace_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
                  marked_of: Callable[[], Iterable[str]] = tuple,
-                 accept: Callable[[str], Mapping[str, Any] | None] | None = None):
+                 accept: Callable[[str], Mapping[str, Any] | None] | None = None, waits: Any = None):
         """``marked_of()``: the components the project's active profile marks safety-critical (CR-0062). ``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
         the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map. ``trace_of(baseline)`` -> {trace,
         unknown, report} (TraceControl.links_of); None: no link is known."""
-        self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
+        self.engine, self.project_id, self.repo_of, self.bounds = engine, project_id, repo_of, waits      # the plane's WaitBounds
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
         self.command_timeout_s = command_timeout_s
         self.executed_of, self.trace_of, self.accept = executed_of, trace_of, accept
@@ -182,8 +186,10 @@ class RepositoryUnderstanding:
 
     # ------------------------------------------------------------------------------------------------ the job
     def step(self, project_id: str | None = None) -> list[dict]:
-        """Index the current baseline when it has no index record yet. A failure of any kind is recorded (FAILED, with its reason), so it
-        is not tried again on the same baseline, and is not a verification result: candidates then get the full suite. A toolchain that was unavailable is named in the
+        """Index the current baseline when it has no index record yet. A failure of the repository is recorded (FAILED, with its reason), so it
+        is not tried again on the same baseline, and is not a verification result: candidates then get the full suite. FR-03-1: a stage
+        that cannot end without the index asks the owner, whose GRANT tries again; a fault of the MACHINE is tried again each round, counted,
+        and becomes the same question at the bound. A toolchain that was unavailable is named in the
         record and in the action; the commands are tried again once it is there. Outcomes of another image or rootfs than the one this
         deployment runs are discovered anew: a new version of the record, whose ``rediscovered`` and whose action say what changed."""
         pid = self.project_id
@@ -202,13 +208,22 @@ class RepositoryUnderstanding:
             return []
         rec = self._record(base["commit"])
         changed = self._toolchain_changed(thaw(rec.data)) if rec is not None else None
-        if rec is not None and rec.data.get("status") == "FAILED" and rec.data.get("baseline") == base["id"]:
-            return []                                                     # one attempt per baseline record: visible
+        key = f"repository-index:{base['commit'][:12]}"
+        if rec is not None and rec.data.get("status") == "FAILED" and rec.data.get("baseline") == base["id"] \
+                and not (self.bounds is not None and self.bounds.owner_granted(pid, key)):
+            return self._ask(key, base, str(rec.data.get("reason")))      # one attempt per baseline record and answer of the owner
+        if self.bounds is not None and self.bounds.held(pid, key):
+            return []
         if rec is not None and rec.data.get("status") == "INDEXED" and self._problem(rec, base) is None \
                 and not self._toolchain_is_back(thaw(rec.data)) and not changed:
             return []
         try:
             data = self._index(base)
+        except MACHINE as e:
+            if self.bounds is None:
+                return [{"action": "REPOSITORY_INDEX_WAITING", "commit": base["commit"], "reason": _why(e)}]
+            b = self.bounds.observe(pid, key, f"the repository at {base['commit'][:12]} could not be indexed: {_why(e)}")
+            return [{"action": "REPOSITORY_INDEX_WAITING", "commit": base["commit"], "reason": _why(e), "bound": b}]
         except Exception as e:                    # what a repository of any shape can raise ends here, named in the record
             data = {"status": "FAILED", "reason": _why(e)}
         if changed:
@@ -218,10 +233,23 @@ class RepositoryUnderstanding:
             self._put(INDEX_RECORD, self._index_id(base["commit"]), data, rec.version if rec is not None else 0)
         except Conflict:
             return []                                                     # another process indexed it first
-        return [{"action": f"REPOSITORY_{'INDEXED' if data['status'] == 'INDEXED' else 'INDEX_FAILED'}",
+        if self.bounds is not None and data["status"] == "INDEXED":
+            self.bounds.clear(pid, key)
+        return (self._ask(key, base, data["reason"]) if data["status"] == "FAILED" else []) + [{"action": f"REPOSITORY_{'INDEXED' if data['status'] == 'INDEXED' else 'INDEX_FAILED'}",
                  "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {}),
                  **({"discovery": why} if (why := (data.get("toolchain") or {}).get("unavailable")) else {}),
                  **({"rediscovered": changed} if changed else {})}]
+
+    def _ask(self, key: str, base: Mapping[str, Any], why: str) -> list[dict]:
+        """The owner's question about a failed index, in a stage that cannot end without it. Later a missing index only means more tests."""
+        with self.engine.store.read() as u:
+            p = u.projections.get("project", self.project_id)
+        if self.bounds is None or p is None or p.state not in NEEDS_INDEX:
+            return []
+        b = self.bounds.escalate(self.project_id, key, f"the repository at commit {base['commit'][:12]} could not be indexed, and the work on "
+                                 f"the design needs its index: {why}. The owner decides (GRANT + release: it is tried once more, after the "
+                                 "cause was removed; DENY: the project stays held)", details={"commit": base["commit"]})
+        return [{"action": b["action"], "commit": base["commit"], "reason": why}] if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED") else []
 
     def _brownfield(self) -> bool:
         with self.engine.store.read() as u:

@@ -549,3 +549,43 @@ def test_a_project_without_that_setting_starts_on_the_deployments_sources(plane)
     res = f.new_product()
     f.step()
     assert f.state(res) == "LEASED" and not f.research.human_needs(f.prj)
+
+
+class _Died(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("before", ["ledger", "applied"])
+def test_a_stop_while_the_persons_pass_is_applied_is_finished_by_the_plane(plane, monkeypatch, tmp_path, before):  # noqa: F811
+    """FR-15-4. BEFORE: the check stayed PENDING_APPLY for good: the signed file was refused, no packet named it, the dependant stayed BLOCKED."""
+    from asmh.research.controller import CLAIM_CHECK, CLAIM_LEDGER, ResearchController
+    from asmh.research.controller import CONTROLLER as RESEARCH
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f = plane(requirement_review_dir=root)
+    res, build = f.brownfield()
+    f.step()
+    f.research_run(res)
+    f.step()
+    d = Desk(f, root)
+    d.job()
+    job, _ = f.check_run(res, decision=None)
+    d.job()
+    real, at = ResearchController._put, CLAIM_LEDGER if before == "ledger" else CLAIM_CHECK
+
+    def put(self, rt, rid, data, pid, actor, key):
+        if rt == at and dict(actor) == RESEARCH and key.startswith("apply:"):
+            raise _Died
+        return real(self, rt, rid, data, pid, actor, key)
+    monkeypatch.setattr(ResearchController, "_put", put)
+    with pytest.raises(_Died):
+        d.place(d.sign("claim-check", "--job", job, "--verdict", "PASS", "--rationale", "read against the source"))
+    monkeypatch.setattr(ResearchController, "_put", real)
+    assert [c.data["status"] for c in records(f, "claim_check")] == ["PENDING_APPLY"]
+    f.step()
+    (chk,), (led,) = records(f, "claim_check"), records(f, "claim_ledger")
+    assert chk.data["status"] == "APPLIED" and {c["status"] for c in led.data["ledger"]["claims"]} == {"SUPPORTED"}
+    assert f.cp.research.outcome(f.prj, res) == "SUFFICIENT" and f.state(build) != "BLOCKED"
+    n = led.version
+    f.step()
+    assert records(f, "claim_ledger")[0].version == n                       # finished once

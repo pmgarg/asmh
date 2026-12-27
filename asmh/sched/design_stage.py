@@ -56,6 +56,7 @@ RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth_re
 CLAIM_LEDGER = "claim_ledger"
 ADR = "architecture_decision"
 ADR_ACCEPTANCE = "adr_acceptance"
+ADR_REFUSAL = "adr_refusal"
 INTERFACE_CONTRACT = "interface_contract"
 COMPARISON = "architecture_comparison"
 SOURCE_EXTRACTION = "source_extraction"          # phase 2 (C10.2, R8): a low-confidence extraction the owner confirms
@@ -83,6 +84,9 @@ def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: I
 
 
 # ------------------------------------------------------------------------------------------------ SR-04 ADR
+RISK_NEEDED = "SR-04: unresolved limitations without a GRANTED RISK_ACCEPTANCE approval"
+
+
 def sr04_adr(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None,
              risk_approval_granted: bool = False) -> list[str]:
     """SR-04 (reference semantic.sr04_adr), evaluated as if the ADR were ACCEPTED."""
@@ -105,7 +109,7 @@ def sr04_adr(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None,
             if bad:
                 e.append(f"SR-04: cited claims not SUPPORTED: {bad}")
         if adr.get("unresolved_limitations") and not risk_approval_granted and adr.get("research_level", 0) >= 2:
-            e.append("SR-04: unresolved limitations without a GRANTED RISK_ACCEPTANCE approval")
+            e.append(RISK_NEEDED)
     return e
 
 
@@ -409,6 +413,23 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
     return errs
 
 
+def refusal_id(adr_id: str) -> str:
+    return "art_" + record_digest({"adr_refusal": adr_id}).split(":", 1)[1][:26].upper()
+
+
+def adr_refusal(view, adr) -> dict[str, Any] | None:
+    """The controller's refusal of exactly this ADR (FR-02-2, FR-02-3): {adr, adr_digest, why, approval, before}; None: not refused.
+    A refused ADR is final. It is no decision of the project: its rules bind nothing, and the question is the next design task's."""
+    p = view.projection(f"record:{ADR_REFUSAL}", refusal_id(adr.entity_id))
+    return thaw(p.data) if p is not None and p.data.get("adr_digest") == content_digest(adr.data) else None
+
+
+def decided_again(view, project_id: str, refusal: Mapping[str, Any]) -> bool:
+    """A design task that was opened after the refusal (and so was shown it) has delivered."""
+    return any(t.data.get("project_id") == project_id and t.data.get("kind") == "DESIGN" and t.state == "SUCCEEDED"
+               and t.entity_id not in refusal["before"] for t in view.projections("task"))
+
+
 def latest_interface_contracts(view, project_id: str) -> dict[str, Any]:
     """Interface id -> the project's latest interface contract for it (the one in force; an earlier contract for the
     same interface is superseded and defines nothing). A contract without an interface id is kept under its record id,
@@ -447,20 +468,22 @@ def interface_contract_problems(view, project_id: str, contract: Mapping[str, An
             f"interface by submitting a revised design_compilation.submit first"]
 
 
-def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any]) -> list[str]:
+def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any], *, now: datetime) -> list[str]:
     """In-run findings for an AGENT's adr.draft (CR-0016 rev 2 item 2; real-model run 49504066819 stalled at P07 on two
     PROPOSED ADRs that no later step could ever accept): the SR-04 errors that no later human or controller step can
-    cure. Curable, so NOT reported here: claims that exist in a claim ledger but whose statuses wait for an expert's
-    REVIEW of that ledger, and unresolved limitations that wait for a RISK_ACCEPTANCE. Everything else (fewer than two
+    cure. Curable, so NOT reported here: claims that exist in a claim ledger but whose statuses are not derived yet
+    (PROPOSED), and unresolved limitations that wait for a RISK_ACCEPTANCE. Everything else (fewer than two
     options, a choice outside the options, no evidence_refs, no cited claim, a cited claim in no ledger of the
-    project, an evidence_ref that is not a stored artifact version) can only be fixed by the author, so the agent is
+    project or one the independent check did not support (FR-02-3), an evidence_ref that is not a stored artifact version) can only be fixed by the author, so the agent is
     told now. accept_adr and adrs_accepted are unchanged (SR-04 at acceptance and at every evaluation)."""
     body = {k: v for k, v in thaw(adr).items() if k != "project_id"}
     recorded: dict[str, str] = {}
     for led in _records(view, CLAIM_LEDGER, project_id):
         for c in thaw(led.data).get("ledger", {}).get("claims", []):
             recorded[c.get("id")] = c.get("status")
-    known = {c: "SUPPORTED" for c in recorded}                # pending review: curable by the expert's REVIEW
+    known = {c: "SUPPORTED" for c in recorded}                # not derived yet: curable by the check or the expert's REVIEW
+    known.update((c, st) for c, st in _claims(view, project_id, now, {str(r.get("id")) for r in body.get("evidence_refs") or ()}).items()
+                 if st != "PROPOSED")
     errs = sr04_adr(dict(body, status="ACCEPTED", research_level=0), known, True)
     for r in body.get("evidence_refs") or []:
         found = None
@@ -534,8 +557,13 @@ class DesignStagePredicates:
     def adrs_accepted(self, ctx: GuardContext):
         pid = _project_of(ctx)
         now = self.clock()
+        pj = ctx.view.projection("project", pid)
         bad = []
         for adr in _records(ctx.view, ADR, pid):
+            if (no := adr_refusal(ctx.view, adr)) is not None:           # no decision of the project: the design stage decides again
+                if not (pj is not None and pj.state == "RESEARCH" or decided_again(ctx.view, pid, no)):
+                    bad.append(adr.entity_id)
+                continue
             acc = ctx.view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(adr.entity_id))
             if acc is None or acc.data.get("adr_digest") != content_digest(adr.data) \
                     or adr_problems(ctx.view, pid, adr, now):
@@ -544,7 +572,8 @@ class DesignStagePredicates:
 
     def interface_reviews_resolved(self, ctx: GuardContext):
         pid = _project_of(ctx)
-        comp, _ = compilation_of(current_design_record(ctx.view, pid))
+        design = current_design_record(ctx.view, pid)
+        comp, _ = compilation_of(design)
         current = {i["id"]: i for i in (comp or {}).get("interfaces", [])}
         now = self.clock()
         bad = []
@@ -553,6 +582,8 @@ class DesignStagePredicates:
             old = current.get(iface.get("id"))
             if old is None or record_digest(old) == record_digest(iface):
                 continue                                     # a new interface, or no change
+            if design is not None and c.last_seq < design.last_seq:
+                continue        # FR-02-6: the design was written after it and is the only source of its interfaces
             if self.compiler is not None and self.compiler.defines(ctx.view, pid, iface):
                 continue                                     # phase 2: the contract of an alternative not selected (SR-25)
             if granted_on(ctx.view, pid, "REVIEW", c.entity_id, content_digest(c.data), now) is None:
@@ -1125,7 +1156,8 @@ class DesignStageController:
                  compiler: Any = None,
                  before: Callable[[str], list[str]] | None = None, phase: int = 1,
                  timing_of: Callable[[str], Any] = lambda _pid: None,
-                 plan_open: Callable[[Any, str, str], str | None] = lambda _view, _pid, _plan: None):
+                 plan_open: Callable[[Any, str, str], str | None] = lambda _view, _pid, _plan: None,
+                 research_open: Callable[[Any, str], str | None] = lambda _view, _pid: "nobody derives claims here"):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -1136,6 +1168,7 @@ class DesignStageController:
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.waits = waits
         self.timing_of = timing_of         # decision 9: as DesignStagePredicates
+        self.research_open = research_open # phase 2: why the claims an ADR cites can still change (it is refused only when none can)
         self.plan_open = plan_open         # phase 2: why the research of a plan still works (its REVIEW is asked when it has ended)
         self.phase = phase                 # the plane's deployed phase: which verification routes exist
         self.compiler = compiler           # phase 2: C10 (asmh.sched.phase2_design.DesignCompiler); None in phase 1
@@ -1175,10 +1208,7 @@ class DesignStageController:
             if design is not None and (design.entity_id, design_digest) not in reviews and not (
                     self.compiler is not None and self.compiler.awaiting_owner(view, project_id, design)):
                 todo_reviews.append((design.entity_id, (design_digest,), self._author(u, design)))
-            accepted = {p.data.get("adr") for p in _records(view, ADR_ACCEPTANCE, project_id)}
-            adrs = [p.entity_id for p in _records(view, ADR, project_id)
-                    if p.data.get("status") == "PROPOSED" and p.entity_id not in accepted
-                    and not adr_problems(view, project_id, p, now)]
+            adrs, todo_risks, refused = self._adrs(u, view, project_id, now)
             # CR-0016 (PROPOSED; recommended option implemented pending the owner's decision): a current research
             # plan or design record whose REVIEW of exactly this digest was DENIED gets ONE rework task of its stage
             # kind carrying the denial and the independent check's findings, bounded by MAX_REWORK per stage kind;
@@ -1193,6 +1223,7 @@ class DesignStageController:
             # granted, submitted or relaxed: P02-P07, Q01 and every reviewer and approver stay as they are.
             pj = view.projection("project", project_id)
             pstate = None if pj is None else pj.state
+            again = self._decide_again(view, project_id) if pstate == "DESIGN" else {}
             denied = self._denied(view, project_id)
             cands = []
             for kind, rec, dig in ([("RESEARCH", p, content_digest(p.data)) for p in plans_in_force(view, project_id)]
@@ -1213,6 +1244,9 @@ class DesignStageController:
                     no := self.compiler.refused_sources(view, project_id, design)) is not None:
                 cands.append(("DESIGN", design.entity_id, design_digest, design.version, no[0],
                               {"unresolved_low_confidence": no[1]}, "REVIEW_DENIED"))
+            if again and not any(c[0] == "DESIGN" for c in cands):       # FR-02-2, FR-02-3: no design task was shown the refusal yet
+                p = view.projection(f"record:{ADR}", min(again))
+                cands.append(("DESIGN", p.entity_id, content_digest(p.data), p.version, None, {"refused_decisions": again}, "ADR_REFUSED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
@@ -1284,6 +1318,22 @@ class DesignStageController:
                                    authors=[author] if author else [],
                                    idempotency_key=f"review:{aid}:{':'.join(digests)}")
             done.append(f"review requested {aid}")
+        for adr, author in todo_risks:                      # FR-02-2: the owner, by name, accepts what the decision leaves open
+            dg = content_digest(adr.data)
+            self.approvals.request(project_id=project_id, kind="RISK_ACCEPTANCE",
+                                   scope={"action": "approve.RISK_ACCEPTANCE", "target": f"artifact/{adr.entity_id}"},
+                                   binds={"artifact_digests": [dg]}, subject=("artifact", adr.entity_id),
+                                   requested_by=self.requested_by, required_role="owner", authors=[author] if author else [],
+                                   idempotency_key=f"adr-risk:{adr.entity_id}:{dg}:{now.isoformat()}")
+            done.append(f"risk acceptance requested {adr.entity_id}")
+        for adr, body in refused:
+            try:
+                self.engine.put_record(ADR_REFUSAL, refusal_id(adr.entity_id), body, project_id=project_id, actor=self.requested_by,
+                                       idempotency_key=f"adr-refusal:{adr.entity_id}:{body['adr_digest']}",
+                                       expected_version=0)
+            except Conflict:
+                continue                                    # another step took it first
+            done.append(f"adr refused {adr.entity_id}: {'; '.join(body['why'])}")
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
@@ -1316,6 +1366,45 @@ class DesignStageController:
                                  idempotency_key=f"checks:{design.entity_id}:{design.version}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
         return done
+
+    def _adrs(self, u, view, project_id: str, now: datetime) -> tuple[list[str], list, list]:
+        """(ids to accept, [(ADR, author)] whose unresolved limitations the owner is asked to accept, [(ADR, refusal)] of those that nothing
+        can cure any more). FR-02-2, FR-02-3: an ADR that is not accepted holds P05 and P07, so each one is on its way to an answer here."""
+        accepted = {p.data.get("adr") for p in _records(view, ADR_ACCEPTANCE, project_id)}
+        pj = view.projection("project", project_id)
+        asked, noes = self._reviews(view, project_id, now, kind="RISK_ACCEPTANCE"), self._denied(view, project_id, kind="RISK_ACCEPTANCE")
+        accept, ask, refuse = [], [], []
+        for p in _records(view, ADR, project_id):
+            if p.data.get("status") != "PROPOSED" or adr_refusal(view, p) is not None:
+                continue
+            why = adr_problems(view, project_id, p, now)
+            if not why:
+                accept += [p.entity_id] if p.entity_id not in accepted else []
+                continue
+            if pj is None or pj.state not in ("RESEARCH", "DESIGN"):
+                continue                                    # no stage waits for it
+            dg = content_digest(p.data)
+            no = noes.get((p.entity_id, dg)) if RISK_NEEDED in why else None
+            if no is None and why == [RISK_NEEDED]:
+                ask += [(p, self._author(u, p))] if (p.entity_id, dg) not in asked else []
+            elif no is not None or self.research_open(view, project_id) is None:
+                refuse.append((p, {"adr": p.entity_id, "adr_digest": dg, "approval": no,
+                                   "why": [f"the owner did not accept its unresolved limitations ({no})"] if no else why,
+                                   "before": sorted(t.entity_id for t in view.projections("task")
+                                                    if t.data.get("project_id") == project_id and t.data.get("kind") == "DESIGN")}))
+        return accept, ask, refuse
+
+    @staticmethod
+    def _decide_again(view, project_id: str) -> dict[str, list[str]]:
+        """{refused ADR: why} no later design task answered. A FAILED_TERMINAL design task has its own question to the owner (K2 T15)."""
+        out = {}
+        for p in _records(view, ADR, project_id):
+            no = adr_refusal(view, p)
+            if no is not None and not decided_again(view, project_id, no) and not any(
+                    t.data.get("project_id") == project_id and t.data.get("kind") == "DESIGN" and t.state == "FAILED_TERMINAL"
+                    and t.entity_id not in no["before"] for t in view.projections("task")):
+                out[p.entity_id] = no["why"]
+        return out
 
     @classmethod
     def _undelivered_design(cls, view, project_id: str, design) -> tuple[str, int, list[str]] | None:
@@ -1358,15 +1447,15 @@ class DesignStageController:
         return ["stage DESIGN escalated to the owner: no design was accepted"] if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED") else []
 
     @staticmethod
-    def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
-        """(artifact, digest) pairs that need no new REVIEW request: a live review (REQUESTED or GRANTED and not yet
+    def _reviews(view, project_id: str, now: datetime, *, kind: str = "REVIEW") -> set[tuple[str, str]]:
+        """(artifact, digest) pairs that need no new request of `kind`: a live review (REQUESTED or GRANTED and not yet
         expired; an expired one gets a new request) or a DENIED one. A denial of a digest stands: requesting a review of
         the same content again only repeats it (real-model run 4: 31 requests and denials of one design until the
         round limit); a new version of the record gets its own review."""
         out = set()
         for a in view.projections("approval"):
             d = thaw(a.data)
-            if d.get("kind") != "REVIEW" or d.get("project_id") != project_id \
+            if d.get("kind") != kind or d.get("project_id") != project_id \
                     or a.state not in ("REQUESTED", "GRANTED", "DENIED"):
                 continue
             if a.state != "DENIED" and (not d.get("expires_at") or _parse(d["expires_at"]) <= now):
@@ -1478,6 +1567,7 @@ class DesignStageController:
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",
                "DESIGN_NOT_ACCEPTED": f"no design was accepted from task {rid}",
+               "ADR_REFUSED": f"refused architecture decision {rid}",
                "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
                 else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
@@ -1770,7 +1860,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "ADR_REFUSAL", "adr_refusal", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
            "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "open_slips", "unsaid_words", "said_then_withdrawn", "DESIGN_REFUSAL", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",

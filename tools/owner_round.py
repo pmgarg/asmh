@@ -258,8 +258,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
                                                                     refused.read_text(encoding="utf-8", errors="replace")):
                 item["refused_before"] = refused.read_text(encoding="utf-8", errors="replace")[:2000]
         items.append(item)
-    write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
-    os.chmod(out, 0o600)                          # it may hold a protected test body
+    write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items}, private=True)          # it may hold a protected test body
     return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes()), "notes": notes}
 
 
@@ -568,10 +567,26 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
             argv += ["--verdict", verdict, "--statement", json.dumps(said)]
         elif kind == "claim-check":
             verdict, why = _claim_answer(item["packet"], item["job"], ask)
-            argv += ["--job", item["job"], "--verdict", verdict, "--rationale", why]
-    if CLI.main([*argv, "--credential-file", cred, "--out", str(out)], confirm=confirm) != 0 or not out.is_file():
+            argv += ["--job", item["job"], "--verdict", verdict, f"--rationale={why}"]          # a reason may start with a dash
+    try:
+        rc = CLI.main([*argv, "--credential-file", cred, "--out", str(out)], confirm=confirm)
+    except SystemExit as exc:                     # argparse ends the program on words it cannot read
+        raise ValidationError(f"the signing command refused its own arguments (exit {exc.code})") from None
+    if rc != 0 or not out.is_file():
         return None
     return _read(out)
+
+
+def _signed_before(out: Path, code: str, items: list) -> dict:
+    """What an earlier sitting over exactly this bundle signed, but an answer that was refused since: that one is asked again. The receiver
+    checks every signature, whenever it was made."""
+    try:
+        a = _read(out)
+    except (OSError, ValueError, AsmhError):
+        return {}
+    known = {i["id"] for i in items if "refused_before" not in i}
+    return {k: v for k, v in a["answers"].items() if k in known} if isinstance(a, dict) and (a.get("format"), a.get("code")) == (
+        ANSWERS, code) and isinstance(a.get("answers"), dict) else {}
 
 
 def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confirm, qa: dict | None = None) -> dict:
@@ -581,11 +596,17 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
         raise ValidationError(f"{bundle}: not a signing bundle")
     if ask("Type the check code shown on the paid computer ").lower() != code_of(raw):
         raise PolicyDenied("the check code does not match: this is not the file the paid computer wrote. Nothing was signed")
-    answers, left, ask_as_is, confirm_as_is = {}, [], ask, confirm
+    answers, left, ask_as_is, confirm_as_is = _signed_before(out, code_of(raw), b["items"]), [], ask, confirm
+
+    def keep() -> None:                           # after every item: whatever ends this sitting, what was signed stays signed (FR-16-3)
+        write_json_atomic(out, {"format": ANSWERS, "code": code_of(raw), "answers": answers}, private=True)
     ask, confirm = (lambda text: ask_as_is(on_screen(text))), (lambda text: confirm_as_is(on_screen(text)))
     with tempfile.TemporaryDirectory(prefix="asmh-owner-round-") as t:
         for n, item in enumerate(b["items"], 1):
             print(f"\n===== {n} of {len(b['items'])}: {quoted(item['kind'])} =====", file=sys.stderr, flush=True)
+            if item["id"] in answers:
+                print(f"signed before, kept in {out} (delete that file to sign everything anew)", file=sys.stderr)
+                continue
             work = Path(t) / str(n)
             work.mkdir()
             try:
@@ -593,11 +614,16 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
             except (AsmhError, KeyError, ValueError, EOFError) as exc:
                 print(f"not signed: {type(exc).__name__}: {quoted(exc)}", file=sys.stderr)
                 got = None
+            except KeyboardInterrupt:
+                print("stopped: this item and the later ones stay open. Run the same command again to sign them", file=sys.stderr)
+                left += [i["id"] for i in b["items"][n - 1:] if i["id"] not in answers]
+                break
             if got is None:
                 left.append(item["id"])
             else:
                 answers[item["id"]] = got
-    write_json_atomic(out, {"format": ANSWERS, "code": code_of(raw), "answers": answers})
+                keep()
+    keep()
     return {"signed": sorted(answers), "left_open": left}
 
 
@@ -638,7 +664,7 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
         else:
             done.append(name)
     if private:                                       # this account keeps no private check (owner decision I)
-        write_json_atomic(answers, {**a, "answers": {k: v for k, v in a["answers"].items() if k not in private}})
+        write_json_atomic(answers, {**a, "answers": {k: v for k, v in a["answers"].items() if k not in private}}, private=True)
     return {"delivered": done, "not_delivered": failed}
 
 

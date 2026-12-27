@@ -312,7 +312,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                                                        project_id, base)) if traced else None,      # C08.3
                                                    marked_of=lambda: test_plan.safety_critical_components(
                                                        cp.engine, project_id, profiles_of, cp.deployed_phase),
-                                                   accept=getattr(cp, "intake_baseline_due", None))      # CR-0010
+                                                   accept=getattr(cp, "intake_baseline_due", None),      # CR-0010
+                                                   waits=getattr(cp, "waits", None))                     # FR-03-1
         plane.build_job = plane.repository.build_job(build_job)
         plane.system_job = plane.repository.system_job(system_job)
         register = getattr(cp, "register_repository", None)

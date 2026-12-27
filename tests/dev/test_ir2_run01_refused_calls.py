@@ -83,6 +83,14 @@ def test_a_call_that_never_left_this_host_costs_nothing(tmp_path):
     assert acct["uncertain_calls"] == 0
 
 
+def test_an_outage_of_the_name_service_books_nothing(tmp_path, monkeypatch):
+    """FR-11-1: with the real transport and its own resolver. BEFORE: every call of the outage booked its whole reservation as uncertain."""
+    from asmh.security.egress import EgressPolicy
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: (_ for _ in ()).throw(socket.gaierror(-3, "Temporary failure in name resolution")))
+    _, r, acct = one_call(tmp_path, PinnedHTTPS("api.example.com", 443, EgressPolicy(["api.example.com:443"])))
+    assert (r.status, r.charged_usd, r.basis) == (502, 0.0, "MEASURED") and "not sent" in r.usage_problem and acct["uncertain_calls"] == 0
+
+
 def test_only_a_connection_that_did_not_open_counts_as_not_sent(monkeypatch):
     from asmh.security.egress import EgressPolicy
     policy = EgressPolicy(["api.example.com:443"])
@@ -92,6 +100,13 @@ def test_only_a_connection_that_did_not_open_counts_as_not_sent(monkeypatch):
     with _ticket_bound("t"):
         with pytest.raises(NotSent, match="resolved"):
             PinnedHTTPS("api.example.com", 443, policy, resolve=no_name)("/v1/messages", {}, b"{}")
+        # FR-11-1: the resolver a deployed gateway really uses turns the same outage into "no address"
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: no_name(*a[:2]))
+        with pytest.raises(NotSent, match="resolved"):
+            PinnedHTTPS("api.example.com", 443, policy)("/v1/messages", {}, b"{}")
+        with pytest.raises(PolicyDenied) as e:                  # an address of this host's own network: refused, and nothing was sent
+            PinnedHTTPS("api.example.com", 443, policy, resolve=lambda h, p: ["10.0.0.1"])("/v1/messages", {}, b"{}")
+        assert isinstance(e.value, NotSent)
         t = PinnedHTTPS("api.example.com", 443, policy, resolve=lambda h, p: ["93.184.216.34"])
         monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(ConnectionRefusedError()))
         with pytest.raises(NotSent, match="ConnectionRefusedError"):

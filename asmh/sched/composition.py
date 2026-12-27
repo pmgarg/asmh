@@ -1140,7 +1140,8 @@ class ControlPlane:
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
                                                          else None),
-                                                 **({"plan_open": self.phase2_research.plan_open} if self.phase2_research is not None else {}))
+                                                 **({"plan_open": self.phase2_research.plan_open,
+                                                     "research_open": self.phase2_research.research_open} if self.phase2_research is not None else {}))
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),

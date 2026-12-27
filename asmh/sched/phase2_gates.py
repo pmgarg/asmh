@@ -39,7 +39,7 @@ from asmh.arch.api import (compile_adr_checks, adr_check_items, current_design_r
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.repo.api import UNKNOWN_LANGUAGE, source_language
-from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, compilation_of, content_digest
+from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_refusal, compilation_of, content_digest
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
 from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, ExecutorUnavailable, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
@@ -179,7 +179,7 @@ class GateControl:
             if p.data.get("project_id") != project_id:
                 continue
             acc = view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(p.entity_id))
-            if acc is None or acc.data.get("adr_digest") != content_digest(p.data):
+            if acc is None or acc.data.get("adr_digest") != content_digest(p.data) or adr_refusal(view, p) is not None:
                 continue
             a = {**thaw(p.data), "id": p.entity_id, "status": "ACCEPTED"}
             a.setdefault("version", p.version)

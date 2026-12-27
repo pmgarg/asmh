@@ -19,7 +19,7 @@ from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_require
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.sched.design_stage import (RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record,
+from asmh.sched.design_stage import (RESEARCH_PLAN, TASK_ENDED, adr_refusal, approved_criteria, compilation_of, current_design_record,
                                      derive_coverage, spec_denial, spec_review_failure)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
 from asmh.sched.triggers import left_behind

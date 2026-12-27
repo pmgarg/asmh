@@ -8,6 +8,7 @@ another identity wrote, and an alternative design that must replace nothing befo
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,7 @@ from tests.dev.phase2_trial import api, iface
 from tests.dev.test_p2_ancestor_adaptation import (FAULT, PAYLOAD, adder, build, commit, decision, end_planning, gap, gap_tasks, move, only, page, redesign, release,
                                                    report, states, world)
 from tests.dev.test_p2_product_defects import RC, service
+from tests.dev.test_planner_admission import World
 from tests.dev.test_phase2_architecture import alternative_task, both, comparisons, end_design_tasks
 from tests.dev.test_phase2_design import current, p07, review_design
 
@@ -234,6 +236,8 @@ def test_a_capability_gap_of_a_redesign_is_the_owners_question():
     p.cp.design_stage.step(p.prj)
     (g,) = p.listing("record:verifier_capability_gap")
     p.approvals.deny(g.data["approval"], IF.OWNER)
+    for t in p.tasks("ELICITATION"):                                    # the first requirements task has ended by now: an author at work goes first (V-WAC-02)
+        World.set(SimpleNamespace(proj=p.proj, store=p.store, eng=p.cp.engine, prj=p.prj), "task", t.entity_id, "SUCCEEDED")
     p.cp.design_stage.step(p.prj)
     assert [t for t in p.tasks("ELICITATION") if any(r["type"] == "VERIFIER_CAPABILITY_GAP_DENIED" for r in t.data.get("reason") or ())]
     assert "CR-0022" in waits(p)

@@ -137,7 +137,7 @@ def test_a_long_question_keeps_the_answers_and_the_place_of_the_test(tmp_path):
     with w.p.store.read() as u:
         words = wait_question(ReadView(u), ask.data)
     (f,) = _folder(w, tmp_path).iterdir()
-    assert len(words) <= 1000 and "NO ends the work" in words and str(f) in words and words.endswith("(all of it in that file)")
+    assert len(words) <= 1000 and "NO ends the work" in words and str(f) in words and words.endswith("(all of it there)")
     assert f.read_text().count("and more") == 200
 
 

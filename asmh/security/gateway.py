@@ -1253,6 +1253,10 @@ class NotSent(ConnectionError):
     """The provider connection could not be opened: not one byte of the request left this host, so it cost nothing."""
 
 
+class Refused(PolicyDenied, NotSent):
+    """The deny floor refused an address of the provider's name before anything was sent (a captive portal's answer, for example)."""
+
+
 class PinnedHTTPS:
     """Resolve, check every address against the deny floor, connect to a checked address, verify TLS for the name.
     Never follows redirects (http.client does not). Connects only while the call holds a reservation account's ticket
@@ -1270,9 +1274,11 @@ class PinnedHTTPS:
             addrs = self.resolve(self.host, self.port)
         except OSError as e:
             raise NotSent(f"the provider's name could not be resolved: {type(e).__name__}") from e
+        if not addrs:                              # FR-11-1: the resolver of asmh.security.connect answers an outage with no address
+            raise NotSent("the provider's name could not be resolved")
         d = self.policy.decide_resolved(self.host, self.port, addrs)
         if not d.allowed:
-            raise PolicyDenied(f"upstream refused: {d.reason}")
+            raise Refused(f"upstream refused: {d.reason}")
         if _CALL_TICKET.get() is None:
             raise PolicyDenied("[AUTHORITY] the provider transport connects only for a call that holds a ticket of a "
                                "reservation's aggregate account (B's paid route); this call holds none")

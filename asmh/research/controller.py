@@ -488,10 +488,12 @@ class ResearchController:
                 "verdicts": verdicts, "relevance": relevance,
                 "report_statements": r.get("report_statements"), "report_digest": rep_dg,
                 "checker": checker, "status": status}
+        if route == "JUDGE":
+            body["applied_ledger_digest"] = ledger_digest({"ledger": self._checked_ledger(body, "ENTAILMENT_JUDGE")[1]})
         self._put(CLAIM_CHECK, cid, body, project_id, {"id": checker["identity"], "kind": "agent_role"},
                   idempotency_key)
         if route == "JUDGE":
-            self._apply(project_id, cid, method="ENTAILMENT_JUDGE", key=f"apply:{idempotency_key}")
+            self._apply(project_id, cid)
         return cid
 
     def _recheck_passages(self, ledger: Mapping, der: Mapping, verdicts: Iterable[Mapping]) -> list[dict]:
@@ -532,10 +534,10 @@ class ResearchController:
         if decision != "PASS":
             d.update(status="REJECTED", decided_by=dict(principal))
             return self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
-        self._checked_ledger(d, "HUMAN")             # verdicts that can't be recorded are refused here, before they count as decided
-        d.update(status="PENDING_APPLY", decided_by=dict(principal))
+        _, led, _ = self._checked_ledger(d, "HUMAN")             # verdicts that can't be recorded are refused here, before they count as decided
+        d.update(status="PENDING_APPLY", decided_by=dict(principal), applied_ledger_digest=ledger_digest({"ledger": led}))
         self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
-        return self._apply(project_id, check_id, method="HUMAN", key=f"apply:{idempotency_key}")
+        return self._apply(project_id, check_id)
 
     def resume_claim_check(self, *, project_id: str, check_id: str, principal: Mapping):
         """Finish a check whose human PASS was recorded but not applied (a crash between the two)."""
@@ -543,7 +545,23 @@ class ResearchController:
         if chk is None or chk.data.get("project_id") != project_id or chk.data.get("status") != "PENDING_APPLY" \
                 or dict(chk.data.get("decided_by") or {}) != dict(principal):
             raise NotFound(f"no claim check {check_id} decided by this person and waiting to be applied")
-        return self._apply(project_id, check_id, method="HUMAN", key=f"resume:{check_id}")
+        return self._apply(project_id, check_id)
+
+    def finish_claim_checks(self, project_id: str) -> list[str]:
+        """FR-15-4: every check whose PASS is on record is applied by the controller itself, whatever stopped it: nobody is asked for that
+        decision again. One that can no longer be applied (its ledger changed) counts as none, so the current ledger is checked."""
+        done = []
+        for chk in self._list(CLAIM_CHECK, project_id):
+            if chk.data.get("status") != "PENDING_APPLY":
+                continue
+            try:
+                self._apply(project_id, chk.entity_id)
+            except ValidationError as e:
+                d = {k: v for k, v in thaw(chk.data).items() if k != "project_id"}
+                self._put(CLAIM_CHECK, chk.entity_id, {**d, "status": "REJECTED", "rationale": str(e)[:500]}, project_id, CONTROLLER,
+                          f"apply:{chk.entity_id}:refused")
+            done.append(chk.entity_id)
+        return done
 
     def _checked_ledger(self, chk: Mapping, method: str) -> tuple[Any, dict, dict]:
         """(the ledger's record, the ledger with the check's verdicts applied, its derivations); nothing is written."""
@@ -579,18 +597,23 @@ class ResearchController:
         self._validate("claim-ledger", led)
         return rec, led, der
 
-    def _apply(self, project_id: str, check_id: str, *, method: str, key: str):
-        chk = thaw(self._get(CLAIM_CHECK, check_id).data)
-        task_id = chk["task_id"]
-        rec, led, der = self._checked_ledger(chk, method)
-        out = self._put(CLAIM_LEDGER, rec.entity_id, {"ledger": led, "derivations": der, "task_id": task_id},
-                        project_id, CONTROLLER, key)
+    def _apply(self, project_id: str, check_id: str):
+        """Several commits; a stop between any two of them is finished by :meth:`finish_claim_checks`, which writes what is still missing."""
+        chk, key = thaw(self._get(CLAIM_CHECK, check_id).data), f"apply:{check_id}"
+        task_id, method = chk["task_id"], "HUMAN" if chk.get("decided_by") else "ENTAILMENT_JUDGE"
+        out = rec = self._get(CLAIM_LEDGER, chk["ledger_id"])
+        if chk.get("applied_ledger_digest") and ledger_digest(rec.data) == chk["applied_ledger_digest"]:
+            led = thaw(rec.data["ledger"])                       # written before the stop
+        else:
+            rec, led, der = self._checked_ledger(chk, method)
+            out = self._put(CLAIM_LEDGER, rec.entity_id, {"ledger": led, "derivations": der, "task_id": task_id},
+                            project_id, CONTROLLER, key)
         if chk.get("report_statements") is not None:
             self._audit_report(project_id, task_id, led, chk["report_statements"], chk.get("report_digest"), key)
         chk.pop("project_id", None)
         chk.update(status="APPLIED", applied_ledger_digest=ledger_digest({"ledger": led}))
-        self._put(CLAIM_CHECK, check_id, chk, project_id, CONTROLLER, f"{key}:done")
         self.record_level1_evidence(project_id=project_id, task_id=task_id)
+        self._put(CLAIM_CHECK, check_id, chk, project_id, CONTROLLER, f"{key}:done")
         return out
 
     # ================================================================== research_report.submit and audit (SR-13)

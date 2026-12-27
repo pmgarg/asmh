@@ -108,13 +108,14 @@ def install_file(tmp: Any, path: Any) -> None:
     _fsync_dir(path.parent)
 
 
-def write_text_atomic(path: Any, text: str) -> None:
-    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync)."""
+def write_text_atomic(path: Any, text: str, *, private: bool = False) -> None:
+    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync). ``private``: no other
+    account can read it, from its first byte on."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = temp_name(path)
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding="utf-8", opener=(lambda p, flags: os.open(p, flags, 0o600)) if private else None) as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
@@ -128,9 +129,9 @@ def write_text_atomic(path: Any, text: str) -> None:
     _fsync_dir(path.parent)
 
 
-def write_json_atomic(path: Any, data: Mapping[str, Any]) -> None:
+def write_json_atomic(path: Any, data: Mapping[str, Any], *, private: bool = False) -> None:
     """Write JSON so a reader sees the old file or the whole new one, durably (:func:`write_text_atomic`)."""
-    write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n")
+    write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n", private=private)
 
 
 def _stamp() -> str:

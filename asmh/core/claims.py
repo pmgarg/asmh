@@ -403,7 +403,7 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "the same human named in the record (never the eval operator) and binds_digest == digest of (frozen source "
         "digest, checklist digest) of the session (D 02cc5cc, CR-0017 part 2)"),
     # ---- phase 2 (CR-0048 branch)
-    "asmh/sched/phase2_reviews.py::standing": (
+    "asmh/sched/phase2_reviews.py::standing_approval": (
         "AUTHORITY", "the one reader of phase 2 REVIEW decisions: same project and subject, the asked role, a registered "
         "human approver, binds_digest == digest of the subject's current binds and of the recorded binds, unexpired"),
     "asmh/sched/phase2_statements.py::_decider": (
