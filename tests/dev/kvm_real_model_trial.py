@@ -1217,7 +1217,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         agent_side = plane(allowance, trial_budget, gateways)
         broker = (agent_side.get("real_model") or {}).get("broker")
         if broker is not None:
-            PC.require_whole_books(broker, earlier_figures(report.get("earlier_generations")))
+            earlier = report.get("earlier_generations")
+            PC.require_whole_books(broker, earlier_figures(earlier), lost=bool(earlier and earlier["problems"]))
         admission = _data_admission(report, state, channel, owner_only=paid(agent_side) or data_protection_required, acceptance=acceptance)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost

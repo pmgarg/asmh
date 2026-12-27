@@ -201,6 +201,34 @@ def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, 
     _close(*_again(**mine_only))
 
 
+def test_a_trial_does_not_go_on_when_both_services_forgot_the_same(services, made, tmp_path):
+    """V-RAA-01: put back from one backup they agree with each other; the trial went on without an end."""
+    mine_only, state = {"sessions": tmp_path / PC.SESSIONS}, services.path.parent
+
+    def put(old, new):
+        services.controller.close()
+        services.signer.close()
+        for name in ("s", "c"):
+            shutil.rmtree(new / name, ignore_errors=True)
+            shutil.copytree(old / name, new / name, symlinks=True)
+        services.signer, services.controller = Z.start_signer(services.path), Z.start_controller(services.path)
+    first = _again(**mine_only)
+    made(first[1])
+    _close(*first)
+    put(state, tmp_path / "older")
+    _close(*_again(**mine_only))                                          # a generation that only waited
+    put(tmp_path / "older", state)
+    _close(*_again(**mine_only))                                          # goes on: nothing was lost
+    third = _again(**mine_only)
+    made(third[1])                                                        # and ends without a word: its process was killed
+    _close(*third)
+    put(tmp_path / "older", state)
+    for _ in range(2):
+        with pytest.raises(PolicyDenied, match="nothing was spent: the verification controller has 2 of the 3 tests, results and signatures.*new reservation"):
+            _again(**mine_only)
+    _close(*_again(project=new_id("prj"), sessions=tmp_path / "another.json"))
+
+
 @pytest.mark.parametrize("spent, booked, why", [
     ({"own": 0.5}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, None),
     ({"own": 0.1}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, "name USD 0.1 for its sessions, the trial at least USD 0.5"),
@@ -216,11 +244,37 @@ def test_a_paid_trial_does_not_go_on_with_a_brokers_older_books(spent, booked, w
     from tests.dev.trial_accounting import earlier_figures
     b = PC.Broker.__new__(PC.Broker)
     b.session, b.mine = SimpleNamespace(uid=1), SimpleNamespace(ids=["own"])
-    b.status = lambda: {"calls": 1, "spent_by_session": spent}
+    b.status = lambda: {"calls": 1, "spent_by_session": spent, "sessions": ["own"]}
     if why is None:
         return PC.require_whole_books(b, earlier_figures(booked))
     with pytest.raises(PolicyDenied, match=f"nothing was spent: .*{why}.*new reservation"):
         PC.require_whole_books(b, earlier_figures(booked))
+
+
+def test_a_lost_generation_whose_session_the_books_do_not_know_stops_a_paid_trial(services, tmp_path):
+    """V-RAA-01: a lost generation keeps no figure of its own, so with books from before it nobody knew what it had spent."""
+    from tests.dev.test_zones import Provider
+    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+               sessions=tmp_path / PC.SESSIONS)
+    books = services.path.parent / "b/spend.json"
+
+    def generation(old=None, **kw):
+        if old is not None:
+            books.write_bytes(old)
+        service = Z.start_broker(services.path, Provider())
+        b = PC.Broker(**ask)
+        try:
+            PC.require_whole_books(b, None, **kw)
+        finally:
+            b.close()
+            service.close()
+        return books.read_bytes()
+    first = generation()
+    generation()                                                          # lost, whatever it spent
+    generation(lost=True)                                                 # the books know its session
+    generation(first)                                                     # none was lost: what it spent is known from the trial
+    with pytest.raises(PolicyDenied, match="a generation of it was lost, and the broker's books do not know the sessions"):
+        generation(first, lost=True)
 
 
 def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothing(services, made, tmp_path, monkeypatch):
