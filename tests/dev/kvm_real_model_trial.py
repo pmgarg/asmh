@@ -1092,7 +1092,8 @@ def process_opts(conductor_opts: dict, generation: int) -> dict:
 class OrderlyStop:
     """CORE-02 (a): SIGINT and SIGTERM (Ctrl-C, a cancelled job) end the generation in order. The first one is raised as a
     KeyboardInterrupt in the main thread, so the finally of _run_generation keeps what a resume needs; one that comes while a
-    generation is already ending (`ending`) is noted and changes nothing. Outside the main thread no handler is set."""
+    generation is already ending (`ending`) is noted and changes nothing, also after the end: the process still removes its working
+    copies then, and the runner's second signal comes about when it does (V-UD-03). Outside the main thread no handler is set."""
 
     def __init__(self) -> None:
         self.ending, self.signals, self._old = False, [], {}
@@ -1111,8 +1112,9 @@ class OrderlyStop:
         return self
 
     def __exit__(self, *_exc) -> None:
-        for s, h in self._old.items():
-            signal.signal(s, h)
+        if not self.signals:
+            for s, h in self._old.items():
+                signal.signal(s, h)
 
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
