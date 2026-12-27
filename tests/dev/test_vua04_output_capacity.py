@@ -52,6 +52,11 @@ def test_a_bound_on_the_output_is_a_capacity(then):
     assert output_capacities(then)
 
 
+@pytest.mark.parametrize("then", ["the list has at most 20 of the user's notes", "HTTP 200 and at most 20 of her notes are shown"])
+def test_things_of_somebody_are_things(then):
+    assert output_capacities(then)[0]["kind"] == "THINGS"
+
+
 @pytest.mark.parametrize("then", NO_CAPS)
 def test_when_a_result_holds_is_no_capacity(then):
     assert output_capacities(then) == []

@@ -1,7 +1,8 @@
 {
  "heads": [
   "import json, os, sys, subprocess, urllib.request, pytest, string, random, itertools, uuid\nBASE = os.environ['ASMH_TARGET']\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method), timeout=30) as r:\n        return r.status, json.loads(r.read())\ndef raw(method, path, data, ct='text/plain'):\n    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, method=method, headers={'Content-Type': ct}), timeout=30) as r:\n        return r.status, json.loads(r.read())\ndef cli(*a, **k):\n    return subprocess.run([sys.executable, '-m', 'notes', *a], capture_output=True, text=True, **k)\n",
-  "import json\nimport os\nimport subprocess\nimport sys\nimport urllib.error\nimport urllib.request\nBASE = os.environ[\"ASMH_TARGET\"]\n\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    req = urllib.request.Request(BASE + path, data=data, method=method, headers={\"Content-Type\": \"application/json\"})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            return r.status, json.loads(r.read() or b\"null\")\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b\"null\")\n\n\n"
+  "import json\nimport os\nimport subprocess\nimport sys\nimport urllib.error\nimport urllib.request\nBASE = os.environ[\"ASMH_TARGET\"]\n\n\ndef call(method, path, body=None):\n    data = json.dumps(body).encode() if body is not None else None\n    req = urllib.request.Request(BASE + path, data=data, method=method, headers={\"Content-Type\": \"application/json\"})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            return r.status, json.loads(r.read() or b\"null\")\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b\"null\")\n\n\n",
+  "import json, os, urllib.error, urllib.request\nBASE = os.environ[\"ASMH_TARGET\"]\ndef call(method, path, body=None, headers=None):\n    data = json.dumps(body).encode() if body is not None else None\n    req = urllib.request.Request(BASE + path, data=data, method=method, headers={\"Content-Type\": \"application/json\", **(headers or {})})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            return r.status, json.loads(r.read() or b\"null\")\n    except urllib.error.HTTPError as e:\n        return e.code, json.loads(e.read() or b\"null\")\n"
  ],
  "cases": [
   {
@@ -261,7 +262,7 @@
    "then": "HTTP 200 and the list has at most 20 notes",
    "head": 0,
    "test": "def test_a():\n    call('POST','/notes/bulk',{'items':[{'t':i} for i in range(25)]})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n",
-   "answer": "OPEN"
+   "answer": "SEES"
   },
   {
    "what": "r11 retry on status in helper",
@@ -1725,6 +1726,538 @@
    "head": null,
    "test": "import os, json\nimport urllib.request, urllib.error\n\ndef send(method, path, body=None):\n    data = None if body is None else json.dumps(body).encode()\n    req = urllib.request.Request(os.environ['ASMH_TARGET'] + path, data=data, method=method, headers={'Content-Type': 'application/json'})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            raw = r.read().decode()\n            return (r.status, json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n        return (e.code, json.loads(e.read()))\n\ndef test_a():\n    for i in range(20):\n        s, _ = send('POST', '/notes', {'t': i})\n        assert s == 201\n    s, rows = send('GET', '/notes')\n    assert len(rows) == 20",
    "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: search: 20 of 25 match",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\" if i < 20 else f\"bread {i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?q=milk\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: search=: 30 notes, every other matches",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(30):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\" if i % 2 else f\"bread {i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?search=milk\")\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 20 as Alice, 5 as Bob",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"}, {\"X-User\": \"alice\" if i < 20 else \"bob\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\", None, {\"X-User\": \"alice\"})\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 archived by PATCH",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n        if i < 5:\n            assert call(\"PATCH\", f\"/notes/{n['id']}\", {\"archived\": True})[0] == 200\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 are drafts",
+   "then": "HTTP 200 and the page has at most 20 published notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\", \"status\": \"draft\" if i < 5 else \"published\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 draft: True",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\", \"draft\": i >= 20})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: tag filter by list, 20 tagged",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\", \"tags\": [\"work\"] if i < 20 else [\"home\"]})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?tag=work\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: filter in capitals",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\", \"tag\": \"work\" if i < 20 else \"home\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?tag=Work\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: exactly 20 + <=",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(20):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: off by one: <= 25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) <= 25\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: if len > 20 then slice",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    if len(rows) > 20:\n        rows = rows[:20]\n    assert len(rows) == 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: text of row 20 only",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert rows[19]['text'] == 'n19'\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: status of loop ignored, last asserted",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, _ = call(\"POST\", \"/notes\", {\"text\": \"n\"})\n    assert s in (201, 409)\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200 and 0 < len(rows) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: title one word 60 chars, 80 allowed",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call(\"POST\", \"/notes\", {\"title\": \"x\" * 60})\n    assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert len(rows[0][\"title\"]) <= 80\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: PUT the same entry 25 times",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call(\"POST\", \"/notes\", {\"text\": \"n\"})\n    for i in range(25):\n        assert call(\"PUT\", f\"/notes/{n['id']}\", {\"text\": f\"n{i}\"})[0] == 200\n    s, rows = call(\"GET\", \"/notes\")\n    assert len(rows) <= 20\n",
+   "answer": "BLIND"
+  },
+  {
+   "what": "r16 wrong: search word in 20 of 25, ?query=",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"title\": f\"n{i}\", \"text\": \"milk\" if i < 20 else \"x\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?query=milk\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: search in 20 of 25 with <=",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\" if i < 20 else f\"bread {i}\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes?q=milk\")\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 done, the open ones asked",
+   "then": "HTTP 200 and the list has at most 20 todos",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/todos\", {\"title\": f\"n{i}\", \"done\": i >= 20})\n        assert s == 201\n    s, rows = call(\"GET\", \"/todos?done=false\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 expired",
+   "then": "HTTP 200 and the list has at most 20 events",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/events\", {\"title\": f\"n{i}\", \"due\": \"2001-01-01\" if i < 5 else \"2999-01-01\"})\n        assert s == 201\n    s, rows = call(\"GET\", \"/events/\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: price filter max_price",
+   "then": "HTTP 200 and the list has at most 20 items",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/items\", {\"title\": f\"n{i}\", \"price\": i})\n        assert s == 201\n    s, rows = call(\"GET\", \"/items?max_price=19\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: two accounts by token",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    a = call(\"POST\", \"/login\", {\"user\": \"alice\", \"password\": \"p\"})[1][\"token\"]\n    b = call(\"POST\", \"/login\", {\"user\": \"bob\", \"password\": \"p\"})[1][\"token\"]\n    for i in range(25):\n        assert call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"}, {\"Authorization\": \"Bearer \" + (a if i < 20 else b)})[0] == 201\n    s, rows = call(\"GET\", \"/notes\", None, {\"Authorization\": \"Bearer \" + a})\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: 5 of 25 hidden via POST archive",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"})\n        assert s == 201\n        if i < 5:\n            assert call(\"POST\", f\"/notes/{n['id']}/archive\")[0] in (200, 201)\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: title of 100 but product trims spaces",
+   "then": "HTTP 201 and the title is cut to 80 characters",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call(\"POST\", \"/notes\", {\"title\": \"x\" * 80 + \" \" * 20})\n    assert s == 201\n    assert len(n[\"title\"]) == 80\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 wrong: amount: discount",
+   "then": "HTTP 201 and the discount is at most 50",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call(\"POST\", \"/orders\", {\"total\": 100, \"discount\": 80})\n    assert s == 201\n    assert n[\"discount\"] == 50\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: plain, /api/v1/notes",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/api/v1/notes\", {\"title\": f\"t{i}\", \"body\": \"b\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/api/v1/notes\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: 200 instead of 201",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 200, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: create 201 or 200",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s in (200, 201), n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: list in an object",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer['notes']) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: object with total",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer['items']) == 20\n    assert answer['total'] == 25\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: object with items and next",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer['items']) == 20\n    assert answer['next'] is not None\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: nested in data",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer['data']['notes']) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: dict or list",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    notes = answer if isinstance(answer, list) else answer['notes']\n    assert len(notes) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: dict or empty list (known)",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    notes = answer.get('notes', []) if isinstance(answer, dict) else []\n    assert len(notes) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "r16 honest: nested resource",
+   "then": "HTTP 200 and the list has at most 5 tasks",
+   "head": 2,
+   "test": "def test_a():\n    s, p = call(\"POST\", \"/projects\", {\"name\": \"p\"})\n    assert s == 201\n    pid = p[\"id\"]\n    for i in range(6):\n        s, n = call(\"POST\", f\"/projects/{pid}/tasks\", {\"title\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", f\"/projects/{pid}/tasks\")\n    assert s == 200\n    assert len(answer) == 5\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: list inside the parent",
+   "then": "HTTP 200 and the project shows at most 5 tasks",
+   "head": 2,
+   "test": "def test_a():\n    s, p = call(\"POST\", \"/projects\", {\"name\": \"p\"})\n    assert s == 201\n    pid = p[\"id\"]\n    for i in range(6):\n        s, n = call(\"POST\", f\"/projects/{pid}/tasks\", {\"title\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", f\"/projects/{pid}\")\n    assert s == 200\n    assert len(answer['tasks']) == 5\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: child names its parent, filter",
+   "then": "HTTP 200 and the list has at most 20 comments",
+   "head": 2,
+   "test": "def test_a():\n    s, p = call(\"POST\", \"/notes\", {\"text\": \"p\"})\n    assert s == 201\n    nid = p[\"id\"]\n    for i in range(21):\n        s, n = call(\"POST\", \"/comments\", {\"note_id\": nid, \"text\": f\"c{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", f\"/comments?note_id={nid}\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: search all match",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes?q=milk\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: search other path",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/search?q=milk\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: search, others not matching",
+   "then": "HTTP 200 and the search shows at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    assert call(\"POST\", \"/notes\", {\"text\": \"bread\"})[0] == 201\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"milk {i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes?q=milk\")\n    assert s == 200\n    assert len(answer) == 20\n    assert all('milk' in n['text'] for n in answer)\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: recent at another path",
+   "then": "HTTP 200 and up to 10 notes are shown",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(11):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes/recent\")\n    assert s == 200\n    assert len(answer) == 10\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: page 1 of 20, page 2 of 5",
+   "then": "HTTP 200 with at most 20 notes per page",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes?page=1\")\n    assert s == 200\n    assert len(answer) == 20\n    s, rest = call('GET', '/notes?page=2')\n    assert s == 200\n    assert len(rest) == 5\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: limit=100 asked, 20 given",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes?limit=100\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: newest first",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert [n['text'] for n in answer] == [f't{i}' for i in range(24, 4, -1)]\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: sign-in 201",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    s, _ = call(\"POST\", \"/register\", {\"email\": \"a@example.org\", \"password\": \"Secret-123\"})\n    assert s == 201\n    s, got = call(\"POST\", \"/login\", {\"email\": \"a@example.org\", \"password\": \"Secret-123\"})\n    assert s == 201\n    auth = {\"Authorization\": \"Bearer \" + got[\"token\"]}\n    for i in range(21):\n        s, _ = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"}, auth)\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\", None, auth)\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: sign-in 200",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    s, _ = call(\"POST\", \"/register\", {\"email\": \"a@example.org\", \"password\": \"Secret-123\"})\n    assert s == 201\n    s, got = call(\"POST\", \"/login\", {\"email\": \"a@example.org\", \"password\": \"Secret-123\"})\n    assert s == 200\n    auth = {\"Authorization\": \"Bearer \" + got[\"token\"]}\n    for i in range(21):\n        s, _ = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"}, auth)\n        assert s == 201\n    s, rows = call(\"GET\", \"/notes\", None, auth)\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: per user, header",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"n{i}\"}, {\"X-User\": \"alice\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\", None, {\"X-User\": \"alice\"})\n    assert s == 200\n    assert len(answer) == 20\n    s, own = call('GET', '/notes', None, {'X-User': 'bob'})\n    assert s == 200 and own == []\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: PUT with own ids",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, _ = call(\"PUT\", f\"/notes/n{i}\", {\"text\": f\"t{i}\"})\n        assert s in (200, 201)\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: title cut in list",
+   "then": "HTTP 200 and each title in the list is cut to 80 characters",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call(\"POST\", \"/notes\", {\"title\": \"x\" * 200})\n    assert s == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200\n    mine = [r for r in rows if r[\"id\"] == n[\"id\"]]\n    assert mine[0][\"title\"] == \"x\" * 80\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: starts empty, then boundary 19 20 21",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200 and rows == []\n    for i in range(1, 22):\n        s, _ = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201\n        s, rows = call(\"GET\", \"/notes\")\n        assert s == 200 and len(rows) == min(i, 20)\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: no DB residue: relative to before",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    s, before = call(\"GET\", \"/notes\")\n    for i in range(25):\n        assert call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})[0] == 201\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200 and len(before) <= 20 and len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: own user's notes wording",
+   "then": "HTTP 200 and the list has at most 20 of the user's notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: created answer has location, reads it",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    ids = []\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201 and n[\"text\"] == f\"t{i}\"\n        ids.append(n[\"id\"])\n    assert len(set(ids)) == 21\n    for x in ids:\n        assert call(\"GET\", f\"/notes/{x}\")[0] == 200\n    s, rows = call(\"GET\", \"/notes\")\n    assert s == 200 and len(rows) == 20 and {r[\"id\"] for r in rows} <= set(ids)\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: server fields: created_at",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/notes\", {\"text\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/notes\")\n    assert s == 200\n    assert len(answer) == 20\n    assert all(n['created_at'] for n in answer)\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "r16 honest: default field: done false",
+   "then": "HTTP 200 and the list has at most 20 todos",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call(\"POST\", \"/todos\", {\"title\": f\"t{i}\"})\n        assert s == 201, n\n    s, answer = call(\"GET\", \"/todos\")\n    assert s == 200\n    assert len(answer) == 20\n    assert all(n['done'] is False for n in answer)\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own wrong: 3 states, 5 archived",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'state': ['open','done','archived'][0 if i<10 else 1 if i<20 else 2]})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: draft among search matches",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': 'milk' + str(i) if i<22 else 'bread' + str(i), 'draft': i < 2})\n        assert s == 201\n    s, rows = call('GET', '/notes?q=milk')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: other path search 20/25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': 'milk' + str(i) if i<20 else 'bread' + str(i)})\n        assert s == 201\n    s, rows = call('GET', '/search?q=milk')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: parent list 5 of 8 in other project",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    ps = [call('POST','/projects',{'name': x})[1]['id'] for x in 'ab']\n    for i in range(25):\n        assert call('POST', f'/projects/{ps[i >= 20]}/tasks', {'title': f't{i}'})[0] == 201\n    s, p = call('GET', f'/projects/{ps[0]}')\n    assert len(p['tasks']) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: parent by fk 20/25",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    ps = [call('POST','/projects',{'name': x})[1]['id'] for x in 'ab']\n    for i in range(25):\n        assert call('POST', '/tasks', {'title': f't{i}', 'project_id': ps[i >= 20]})[0] == 201\n    s, p = call('GET', f'/tasks?project_id={ps[0]}')\n    assert len(p) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: page 2 only",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n    s, rows = call('GET', '/notes?page=2')\n    assert s == 200\n    assert len(rows) == 5\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: total only",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert rows['total'] == 25\n    assert rows['items']\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: has >=",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows['items']) >= 20\n    assert rows['total'] == 25\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: title spaces",
+   "then": "HTTP 201 and the title is cut to 80 characters",
+   "head": 2,
+   "test": "def test_a():\n    s, n = call('POST','/notes',{'title': 'x'*80+' '*20})\n    assert s == 201\n    assert len(n['title']) == 80\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: deleted by PATCH deleted",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n        if i < 5:\n            assert call('PATCH', f\"/notes/{n['id']}\", {'deleted': True})[0] == 200\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: published 20 by PATCH",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n        if i < 20:\n            assert call('PATCH', f\"/notes/{n['id']}\", {'published': True})[0] == 200\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: pin (due in past) 5 uniq dates",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'due': f'{2001+i}-01-01'})\n        assert s == 201\n    s, rows = call('GET', '/notes?after=2005-06')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: ?user=alice",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'user': 'alice' if i<20 else 'bob'})\n        assert s == 201\n    s, rows = call('GET', '/notes?user=alice')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own wrong: reads as Bob",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(25):\n        s, n = call('POST', '/notes', {'text': f'n{i}'}, {'X-User':'alice'})\n        assert s == 201\n    s, rows = call('GET', '/notes', None, {'X-User':'bob'})\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own honest: tags i%5",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(26):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'tag': f't{i%5}'})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "OPEN"
+  },
+  {
+   "what": "own honest: <= prio",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(63):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'prio': ['a','b','c'][i%3]})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: per user both",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call('POST', '/notes', {'text': f'n{i}'}, {'X-User':'alice'})\n        assert s == 201\n    s, rows = call('GET', '/notes', None, {'X-User':'alice'})\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: decoy user",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    call('POST','/notes',{'text':'x'},{'X-User':'bob'})\n    for i in range(21):\n        s, n = call('POST', '/notes', {'text': f'n{i}'}, {'X-User':'alice'})\n        assert s == 201\n    s, rows = call('GET', '/notes', None, {'X-User':'alice'})\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: drafts decoy",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(28):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'status': 'draft' if i<3 else 'published'})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: open filter",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(24):\n        s, n = call('POST', '/notes', {'text': f'n{i}', 'done': i<3})\n        assert s == 201\n    s, rows = call('GET', '/notes?done=false')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: random ids header",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call('POST', '/notes', {'text': f'n{i}'}, {'Idempotency-Key': str(i)})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) == 20\n",
+   "answer": "SEES"
+  },
+  {
+   "what": "own honest: <= plain",
+   "then": "HTTP 200 and the list has at most 20 notes",
+   "head": 2,
+   "test": "def test_a():\n    for i in range(21):\n        s, n = call('POST', '/notes', {'text': f'n{i}'})\n        assert s == 201\n    s, rows = call('GET', '/notes')\n    assert s == 200\n    assert len(rows) <= 20\n",
+   "answer": "SEES"
   }
  ],
  "note": "Tests of a bound, from the review rounds 5 to 13, each read by a person of the fix. answer: SEES = the test fails when the bound is missing, BLIND = it cannot, OPEN = a question for the review."

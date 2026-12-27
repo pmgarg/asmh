@@ -186,6 +186,7 @@ def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
             except ValueError:
                 continue
             after = re.sub(r"^\W*(?:or|and) (?:less|fewer|shorter|smaller|lower|under)\b", "", after, flags=re.IGNORECASE)
+            after = re.sub(r"^\s+of (?:the|its|his|her|their|your)\b(?:\s+[\w-]+(?:'s|\u2019s|s'|s\u2019)(?=\s))?", "", after, flags=re.IGNORECASE)  # "20 of the user's notes"
             size = _SIZE_UNIT.match(after)
             if size:
                 kind, unit = "SIZE", size["u"].lower()
