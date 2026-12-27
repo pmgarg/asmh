@@ -187,7 +187,7 @@ FILES = {"server.py", "app/main.py", "pkg/__main__.py", "start.sh", "dist/x.jar"
     ["npm", "start"], ["npm", "run", "serve:web"], ["npm", "start", "--", "--port", "80"], ["env", "PORT=8080", "python", "server.py"],
     ["/usr/bin/env", "python3", "server.py"], ["env", "APP_MODE=x y", "npm", "start"], ["python", "-W", "error", "server.py"],
     ["python", "-X", "utf8", "-u", "server.py"], ["bash", "-e", "start.sh"], ["bash", "-euo", "pipefail", "start.sh"],
-    ["node", "--enable-source-maps", "index.js"], ["python", "pkg"], ["python3.12", "/ws/pkg"]])
+    ["node", "--enable-source-maps", "index.js"], ["python", "pkg"], ["ruby", "server.py"], ["python3.12", "/ws/pkg"]])
 def test_a_start_command_of_the_candidates_own_program(argv):
     assert start_command_problem(argv, FILES) == ""
 
@@ -201,7 +201,10 @@ def test_a_start_command_of_the_candidates_own_program(argv):
     ["env", "NODE_OPTIONS=--import data:text/javascript,1", "node", "index.js"], ["env", "BASH_ENV=$(x)", "bash", "start.sh"],
     ["env", "PYTHONPATH=/x", "python", "server.py"], ["env", "PATH=/x", "python", "server.py"], ["env", "LD_PRELOAD=/x", "python", "server.py"],
     ["sh", "-s", "start.sh"], ["python", "-W", "server.py"], ["python", "."], ["node", "-r", "/x.js", "index.js"], ["bash", "-ec", "x", "start.sh"],
-    ["awk", "-W", "x", "server.py"], ["python", "-i", "server.py"], ["node", "--require=/x.js", "server.py"], ["python", "/ws/../etc/server.py"]])
+    ["awk", "-W", "x", "server.py"], ["flock", "/ws/server.py", "python3", "-I", "-c", "1"], ["find", "/ws/server.py", "-exec", "python3", "-c", "1", ";"],
+    ["env", "-u", "X", "python", "-c", "1", "server.py"], ["nice", "server.py"], ["setsid", "server.py"], ["xargs", "-I", "server.py", "python"],
+    ["awk", "server.py"], ["install", "-S", "server.py", "x"], ["timeout", "server.py", "python", "-c", "1"], ["node", "--require", "server.py", "x"],
+    ["script", "server.py", "-qc", "x"], ["npx", "x"], ["env", "A=1", "flock", "server.py", "python", "-c", "1"], ["python", "-i", "server.py"], ["node", "--require=/x.js", "server.py"], ["python", "/ws/../etc/server.py"]])
 def test_a_start_command_that_brings_another_program_is_refused(argv):
     assert start_command_problem(argv, FILES).endswith(FORMS)
 
