@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -45,6 +45,14 @@ REQUIRED_LABELS = ["PLANNED", "SIMULATED", "IMPLEMENTED", "RUNTIME_VERIFIED"]
 ENDPOINT_ANALYSES = ("PAIRED", "DESCRIPTIVE", "PIPELINE")
 REQUIRED_QUALIFICATION_ITEMS = ("benchmark-environment", "hidden-variants-frozen", "ablation-control-equivalence")
 RATE_PLACEHOLDER = "OWNER_TO_SET"
+
+
+def require_separated_grader(grader: Any) -> None:
+    """A trial's grader port says by which method it grades (its attribute `grading`), or its answer is not taken (P0EV-01). The harness's
+    own composition says it, never the candidate; that the method is what it says is the grader's own tests' business, not this check's."""
+    how = getattr(grader, "grading", None)
+    if how != SEPARATE_GRADING:
+        raise PolicyDenied(f"the composed grader names the method {how!r}, not {SEPARATE_GRADING}: the candidate may be able to write its result")
 
 
 def _positive_number(x) -> bool:

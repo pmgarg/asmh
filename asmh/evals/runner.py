@@ -571,14 +571,6 @@ def grading_problem(report) -> str | None:
                                         f"descriptive only (P0EV-01); a decision needs {GRADING}")
 
 
-def require_separated_grader(grader: Any) -> None:
-    """A trial's grader port says by which method it grades (its attribute `grading`), or its answer is not taken (P0EV-01). The harness's
-    own composition says it, never the candidate; that the method is what it says is the grader's own tests' business, not this check's."""
-    how = getattr(grader, "grading", None)
-    if how != GRADING:
-        raise PolicyDenied(f"the composed grader names the method {how!r}, not {GRADING}: the candidate may be able to write its result")
-
-
 def render_markdown(report: dict) -> str:
     m = report["matched"]
     lines = [f"# Evaluation report {report['comparison_id']} ({report['purpose']}, {report['status']})", "",

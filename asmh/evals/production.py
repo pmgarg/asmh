@@ -36,7 +36,7 @@ from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
 from asmh.evals.conductor import Conductor
-from asmh.evals.runner import require_separated_grader
+from asmh.evals.protocol import require_separated_grader
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
                                 no_product_problem, qa_manifest_problem, register_head_body, trial_state,

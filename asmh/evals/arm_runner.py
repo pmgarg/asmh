@@ -114,8 +114,7 @@ from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadV
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ArmMechanism, mechanism_problems
-from asmh.evals.protocol import MATCHED_SPEND_KINDS
-from asmh.evals.runner import require_separated_grader
+from asmh.evals.protocol import MATCHED_SPEND_KINDS, require_separated_grader
 from asmh.core.api import bounded
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
