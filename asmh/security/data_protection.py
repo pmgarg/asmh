@@ -35,9 +35,9 @@ MACHINE_CLASSES: Mapping[str, str] = {
 _SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
          "constraint", "design_compilation", "elicitation_report", "increment_exclusion", "interface_contract",
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
-         "stage_rework", "context_scan", "risk", "supplier", "config_baseline",
+         "stage_rework", "context_scan", "risk", "risk_assessment", "supplier", "config_baseline",
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
-         "stakeholder_map", "requirement_review",
+         "stakeholder_map", "requirement_review", "withdrawal_proposal",
          "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
 _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
                  "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",

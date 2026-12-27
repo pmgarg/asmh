@@ -345,7 +345,7 @@ def project_request(project_id):
     rid = new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
     return rid, {"artifact_type": "PROJECT_REQUEST", "project_id": project_id, "status": "ACCEPTED",
                  "text": REQUEST_TEXT.get(project_id,
-                                          "An expense-approval HTTP API: submit, manager approve, audit log, CSV export."),
+                                          "An expense-approval HTTP API: submit, manager approve, audit log, file export."),
                  "submitted_by": {"id": "olivia", "kind": "human"}, "accepted_by": {"id": "olivia", "kind": "human"}}
 
 
