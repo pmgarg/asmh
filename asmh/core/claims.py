@@ -315,9 +315,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/design_stage.py::_reviews": (
         "NON_AUTHORITY", "A's design-stage controller: which (artifact, digest) pairs already have a REQUESTED or "
         "GRANTED REVIEW, only to avoid requesting a second review; authorises nothing (P05/P07 use granted_on)"),
-    "asmh/sched/design_stage.py::_noes_before": (
-        "NON_AUTHORITY", "V-YAD-02: which earlier noes a new capability gap carries on; a gap whose recorded decision is GRANTED has none "
-        "to hand on; authorises nothing (its answer is consumed by _gap_dispositions)"),
     "asmh/sched/design_stage.py::spec_denial": (
         "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
         "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
