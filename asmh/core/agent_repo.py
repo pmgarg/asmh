@@ -16,11 +16,11 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Mapping
 
+from asmh.core import workdirs
 from asmh.core.gittree import TreeRefused
 
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -106,7 +106,7 @@ def agent_repository(tree: Path | str) -> Iterator[AgentRepository]:
     head = git / "HEAD"
     if _kind(head) != stat.S_IFREG or os.lstat(head).st_size > 4096 or not _HEAD.fullmatch(text := head.read_bytes()):
         raise TreeRefused("the run's repository has no readable HEAD")
-    own = Path(tempfile.mkdtemp(prefix="asmh-repo-"))
+    own = workdirs.make("repo")
     try:
         (own / "HEAD").write_bytes(text)
         fmt = _object_format(git / "config")
@@ -127,7 +127,7 @@ def agent_repository(tree: Path | str) -> Iterator[AgentRepository]:
                 (own / f.name).symlink_to(f)
         yield AgentRepository(tree, own, bare)
     finally:
-        shutil.rmtree(own, ignore_errors=True)
+        workdirs.release(own)
 
 
 def copy_product(tree: Path, dest: Path) -> None:
@@ -154,10 +154,10 @@ def commit_product(store: Path, tree: Path, message: str, ident: tuple[str, str]
     """A commit in the bare repository ``store`` (the controller's) with every file of the product in ``tree``, exactly as it is: no
     attribute, no ``.gitignore`` and no setting of the tree changes it or leaves a file out. Returns the commit id."""
     env = {**ENV, "GIT_AUTHOR_NAME": ident[0], "GIT_AUTHOR_EMAIL": ident[1], "GIT_COMMITTER_NAME": ident[0], "GIT_COMMITTER_EMAIL": ident[1]}
-    with tempfile.TemporaryDirectory(prefix="asmh-product-") as d:
-        work = Path(d) / "tree"
+    with workdirs.held("product") as d:
+        work = d / "tree"
         copy_product(Path(tree), work)
-        env.update(GIT_DIR=str(store), GIT_WORK_TREE=str(work), GIT_INDEX_FILE=str(Path(d) / "index"))
+        env.update(GIT_DIR=str(store), GIT_WORK_TREE=str(work), GIT_INDEX_FILE=str(d / "index"))
 
         def git(*args: str) -> str:
             r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.protectNTFS=false", "-c", "core.protectHFS=false", *args],

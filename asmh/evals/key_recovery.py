@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, workdirs
 from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/1"
@@ -211,12 +211,12 @@ def _foreign(doc: Mapping[str, Any], keys: Mapping[str, bytes], config: Path) ->
     from asmh.security.api import Kms, KmsCustody, copy_database, key_fingerprint
     out, live = [], Path(doc["data_root"]) / "kms.sqlite"
     if live.is_file():
-        with tempfile.TemporaryDirectory(prefix="asmh-keys-") as d:
-            copy_database(live, Path(d) / "kms.sqlite")
+        with workdirs.held("keys") as d:
+            copy_database(live, d / "kms.sqlite")
             try:
-                if Kms.holds_unmarked_keys(Path(d) / "kms.sqlite"):
+                if Kms.holds_unmarked_keys(d / "kms.sqlite"):
                     raise PolicyDenied("it is not wrapped under any key")
-                Kms(Path(d) / "kms.sqlite", master=keys[MASTER_KEY_FILE])
+                Kms(d / "kms.sqlite", master=keys[MASTER_KEY_FILE])
             except AsmhError as e:
                 out.append(f"{MASTER_KEY_FILE} of the copy does not open {live}: {e}")
     if Path(doc[CUSTODY_ROOT]).is_dir():
