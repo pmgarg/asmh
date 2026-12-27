@@ -127,6 +127,10 @@ def test_p05_guard_on_the_view_with_real_approvals():
     assert not ok and "no research plan and no evidence" in why
     w.happy_path()
     with w.store.read() as u:
+        ok, why = guard(w.guard_ctx(u))
+    assert not ok and "has not ended" in why                                   # FR-RS-11: not while the research still works
+    w.end()
+    with w.store.read() as u:
         assert guard(w.guard_ctx(u)) == (True, "")
         assert R.research_task_ids(ReadView(u), w.prj) == [w.task]
 
@@ -139,6 +143,7 @@ def test_p05_failed_research_needs_risk_acceptance_on_the_current_digest():
     w.commit(p)
     pruned = w.set(p, None, **{"ST-2": "PRUNED", "ST-3": "PRUNED"})
     rec = w.commit(pruned)
+    w.end()
     guard = R.research_resolved(w.ctl, ViewApprovals)
     dep = R.research_dependency(w.ctl, ViewApprovals)
     with w.store.read() as u:

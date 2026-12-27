@@ -42,8 +42,11 @@ def test_a_plan_keeps_the_expert_route_until_phase_5_and_the_automated_route_is_
 
     class V:
         def projections(self, t):
-            return [type("P", (), {"entity_id": "art_1", "data": {"project_id": "prj_1", "plan": {}}, "last_seq": 1})()] \
+            return [type("P", (), {"entity_id": "art_1", "data": {"project_id": "prj_1", "plan": {}}, "last_seq": 1, "version": 1, "state": "RECORDED"})()] \
                 if t == "record:research_plan" else []
+
+        def projection(self, t, i):
+            return next((p for p in self.projections(t) if p.entity_id == i), None)
 
     class C:
         machine, view = "project", V()
