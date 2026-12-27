@@ -82,12 +82,12 @@ GPU = ("gpu", "render", SKIP)
     ([RAN, ("gpu", "render", "")], True, "PASS", "2 passed"),
     ([RAN, ("gpu", "render", FAIL)], True, "FAIL", "render"),
     ([GPU], True, "UNVERIFIABLE", "no test ran"),
-    ([RAN, ("gpu", "render", ""), GPU, ("gpu", "x", SKIP)], True, "UNVERIFIABLE", "gpu::x")])
+    ([RAN, GPU, GPU], True, "UNVERIFIABLE", "names it 2 times"), ([RAN, ("gpu", "render", ""), GPU], True, "UNVERIFIABLE", "names it 2 times")])
 def test_only_a_named_skip_is_an_exclusion_and_never_a_pass(tmp_path, people, cases, listed, outcome, says):
     got, cls, why, facts = suite(tmp_path, people, cases, *([allow(people)] if listed else []))
     assert got == outcome and says in why, (got, why)
     out = facts.get("excluded", [])
-    assert [e["test"] for e in out] == (["gpu::render"] if listed and GPU in cases else [])
+    assert [e["test"] for e in out] == (["gpu::render"] if listed and cases.count(GPU) == 1 and "2 times" not in says else [])
     assert facts["passed"] == sum(1 for c in cases if c[2] == "")                   # the skip is in no count of what passed
     if out:                                                                         # the signed evidence names all it was bound to
         assert out[0]["file_digest"] == SK.bytes_digest(SOURCE) and out[0]["reviewer"]["identity"] == "prateek-owner" and out[0]["expires"] and \
@@ -110,12 +110,25 @@ def test_who_signed_what_version_scope_and_time_decide(tmp_path, people):
             (allow(people, of=other), {}, "another product configuration"),
             (allow(people), {"source": SOURCE + b"// changed by the builder\n"}, "not the version of the test"),
             (allow(people), {"mandatory": {"REQ-3": "The library draws; shown by gpu::render."}}, "mandatory requirement REQ-3"),
-            (allow(people), {"mandatory": {"REQ-3": "The library can render a page."}}, None)):
+            *((allow(people), {"mandatory": {"REQ-3": t}}, "mandatory requirement REQ-3") for t in (
+                "gpu.render must pass", "covered by GPU::Render", "see gpu/render", "GpuRender runs", "a page appears (gpu render)", "all of tests/gpu.cpp", "GPU.CPP passes")),
+            (allow(people), {"mandatory": {"REQ-3": "The library can render a page on a gpu."}}, None)):
         got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **kw)
         if says is None:
             assert got == "PASS", why
         else:
             assert got == "UNVERIFIABLE" and "excluded" not in facts and says in why and says in facts["allowance_refused"]["gpu::render"], why
+
+
+def test_the_bound_file_is_the_one_that_defines_the_test(tmp_path, people):
+    """V-UE-06: with another file bound, a changed test would keep its allowance."""
+    other = b"int nothing;\n"
+    with pytest.raises(ValidationError, match="does not hold the name 'render'"):
+        allow(people, content=other)
+    moved = allow(people, file_digest=SK.bytes_digest(other))                            # signed by other means than the tool
+    got, _cls, why, _facts = suite(tmp_path, people, [RAN, GPU], moved, source=other)
+    assert got == "UNVERIFIABLE" and "tests/gpu.cpp does not define gpu::render" in why
+    assert SK.defines(b'INSTANTIATE_TEST_SUITE_P(All, Sizes, x);\nTEST_P(Sizes, renders) {}', "All/Sizes.renders/3") and not SK.defines(b"prerendered", "gpu::render")
 
 
 def test_no_other_key_and_no_builder_allows_a_skip(people):

@@ -2,7 +2,7 @@
 
 ``native.allowed_skips`` of the trusted product configuration lists signed records (:data:`FORMAT`). One record is about one test and binds
 
-* the **version**: the path and digest of the file that defines the test. A candidate that changed the file has no allowance;
+* the **version**: the path and digest of the file that defines the test, which holds its name. A candidate that changed the file has no allowance;
 * the **scope**: the digest of the product configuration it was given for (:func:`scope_of`: how it is built, installed and tested);
 * the **reason**, why **no mandatory requirement** rests on the test, and the two dates, at most :data:`MAX_DAYS` apart.
 
@@ -53,6 +53,8 @@ def allowance(product: Mapping[str, Any], *, test: str, file: str, content: byte
     """The body the approver signs; ``content``: the test's file as they read it."""
     if credential.role not in SIGNER_ROLES:
         raise PolicyDenied(f"a skip is allowed with a key in one of {list(SIGNER_ROLES)}, not {credential.role}")
+    if not defines(content, test):
+        raise ValidationError(f"{file} does not hold the name {_own_name(test)!r}: name the file that defines the test")
     day = today or datetime.now(timezone.utc).date()
     body = {"format": FORMAT, "test": test, "file": file, "file_digest": bytes_digest(content), "scope": scope_of(product), "reason": reason,
             "why_not_mandatory": why_not_mandatory, "approved": str(day), "expires": str(day + timedelta(days=days)),
@@ -96,10 +98,31 @@ def mandatory_texts(view: ReadView, project_id: str) -> dict[str, str]:
         if p.data.get("project_id") == project_id and p.state == "APPROVED" and p.data.get("priority") == "MANDATORY"}
 
 
+def _words(text: str) -> tuple[str, ...]:
+    """The words of a name or a text, without case and separators: gpu::render, gpu.render, GPU/Render and GpuRender are one name."""
+    return tuple(w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_A-Za-z]+", text))
+
+
+def _own_name(test: str) -> str:
+    """The case's own name in the full one: the last part that is no number (the index of a parameter is not written in the file)."""
+    parts = [p for p in re.split(r"::|\.|/", test) if p.strip()]
+    return next((p for p in reversed(parts) if not p.strip().isdigit()), test)
+
+
+def defines(content: bytes, test: str) -> bool:
+    """Whether a file holds the case's own name as it stands: a file without it does not define the test, so its digest would bind nothing."""
+    return re.search(rf"(?<!\w){re.escape(_own_name(test).strip())}(?!\w)", content.decode("utf-8", "replace")) is not None
+
+
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
-    last = re.split(r"::|\.|/", body["test"])[-1]
+    last = _own_name(body["test"])
     names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
-    return sorted(r for r, t in texts.items() if any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", t) for n in names))
+    wanted = [w for n in names if (w := _words(n))]
+
+    def says(text: str) -> bool:
+        t = _words(text)
+        return any(t[i:i + len(w)] == w for w in wanted for i in range(len(t) - len(w) + 1))
+    return sorted(r for r, t in texts.items() if says(t))
 
 
 def refusal(record: Mapping[str, Any], *, trust: Any, scope: str, files: Iterable[str], root: Path, mandatory: Mapping[str, str],
@@ -124,9 +147,11 @@ def refusal(record: Mapping[str, Any], *, trust: Any, scope: str, files: Iterabl
     f = root / b["file"]
     if b["file"] not in set(files) or f.is_symlink() or bytes_digest(f.read_bytes()) != b["file_digest"]:
         return f"{b['file']} is not the version of the test it was given for"
+    if not defines(f.read_bytes(), b["test"]):
+        return f"{b['file']} does not define {b['test']}"
     if ids := _named(b, mandatory):
         return f"the mandatory requirement {', '.join(ids)} names the test, so it cannot be left out"
     return None
 
 
-__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "mandatory_texts", "phrase_of", "records", "refusal", "scope_of", "sign"]
+__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "defines", "mandatory_texts", "phrase_of", "records", "refusal", "scope_of", "sign"]

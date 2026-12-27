@@ -211,8 +211,8 @@ class NativeSession:
             names, trust = [f"{c[0]}::{c[1]}" for c in cases], self.tool.skip_trust()
             skips = {n for n, c in zip(names, cases) if c[2] == "SKIPPED"}
             for t, e in sorted(allowed.items()):
-                why = SK.refusal(e, trust=trust, scope=self.native["skip_scope"], files=self.fc.files, root=Path(self.fc.root),
-                                 mandatory=self.native["mandatory"]) if t in skips else None
+                why = None if t not in skips else f"the report names it {n} times, and an allowance is for one test" if (n := names.count(t)) > 1 else \
+                    SK.refusal(e, trust=trust, scope=self.native["skip_scope"], files=self.fc.files, root=Path(self.fc.root), mandatory=self.native["mandatory"])
                 if why is not None:
                     lapsed[t] = why
                 elif t in skips:

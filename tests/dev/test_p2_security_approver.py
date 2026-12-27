@@ -106,6 +106,25 @@ def test_a_file_signed_with_another_key_never_counts(world):
     assert state(p, rid).state == "REQUESTED"
 
 
+def test_the_role_alone_answers_nothing_without_a_signed_decision(world):
+    """V-UE-05: a session of the API or the command line is no signed decision, whoever holds the role in the directory."""
+    p, _r, _neha = world
+    rid = dependency_ask(p, "security_approver")
+    binds, who = thaw(state(p, rid).data)["binds_digest"], {"id": NEHA, "kind": "human"}
+    item = {"decision": "sha256:" + "4" * 64, "item": rid, "verdict": "APPROVE", "signer": NEHA}
+    for decide in (lambda: p.cp.approvals.grant(rid, who, binds), lambda: p.cp.approvals.deny(rid, who),
+                   lambda: p.cp.approvals.grant(rid, who, binds, decision={**item, "decision": "yes"})):
+        with pytest.raises(PolicyDenied, match="signed round only"):
+            decide()
+    p.cp.directory.principals[NEHA] = {"kind": "human", "roles": ["security_approver", "owner"]}
+    with pytest.raises(PolicyDenied, match="needs another person"):                     # one person in both duties, by the directory
+        p.cp.approvals.grant(rid, who, binds, decision=item)
+    assert state(p, rid).state == "REQUESTED"
+    p.cp.directory.principals[NEHA] = {"kind": "human", "roles": ["security_approver"]}
+    p.cp.approvals.deny(rid, who, decision={**item, "verdict": "DENY"})                  # the signed answer counts; the round's grant is shown above
+    assert state(p, rid).state == "DENIED"
+
+
 def test_a_change_of_the_policy_is_not_answered_with_this_key(world):
     p, r, _ = world
     dependency_ask(p, "security_approver")
@@ -121,6 +140,9 @@ def test_the_register_keeps_the_duties_apart(tmp_path):
     for other in (OWNER_APPROVER, EVALUATION_SERVICE):
         with pytest.raises(ValidationError, match="security approver"):
             ReviewerRegister([sam, entry("sam", other)])
+    for same in ("Sam", " sam", "SAM"):                                 # one person under another spelling
+        with pytest.raises(ValidationError, match="security approver"):
+            ReviewerRegister([sam, entry(same, OWNER_APPROVER)])
     ReviewerRegister([entry("ada", SECURITY_APPROVER), entry("ada", INDEPENDENT_VERIFIER), _owner(tmp_path / "o")[0]])
     for who in ("claude", "asmh-eval-operator", "asmh-evaluation-service"):
         with pytest.raises(PolicyDenied):
