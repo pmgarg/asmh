@@ -16,13 +16,14 @@ followed, so such a handler is reported as not implementing its operation rather
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
-
-import tree_sitter as ts
+from typing import TYPE_CHECKING, Any, Mapping
 
 from asmh.core.api import record_digest
 from asmh.thread.api import canonical_route
 from asmh.repo.langs import DEFS, EXTENSIONS, _decorators, _def_name, _owner, _string_value, _text, _walk, parser
+
+if TYPE_CHECKING:
+    import tree_sitter as ts
 
 LANGUAGES = ("javascript", "typescript", "tsx", "go", "rust", "java", "c", "cpp")
 VERBS = ("get", "put", "post", "delete", "patch", "head", "options")

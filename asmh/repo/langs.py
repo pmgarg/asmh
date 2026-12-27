@@ -11,11 +11,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Callable, Mapping
-
-import tree_sitter as ts
+from typing import TYPE_CHECKING, Callable, Mapping
 
 from asmh.repo import cmacros
+
+if TYPE_CHECKING:                     # loaded by parser() only: the owner's signing tools import this package and parse no source
+    import tree_sitter as ts
 
 # extension -> language id. Files with these extensions are "supported source" and must be parsed (AT-FR-RU-01).
 EXTENSIONS: dict[str, str] = {
@@ -34,6 +35,7 @@ UNSUPPORTED_SOURCE = (".rb", ".php", ".kt", ".kts", ".scala", ".swift", ".cs", "
 
 @lru_cache(maxsize=None)
 def parser(lang: str) -> ts.Parser:
+    import tree_sitter as ts
     if lang == "python":
         import tree_sitter_python as m
         cap = m.language()

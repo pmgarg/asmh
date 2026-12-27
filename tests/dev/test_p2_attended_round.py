@@ -18,6 +18,7 @@ import pytest
 from asmh.core.api import PolicyDenied
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
+from asmh.repo import langs
 from tests.dev import test_p2_real_trial_people as P
 from tests.dev.owner_protocol import PaidRun
 from tests.dev.test_p2_protected_resume import _data_protection
@@ -58,6 +59,10 @@ def _person(code: str, seen: list):
     return ask, confirm
 
 
+def _no_parser(lang):
+    raise ModuleNotFoundError(f"no parser for {lang} on the person's computer")
+
+
 def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path, monkeypatch, seen: list) -> list[str]:
     """collect on the runner, sign on the person's machine from the bundle alone, deliver on the runner."""
     machine.mkdir(parents=True)
@@ -73,7 +78,10 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
             argv = [*argv, *[a for i in items for a in ("--verdict", f"{i['item']}=PASS")]]
         return real(argv, confirm=confirm)
     monkeypatch.setattr(O.CLI, "main", cli)
-    signed = O.sign(machine / "bundle.json", str(cred), machine / "answers.json", ask=ask, confirm=confirm)
+    with monkeypatch.context() as mac:           # the person's computer has no source parsers (test_owner_tools_on_the_mac.py)
+        for m in [m for n, m in sys.modules.items() if n.startswith("asmh.") and getattr(m, "parser", None) is langs.parser]:
+            mac.setattr(m, "parser", _no_parser)
+        signed = O.sign(machine / "bundle.json", str(cred), machine / "answers.json", ask=ask, confirm=confirm)
     monkeypatch.setattr(O.CLI, "main", real)
     assert not signed["left_open"], signed
     out = O.deliver(machine / "bundle.json", machine / "answers.json", state, reviews, RUNNER, register)
