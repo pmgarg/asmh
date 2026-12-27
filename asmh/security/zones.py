@@ -74,11 +74,16 @@ def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
     return doc
 
 
+RESTORING = ".restoring"                 # in a service's directory while it is put back from a backup (asmh.evals.service_backup)
+
+
 def own_state(path: str | os.PathLike) -> Path:
     """The service's state directory, refused unless it is this user's alone (a renamed stand-in is somebody else's)."""
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
         raise PolicyDenied(f"{path} is not a directory of this service alone")
+    if os.path.lexists(Path(path) / RESTORING):
+        raise Unavailable(f"OWNER: the restoration of {path} from a backup was cut off: run restore-services again (tools/setup_zones.md)")
     return Path(path)
 
 

@@ -176,7 +176,7 @@ def master_key(entry: Mapping[str, Any]) -> bytes | None:
         raise Unavailable(f"OWNER: the verification controller's key {path} cannot be read ({type(e).__name__}): is the custody volume open? "
                           "(tools/setup_zones.md)") from None
     if len(key) != 32:
-        raise Unavailable(f"OWNER: {path} is not a key of 32 bytes (tools/setup_zones.md)")
+        raise Unavailable(f"OWNER: {path} is not a key of 32 bytes: put your copy of it back (tools/setup_zones.md)")
     return key
 
 

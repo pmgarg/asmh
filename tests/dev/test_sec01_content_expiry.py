@@ -43,7 +43,7 @@ def w(lived_in):  # noqa: F811
     w.run = _put(w, "run_context", {"prompt": TEXT})
     w.note = _put(w, "note", {"text": "SYNTHETIC-NOTE"})
     w.shot = w.dp.artifact_store(w.trial).put(TEXT.encode(), data_class="PROMPT_TRACE")
-    w.day = w.dp.cipher.day_scope("PROMPT_TRACE")
+    w.day = w.dp.cipher.day_scope("PROMPT_TRACE", w.trial)
     w.jobs = w.cp.maintenance(w.dep.ops)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _records(w) == []
     (w.old,) = [thaw(p.data) for p in _list(w, "record:backup")]            # a full backup from before every deletion
@@ -235,7 +235,7 @@ def test_a_project_that_goes_on_writes_under_a_new_key(w):
     assert _run(w) == "RAN"
     new = _put(w, "run_context", {"prompt": "after the pause"})
     assert _get(w, "run_context", new).data["prompt"] == "after the pause"
-    assert w.dp.cipher.day_scope("PROMPT_TRACE") in w.dp.kms.scopes(w.trial) and TRACE not in w.dp.kms.scopes(w.trial)
+    assert w.dp.cipher.day_scope("PROMPT_TRACE", w.trial) in w.dp.kms.scopes(w.trial) and TRACE not in w.dp.kms.scopes(w.trial)
     assert w.cp.data_protection_problems() == [] and w.b.backup() and w.b.drill()["verdict"] == "PASS"
 
 
@@ -282,7 +282,7 @@ def test_a_legal_hold_keeps_the_content_until_it_is_released(w, on):
         event = next(e.id for e in u.events.since(0, project_id=w.trial) if e.subject_id == w.run)
     scope = {"run": w.run, "event": event}.get(on, on)
     w.cp.clock.advance(days=1)
-    other = w.dp.cipher.day_scope("PROMPT_TRACE")
+    other = w.dp.cipher.day_scope("PROMPT_TRACE", w.trial)
     _put(w, "run_context", {"prompt": "of another day"})
     hold(w, "place", w.trial, scope, reason="incident 7")
     w.cp.clock.advance(days=100)

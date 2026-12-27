@@ -284,9 +284,8 @@ def test_the_signing_round_shows_a_ticket_and_a_question_and_takes_each_answer_t
 def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypatch):
     """RUN-05, VER-04: an agent's question and a ticket only the owner can close stand in one file the signing round reads; it is written when
     something waits, follows every change and is never taken for a signed operation."""
-    from types import SimpleNamespace
     rows, waits, f = [], [], ops.dir / "questions.json"
-    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(open_questions=lambda project: list(rows)))
+    monkeypatch.setattr(ops.cp.requirements, "open_questions", lambda project: list(rows), raising=False)
 
     replaced = []
 

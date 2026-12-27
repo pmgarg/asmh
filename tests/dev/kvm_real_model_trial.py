@@ -1229,14 +1229,14 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         from tests.dev import protected_composition as PC
         if acceptance is not None:
             project = meta["project_id"] or new_id("prj")
-            zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS)
+            zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS, store=anchor.genesis_project)
             controller = PC.ControllerZone(project=project, signer=zone, sessions=state / PC.SESSIONS)
             producer, verifier, report["evidence_signing"] = controller.producer, zone.verifier, controller.report()
         else:
             from asmh.evals.deployment import DATA_PROTECTION_ENV
             if PC.zones_deployed() and os.environ.get(DATA_PROTECTION_ENV):          # for its wrapping keys only (owner choice A)
                 project = meta["project_id"] or new_id("prj")
-                zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS)
+                zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS, store=anchor.genesis_project)
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)

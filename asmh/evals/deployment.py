@@ -171,14 +171,14 @@ def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE])
 
 
-def leave_root(config: str | os.PathLike | None) -> None:
-    """For the owner's commands, which `sudo` runs because the two key files are the signer's: from a tree that is root's alone, read these two, then be the user of the
-    data-protection file for good. Everything else, the stores, the backups, the drive and what is written, is touched as that user:
+def leave_root(config: str | os.PathLike | None, first: Callable[[], Any] = lambda: None) -> Any:
+    """For the owner's commands, which `sudo` runs because the two key files are the signer's: from a tree that is root's alone, read these
+    two, do `first` (what needs root: the files of the three services), then be the user of the data-protection file for good. The answer is `first`'s. Everything else, the stores, the backups, the drive and what is written, is touched as that user:
     root would follow a link that a program of that user put there, or give it a file it may not have. The kernel lets no other
     process of that user look into this one (not dumpable since the change of user), which the keys in its memory need.
     Nothing to do for a process that is not root, and for a deployment that is root's own."""
     if os.geteuid() != 0 or not config:
-        return
+        return first()
     import ctypes
     import pwd
 
@@ -192,18 +192,20 @@ def leave_root(config: str | os.PathLike | None) -> None:
     if not isinstance(doc, dict):
         raise PolicyDenied(f"the data-protection file {config} is not one: a JSON object is expected")
     if uid == 0:
-        return
+        return first()
     refuse_foreign_code_as_root()
     for name in (KEY_FILE, MASTER_KEY_FILE):
         path = doc.get(name)
         if isinstance(path, str) and os.path.isabs(path) and not _key_file_problems(path, None, name, key_files="held"):
             _held[path] = Path(path).read_bytes()
+    out = first()
     os.initgroups(user.pw_name, user.pw_gid)
     os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
     os.setresuid(uid, uid, uid)
     if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0 or os.getresuid() != (uid, uid, uid):          # PR_SET_DUMPABLE
         raise PolicyDenied("this process could not become the runner's user: nothing was done")
     os.environ.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name)
+    return out
 
 
 def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE, *, key_files: str = "own") -> list[str]:
