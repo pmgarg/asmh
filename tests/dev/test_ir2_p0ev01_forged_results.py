@@ -720,10 +720,13 @@ def test_a_library_of_the_grader_is_not_the_candidates_module_of_that_name(tmp_p
 
 
 @needs_grader
-def test_a_grader_container_ends_by_itself_when_its_controller_was_killed():
+@pytest.mark.parametrize("flags,command", [
+    ("DOCKER_FLAGS", ["sleep", "600"]),
+    ("SEPARATE_FLAGS", ["python", "-c", "import os, time; os.setgid(10001); os.setuid(10001); time.sleep(600)"])])     # V-QAA-07: another user's
+def test_a_grader_container_ends_by_itself_when_its_controller_was_killed(flags, command):
     """The controller removes its container on every way out but its own SIGKILL (a cancelled job): then nothing did."""
     code = ("import types\nfrom asmh.evals import validity as V\nV.ORPHAN_S = 3\nV.secrets.token_hex = lambda n: 'orphan-test'\n"
-            "V._container(V.DOCKER_FLAGS, [], ['sleep', '600'], types.SimpleNamespace(run={'timeout_s': -58}))\n")
+            "V._container(V.%s, [], %r, types.SimpleNamespace(run={'timeout_s': -58}))\n" % (flags, command))
 
     def there():
         return subprocess.run(["docker", "ps", "-aq", "--filter", "name=asmh-grader-orphan-test"], capture_output=True, text=True).stdout.strip()
