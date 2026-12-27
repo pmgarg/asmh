@@ -92,7 +92,7 @@ def test_an_archive_without_the_owners_approval_never_reaches_the_test_command( 
         out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
         assert out.status == "APPROVAL_REQUIRED" and out.admission_id is None, out
         return out.approval_id                        # all there is: a request nobody decided
-    p, rec, _op, _agents = _trial(store, evidence, base_registry, host, tmp_path, monkeypatch, 12, decide)
+    p, rec, _op, _agents = _trial(store, evidence, base_registry, host, tmp_path, monkeypatch, 24, decide)
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and "level 1" in refused[0], (rec.outcome, rec.actions[-12:])
     assert rec.outcome != "DONE" and not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"]
