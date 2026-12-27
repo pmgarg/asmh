@@ -711,7 +711,9 @@ def measure_tasks(ids: list[str], cache: Path) -> None:
             materialise_start(task, start, cache)
             targets = _original_visible_tests(task, start)
             if targets:
-                print(f"{tid}: the repository's own tests measured, slowest run {measure_original_tests(task, start, targets):.0f} s", flush=True)
+                took, left = measure_original_tests(task, start, targets)
+                print(f"{tid}: the repository's own tests measured, slowest run {took:.0f} s; "
+                      f"not judged, because they do not end when asked from outside: {', '.join(left) or 'none'}", flush=True)
 
 
 def continued(out: Path, run_id: str) -> Path:

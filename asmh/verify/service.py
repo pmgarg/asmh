@@ -423,7 +423,7 @@ class DockerExecutor:
                               "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
         finally:
             if tmp:
-                shutil.rmtree(out, ignore_errors=True)
+                workdirs.remove_tree(out)
 
     def release(self, root: Path) -> None:
         """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
@@ -583,7 +583,7 @@ class DockerExecutor:
             if vol:
                 remove_container(f"{vol}-hold", env)
                 subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
-            shutil.rmtree(out, ignore_errors=True)
+            workdirs.remove_tree(out)
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult:
@@ -604,7 +604,7 @@ class DockerExecutor:
                     "-c", "/dev/null", *targets]
             return self._run(mounts, argv, timeout_s, out, "candidate_in_process", IN_PROCESS_FLAGS)
         finally:
-            shutil.rmtree(out, ignore_errors=True)
+            workdirs.remove_tree(out)
 
 
 # ------------------------------------------------------------------ result parsing (C13.5)
