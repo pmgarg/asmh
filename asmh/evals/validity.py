@@ -599,7 +599,7 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
         cmd = ["python", "-P", "-s", "-c",
                f"import sys, pathlib; ok = True; print({STARTED.decode().strip()!r}, flush=True)\n"
                "for f in sorted(pathlib.Path('/ws').rglob('*.py')):\n"
-               "    if f.is_symlink() or '.asmh' in f.parts: continue\n"
+               "    if f.is_symlink() or not f.is_file() or '.asmh' in f.parts: continue\n"
                "    try: compile(f.read_bytes(), str(f), 'exec')\n"
                "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
                "sys.exit(0 if ok else 1)"]
