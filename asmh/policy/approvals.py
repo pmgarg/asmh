@@ -289,19 +289,39 @@ def scope_outcome(view: ReadView, project_id: str, action: str, target: str, par
     With `current_binds_digest` (cp22 Fpolicy-02), a REQUESTED or EXPIRED record that binds another digest (asked
     under a superseded policy bundle) is not an outcome for the current binding: it never answers "waiting" or
     "expired" for it, so a routine bundle update does not turn a pending ASK into a permanent DENY. A DENIED record
-    stays a refusal whatever it binds (a human said no to exactly these parameters)."""
+    stays a refusal whatever it binds (a human said no to exactly these parameters).
+    V-VC-02: an EXPIRED record is an outcome only until a later request of the same binding was granted. Then the question was
+    answered: once that grant ran out or was revoked there is no outcome, and the question is asked like a first one."""
     best: tuple[tuple[str, int], str, str] | None = None
-    for p in view.projections("approval"):
+    exact = [p for p in view.projections("approval") if p.data.get("project_id") == project_id
+             and _exact(p.data.get("scope") or {}) == (action, target, params_digest)]
+    for p in exact:
         d, s = p.data, p.data.get("scope") or {}
         if (current_binds_digest is not None and p.state in ("REQUESTED", "EXPIRED")
                 and d.get("binds_digest") != current_binds_digest):
             continue
         if (d.get("project_id") == project_id and s.get("action") == action and s.get("target") == target
                 and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "EXPIRED")):
-            key = (d.get("created_at", ""), p.last_seq)
+            if p.state == "EXPIRED" and _answered_after(exact, p):
+                continue
+            key = _asked_at(p)
             if best is None or key > best[0]:
                 best = (key, p.entity_id, p.state)
     return (best[1], best[2]) if best else None
+
+
+def _exact(scope: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    return scope.get("action"), scope.get("target"), scope.get("params_digest")
+
+
+def _asked_at(p: Any) -> tuple[str, int]:
+    return p.data.get("created_at", ""), p.last_seq
+
+
+def _answered_after(same_scope: Iterable[Any], p: Any) -> bool:
+    """Whether a request of the same scope and binding, made after ``p``, was granted (also if the grant is over by now)."""
+    return any(q.state in ("GRANTED", "REVOKED") and q.data.get("binds_digest") == p.data.get("binds_digest")
+               and _asked_at(q) > _asked_at(p) for q in same_scope)
 
 
 def asker(subject: Mapping[str, Any]) -> str:
@@ -1154,7 +1174,8 @@ class ApprovalService:
     def may_ask_again(self, rid: str, asked_for: str) -> bool:
         """CR-0081 (FR-POL-05): whether the action of `asked_for` may ask the expired request ``rid`` again. The expiry stays the
         DENY of every run that asked it before, so only another run may; MAX_ASK_ATTEMPTS requests of the exact scope and
-        binding in all; never once a person denied exactly this scope, whatever it was bound to."""
+        binding in all, counted from the last one a person granted (V-VC-02); never once a person denied exactly this scope,
+        whatever it was bound to."""
         with self.engine.store.read() as u:
             p = u.projections.get("approval", rid)
             if p is None or p.state != "EXPIRED":
@@ -1162,7 +1183,8 @@ class ApprovalService:
             same = [q for q in u.projections.list("approval") if q.data.get("project_id") == p.data.get("project_id")
                     and thaw(q.data.get("scope")) == thaw(p.data["scope"])]
             asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
-            return (not any(q.state == "DENIED" for q in same) and len(asked) < MAX_ASK_ATTEMPTS
+            open_ = [q for q in asked if q.state not in ("GRANTED", "REVOKED") and not _answered_after(asked, q)]
+            return (not any(q.state == "DENIED" for q in same) and not _answered_after(asked, p) and len(open_) < MAX_ASK_ATTEMPTS
                     and not any(self._waited(u, q, asked_for) for q in asked))
 
     def expired_for(self, asked_for: str, project_id: str, action: str, target: str, params_digest: str | None,
@@ -1185,8 +1207,10 @@ class ApprovalService:
                      rand=hashlib.sha256(f"asked again\x00{rid}".encode()).digest()[:10])
         author = next(iter(authors := list(authors)), "unknown")
         with self.engine.store.read() as u:
-            there, waited = u.projections.get("approval", new) is not None, [w["author"] for w in self._waiters(u, rid)]
-        if there:
+            there, waited = u.projections.get("approval", new), [w["author"] for w in self._waiters(u, rid)]
+        if there is not None and there.state == "EXPIRED":      # asked again already, and again nobody answered (V-VC-02)
+            return self.ask_again(new, asked_for=asked_for, requested_by=requested_by, authors=authors)
+        if there is not None and there.state == "REQUESTED":
             return self.wait_for(new, asked_for, author)
         if not self.may_ask_again(rid, asked_for):
             raise Conflict(f"approval {rid} may not be asked again for {asked_for}")
@@ -1202,9 +1226,10 @@ class ApprovalService:
                               self.clock())
 
     def scope_outcome(self, project_id: str, action: str, target: str, params_digest: str | None,
-                      current_binds_digest: str | None = None):
+                      current_binds_digest: str | None = None, asked_for: str | None = None):
         """With `current_binds_digest` (cp22 Fpolicy-02): REQUESTED records of the scope that bind another digest are
-        first offered A04 (STALE; the guard decides) and records of another binding are no outcome for this one."""
+        first offered A04 (STALE; the guard decides) and records of another binding are no outcome for this one.
+        With `asked_for`: a run whose own request expired keeps that DENY when a later grant is over again (CR-0081 clause 1)."""
         if current_binds_digest is not None:
             with self.engine.store.read() as u:
                 stale = superseded_requests(ReadView(u), project_id, action, target, params_digest,
@@ -1215,4 +1240,7 @@ class ApprovalService:
                 except AsmhError:     # the guard refused (no binds provider for the subject): still skipped below
                     pass
         with self.engine.store.read() as u:
-            return scope_outcome(ReadView(u), project_id, action, target, params_digest, current_binds_digest)
+            out = scope_outcome(ReadView(u), project_id, action, target, params_digest, current_binds_digest)
+        if out is None and asked_for and not asked_for.startswith("principal:") and current_binds_digest is not None:
+            return self.expired_for(asked_for, project_id, action, target, params_digest, current_binds_digest)
+        return out

@@ -367,9 +367,9 @@ class DependencyController:
         if gid:
             return gid, gid
         # cp22 Fpolicy-02: a review asked under a superseded bundle is STALE, never "waiting" or a refusal now
-        prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
-                                             binds_digest(binds))
         who, author = asker(subject), str(subject.get("principal") or "unknown")
+        prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
+                                             binds_digest(binds), who)
         if prior and prior[1] == "EXPIRED" and self.approvals.may_ask_again(prior[0], who):   # CR-0081
             return None, self.approvals.ask_again(prior[0], asked_for=who, requested_by=dict(CONTROLLER_ACTOR), authors=[author])
         if prior and prior[1] in ("DENIED", "EXPIRED"):

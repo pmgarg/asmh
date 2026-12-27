@@ -167,3 +167,73 @@ def test_the_run_that_only_waited_is_told_of_the_expiry_after_another_run_asked_
     scope = (d["project_id"], s["action"], s["target"], s["params_digest"], d["binds_digest"])
     assert [w.svc.expired_for(run(n)["run_id"], *scope) for n in (1, 3)] == [(first, "EXPIRED")] * 2
     assert w.svc.expired_for(run(2)["run_id"], *scope) is None
+
+
+# ---------------------------------------------------------------- V-VC-02: a question that was answered is not "expired unanswered"
+def _over(w, rid, how):
+    if how == "revoked":
+        w.svc.revoke(rid, SEC)
+    else:
+        lapse(w)
+
+
+@pytest.mark.parametrize("how", ["ran out", "revoked"])
+@pytest.mark.parametrize("path", ["policy", "dependency"])
+def test_a_grant_that_is_over_lets_the_next_run_ask_and_the_owner_answer(env, how, path):  # noqa: F811
+    ctl, reg, w, risk = env
+    if path == "policy":
+        publish(reg)
+        risk["class"] = "HIGH"
+        ask = lambda n: ctl.request(LOCK, root="asmhdemo", subject=run(n))  # noqa: E731
+    else:
+        lock = new_package(reg, w)
+        ask = lambda n: ctl.request(lock, root="asmhnew", subject=run(n))  # noqa: E731
+    first = ask(1).approval_id
+    lapse(w)
+    second = ask(2).approval_id
+    w.svc.grant(second, SEC, w.svc.record(second)["binds_digest"])
+    d = w.svc.record(second)
+    scope = (d["project_id"], *(d["scope"][k] for k in ("action", "target", "params_digest")), d["binds_digest"])
+    assert w.svc.scope_outcome(*scope) is None                             # the run that got the yes is not told of an expiry
+    _over(w, second, how)
+    with pytest.raises((InstallRefused, PolicyDenied), match="was expired"):  # the run whose own request expired keeps its DENY
+        ask(1)
+    third = ask(3)
+    assert third.status == "APPROVAL_REQUIRED" and third.approval_id not in (first, second)
+    assert w.svc.record(third.approval_id)["state"] == "REQUESTED" and ask(4).approval_id == third.approval_id
+    assert ask(2).approval_id == third.approval_id
+    w.svc.grant(third.approval_id, SEC, w.svc.record(third.approval_id)["binds_digest"])
+    assert ask(3).status == "ADMITTED"
+
+
+def test_three_times_without_an_answer_is_counted_from_the_last_yes(env):  # noqa: F811
+    ctl, reg, w, _ = env
+    lock = new_package(reg, w)
+    ask = lambda n: ctl.request(lock, root="asmhnew", subject=run(n)).approval_id  # noqa: E731
+    ask(1)
+    lapse(w)
+    yes = ask(2)
+    w.svc.grant(yes, SEC, w.svc.record(yes)["binds_digest"])
+    _over(w, yes, "ran out")
+    asked = []
+    for n in (3, 4, 5):
+        asked.append(ask(n))
+        lapse(w)
+    assert len(set(asked)) == 3
+    with pytest.raises(InstallRefused, match="was expired"):
+        ask(6)
+
+
+def test_asking_an_old_request_again_goes_on_from_the_newest(env):  # noqa: F811
+    ctl, reg, w, _ = env
+    lock = new_package(reg, w)
+    again = lambda n: w.svc.ask_again(first, asked_for=run(n)["run_id"], requested_by={"id": "asmh", "kind": "service"})  # noqa: E731
+    first = ctl.request(lock, root="asmhnew", subject=run(1)).approval_id
+    lapse(w)
+    second = again(2)
+    lapse(w)
+    third = again(3)
+    assert third not in (first, second) and w.svc.record(third)["state"] == "REQUESTED"
+    w.svc.deny(third, SEC)
+    with pytest.raises(Conflict):
+        again(4)
