@@ -198,10 +198,10 @@ def test_the_services_files_are_read_by_their_own_user(host):
     link.symlink_to(secret)
     with pytest.raises(PolicyDenied, match="neither a file nor a directory"):
         SB.take(host.doc, KEY, project=OPS, now=NOW)
-    with SB._as(pwd.getpwnam("bin"), lambda out: out.write(json.dumps([*os.getresuid(), *os.getresgid(), *os.getgroups()]).encode())) as f:
+    with SB.as_user(pwd.getpwnam("bin"), lambda out: out.write(json.dumps([*os.getresuid(), *os.getresgid(), *os.getgroups()]).encode())) as f:
         assert 0 not in json.loads(f.read())
     with pytest.raises(Unavailable, match="PermissionError"):
-        with SB._as(pwd.getpwnam("bin"), lambda out: out.write(secret.read_bytes())) as f:
+        with SB.as_user(pwd.getpwnam("bin"), lambda out: out.write(secret.read_bytes())) as f:
             f.read()
 
 
@@ -472,7 +472,7 @@ def test_restore_services_refuses_a_foreign_tree_before_it_asks_for_the_passphra
 
 @needs_root
 def test_the_runners_user_is_told_to_use_sudo(host):
-    with SB._as(pwd.getpwnam("nobody"), lambda out: out.write(_refusal(host).encode())) as f:
+    with SB.as_user(pwd.getpwnam("nobody"), lambda out: out.write(_refusal(host).encode())) as f:
         assert "run this command with sudo" in f.read().decode()
 
 

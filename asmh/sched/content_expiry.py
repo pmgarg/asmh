@@ -215,7 +215,7 @@ class ContentExpiry:
 
     def _orders_undone(self) -> bool:
         try:
-            return bool(self.cp.undone_there())
+            return bool(self.cp.orders_to_repeat())
         except Unavailable:                                          # `silent` says it, which the caller of `pending` reports
             return False
 

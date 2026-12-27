@@ -90,7 +90,8 @@ def test_only_a_file_of_the_signers_user_alone_is_a_key(tmp_path):
         key.unlink()
         os.mkfifo(key, 0o600)
         os.chown(key, DAEMON, 0)
-    for change, why in ((lambda: key.chmod(0o640), "user alone"), (lambda: os.chown(key, pwd.getpwnam("sys").pw_uid, 0), "user alone"), (lambda: key.write_bytes(b"x" * 31), "32 bytes"),
+    for change, why in ((lambda: key.chmod(0o640), "user alone"), (lambda: os.chown(key, pwd.getpwnam("sys").pw_uid, 0), "user alone"),
+                        (lambda: os.chown(key, 65534, 0), "user alone"), (lambda: key.write_bytes(b"x" * 31), "32 bytes"),
                         (lambda: key.write_bytes(b"x" * 33), "32 bytes"), (linked, "cannot be read"), (pipe, "user alone")):
         change()
         for lost in (False, True):                                                            # never "it is not there"
@@ -98,11 +99,10 @@ def test_only_a_file_of_the_signers_user_alone_is_a_key(tmp_path):
                 D.keys_of_the_signer(zoned, lost=lost)
         key.unlink()
         _file(key, b"k" * 32, DAEMON)
-    for change, why in ((lambda: os.chown(key, 65534, 0), "is the runner's"), (key.unlink, "is gone")):
-        change()
-        with pytest.raises(PolicyDenied, match=why):
-            D.keys_of_the_signer(zoned)
-        assert set(D.keys_of_the_signer(zoned, lost=True)) == {D.MASTER_KEY_FILE}
+    key.unlink()
+    with pytest.raises(PolicyDenied, match="is gone"):
+        D.keys_of_the_signer(zoned)
+    assert set(D.keys_of_the_signer(zoned, lost=True)) == {D.MASTER_KEY_FILE}
     zoned["signer"].pop("key_files")
     with pytest.raises(PolicyDenied, match="section 4"):
         D.keys_of_the_signer(zoned)
@@ -111,12 +111,12 @@ def test_only_a_file_of_the_signers_user_alone_is_a_key(tmp_path):
 
 @needs_root
 def test_the_way_back_after_a_loss_stays_open(runners):
-    """`recover-keys` runs while the key files are gone, and the next command while they are the runner's again."""
-    d, keys = runners, (runners.key.read_bytes(), runners.wrapping_key.read_bytes())
+    """The commands of the way back run while a key file is gone, as the runner's user; one that is the runner's is never taken."""
+    d = runners
     d.key.unlink()
     assert d.fork(lambda: (D.leave_root(d.config), len(D._held), os.geteuid())[1:])[1] == ("ok", (1, 65534))
-    _file(d.key, keys[0], 65534)
-    assert d.fork(lambda: (D.leave_root(d.config), D.key_bytes(d.doc))[1])[1] == ("ok", keys)
+    _file(d.key, b"R" * 32, 65534)
+    assert d.fork(lambda: D.leave_root(d.config))[1][0] == "PolicyDenied"
 
 
 @needs_root
@@ -169,6 +169,40 @@ def test_a_project_revoked_after_the_backup_is_named_and_closed_again(plane, svc
     assert O.prepare(svc.now, w.a) == "REVOKED" and _named(w) == [] and not w.dp.expiry.pending()
 
 
+@pytest.mark.parametrize("operation", ["revoke", "shred"])
+def test_a_new_start_of_the_service_forgets_no_order(plane, svc, operation):  # noqa: F811
+    """V-P1A-02: no session of the project has opened since; a finished trial never opens one."""
+    w = plane
+    {"revoke": w.cp.revoke_project_key, "shred": w.cp.shred_project}[operation](w.a, reason="incident", authorization=w.sign(operation))
+    svc.restart()
+    assert svc.look(w.a).holdings()["status"] == {"revoke": "REVOKED", "shred": "SHREDDED"}[operation]
+    assert w.cp.undone_there() == [] and _named(w) == [] and not w.dp.expiry.pending()
+
+
+def test_a_reinstatement_after_the_backup_is_named_and_can_be_ordered_again(plane, svc):  # noqa: F811
+    """V-RAA-02: the owner's old order is not in force any more, so the job sends nothing and writes nothing; the owner signs once more."""
+    w = plane
+    w.cp.revoke_project_key(w.a, reason="incident", authorization=w.sign("revoke"))
+    reinstate = lambda: w.cp.reinstate_project_key(w.a, reason="over", authorization=w.sign("reinstate"))  # noqa: E731
+    _older(svc, reinstate)
+    assert O.prepare(svc.now, w.a) == "REVOKED" and w.dp.kms.project_status(w.a) == "ACTIVE"
+    assert "OWNER: sign the reinstatement once more" in _named(w)[0] and not w.dp.expiry.pending()
+    assert w.cp.finish_key_status() == [] and w.cp.run_data_lifecycle() and _named(w)
+    there, w.dp.expiry.service = w.dp.expiry.service, w.silent                                              # refused there: nothing changes here
+    with pytest.raises(Unavailable, match="no connection"):
+        reinstate()
+    w.dp.expiry.service = there
+    real, there.project_key = there.project_key, lambda *_a, **_kw: (_ for _ in ()).throw(Unavailable("it broke off"))
+    with pytest.raises(Unavailable, match="broke off"):
+        reinstate()
+    assert w.dp.cipher.status(w.a) != "REVOKED" and w.dp.kms.project_status(w.a) == "ACTIVE"
+    there.project_key = real
+    reinstate()
+    assert O.prepare(svc.now, w.a) is None and _named(w) == [] and w.dp.kms.project_status(w.a) == "ACTIVE"
+    with pytest.raises(PolicyDenied, match="is not revoked"):
+        reinstate()
+
+
 def test_a_shred_order_too_old_for_the_service_is_said_and_a_new_one_ends_it(plane, svc):  # noqa: F811
     w = plane
     _older(svc, lambda: w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred")))
@@ -176,7 +210,10 @@ def test_a_shred_order_too_old_for_the_service_is_said_and_a_new_one_ends_it(pla
     with pytest.raises(PolicyDenied, match="sign a new one"):
         w.cp.finish_key_status()
     assert _named(w) and svc.look(w.a).holdings()["keys"]
+    w.dp.cipher.today = svc.now.clock                                                # a waiting trial is not written to each day for nothing
+    assert not w.dp.expiry.pending() and w.cp.orders_to_repeat() == []
     svc.days = 0
+    assert w.dp.expiry.pending() and w.cp.orders_to_repeat()
     w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
     assert _named(w) == [] and svc.look(w.a).holdings()["keys"] == []
 

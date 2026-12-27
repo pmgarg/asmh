@@ -34,8 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, marked, named_in, quoted, record_digest, safe_screen,
-                           thaw)
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, named_in, record_digest, screen, thaw
 from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic, write_text_atomic
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
                              ReplacementApprovalNeeded, filled_in, load_suite, obligation_content, parse_public_key, project_attestation_body,
@@ -389,7 +388,7 @@ def _left_out(manifest: Mapping) -> str:
     """In plain words what the manifest says its lists and pages show and may leave out. Nobody signs it unread."""
     said = [s for o in declared_obligations(manifest) if o["id"].startswith("view:")
             for s in (f"{o['id'].removeprefix('view:')} shows the records of {o['shows']}", *o["leaves_out"])]
-    return "The manifest says what its lists and pages show and what they may leave out:\n" + "".join(f"  {quoted(s)}\n" for s in said) if said else ""
+    return "The manifest says what its lists and pages show and what they may leave out:\n" + "".join(f"  {screen.quoted(s)}\n" for s in said) if said else ""
 
 
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
@@ -397,15 +396,15 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
     """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest. ``replaced``: the
     QA person's own list for a manifest that corrects an earlier one (:func:`replacements` derives the rest)."""
     checks = suite["suite"]["checks"]
-    listing = "\nThe independent checks:\n" + "".join(f"  {n}. {quoted(c.get('behaviour') or c['id'])}\n" for n, c in enumerate(checks, 1))
+    listing = "\nThe independent checks:\n" + "".join(f"  {n}. {screen.quoted(c.get('behaviour') or c['id'])}\n" for n, c in enumerate(checks, 1))
     cli, mapping, by_source = set(packet["cli_only_criteria"]), {}, []
     ask(listing + "\nFor each criterion you will be asked which of these checks show it. Press Enter to start ")
     todo = [c for c in sorted(packet["criteria"]) if c not in cli]
     for n, c in enumerate(todo, 1):
         t, note = packet["criteria"][c], ""
         while True:
-            a = ask(f"{note}\nCriterion {n} of {len(todo)}\n  Given {quoted(t.get('given'))}\n  when {quoted(t.get('when'))}\n"
-                    f"  then {quoted(t.get('then'))}\n"
+            a = ask(f"{note}\nCriterion {n} of {len(todo)}\n  Given {screen.quoted(t.get('given'))}\n  when {screen.quoted(t.get('when'))}\n"
+                    f"  then {screen.quoted(t.get('then'))}\n"
                     "Which checks show it? Type their numbers with commas, ALL, LIST to see the checks again, or SOURCE if only "
                     "reading the source can show it ").strip()
             nums = [x.strip() for x in a.split(",") if x.strip()]
@@ -478,7 +477,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
         why = [f"{identity} wrote the replacement: its author never approves it"]
     if why:
         raise PolicyDenied("not to be approved: " + "; ".join(why))
-    text = "".join(f"\n{quoted(r['obligation'])} is replaced by {quoted(', '.join(r['by']))}\n  the author's reason: {quoted(r['reason'])}\n"
+    text = "".join(f"\n{screen.quoted(r['obligation'])} is replaced by {screen.quoted(', '.join(r['by']))}\n  the author's reason: {screen.quoted(r['reason'])}\n"
                    + "".join(f"  as it was (v{b['version']}): {json.dumps(b['obligation'], ensure_ascii=False, sort_keys=True)}\n" for b in r["before"])
                    + "".join(f"  now: {json.dumps(o, ensure_ascii=False, sort_keys=True)}\n" for o in r["after"]) for r in request["replaced"])
     note = ""
@@ -496,7 +495,7 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
            ask: Callable[[str], str] = _tty) -> dict:
     """The QA person's signed verdict on the evidence packet of a finished run."""
     why = readiness_problems(packet)
-    packet, signed = marked(packet), packet                  # shown and signed: two copies
+    packet, signed = screen.marked(packet), packet                  # shown and signed: two copies
     s = packet.get("session") or {}
     checked = s.get("checks") or {}
     text = (f"\nDelivered commit {(packet.get('delivered') or {}).get('commit')}\n"
@@ -509,7 +508,7 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
                       if j.get("state", "SUCCEEDED") != "SUCCEEDED")
             + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
                       for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
-            + "".join(f"PROBLEM: {quoted(w)}\n" for w in why))
+            + "".join(f"PROBLEM: {screen.quoted(w)}\n" for w in why))
     note = ""
     while True:
         v, _, notes = ask(f"{note}{text}Your verdict: PASS or FAIL, then what you checked on the same line ").partition(" ")
@@ -533,7 +532,7 @@ def signed_with(body: Mapping, key: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    with safe_screen():
+    with screen.safe_screen():
         return _main(argv)
 
 

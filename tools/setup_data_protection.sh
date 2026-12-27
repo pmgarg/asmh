@@ -10,7 +10,7 @@
 #
 #   sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup  [options]
 #                                                           create (if absent), unlock and mount both volumes, make the
-#                                                           directories and the two keys, write the config file
+#                                                           directories, write the config file; it makes no key
 #   sudo .../setup_data_protection.sh open     [options]   after a reboot: unlock and mount both volumes
 #   sudo .../setup_data_protection.sh close    [options]   unmount and lock both volumes
 #   sudo .../setup_data_protection.sh selftest [options]   try dm-crypt end to end on a THROWAWAY 32M container in a
@@ -277,26 +277,24 @@ make_dirs() {
   # the tops of the volumes are open to the runner's group, so what lies there may be a link that the runner made
   for d in "${DATA_DIRS[@]}"; do run as_runner install -d -m 0700 "$(DATA_MNT)/$d"; done
   run as_runner install -d -m 0700 "$(CUSTODY_MNT)/kms"
-  local key name
+  local key name                            # no key is made here: tools/setup_zones.py makes both as the signer's, so the runner never has them
   for name in "${KEY_NAMES[@]}"; do
     key="$(CUSTODY_MNT)/$name"
-    [ "$DRY_RUN" = 1 ] || [ ! -L "$key" ] || die "$key is a link, not a key: look who made it"
-    if [ "$DRY_RUN" = 0 ] && [ -e "$key" ]; then
+    if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] make no key: 'setup_zones.py wrapping-keys' makes $key for the signer's user"
+    elif [ -L "$key" ]; then die "$key is a link, not a key: look who made it"
+    elif [ -e "$key" ]; then
       [ "$(stat -c %s "$key")" = "$KEY_BYTES" ] || die "$key exists but is not $KEY_BYTES bytes: never overwritten; check it"
       say "key $key exists (kept)"
-    elif [ "$DRY_RUN" = 0 ] && lost_key "$name"; then
-      die "$key is missing, and the deployment has used it: a new key would open nothing. Put it back from your recovery copy
-  (tools/restore.md, 'The custody volume is lost'), then run setup again"
-    else
-      # 32 random bytes from the kernel; written under umask 077 and never shown
-      run as_runner sh -c "umask 077 && head -c $KEY_BYTES /dev/urandom > '$key.new' && chmod 0600 '$key.new' && mv -n '$key.new' '$key'"
+    elif lost_key; then say "$key is missing, and the deployment has used it. Put it back from your recovery copy
+   (tools/restore.md, 'The custody volume is lost'). In a deployment from before 27 December 2026, which never had kms-wrapping.key,
+   'setup_zones.py wrapping-keys' makes it"
+    else say "no key $key yet: 'setup_zones.py wrapping-keys' makes it (tools/setup_zones.md, section 4)"
     fi
-    # a key that is there stays its owner's: the signer's user once tools/setup_zones.md gave it the keys, never the runner's again
   done
 }
 
-lost_key() {                                # lost_key NAME: the config names this key and a KMS file is there, so it was in use
-  [ -r "$CONFIG" ] && grep -q "/$1\"" "$CONFIG" && [ -e "$(DATA_MNT)/data/kms.sqlite" ]
+lost_key() {                                # a KMS file is there, so the keys were in use
+  [ -e "$(DATA_MNT)/data/kms.sqlite" ]
 }
 
 # ------------------------------------------------------------------------------------------- the config file
@@ -382,8 +380,10 @@ from asmh.security.data_protection import encryption_status
 
 KEYS = (KEY_FILE, MASTER_KEY_FILE)
 doc, problems = data_protection_config_problems(cfg, checkout=repo, key_files="away")
-theirs = {n for n in KEYS if doc and isinstance(doc.get(n), str) and os.path.exists(doc[n]) and os.stat(doc[n]).st_uid != os.getuid()}
-if not theirs:                              # before tools/setup_zones.md the runner holds the keys itself
+paths = {n: doc[n] for n in KEYS if doc and isinstance(doc.get(n), str)}
+theirs = {n for n, p in paths.items() if os.path.exists(p) and os.stat(p).st_uid != os.getuid()}
+unmade = len(paths) == 2 and not any(map(os.path.lexists, paths.values())) and not os.path.exists(os.path.join(str(doc.get("data_root")), "kms.sqlite"))
+if not theirs and not unmade:               # files of the runner itself, or lost ones
     doc, problems = data_protection_config_problems(cfg, checkout=repo)
 st = os.stat(cfg)
 if st.st_mode & 0o077:
@@ -419,6 +419,9 @@ from asmh.security.api import clock_problem
 problems += filter(None, [clock_problem()])        # what is written is dated by this clock, and its retention period ends by it
 for p in problems:
     print(f"FAIL {p}")
+if unmade or not theirs:
+    print("NEXT the two wrapping keys are not the signer's: tools/setup_zones.py wrapping-keys makes them (tools/setup_zones.md, section 4). "
+          "Until then no paid or qualified trial starts")
 if not problems:
     from asmh.evals.key_recovery import DEMONSTRATION_FILE, ATTESTATION_FILE
     for name in (DEMONSTRATION_FILE, ATTESTATION_FILE):
@@ -478,8 +481,9 @@ Next (as described in tools/setup_data_protection.md):
        ASMH_RUN_STATE_ROOT=$(DATA_MNT)/run-state
        TMPDIR=$(DATA_MNT)/tmp
   2. As $RUN_USER:  $REPO_ROOT/tools/setup_data_protection.sh verify --config $CONFIG
-  3. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "Before a paid run"
-  4. After every reboot of the runner (WSL2 included):  sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
+  3. The signer's service and the two keys, which it alone has: tools/setup_zones.md, sections 2 to 4
+  4. Make the recovery copy of the keys, try it and sign it: tools/restore.md, "Before a paid run"
+  5. After every reboot of the runner (WSL2 included):  sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user $RUN_USER
 EOF
 }
 
