@@ -336,7 +336,9 @@ def test_the_product_build_writes_only_into_its_output_folder(tmp_path, monkeypa
         b = sb.act({"op": "build"})
         art = sb.artifact_path
         i = sb.act({"op": "install"})
-        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]]
+        # beside the build only our own container that hands the output back to this user (asmh/core/handback.py) runs there
+        (build,) = [r for r in seen.runs if "asmh.verify.product_runtime:ProductSandbox._build" in r["sites"]
+                    and "asmh.core.handback:hand_back" not in r["sites"]]
         outs = [s for s, d, m, _c in build["mounts"] if d == "/out"]
         assert b["status"] == "PASS" and i["status"] == "PASS", (b, i)  # AT-FR-VR-14: POSITIVE product-build-output-folder
         assert art.name == "product.tar.gz" and not Path(art).is_relative_to(snap.root)
