@@ -710,7 +710,7 @@ class ResearchController:
         for r in self._list(SPIKE, project_id):
             if r.data.get("experiment_digest") == exp and r.data.get("status") != "REPLAY_FAILED" \
                     and (r.data.get("task_id"), r.data["report"].get("subtask_id")) != (task_id, rep.get("subtask_id")) \
-                    and self._asks_now(project_id, str(r.data.get("task_id"))):       # V-ZAE-03: not of a plan that another task replaced
+                    and self._asks_now(project_id, str(r.data.get("task_id"))):       # V-ZAE-03: not of a plan that was replaced or withdrawn
                 raise ValidationError("SR-16: this experiment already backs another SPIKE subtask; one experiment cannot "
                                       "answer two subtasks (RV10-H07-a)")
         sid = new_id("art")
@@ -722,10 +722,10 @@ class ResearchController:
         return rec
 
     def _asks_now(self, project_id: str, task_id: str) -> bool:
-        """No other task asks the question of this research task again."""
-        from asmh.research.proposals import repeated_by
+        """This research task still asks its question: the rule that ends its experiments too (asmh.sched.experiments)."""
+        from asmh.research.proposals import asks_no_more
         with self.engine.store.read() as u:
-            return repeated_by(ReadView(u), project_id, task_id) == task_id
+            return asks_no_more(ReadView(u), project_id, task_id) is None
 
     def _run_lost(self, report: Mapping) -> bool:
         with self.engine.store.read() as u:

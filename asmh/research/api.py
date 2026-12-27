@@ -30,7 +30,7 @@ from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
 from asmh.research.semantics import canon_name, derived_id, url_host  # noqa: F401
 from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
 from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committers,  # noqa: F401
-                                     research_dependency, research_resolved, research_task_ids, REPEATS, repeated_by)
+                                     research_dependency, research_resolved, research_task_ids, REPEATS, asks_no_more, repeated_by)
 from asmh.research.experiment import (ExperimentPlan, check_experiment_plan, needs_experiment_profile,  # noqa: F401
                                       experiment_dependency_scope_ok, iso_problems, required_profile)
 

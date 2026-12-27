@@ -122,6 +122,16 @@ def repeated_by(view: Any, project_id: str, task_id: str) -> str:
     return task_id
 
 
+def asks_no_more(view: Any, project_id: str, task_id: str) -> str | None:
+    """Why this research task does not ask its question any more (it is gone, was withdrawn, or another task asks it again); None: it does.
+    The one rule for its experiments and for their reports (V-ZAE-03, V-ZCE-01)."""
+    t = view.projection("task", task_id)
+    if t is None or t.state in INACTIVE_TASK_STATES:
+        return f"its research task {task_id} is {'gone' if t is None else t.state}"
+    now_by = repeated_by(view, project_id, task_id)
+    return f"research task {now_by} asks the question of {task_id} again" if now_by != task_id else None
+
+
 def research_task_ids(view: Any, project_id: str) -> list[str]:
     return sorted(p.entity_id for p in view.projections("task")
                   if p.data.get("project_id") == project_id and p.data.get("kind") == "RESEARCH"
@@ -147,4 +157,4 @@ def research_dependency(controller: ResearchController, approvals_on_view: Calla
 
 
 __all__ = ["KINDS", "PROPOSAL_RECORD", "proposal_committers", "research_dependency", "research_resolved",
-           "research_task_ids", "run_actor", "REPEATS", "repeated_by"]
+           "research_task_ids", "run_actor", "REPEATS", "repeated_by", "asks_no_more"]
