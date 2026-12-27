@@ -20,6 +20,10 @@ _LINE = re.compile(rb"/(\d+)/(\d{6})/\d+/\d+/([^/]*)/(\d*)/\n|debugfs: ls -p <(\
 _HARMLESS = (b"while changing ownership of",)       # the caller is not root: the copy belongs to whoever runs it
 
 
+class NoFolder(ValidationError):
+    """The drive was read and holds no such folder: what the guest left, no fault of the reader's."""
+
+
 def _debugfs(image: Path, *requests: str, timeout: float = 1200) -> bytes:
     """The output of the requests; ValidationError when debugfs says anything but its banner."""
     r = subprocess.run(["debugfs", "-f", "-", str(image)], input="".join(f"{q}\n" for q in requests).encode(), capture_output=True,
@@ -59,7 +63,7 @@ def listing(image: Path, path: str = "/") -> dict[bytes, tuple[str, int]]:
     for name in [n for n in path.encode().split(b"/") if n]:
         folder = next((ino for ino, mode, n, _s in _entries(image, [folder])[0] if n == name and stat.S_ISDIR(mode)), 0)
         if not folder:
-            raise ValidationError(f"the drive {Path(image).name} has no folder {path}")
+            raise NoFolder(f"the drive {Path(image).name} has no folder {path}")
     out: dict[bytes, tuple[str, int]] = {}
     level, seen = [(folder, b"")], {folder}
     while level:
@@ -137,4 +141,4 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
                               f"for example {wrong[0].decode('utf-8', 'replace')[:120]!r}")
 
 
-__all__ = ["dump_tree", "listing", "move"]
+__all__ = ["NoFolder", "dump_tree", "listing", "move"]

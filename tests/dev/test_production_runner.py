@@ -18,6 +18,7 @@ from asmh.evals import production as P
 from asmh.evals import reviewers as R
 from asmh.evals.conductor import KEPT_OUTCOMES, Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
+from asmh.evals.runner import GRADING
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
                                           ComposedPlane, _sign, authority, mechanisms, p, prereg,  # noqa: F401
@@ -145,6 +146,7 @@ class World:
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
         return self.grade(task, cand, suite)
+    _grade.grading = GRADING              # P0EV-01: the port says how it grades
 
     def create(self, a, registration, budget):
         # the stand-in numbers projects in creation order; two trials creating at once took the same number (CI
@@ -987,3 +989,18 @@ def test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts(p, cond
     with pytest.raises(PolicyDenied, match="S1.17"):
         w.runner.run(_f(w)["trial_id"])
     assert w.reg.entries == {} and w.created == [] and w.runtime.launches == 0
+
+
+@pytest.mark.parametrize("says", [None, "IN_PROCESS/1"])
+def test_a_trial_does_not_start_on_a_grader_that_does_not_name_the_separated_method(p, conducted, says):
+    """P0EV-01, owner decision 31: the grader port is composed later, so it must say that it grades out of the candidate's reach."""
+    w = World(p)
+
+    def port(*a):
+        return w._grade(*a)
+    if says:
+        port.grading = says
+    w.runner.grader = port
+    with pytest.raises(PolicyDenied, match="names the method"):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.runtime.launches == 0 and not w.graded and not w.created and not w.reg.entries.get(_f(w)["trial_id"])

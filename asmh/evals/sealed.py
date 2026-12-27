@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, line_log, record_digest
 
 EVALUATION_SERVICE = "asmh-evaluation-service"
 ZONE_POLICY = {"Z6": frozenset({EVALUATION_SERVICE})}       # allow-list; everything else is denied
@@ -94,21 +94,18 @@ class AccessLog:
         self.path.touch(exist_ok=True)
 
     def entries(self) -> list[dict]:
-        return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line]
+        return [json.loads(line) for line in line_log.whole_lines(self.path.read_bytes(), self.path) if line]
 
     def append(self, identity: str, action: str, resource: str, granted: bool, reason: str = "") -> dict:
-        with self.path.open("r+", encoding="utf-8") as f:
+        with self.path.open("r+b") as f:
             fcntl.flock(f, fcntl.LOCK_EX)              # read-last + append is one critical section across processes
-            lines = [ln for ln in f.read().splitlines() if ln]
+            lines = [ln for ln in line_log.whole_lines(f.read(), self.path) if ln]
             prev = json.loads(lines[-1])["digest"] if lines else GENESIS
             body = {"seq": len(lines) + 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "identity": identity, "action": action, "resource": resource, "granted": granted,
                     "reason": reason, "prev": prev}
             body["digest"] = record_digest(body)
-            f.seek(0, os.SEEK_END)
-            f.write(json.dumps(body, sort_keys=True) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+            line_log.append_line(f, json.dumps(body, sort_keys=True).encode())
         return body
 
     def verify(self) -> list[str]:
