@@ -675,7 +675,8 @@ class _Written:
             if isinstance(up, ast.Attribute) and up.attr == "format" or isinstance(up, ast.Call) and any(k.arg == "params" for k in up.keywords):
                 cut = True
             (self.parts if cut else self.whole).add(v)
-        self.templates = [t for x in nodes if isinstance(x, ast.JoinedStr) or isinstance(x, ast.BinOp) and isinstance(x.op, ast.Add)
+        self.templates = [t for x in nodes if isinstance(x, ast.JoinedStr) or isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Add, ast.Mod))
+                          or isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == "format"
                           if not isinstance(parent.get(id(x)), (ast.BinOp, ast.JoinedStr, ast.FormattedValue)) and any(t := _segments(x))]
         self.bare_target = _sends_the_bare_target(nodes)
         # {"email": "", "age": 7} written out: the body as a whole; not when the test makes or changes such a body from parts
@@ -774,6 +775,12 @@ def _segments(node: ast.AST) -> list[str | None]:
     """A text that is put together, in its order: what the test writes, and None for what it fills in."""
     if isinstance(node, ast.Constant):
         return [node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value if isinstance(node.value, str) else None]
+    form = r"%(?:\(\w*\))?[-#0 +]*\d*(?:\.\d+)?[a-zA-Z]" if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) else \
+        r"\{[^{}]*\}" if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format" else None
+    text = getattr(node, "left", None) if isinstance(node, ast.BinOp) else node.func.value if form else None
+    if form and isinstance(text, ast.Constant) and isinstance(text.value, str):                # "/add?a={}&b={}".format(a, b), "/add?a=%d" % a
+        pieces = [x for t in re.split(form, text.value) for x in (None, t)][1:]
+        return [x for x in pieces if x != ""]
     parts = node.values if isinstance(node, ast.JoinedStr) else [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) else None
     out: list[str | None] = []
     for x in (y for p in parts for y in _segments(p)) if parts is not None else [None]:
