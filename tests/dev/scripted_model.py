@@ -4,6 +4,7 @@ real ASMH extension, shim, tools, sandbox and B2 endpoints are exercised without
 evidence about model behaviour; real-model runs happen on the KVM runner through the gateway."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -44,10 +45,16 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[d
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
                                                 "model": model, "content": [], "stop_reason": None,
                                                 "stop_sequence": None,
-                                                "usage": {"input_tokens": 10, "output_tokens": 1,
+                                                "usage": {"input_tokens": turn.get("input_tokens", 10), "output_tokens": 1,
                                                           "cache_creation_input_tokens": 0,
                                                           "cache_read_input_tokens": 0}}}]
     i = 0
+    if turn.get("thinking"):                         # bound to the conversation before it, as the provider binds it (`unbound`)
+        ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": turn["thinking"]}},
+               {"type": "content_block_delta", "index": i, "delta": {"type": "signature_delta", "signature": turn["signature"]}},
+               {"type": "content_block_stop", "index": i}]
+        i += 1
     for k, call in enumerate(turn.get("tools", [])):
         ev += [{"type": "content_block_start", "index": i,
                 "content_block": {"type": "tool_use", "id": f"toolu_{n}_{k}", "name": call["name"], "input": {}}},
@@ -63,6 +70,23 @@ def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[d
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
             "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
     return ev
+
+
+def _bound_to(messages: list[dict[str, Any]]) -> str:
+    """The signature of thinking that follows `messages`: their exact content, cache markers apart."""
+    def said(o):
+        if isinstance(o, dict):
+            return {k: said(v) for k, v in o.items() if k != "cache_control"}
+        return [said(v) for v in o] if isinstance(o, list) else o
+    plain = [{**m, "content": [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else said(m["content"])}
+             for m in messages]
+    return "bound:" + hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+
+
+def unbound(messages: list[dict[str, Any]]) -> list[int]:
+    """The messages whose thinking was produced after another conversation than the one now before it: the provider refuses them."""
+    return [i for i, m in enumerate(messages) if isinstance(m.get("content"), list) and any(
+        b.get("type") == "thinking" and b.get("signature") != _bound_to(messages[:i]) for b in m["content"])]
 
 
 class _Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -87,13 +111,17 @@ class ScriptedModel:
                 with outer._lock:
                     outer.requests.append(body)
                     turn, n = outer._next(body)
+                if turn.get("thinking"):
+                    turn = {**turn, "signature": _bound_to(body["messages"])}
+                if unbound(body.get("messages") or []):
+                    turn = {"refused": [400, "invalid_request_error"]}
                 m = body.get("model") if isinstance(body, dict) else None
                 events = turn_events(turn, n, m if isinstance(m, str) and m else "scripted")
                 if turn.get("broken"):              # the provider's stream ends on an error event, the answer unfinished
                     events = [*events[:-2], {"type": "error", "error": {"type": turn["broken"], "message": "scripted"}}]
                 data = _sse(events)
                 if turn.get("refused"):             # {"refused": [529, "overloaded_error"]}: the provider's error object
-                    data = json.dumps({"type": "error", "error": {"type": turn["refused"][1], "message": "scripted"},
+                    data = json.dumps({"type": "error", "error": {"type": turn["refused"][1], "message": (turn["refused"][2:] or ["scripted"])[0]},
                                        "request_id": f"req_{n}"}).encode()
                 status = turn["refused"][0] if turn.get("refused") else 200
                 ctype = "application/json" if turn.get("refused") else "text/event-stream"

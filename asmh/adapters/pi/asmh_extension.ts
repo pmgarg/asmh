@@ -14,36 +14,62 @@ import * as http from "node:http";
 // request: the conversation the provider sees only ever grows.
 // They are kept in a file too: Pi is started again on the same session when a completion is refused.
 const REMINDERS_FILE = process.env.ASMH_REMINDERS || "";
-const REMINDERS = new Map<string, string>(
+const REMINDERS = new Map<string, string[]>(
   REMINDERS_FILE && fs.existsSync(REMINDERS_FILE) ? JSON.parse(fs.readFileSync(REMINDERS_FILE, "utf8")) : []);
 
-function remember(id: string, text: string): void {
-  REMINDERS.set(id, text);
+function remember(id: string, texts: string[]): void {
+  REMINDERS.set(id, texts);
   if (REMINDERS_FILE) fs.writeFileSync(REMINDERS_FILE, JSON.stringify([...REMINDERS]));
 }
 
-function call(id: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
-  const body = JSON.stringify({ id, tool, args });
-  return new Promise((resolve) => {
+function post(path: string, message: unknown): Promise<any> {
+  const body = JSON.stringify(message);
+  return new Promise((resolve, reject) => {
     const req = http.request(
-      { socketPath: process.env.ASMH_TOOL_SOCK, path: "/tool", method: "POST",
+      { socketPath: process.env.ASMH_TOOL_SOCK, path, method: "POST",
         headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } },
       (res) => {
         let data = "";
         res.setEncoding("utf8");
         res.on("data", (c) => (data += c));
         res.on("end", () => {
-          try {
-            const r = JSON.parse(data);
-            if (r.reminder) remember(id, String(r.reminder));
-            resolve({ text: String(r.text), isError: Boolean(r.isError) });
-          }
-          catch { resolve({ text: "[asmh: invalid answer from the shim]", isError: true }); }
+          try { resolve({ status: res.statusCode, answer: JSON.parse(data) }); }
+          catch { reject(new Error("invalid answer from the shim")); }
         });
       });
-    req.on("error", (e) => resolve({ text: `[asmh: shim unreachable: ${e.message}]`, isError: true }));
+    req.on("error", (e) => reject(new Error(`shim unreachable: ${e.message}`)));
     req.end(body);
   });
+}
+
+async function call(id: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+  try {
+    const r = (await post("/tool", { id, tool, args })).answer;
+    if (Array.isArray(r.reminders) && r.reminders.length > 0) remember(id, r.reminders.map(String));
+    return { text: String(r.text), isError: Boolean(r.isError) };
+  } catch (e: any) { return { text: `[asmh: ${e.message}]`, isError: true }; }
+}
+
+// FR-CX-02: the shim says what stands for the older messages when the context is near the model's window
+// (asmh/context/run_context.py). It keeps that for the run, so every later request starts with the same message and the
+// conversation the provider sees only grows. Without its answer nothing is sent: Pi would swallow an error here and send
+// the request as it was, so the process ends and the shim reports why.
+async function withinContext(messages: any[]): Promise<any[]> {
+  try {
+    const { status, answer } = await post("/context", { messages });
+    if (status !== 200 || answer.stop) throw new Error(String(answer.stop || answer.title));
+    if (!answer.message) return messages;
+    const out = [answer.message, ...messages.slice(answer.from)];
+    const mark = messages[messages.length - 1]?.content?.at?.(-1)?.cache_control;
+    if (out.length === 1 && mark) {       // Pi's cache marker sat on the last message, which this one replaces
+      const blocks = answer.message.content;
+      out[0] = { ...answer.message, content: [...blocks.slice(0, -1), { ...blocks[blocks.length - 1], cache_control: mark }] };
+    }
+    return out;
+  } catch (e: any) {
+    process.stderr.write(`asmh: the next model request could not be prepared: ${e.message}\n`);
+    process.exit(1);
+  }
 }
 
 const TOOLS = [
@@ -114,17 +140,17 @@ function withReminders(messages: any[]): any[] {
   return messages.map((m) => {
     if (!m || m.role !== "user" || !Array.isArray(m.content)) return m;
     const due = m.content.filter((b: any) => b && b.type === "tool_result" && REMINDERS.has(b.tool_use_id))
-                         .map((b: any) => ({ type: "text", text: REMINDERS.get(b.tool_use_id) }));
+                         .flatMap((b: any) => REMINDERS.get(b.tool_use_id)!.map((text) => ({ type: "text", text })));
     return due.length === 0 ? m : { ...m, content: [...m.content, ...due] };
   });
 }
 
 export default function (pi: ExtensionAPI) {
-  pi.on("before_provider_request", (event: any) => {
+  pi.on("before_provider_request", async (event: any) => {
     const p = event && event.payload;
     if (!p || typeof p !== "object") return undefined;
     const out: any = { ...p };
-    if (Array.isArray(p.messages)) out.messages = withReminders(p.messages);
+    if (Array.isArray(p.messages)) out.messages = await withinContext(withReminders(p.messages));
     if (MAX_TOKENS > 0) out.max_tokens = MAX_TOKENS;
     if (REASONING) out.thinking = { type: "adaptive", display: "summarized" };
     if (EFFORT) out.output_config = { ...(p.output_config || {}), effort: EFFORT };

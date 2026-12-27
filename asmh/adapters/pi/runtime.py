@@ -9,6 +9,7 @@ private socket, where the mandatory middleware runs before anything executes:
 * loop detector (C12.3): a repeated call is warned once, a fourth repeat suspends the run (LOOP_DETECTED);
 * the tool itself: file tools through asmh.adapters.tools (fail-closed edit guard), shell through
   Shim.run_command (idle 60 s / absolute 600 s, process group killed, output capped at 2,000 tokens and offloaded);
+* the context strategy (C12.2): before each model request, on the provider's token count of the last one (`next_request`);
 * mw.secret_scan (after_tool_result): secret material and canaries are redacted before the result reaches Pi.
 
 Model calls leave the sandbox only through the model socket (the gateway applies mw.budget). The run ends with a
@@ -37,9 +38,9 @@ from asmh.adapters import tools as T
 from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
-from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
+from asmh.adapters.shim import CHARS_PER_TOKEN, RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
-from asmh.context.api import SECRET_PATTERNS, LoopDetector, WorkState
+from asmh.context.api import SECRET_PATTERNS, ArchiveFailed, LoopDetector, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
@@ -175,15 +176,23 @@ def modification_problem(tool: str, params: Mapping[str, Any], decision: Mapping
     return "the runtime cannot apply this modification"
 
 class Runtime:
+    context: RunContext | None = None         # the run's context strategy (FR-CX-02), from the start of the run
+    repository: RepositoryContext | None = None    # nested repository context files, shown on first touch (A-P26-2)
+    context_failed: dict[str, str] | None = None   # the next request could not be prepared: the K1 failure
+
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
         self.outputs: dict[str, dict[str, Any]] = {}
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
+        # the harness's own files (.asmh/: long outputs, archived history): in the outputs of a run whose workspace is read-only
+        self.files: tuple[Path, str] = (self.ws, "") if cfg.get("workspace_mode") != "ro" else \
+            (OUTPUTS, "outputs/" if cfg.get("outputs") else f"{OUTPUTS}/")
         self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
                                     lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
-                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
+                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
+                                    files_root=self.files[0], files_prefix=self.files[1]),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)
@@ -211,6 +220,15 @@ class Runtime:
             flush = len(self._spans) >= 25
         if flush:
             self.flush_spans()
+
+    def step_span(self, step: str, details: Mapping[str, Any], *, failed: bool = False) -> None:
+        """A step of the harness itself in the run's trace. K1's telemetry batch has a closed list of span names, and a batch with any
+        other name is refused whole, the model calls in it too: the step is an `asmh.tool` span that took no time of the agent's."""
+        now, args = time.time(), json.dumps(details, sort_keys=True, default=str)
+        self.span("asmh.tool", now, now, {
+            "asmh.tool.name": step, "asmh.tool.args_digest": f"sha256:{hashlib.sha256(args.encode()).hexdigest()}",
+            "asmh.tool.exit_code": int(failed), "asmh.tool.output_bytes": 0,
+            **{f"{step}.{k}": ",".join(map(str, v)) if isinstance(v, (list, tuple)) else v for k, v in details.items()}})
 
     def flush_spans(self) -> None:
         with self._span_lock:
@@ -243,12 +261,14 @@ class Runtime:
         if cut:                                        # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at {call['stop_reason']} ({self.cfg.get('max_tokens')}): the "
                   "answer, including any tool call in it, is truncated", file=sys.stderr)
+        if self.context is not None:
+            self.context.answered(call)
         tools = call.get("tools") or {}
         with self._answers:                            # RUN-02: known before Pi can ask for any of these tool calls
             self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
             self._answers.notify_all()
         error, status = call.get("error"), call.get("status")
-        if error in FINAL_ERRORS or call.get("lost"):  # RUN-01: asking again cannot help; a lost answer is booked at the maximum
+        if error in FINAL_ERRORS or call.get("lost") or error and is_overflow(call):  # RUN-01: asking again cannot help; a lost answer is booked at the maximum
             self._kill_pi()                            # (V-RA-01: the tap says so) and nothing more is paid for until it is resolved
         elif not error and status == 200:              # RUN-12 (LLD C12.3): the limit on malformed answers
             with self._lock:
@@ -257,6 +277,23 @@ class Runtime:
                     self.suspended = v.reason
             if v.action == "SUSPEND":
                 self._kill_pi()
+
+    def next_request(self, messages: Any) -> dict[str, Any]:
+        """FR-CX-02: what stands for the older messages of the request Pi is about to send (`RunContext.request`), or `stop`: a run
+        whose history cannot be archived, or whose request cannot be prepared, sends nothing more."""
+        try:
+            return self.context.request(messages)
+        except Exception as e:                         # noqa: BLE001 - whatever it was, the request is not sent
+            cls = "ENVIRONMENT" if isinstance(e, ArchiveFailed) else "INFRASTRUCTURE"
+            self.context_failed = {"class": cls, "detail": f"the run's context could not be prepared: {type(e).__name__}: {e}"[:2000]}
+            print(f"asmh: {self.context_failed['detail']}", file=sys.stderr)
+            threading.Thread(target=self._kill_pi, daemon=True).start()
+            return {"stop": self.context_failed["detail"]}
+
+    def _compacted(self, rec: Mapping[str, Any]) -> None:
+        self.step_span("asmh.context.compact", rec)
+        print(f"asmh: context {rec['strategy']} (stage {rec['stage']}, {rec['source']}): {rec['before_tokens']} -> about "
+              f"{rec['after_tokens_estimate']} tokens; history in {rec['archive']}", file=sys.stderr)
 
     def call_problem(self, call_id: str) -> str | None:
         """RUN-02: why this tool call must not run. Pi repairs a tool call that was cut off or is not valid JSON and asks for
@@ -292,14 +329,29 @@ class Runtime:
 
     def tool(self, name: str, args: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:
         """One tool call from Pi: whole as the model sent it (`call_id`), policy, loop detector, execution, secret scan.
-        Returns {text, isError} and, when the loop detector has one, a `reminder` for the start of the next model turn."""
+        Returns {text, isError} and `reminders` for the start of the next model turn: the loop detector's, and the repository's context
+        files for a folder the call was the first to touch."""
         problem = self.call_problem(call_id) if call_id is not None else None
         if problem:
             self.calls.append({"tool": name, "decision": "NOT_WHOLE", "executed": False})
             return {"isError": True, "text": problem}
         out = self._tool(name, args)
-        reminders = self.loop.turn_preamble()
-        return {**out, "reminder": "\n".join(reminders)} if reminders else out
+        touched = [args.get("path")] if name != "shell" else paths_in(str(args.get("command") or ""))
+        # one text block each: a context file is kept word for word when the context is compacted
+        reminders = self.loop.turn_preamble() + (self.repository_files([str(p) for p in touched if p]) if out.pop("ran", False) else [])
+        return {**out, "reminders": reminders} if reminders else out
+
+    def repository_files(self, paths: list[str]) -> list[str]:
+        """A-P26-2: the repository's own context files for the folders this call was the first to touch."""
+        if self.repository is None:
+            return []
+        with self._lock:
+            before = dict(self.repository.shown)
+            out = self.repository.touched(paths)
+            new = {p: d for p, d in self.repository.shown.items() if p not in before}
+        for path, digest in new.items():
+            self.step_span("asmh.context.file", {"path": path, "digest": f"sha256:{digest}"})
+        return out
 
     def _tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -376,7 +428,7 @@ class Runtime:
                                                  "asmh.tool.output_bytes": len(text.encode()),
                                                  "asmh.tool.redactions": hits})
         self.calls.append({"tool": name, "decision": "ALLOW", "executed": True, "redactions": hits})
-        return {"isError": err, "text": text}
+        return {"isError": err, "text": text, "ran": True}
 
     # ------------------------------------------------------------------------------------------- proposals
     def proposal_tools(self) -> tuple[str, ...]:
@@ -510,6 +562,8 @@ class Runtime:
 
     def _serve(self) -> None:
         def handler(path, headers, body):
+            if path == "/context" and isinstance(body, dict):
+                return 200, self.next_request(body.get("messages"))
             if path != "/tool" or not isinstance(body, dict):
                 return 404, {"isError": True, "text": "unknown"}
             return 200, self.tool(str(body.get("tool")), dict(body.get("args") or {}), str(body.get("id")))
@@ -607,6 +661,8 @@ class Runtime:
         agent_dir.mkdir(parents=True, exist_ok=True)
         strategy = self.cfg.get("context_strategy") or {}         # S1.8.2: the adapter's selected strategy
         (agent_dir / "settings.json").write_text(json.dumps(pi_settings(strategy)))
+        self.context = RunContext(strategy, window_tokens=int(self.cfg["context_window"]), files_root=self.files[0],
+                                  files_prefix=self.files[1], criteria=self.cfg.get("criteria") or (), on_compaction=self._compacted)
         (agent_dir / "models.json").write_text(json.dumps({"providers": {"asmh-gateway": {
             "baseUrl": f"http://127.0.0.1:{MODEL_PORT}", "api": "anthropic-messages",
             "apiKey": "gateway-injects-the-credential",
@@ -620,6 +676,9 @@ class Runtime:
         self._serve()
         self.shim.start_heartbeats(float(self.cfg.get("heartbeat_s", 30)))
         before = snapshot(self.ws)
+        canaries = self.cfg.get("canaries", [])
+        self.repository = RepositoryContext(self.ws, before, cap_chars=self.shim.cfg.output_cap_tokens * CHARS_PER_TOKEN,
+                                            redact=lambda t: redact(t, canaries)[0])
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
                "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ()),
@@ -635,6 +694,9 @@ class Runtime:
             while True:
                 out, timed_out = self._run_pi(env, deadline - time.monotonic(), feedback)
                 texts.append(redact(out.decode("utf-8", errors="replace"), self.cfg.get("canaries", []))[0])
+                if not self.stopped(timed_out) and self.context.overflow(self.last_model_call):
+                    feedback = OVERFLOW_FEEDBACK
+                    continue
                 if self.cut_off(timed_out) and cuts < CUT_CONTINUES:
                     cuts, feedback = cuts + 1, CUT_FEEDBACK
                     continue
@@ -665,9 +727,13 @@ class Runtime:
             self.shim.stop_heartbeats()
         return code
 
+    def stopped(self, timed_out: bool = False) -> bool:
+        """The harness ended the run, or could not start it: Pi is not asked again."""
+        return bool(timed_out or self.suspended or self.config_refused or self.start_failed or self.context_failed)
+
     def cut_off(self, timed_out: bool = False) -> bool:
         """Pi ended normally on an answer that was cut off: what the run says it did is not the model's whole answer."""
-        return not (timed_out or self.suspended or self.config_refused or self.start_failed) and self.pi.returncode == 0 \
+        return not self.stopped(timed_out) and self.pi.returncode == 0 \
             and (self.last_model_call or {}).get("stop_reason") in CUT_OFF
 
     def _outcome(self, timed_out: bool, before: Mapping[str, Any], t0: float, text: str):
@@ -682,8 +748,7 @@ class Runtime:
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
         failed_call = self.failed_last_call()
-        if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
-                and self.pi.returncode == 0 and failed_call is None and not self.cut_off():
+        if not self.stopped(timed_out) and self.pi.returncode == 0 and failed_call is None and not self.cut_off():
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
         if self.config_refused:
@@ -692,6 +757,8 @@ class Runtime:
             status, failure = "FAILED", {"class": "ENVIRONMENT", "detail": self.start_failed[:2000]}
         elif self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
+        elif self.context_failed:
+            status, failure = "FAILED", self.context_failed
         elif timed_out:
             status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}
         elif self.pi.returncode != 0:
@@ -722,8 +789,8 @@ class Runtime:
         if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
             return None
         cls = dict(GATEWAY_ERRORS).get(str(c.get("error")))
-        if cls is None and re.search(r"413|too_large", str(c.get("error"))):
-            cls = "POLICY"
+        if cls is None and (re.search(r"413|too_large", str(c.get("error"))) or is_overflow(c)):
+            cls = "POLICY"                             # the same request is refused every time, by the provider as by our own limit
         if cls is None and isinstance(status, int):
             cls = {413: "POLICY", 403: "POLICY", 429: "INFRASTRUCTURE"}.get(status) or (
                 "INFRASTRUCTURE" if status >= 500 or c.get("lost") else None)   # V-SBB-02: whatever the provider called it
@@ -736,11 +803,14 @@ class Runtime:
         if failure is not None:
             self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
                                                                "asmh.error.detail": failure["detail"]})
-        self.span("asmh.run" if attempt == 0 else "asmh.completion_attempt", self._t_run, time.time(), {
-            "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
-            "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
-            "asmh.startup_s": round(self._t_run - self._t_warm, 3), "asmh.completion_attempt": attempt},
-            root=attempt == 0)
+        if attempt == 0:                                # one run span a run (FR-EV-11)
+            self.span("asmh.run", self._t_run, time.time(), {
+                "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+                "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
+                "asmh.startup_s": round(self._t_run - self._t_warm, 3)}, root=True)
+        else:
+            self.step_span("asmh.completion_attempt", {"attempt": attempt, "status": status, "tool_calls": len(self.calls),
+                                                       "telemetry_errors": self.telemetry_errors}, failed=status == "FAILED")
         self.flush_spans()
         key = f"{self.cfg['run_id']}:result"            # one key per completion attempt and per gate-ended FAILED
         if attempt:
@@ -772,6 +842,8 @@ CUT_CALL = ("[asmh: your answer was cut off at the output limit, so this call is
             "changed. Send it again in smaller parts (for a file: write the first part, then add the rest with edits).]")
 BROKEN_CALL = "[asmh: the arguments of this call are not valid JSON; nothing was run and no file was changed. Send it again.]"
 UNKNOWN_CALL = "[asmh: this call was not seen in a model answer; nothing was run.]"
+OVERFLOW_FEEDBACK = ("The conversation had become too long for the model, so its older part was made shorter; the full history is in the file "
+                     "named above. Continue the task from where you were.")
 CUT_FEEDBACK = ("Your last answer was cut off at the output limit, so it does not count. Continue the task from where you were, in "
                 "smaller parts, and end with a short final answer.")
 

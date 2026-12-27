@@ -68,6 +68,8 @@ class ShimConfig:
     output_cap_tokens: int = DEFAULT_OUTPUT_CAP_TOKENS
     request_timeout_s: float = 5.0
     retries: int = 3
+    files_root: Path | None = None   # where the harness's own files (.asmh/) go when the workspace is read-only
+    files_prefix: str = ""           # how the model names that place
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ class ToolOutcome:
     exit_code: int | None
     killed: str | None               # None, "IDLE_TIMEOUT" or "ABSOLUTE_TIMEOUT"
     output: str                      # what goes into the model context (full text or preview)
-    offloaded_to: str | None         # workspace-relative path of the full output when it was above the cap
+    offloaded_to: str | None         # path, as the model names it, of the full output when it was above the cap
     output_bytes: int
     duration_s: float
 
@@ -319,10 +321,10 @@ class Shim:
             self._offload_n += 1
             n = self._offload_n
         rel = f".asmh/outputs/{n}.txt"
-        path = self.cfg.workspace / rel
+        path = (self.cfg.files_root or self.cfg.workspace) / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        preview = text[:PREVIEW_CHARS]
+        preview, rel = text[:PREVIEW_CHARS], self.cfg.files_prefix + rel
         return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
 
     # ------------------------------------------------------------------------------------------------ result

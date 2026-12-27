@@ -23,7 +23,7 @@ from tests.dev.test_scripted_agent import _trial
 BIG = "yes asmh-offload-line | head -n 4000"
 
 
-@pytest.mark.parametrize("configured, strategy, compaction", [(None, "compact", True),
+@pytest.mark.parametrize("configured, strategy, compaction", [(None, "compact", False), ("reset", "reset", False),
                                                               ("continue", "continue", False)])
 def test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_tool_output_is_offloaded(
         tmp_path, pi_image, configured, strategy, compaction):  # noqa: F811
