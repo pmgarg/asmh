@@ -124,17 +124,61 @@ def before_owners_were_kept(two_owners, monkeypatch):
     return w
 
 
-@pytest.mark.parametrize("op", ["reinstate", "shred"])
-def test_the_owner_of_a_project_revoked_before_its_owners_were_kept_can_still_act(before_owners_were_kept, op):
-    """V-XB-03: the project's record cannot be read and its key status names no owners: the one who signed that status is one."""
+@pytest.mark.parametrize("revoked_by", ["olivia-owner", "other-owner"])
+@pytest.mark.parametrize("reinstated_by", ["olivia-owner", "other-owner"])
+def test_a_project_revoked_before_its_owners_were_kept_is_only_reinstated_and_then_its_own_record_decides(
+        before_owners_were_kept, monkeypatch, revoked_by, reinstated_by):
+    """V-XB-03, V-ZD-05: the project's record cannot be read and its key status names no owners. Who signed that status proves nothing
+    (any registered owner could), so nobody destroys the key; it can be reinstated, and then the owners it was created with decide."""
     w = before_owners_were_kept
-    w.old("olivia-owner", "revoke")
-    assert "project_owners" not in w.p.cp._key_status_rows()[0]
+    with monkeypatch.context() as m:
+        m.setattr(type(w.p.cp), "require_project_owner", lambda *a, **k: None)           # the rule in force then
+        w.old(revoked_by, "revoke")
+    assert "project_owners" not in w.p.cp._key_status_rows()[0] and w.p.cp._recorded_owners(w.a) is None
+    for who in ("olivia-owner", "other-owner"):
+        with pytest.raises(PolicyDenied, match="reinstate the key first"):
+            w.order(who, "shred")
+    assert w.dp.kms.project_status(w.a) == "REVOKED"
+    w.order(reinstated_by, "reinstate")
+    assert w.dp.kms.project_status(w.a) == "ACTIVE"
+    owners = w.p.cp._key_status_rows()[-1]["project_owners"]
+    assert "olivia-owner" in owners and "other-owner" not in owners
     with pytest.raises(PolicyDenied, match="other-owner is not one of the owners"):
-        w.order("other-owner", op)
-    w.order("olivia-owner", op)
-    assert w.dp.kms.project_status(w.a) == {"reinstate": "ACTIVE", "shred": "SHREDDED"}[op]
-    assert "olivia-owner" in w.p.cp._key_status_rows()[-1]["project_owners"]
+        w.order("other-owner", "shred")
+    w.order("olivia-owner", "shred")
+    assert w.dp.kms.project_status(w.a) == "SHREDDED"
+
+
+def test_an_old_shred_order_of_a_stranger_is_not_finished_while_the_key_exists(before_owners_were_kept, monkeypatch):
+    """V-ZD-05, the other place: an interrupted shred whose intent names no owners destroys nothing more."""
+    w = before_owners_were_kept
+
+    def stop(*a, **k):
+        raise RuntimeError("the machine stopped")
+    with monkeypatch.context() as m:
+        m.setattr(type(w.p.cp), "require_project_owner", lambda *a, **k: None)
+        w.old("other-owner", "revoke")
+        m.setattr(type(w.dp.kms), "shred_project", stop)
+        with pytest.raises(RuntimeError):
+            w.old("other-owner", "shred")
+    with pytest.raises(PolicyDenied, match="reinstate the key first"):
+        w.p.cp.complete_project_shreds()
+    assert w.dp.kms.project_status(w.a) == "REVOKED"
+
+
+def test_a_shred_that_a_stranger_ordered_in_an_old_store_is_refused_while_the_key_is_there(before_owners_were_kept, monkeypatch):
+    w = before_owners_were_kept
+
+    def stop(*a, **k):
+        raise RuntimeError("the machine stopped")
+    with monkeypatch.context() as m:
+        m.setattr(type(w.p.cp), "require_project_owner", lambda *a, **k: None)
+        m.setattr(type(w.dp.kms), "shred_project", stop)
+        with pytest.raises(RuntimeError):
+            w.old("other-owner", "shred")
+    with pytest.raises(PolicyDenied, match="other-owner is not one of the owners"):
+        w.p.cp.complete_project_shreds()
+    assert w.dp.kms.project_status(w.a) != "SHREDDED" and not w.dp.cipher.readable(w.a)
 
 
 @pytest.mark.parametrize("crash", ["kms.shred_project", "store.project_shred_proof"])

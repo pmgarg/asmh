@@ -20,8 +20,8 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
   names (``==`` or ``in``), any 4xx/5xx when it names none, ``pytest.raises``, a non-zero exit status or an error word. A
   condition that only excludes something (``!= 500``) is not one. Not applicable otherwise.
 * ``capacity`` - for a criterion that caps an output ("the list has at most 20 notes"; asmh/req/constraints.output_capacities), the
-  body creates what would exceed the cap (21 notes); the cap itself is a value of ``values``. It demands no refusal
-  (asmh/verify/test_capacity.py). Not applicable otherwise: a refused input has its ``negative_case``.
+  body creates what would exceed the cap (21 notes) in the one form that makes it certain (asmh/verify/test_capacity.py); any other
+  form is a question. The cap itself is a value of ``values``. It demands no refusal. Not applicable otherwise: a refused input has its ``negative_case``.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
 Vacuity (condition 4; checkpoint 19 CP19-02): :func:`null_candidate_runs` runs the test through the controller's own
@@ -55,7 +55,7 @@ from asmh.verify.testhost_tests import analyse_checks, is_testhost, null_library
 from asmh.verify.test_capacity import not_exceeded, not_exceeded_by
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/15"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05
+ANALYSIS_VERSION = "cr0024-test-analysis/16"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16 V-ZD-01
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),

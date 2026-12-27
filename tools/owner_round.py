@@ -311,6 +311,32 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
     return out
 
 
+def _security_answers(packet: dict, ask) -> list[str]:
+    """The person's corrections of the answers whether each requirement is security-relevant (CR-0084), as --security takes them: the packet
+    proposes each from a list of English words, and the signature covers them all."""
+    from asmh.req.security import corrected
+    shown, given, note = packet.get("security") or [], {}, ""
+    titles = {r["id"]: r.get("title") or "" for r in packet.get("requirements") or ()}
+    while shown:
+        now = corrected(shown, given)
+        rows = "".join(f"  {'YES' if x['relevant'] else 'NO '} {r} {titles.get(r, '')}: {x['why']}{' (your answer)' if r in given else ''}\n"
+                       for r, x in now.items())
+        a = ask(f"{note}\nIs each requirement security-relevant? YES gives its tasks the hardest tests. The answers come from a list of English "
+                f"words that misses some, so read the NOs:\n{rows}All right? Type OK, or correct one: its id, YES or NO, and why, on one line ").strip()
+        if a.upper() == "OK":
+            break
+        rid, said, why = (*a.split(None, 2), "", "", "")[:3]
+        try:
+            if said.upper() not in ("YES", "NO") or not why:
+                raise ValueError(f"type OK, or for example: {shown[0]['requirement']} YES it decides who may read the list")
+            one = {**given, rid: {"relevant": said.upper() == "YES", "why": why}}
+            corrected(shown, one)
+            given, note = one, ""
+        except ValueError as e:
+            note = f"\n>>> Not taken: {e}.\n"
+    return [f"{r}={'yes' if x['relevant'] else 'no'}:{x['why']}" for r, x in given.items()]
+
+
 def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
     """PASS or FAIL for one claim check, after its claims and the passages quoted for and against them were shown."""
     (row,) = [c for c in packet["claim_checks"] if str(c["job_id"]) == job]
@@ -503,6 +529,8 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         if kind == "requirement-review":
             for v in _requirement_verdicts(item["request"]["packet"], ask):
                 argv += ["--verdict", v]
+            for v in _security_answers(item["request"]["packet"], ask):
+                argv += ["--security", v]
     else:
         if kind == "approval-review" and (mine := _read(Path(cred)).get("role")) not in signer_roles(item["packet"]):
             print(f"This one is signed by a person with a key {' or '.join(signer_roles(item['packet']))}, not {mine} (CR-0079). They sign the "

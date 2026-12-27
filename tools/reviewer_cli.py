@@ -91,6 +91,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         OWNER_APPROVER only (SR-12): the person's decision on a claim check, over the claims, quotes and verdicts shown
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
         [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT] [--withdraw REQ_ID ...]
+        [--security "REQ_ID=yes|no:REASON" ...]
         Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
         requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
         requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
@@ -101,7 +102,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         defective requirements back for revision. The packet shows what an agent proposes to withdraw; only OWNER_APPROVER answers it:
         --withdraw accepts, signing without it refuses. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
         set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
-        REQ_ID:necessary, and judge the SET items as the set will be without it
+        REQ_ID:necessary, and judge the SET items as the set will be without it. You also sign for each requirement whether it is
+        security-relevant (CR-0084): the packet proposes an answer from words and misses some, so read the NOs; --security corrects one
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
@@ -632,9 +634,10 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
 
 
 def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
-                       ask=_ask_requirement_item, withdraw=()) -> dict:
+                       ask=_ask_requirement_item, withdraw=(), security=()) -> dict:
     """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review). `withdraw`: requirements the owner
-    takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it."""
+    takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it. `security`
+    (CR-0084): REQ_ID=yes|no:REASON, the person's corrections of the answers that the packet proposes."""
     from asmh.req.api import review_decision_body, sign_review_decision
     given = {}
     for v in verdicts:
@@ -646,6 +649,19 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     extra = sorted(set(given) - set(packet.get("items") or ()))
     if extra:
         raise ValidationError(f"verdicts for items not in the review: {extra}")
+    answers = {}
+    for v in security:
+        rid, sep, rest = v.partition("=")
+        said, sep2, why = rest.partition(":")
+        if not sep or not rid.strip() or not sep2 or said.strip().lower() not in ("yes", "no") or not why.strip():
+            raise ValidationError(f"--security {v!r}: expected REQ_ID=yes|no:REASON")
+        answers[rid.strip()] = {"relevant": said.strip().lower() == "yes", "why": why.strip()}
+    if packet.get("security"):
+        sys.stderr.write("\nIs each requirement security-relevant, or does it affect what crosses a trust boundary (what the server takes from outside)? Yes gives its tasks the hardest tests. You sign these answers:\n")
+        for p in packet["security"]:
+            x = {**p, **answers.get(p["requirement"], {})}
+            sys.stderr.write(f"  {'YES' if x['relevant'] else 'NO '} {p['requirement']}: {x['why']}{' (your answer)' if p['requirement'] in answers else ''}\n")
+        sys.stderr.write("Correct one with --security REQ_ID=yes:REASON or --security REQ_ID=no:REASON.\n")
     for q in packet.get("questions") or ():                 # what the request coverage check could not decide
         sys.stderr.write(f"\nPlease check part {q['part']} of the request, \"{q['text']}\": {q['question']}\n")
     for p in packet.get("withdrawal_proposals") or ():      # decision 14: shown before any verdict is asked for
@@ -655,7 +671,7 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
                          + ("" if p["requirement"] in withdraw or p.get("status") != "OPEN" else "; signing without that refuses it\n"))
     items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
     body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
-                                notes=notes, withdraw=withdraw)
+                                notes=notes, withdraw=withdraw, security=answers)
     return sign_review_decision(body, cred, confirm)
 
 
@@ -1021,6 +1037,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
+    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="correct the answer whether it is security-relevant")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
@@ -1111,6 +1128,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
+    p.add_argument("--security", action="append", default=[], metavar="REQ_ID=yes|no:REASON", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):
         p.add_argument(a, required=True)
@@ -1199,7 +1217,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
             if args.cmd == "requirement-review":
                 signed = requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
-                                            withdraw=args.withdraw)
+                                            withdraw=args.withdraw, security=args.security)
             elif args.cmd == "stakeholder-map":
                 signed = stakeholder_map(cred, packet, confirm=confirm)
             elif args.cmd == "research-catalog":
@@ -1275,7 +1293,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                 inner = data_admission(cred, req["packet"], confirm=ask)
             elif req["kind"] == OD.REQUIREMENT_REVIEW:
                 inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask,
-                                           withdraw=args.withdraw)
+                                           withdraw=args.withdraw, security=args.security)
             else:
                 inner = stakeholder_map(cred, req["packet"], confirm=ask)
             _write_new(args.out, OD.seal(req, inner, cred))

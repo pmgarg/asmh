@@ -49,6 +49,8 @@ from asmh.req.signed_review import (qualified_problems as qualified_review_probl
                                     verify_map as verify_stakeholder_map)
 from asmh.req.signed_review import (MAP_PACKET_FORMAT, MAP_SIGNER_ROLES, REVIEW_SIGNER_ROLES,
                                     PACKET_FORMAT as REVIEW_PACKET_FORMAT)
+from asmh.req.security import (PERSON as SECURITY_PERSON, RULE as SECURITY_RULE, answer_in_force as security_answer,  # noqa: F401
+                               by_words as security_by_words, certain as security_certain, requirement_text, security_topic, spoken)
 from asmh.req.withdrawal import awaits_owner as withdrawals_awaiting_owner
 from asmh.req.proposals import (SUBMITTED_STATES, added_findings, draft_review_problems, is_brownfield,
                                 proposal_committers, review_sets, revisable_draft)
@@ -88,3 +90,6 @@ __all__ += ["NOT_READ", "CheckEvidence", "ConstraintRegister", "constraint_evalu
 from asmh.req.trajectory_replay import read_log as read_event_log, replay as replay_event_log, write_log  # noqa: E402
 
 __all__ += ["read_event_log", "replay_event_log", "write_log"]
+
+# VER-06 (owner's choice C, CR-0084): each requirement's answer whether it is security-relevant
+__all__ += ["SECURITY_PERSON", "SECURITY_RULE", "requirement_text", "security_answer", "security_by_words", "security_certain", "security_topic", "spoken"]

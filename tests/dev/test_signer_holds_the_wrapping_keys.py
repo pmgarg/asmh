@@ -86,6 +86,32 @@ def test_the_controllers_session_has_no_wrapping_key(held):
         trial.close()
 
 
+def test_while_a_trial_runs_its_project_keys_are_that_trials_alone(held):
+    """V-YAA-03: another program of the trial's account, in a session without a project, had the keys of that trial unwrapped."""
+    doc, key = zones.deployment(held.path), os.urandom(32)
+    beside = zones.ServiceSession("signer", {"project": None, "lifecycle": sorted([OPS, PRJ])}, doc=doc)
+    trial = PC.SignerZone(project=PRJ, operations=OPS)
+    try:
+        wrapped = trial.keys.wrap(PRJ, key)
+        theirs = session_keys(beside)
+        for ask, value in ((theirs.unwrap, wrapped), (theirs.wrap, key)):
+            with pytest.raises(PolicyDenied, match="another session works with this project now"):
+                ask(PRJ, value)
+        assert theirs.unwrap(OPS, trial.keys.wrap(OPS, key)) == key          # the operations project is nobody's alone
+        trial.close()
+        for _ in range(100):                                                 # the service notices the end a moment later
+            try:
+                assert theirs.unwrap(PRJ, wrapped) == key
+                break
+            except PolicyDenied:
+                time.sleep(0.05)
+        else:
+            pytest.fail("the ended trial still holds its project")
+    finally:
+        trial.close()
+        beside.close()
+
+
 def test_a_service_that_was_started_again_goes_on_with_the_keys(held):
     zone, key = PC.SignerZone(project=PRJ, operations=OPS), os.urandom(32)
     wrapped = zone.keys.wrap(PRJ, key)

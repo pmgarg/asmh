@@ -1564,7 +1564,8 @@ class ControlPlane:
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or not grant.get("authorization"):
             raise PolicyDenied(f"project key {operation}: the authorization names no decider, nonce or digest")
-        self.require_project_owner(project_id, grant["decided_by"], f"project key {operation}")
+        self.require_project_owner(project_id, grant["decided_by"], f"project key {operation}",
+                                   takes_nothing=operation == "reinstate")
         for r in self._key_status_rows():
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"project key {operation}: this owner authorization (or its nonce) was already "
@@ -1574,21 +1575,28 @@ class ControlPlane:
                 "authorization": grant["authorization"], "nonce": grant["nonce"],
                 "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
 
-    def require_project_owner(self, project_id: str, who: Any, what: str) -> None:
+    def require_project_owner(self, project_id: str, who: Any, what: str, *, takes_nothing: bool = False) -> None:
         """P0B-01, V-VD-01: the owner register says whose key signed. That is not enough: the signer is a human owner in this plane's
         directory AND one of the owners the project was created with (K5 `owners`, in the hash-chained log). A trial's directory is
         read from the same register as the key, so without the second check every registered owner would own every project. A
-        project without recorded human owners has nobody who may sign for it."""
+        project without recorded human owners has nobody who may sign for it. V-ZD-05: while nothing readable says who they are, an owner
+        of the plane may only do what takes nothing away (``takes_nothing``: reinstate the key); then the project's own record decides."""
         if "owner" not in self.directory.human_roles(str(who)):
             raise PolicyDenied(f"{what}: {who} is no human owner of this plane's directory")
-        if str(who) not in self._recorded_owners(project_id):
+        owners = self._recorded_owners(project_id)
+        if owners is None:
+            if takes_nothing:
+                return
+            raise PolicyDenied(f"{what}: the owners of project {project_id} cannot be read while its key is revoked and were not kept then: "
+                               f"reinstate the key first")
+        if str(who) not in owners:
             raise PolicyDenied(f"{what}: {who} is not one of the owners project {project_id} was created with")
 
-    def _recorded_owners(self, project_id: str) -> list[str]:
+    def _recorded_owners(self, project_id: str) -> list[str] | None:
         """The project's human owners from its own record. While its key is revoked or shredded nobody can read that record: then the
         owners its newest key status kept (a sealed record of the operations project), so its owner can still reinstate the key.
-        V-XB-03: a status from before the owners were kept has no such field (an empty one names nobody). Nothing readable names the
-        owners then, so it is the owners who signed this project's earlier key and hold decisions, under the rule in force then."""
+        None (V-XB-03, V-ZD-05): a status from before the owners were kept has no such field (an empty one names nobody). Who signed it
+        proves nothing: under the rule in force then any registered owner could sign for any project."""
         from asmh.security.api import KeyUnavailable
         try:
             with self.store.read() as u:
@@ -1599,10 +1607,7 @@ class ControlPlane:
             return sorted(self._project_owner_ids(project))
         rows = [r for r in self._key_status_rows() if r.get("subject_project") == project_id]
         kept = next((r["project_owners"] for r in reversed(rows) if r.get("project_owners") is not None), None)
-        if kept is not None or not rows:
-            return list(kept or ())
-        rows += [r for r in self._security_rows("legal_hold", "legal hold") if r["subject_project"] == project_id]
-        return sorted({str(r["by"]["id"]) for r in rows if (r.get("by") or {}).get("kind") == "human" and r["by"].get("id")})
+        return list(kept or ()) if kept is not None or not rows else None
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None, *, owners: list[str] | None = None) -> str:
@@ -1858,7 +1863,9 @@ class ControlPlane:
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or grant.get("authorization") != rec.get("authorization") or grant.get("nonce") != rec.get("nonce"):
             raise PolicyDenied(f"shred intent {intent}: the owner authorization it keeps is not the one it records")
-        self.require_project_owner(project_id, grant["decided_by"], f"shred intent {intent}")
+        with dp.cipher.before_shred(project_id):
+            self.require_project_owner(project_id, grant["decided_by"], f"shred intent {intent}",
+                                       takes_nothing=dp.kms.project_status(project_id) == "SHREDDED")      # then only its proof is missing
         for r in rows:
             if r["_id"] != intent and r.get("intent") != intent and (
                     r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]):

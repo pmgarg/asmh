@@ -955,25 +955,30 @@ _ONLY = re.compile(r"\b(?:only|exclusively|nothing but|solely)\b", re.IGNORECASE
 
 
 _GIVES = re.compile(r"\b(?:answer|return|respond|show|display|export|print|writ|send|download|output|convert|deliver)(?:s|e|es|ed|en|ing)?\b", re.IGNORECASE)
-# what a Then says of a thing that was taken in ("HTTP 201", "the price is stored", "the report appears in the list") ...
-_DONE = re.compile(r"\b(?:is|are|was|were|has been|have been|gets?)\s+(?:(?:then|now|also|\w+ly)\s+)?(?:stored|saved|imported|listed|shown|created|accepted|added|"
-                   r"displayed|loaded|converted|uploaded|processed|parsed|registered|recorded|updated|calculated|printed)\b|\bappears?\b|"
-                   r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:is\s+)?0\b", re.IGNORECASE)
+# what a Then says of a thing that was taken in ("the price is stored"). V-ZD-04: that something is shown, listed or appears says nothing about
+# the thing: a page shown again, a frame that appears and the entries from before are how a refusal looks ...
+_DONE = re.compile(r"^(.*?)\b(?:is|are|was|were|has been|have been|gets?)\s+(?:(?:then|now|also|\w+ly)\s+)?(stored|saved|imported|accepted|created)\b", re.IGNORECASE)
+_EXIT_0 = re.compile(r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:is\s+)?0\b", re.IGNORECASE)
+_REQUEST = re.compile(r"\b(?:GET|HEAD|POST|PUT|PATCH|DELETE)\b\s*(?:`|\"|')?/", re.IGNORECASE)
 # ... and of one that was not, or that may not have been: a message about it, a state that stays as it was
 _NOT_SAID = re.compile(r"\b(?:message|error|warning|hint|notice|dialog|alert|explanation|reason|help|problem|invalid|wrong|unsupported|unknown|stay|stays|remains?|"
-                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous)\b", re.IGNORECASE)
+                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous|log|logs|protocol|audit\w*|history|quarantine\w*)\b", re.IGNORECASE)
 _BEFORE = re.compile(r"\b(?:old|older|former|previous|backup|legacy|migrat\w*)\b", re.IGNORECASE)
 _FETCHES = re.compile(r"\b(?:GET|HEAD|DELETE)\b\s*(?:`|\"|')?/|\baccept\s*:", re.IGNORECASE)
 _ANYTHING = {_stem(w) for w in ("api", "service", "app", "application", "system", "client", "user", "tool", "server", "accept", "only", "run", "send", "with", "post", "put")}
 
 
-def _was_taken(then: str, about: str) -> bool:
-    """Whether a Then certainly says that the input was taken: it shows a 2xx status and no other, or that the thing is stored, listed, shown."""
+def _was_taken(then: str, about: str, brought: str) -> bool:
+    """Whether a Then certainly says that the input was taken: the request of the When (``brought``) is answered with a 2xx status or exit
+    code 0, or something is said to be stored, or the very thing it brought to be accepted or created; and nothing beside it speaks of an error, a message or a state that stays."""
     from asmh.req.constraints import named_statuses
-    statuses = named_statuses(then, about)
-    if statuses:
-        return all(n[0] == "2" for n in statuses)
-    return any(_DONE.search(t) and not negated and not _NOT_SAID.search(t) for t, negated in _clauses(_mask(then)))
+    clauses = _clauses(_mask(then))
+    if any(_NOT_SAID.search(t) and not negated for t, negated in clauses):
+        return False
+    if statuses := named_statuses(then, about):
+        return all(n[0] == "2" for n in statuses) and not _REQUEST.search(then)      # a later "GET /notes answers HTTP 200" is another request
+    return any(not negated and (_EXIT_0.search(t) or (m := _DONE.search(t)) and (
+        m[2].lower() in ("stored", "saved", "imported") or _all_words(m[1]) & _all_words(brought) - _ANYTHING)) for t, negated in clauses)
 
 
 def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str, bool] | None:
@@ -996,14 +1001,15 @@ def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]]
         names = {w for n in family for w in _all_words(n)} | _ANYTHING
         for c in (c for c in carriers if c["kind"] == "criterion"):
             refused, brought = refused_outcome(c["then"], c["text"]) or bool(_EXITS.search(c["then"])), _named(_mask(c["gw"]), family)
-            if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and not refused:
+            was_taken = _was_taken(c["then"], c["text"], c["gw"])
+            if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and not refused and not was_taken:
                 continue
             taken = brought if not refused and (_TAKEN.search(part["text"]) or _KEPT.search(part["text"]) and _KEPT.search(c["gw"])) else set()
             answered = {n for n in _named(_mask(c["then"]), family) - brought if refused and not _negative(c["then"])}
             exclusive = _ONLY.search(part["text"]) or not any(wanted & _named(str(o["text"]), family) for o in carriers)
             if exclusive and (other := (taken | answered) - asked):
                 same = _ONLY.search(part["text"]) or (_content_words(part["text"]) - names) & (_all_words(c["gw"]) - names)
-                sure = answered - asked or _was_taken(c["then"], c["text"]) and same and not _BEFORE.search(c["gw"]) and not (
+                sure = answered - asked or was_taken and same and not _BEFORE.search(c["gw"]) and not (
                     _FETCHES.search(c["gw"]) and not _KEPT.search(part["text"]))
                 got = " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"]), bool(sure)
                 if sure:
@@ -1018,7 +1024,7 @@ def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]]
                 named = _named(str(c["then" if says == "text" else says]), family)
                 if other := named - asked:
                     # what the input is called again in the Then, or the format of an answer where the part says what is taken in
-                    sure = says == "statement" or c["kind"] != "criterion" or (bool(other - _named(c["gw"], family)) or _was_taken(c["then"], c["text"])) and (
+                    sure = says == "statement" or c["kind"] != "criterion" or (bool(other - _named(c["gw"], family)) or _was_taken(c["then"], c["text"], c["gw"])) and (
                         not _TAKEN.search(part["text"]) or bool(_GIVES.search(part["text"])))
                     got = " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"]), sure
                     if sure:

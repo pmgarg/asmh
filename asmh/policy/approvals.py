@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound, one_person,
+from asmh.core.api import (AsmhError, DISABLED, k2, named_in, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -354,7 +354,7 @@ class Directory:
 
     def person_roles(self, pid: Any) -> frozenset[str]:
         """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person)."""
-        return frozenset(r for x in self.principals if one_person(x) == one_person(pid) for r in self.human_roles(x))
+        return frozenset(r for x in self.principals if named_in(x, [pid]) for r in self.human_roles(x))
 
     def is_eval_operator(self, pid: Any) -> bool:
         """CR-0012: the owner-registered evaluation operator. Never a human and never holding human roles."""
@@ -364,9 +364,6 @@ class Directory:
 
 # ------------------------------------------------------------------------------------------------ guards
 SOD_UNKNOWN = "the record does not name its requester and authors: separation of duties cannot be checked (fail closed)"
-
-
-PRINCIPAL_KINDS = ("human", "agent_role", "service")
 
 
 def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
@@ -382,10 +379,8 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
 
 
 def _people(ids: Iterable[str]) -> frozenset[str]:
-    """The ids as people are compared (`one_person`): as given and as the directory writes them, `human:<id>` (a trace's writing) is <id>
-    (SEC-12)."""
-    bare = lambda i: i.partition(":")[2] if i.partition(":")[0] in PRINCIPAL_KINDS else i                      # noqa: E731
-    return frozenset(one_person(x) for i in ids for x in (i, bare(i)))
+    """The people behind the ids, asked with `one_person(id) in ...`: `human:<id>` (a trace's writing) is <id> (SEC-12), "Olivia " is "olivia"."""
+    return frozenset(map(one_person, ids))
 
 
 @dataclass

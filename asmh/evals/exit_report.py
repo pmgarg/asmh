@@ -26,7 +26,7 @@ from typing import Any, Mapping, Protocol
 import yaml
 from jsonschema import Draft202012Validator
 
-from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, one_person, thaw
+from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, named_in, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.stats import Interval, qualified_verdict
 from asmh.schemas import validator_for
@@ -254,7 +254,7 @@ def phase_exit_decision(report: Mapping[str, Any], candidate_digest: str, resolv
                 if rec.outcome != "PASS":
                     bad.append(f"outcome {rec.outcome}")
                 bad += rec.problems
-                if one_person(rec.verifier) in BUILDER_IDENTITIES:
+                if named_in(rec.verifier, BUILDER_IDENTITIES):
                     bad.append("produced by the builder")
                 if not (now - max_age <= rec.verified_at <= now):
                     bad.append("stale or from the future")

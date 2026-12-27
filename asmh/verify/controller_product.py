@@ -132,9 +132,9 @@ def publish_journey(session: Any, *, record: Mapping, signed: Mapping | None, re
         problems.append("the named suite is not this manifest")
     if facts["digest"] != candidate_digest:
         problems.append("the candidate's digest is another one")
-    if not crit.startswith(f"{requirement.get('id')}.") or \
-            session.store.current_requirement_version(requirement["id"], requirement.get("version")) != requirement.get("version"):
-        problems.append(f"requirement {requirement.get('id')} is at another version")
+    if not crit.startswith(f"{requirement.get('id')}."):
+        problems.append(f"criterion {crit} is none of requirement {requirement.get('id')}")
+    problems += session.store.requirement_version_problems({requirement["id"]: requirement.get("version")})
     runs = []
     for what, tree in (("merge tree", merged), ("candidate alone", facts["tree"])):
         ran = _newest(entries, str(tree), record_of(manifest))
