@@ -21,10 +21,10 @@ Off until accepted (clause 1): the protected governance ref's checkpoint list mu
 from __future__ import annotations
 
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
+from asmh.core.api import workdirs
 from asmh.evals import run_archive as RA
 from asmh.evals import trial_resume as TR
 
@@ -41,7 +41,7 @@ def _with_store(state: Path, read: Any) -> Any:
     from asmh.core.api import SqliteStateStore
     if not (state / STORE_FILE).is_file():
         raise LateRefused("no kept trial store")
-    with tempfile.TemporaryDirectory(prefix="asmh-late-") as d:
+    with workdirs.held("late") as d:
         for name in (STORE_FILE, STORE_FILE + "-wal"):
             if (state / name).is_file():
                 shutil.copyfile(state / name, Path(d) / name)

@@ -150,7 +150,7 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/evals/approval_review.py::settle": (
         "AUTHORITY", "phase 2 trial runner: fires T17 as the owner whose signed decision granted the task's ESCALATION; T17's "
         "own guard approval_current(ESCALATION) compares the grant's binds digest with the task's current binds"),
-    "asmh/evals/approval_review.py::decide": (
+    "asmh/evals/approval_review.py::_take": (
         "NON_AUTHORITY", "phase 2 trial runner: an approval already GRANTED or DENIED is not refused or decided twice; the "
         "grant itself is B's approvals.grant with the current binds digest"),
     "asmh/req/recovery_consultation.py::unanswered": (
@@ -421,6 +421,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_research.py::_asked": (
         "NON_AUTHORITY", "C09.4: asks once per content digest for the decision an unresolved research outcome needs; P05's "
         "research_resolved guard decides"),
+    "asmh/sched/phase2_research.py::_approval": (
+        "NON_AUTHORITY", "C09.4: the owner's answer that a source can be read now, for exactly this record's content, has the same question "
+        "asked again by a new task; what it finds goes through the same controller and guards"),
     "asmh/sched/phase2_research.py::depth_review_asked": (
         "NON_AUTHORITY", "C09.1: whether the owner's signed depth file was used in time (its review was asked for exactly this level and "
         "depth record), so it does not lapse while it waits; set_depth reads the grant itself (granted_on) before it lowers anything"),
