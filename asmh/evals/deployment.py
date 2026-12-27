@@ -64,6 +64,8 @@ PATH_KEYS: Mapping[str, str] = {
     "kms_custody_root": "the KMS custodian target, on a dm-crypt volume SEPARATE from data, backups and drills",
 }
 KEY_FILE = "kms_custodian_key_file"
+SIGNERS_KEY_NAMES = {KEY_FILE: "kms-custodian.key", "kms_master_key_file": "kms-wrapping.key"}     # on the custody volume (tools/setup_zones.py)
+STAGED = ".next"                                 # behind the name of a key file that takes the old one's place (tools/setup_zones.py)
 MASTER_KEY_FILE = "kms_master_key_file"          # wraps the project keys in the KMS file (SEC-09, owner decision 10)
 OPERATIONS_PROJECT = "operations_project"
 RETENTION = "retention_days"
@@ -171,10 +173,16 @@ def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE])
 
 
+def signers_key_paths(zoned: Mapping[str, Any]) -> dict[str, str]:
+    """name -> where the signer's key file lies, by root's deployment file alone: beside the signer's own directory."""
+    return {name: os.path.join(os.path.dirname(zoned["signer"]["state"]), f) for name, f in SIGNERS_KEY_NAMES.items()}
+
+
 def keys_of_the_signer(zoned: Mapping[str, Any], *, lost: bool = False) -> dict[str, tuple[str, bytes]]:
     """V-TBB-01: name -> (path, content) of the two key files that root's own deployment file names, each the signer's user's alone. Root takes
     a key from nowhere else: the data-protection file is the runner's, and a key that it names could be one that the runner knows.
-    `lost`: files that are gone, or are the runner's again after `recover-keys`, are left out; else they are refused."""
+    `lost`: files that are gone are left out, for the commands of the way back; else they are refused. A file of anybody else is always
+    refused, the runner's too (V-RAA-03): the signer's keys are made as the signer's."""
     import pwd
     files, out = zoned["signer"].get("key_files"), {}
     if not isinstance(files, dict) or set(files) != {KEY_FILE, MASTER_KEY_FILE}:
@@ -183,24 +191,22 @@ def keys_of_the_signer(zoned: Mapping[str, Any], *, lost: bool = False) -> dict[
         raise PolicyDenied("OWNER: the two wrapping keys are not the signer's yet: tools/setup_zones.md, section 4, then this command again")
     signer = pwd.getpwnam(zoned["signer"]["user"]).pw_uid
     for name, path in files.items():
-        why, content = "", b""
+        content = None
         try:
             with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
                 st = os.fstat(f.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid not in (signer, zoned["runner_uid"]):
+                if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != signer:
                     raise PolicyDenied(f"OWNER: {path} is not a file of the signer's user alone: look at it (tools/setup_zones.md, section 4)")
-                if st.st_uid != signer:
-                    why = "is the runner's"
-                elif len(content := f.read(CUSTODIAN_KEY_BYTES + 1)) != CUSTODIAN_KEY_BYTES:
+                if len(content := f.read(CUSTODIAN_KEY_BYTES + 1)) != CUSTODIAN_KEY_BYTES:
                     raise PolicyDenied(f"OWNER: {path} is not a key of {CUSTODIAN_KEY_BYTES} bytes: put it back with recover-keys (tools/restore.md)")
         except FileNotFoundError:
-            why = "is gone"
+            pass
         except OSError as e:
             raise PolicyDenied(f"OWNER: {path} cannot be read ({type(e).__name__}): look at it (tools/setup_zones.md, section 4)") from None
-        if not why:
+        if content is not None:
             out[name] = (path, content)
         elif not lost:
-            raise PolicyDenied(f"OWNER: {path} {why}: tools/restore.md, \"The custody volume is lost\", and tools/setup_zones.md, section 4")
+            raise PolicyDenied(f"OWNER: {path} is gone: tools/restore.md, \"The custody volume is lost\", and tools/setup_zones.md, section 4")
     return out
 
 
@@ -251,7 +257,7 @@ def leave_root(config: str | os.PathLike | None, first: Callable[[], Any] = lamb
 def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE, *, key_files: str = "own") -> list[str]:
     if not isinstance(path, str) or not os.path.isabs(path):
         return [f"OWNER: {name}: the key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, outside the checkout, on another "
-                "volume than the data; `tools/setup_data_protection.sh setup` makes it)"]
+                "volume than the data; `tools/setup_zones.py wrapping-keys` makes it)"]
     p = Path(path)
     if _inside(p, checkout):
         return [f"{name} ({path}) lies inside the dispatched checkout: never a key"]
@@ -260,7 +266,7 @@ def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_F
     try:
         st = p.stat()
     except OSError:
-        return [f"OWNER: {name} ({path}) does not exist (no key ceremony has provided it)"]
+        return [f"OWNER: {name} ({path}) does not exist (`tools/setup_zones.py wrapping-keys` makes it; after a loss: tools/restore.md)"]
     if not stat.S_ISREG(st.st_mode):
         return [f"{name} ({path}) is not a regular file"]
     if st.st_mode & 0o077:

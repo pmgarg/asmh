@@ -2,14 +2,14 @@
 
 Owner decision list 2026-12-23, "Setup A (owner runs)". You run this on the computer that runs the paid trials,
 **DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04).
-The builder wrote the script and never runs it, never sees a passphrase and never touches the key it creates.
+The builder wrote the script and never runs it and never sees a passphrase. The script makes no key.
 
 ## What it makes
 
 | Volume | Container file (LUKS2, file-backed) | Mounted at | Holds |
 |---|---|---|---|
 | 1 `asmh-data` | `/var/lib/asmh-volumes/asmh-data.luks` (20G) | `/srv/asmh/data` | data, backups, drills, evidence, artifacts, logs, tmp, run-state |
-| 2 `asmh-custody` | `/var/lib/asmh-volumes/asmh-custody.luks` (64M) | `/srv/asmh/custody` | `kms/` (the KMS custodian target) and two keys (32 random bytes each, 0600): `kms-custodian.key` seals the KMS copies, `kms-wrapping.key` wraps the project keys in the KMS file on volume 1 |
+| 2 `asmh-custody` | `/var/lib/asmh-volumes/asmh-custody.luks` (64M) | `/srv/asmh/custody` | `kms/` (the KMS custodian target) and two keys (32 random bytes each, 0600, the signer's user's), which `tools/setup_zones.md`, section 4, makes: `kms-custodian.key` seals the KMS copies, `kms-wrapping.key` wraps the project keys in the KMS file on volume 1 |
 
 It also writes the data-protection file `~RUNNER/.config/asmh/data-protection.json` (0600, owned by the runner user,
 outside the checkout), in the format `asmh-data-protection-deployment/1` that `asmh/evals/deployment.py` reads
@@ -27,10 +27,11 @@ The custody volume is a separate dm-crypt device, as the plane requires for the 
 passphrase or a key and refuses any argument that looks like one; it refuses to run `setup` or `open` without an
 interactive terminal. Use two **different** passphrases and keep them in your password manager, the custody one
 separately. Without the custody volume no content opens any more, also not from a backup: the wrapping key is only there and in
-your recovery copy. So make the recovery copy right after the setup (`tools/restore.md`, "Before a paid run").
+your recovery copy. So make the recovery copy right after the two keys are made (`tools/setup_zones.md`, section 4).
 
-A deployment that was set up before 27 December 2026 has no `kms-wrapping.key`. Run `setup` once more: it keeps the volumes and the
-custodian key, makes the missing key and adds it to the file. The next trial wraps the existing project keys with it.
+A deployment that was set up before 27 December 2026 has keys of the runner's user, or no `kms-wrapping.key`. Run `setup` once more: it keeps
+the volumes and the keys and adds the missing name to the data-protection file. `tools/setup_zones.md`, section 4, then makes new keys and puts what was under the old
+ones under them.
 
 ## Steps
 
@@ -67,10 +68,10 @@ Check, as the runner user (no root; uses the repo's own loader and the kernel's 
 `CHECKOUT` is any checkout of the runner's user with its environment; without `--python` it needs `/opt/asmh-zones/venv`, which
 `tools/setup_zones.md` makes. `selftest` takes the same option, and runs that Python as the runner's user.
 
-`VERIFY PASS` is required. After every reboot or `wsl --shutdown` the volumes are locked again:
+`VERIFY PASS` is required; the lines with `NEXT` say what is still to do, first of all the two keys. After every reboot or `wsl --shutdown` the volumes are locked again:
 `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
 
-Running `setup` again is safe: existing containers, file systems, mounts, the key and the operations project are
+Running `setup` again is safe: existing containers, file systems, mounts, keys and the operations project are
 kept; an existing file that is not a LUKS container stops the script.
 
 ## If dm-crypt is missing (WSL2)

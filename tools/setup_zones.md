@@ -134,18 +134,21 @@ Tools that read the key file themselves (`tools/pi_smoke.py`, the benchmark tool
 
 ## 4. The keys of data protection
 
-The two wrapping keys (`kms-wrapping.key`, `kms-custodian.key`) open every project key. Until here they are your user's, so every program of
-your user could use them. First make the copy of the keys on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys"): afterwards only root
-reads them. Then, with no trial running:
+The two wrapping keys (`kms-wrapping.key`, `kms-custodian.key`) open every project key. They are made here, for the signer's user alone; the
+runner's user never has them. With no trial running:
 
 ```bash
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py wrapping-keys
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
 ```
 
-The first command brings the project keys up to date as your user (`update-keys`), gives the two files to `asmh-signer` and names them in
-`/etc/asmh/zones.json`. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`. Later installs keep this.
-After a `recover-keys` run both commands again. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job").
+The first command makes the two files and names them in `/etc/asmh/zones.json`. When it finds keys that your user made (a setup from before
+27 December 2026), it makes new ones, puts the project keys and the key copies under them (`renew-keys`, as your user) and replaces the
+old files. When it is cut off, run it again. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
+Later installs keep this. After a `recover-keys` run both commands again.
+
+**Now make the copy of the keys** on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2). An older copy does
+not open what is under the new keys. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job").
 
 ## 5. The protected tests
 

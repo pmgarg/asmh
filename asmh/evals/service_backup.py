@@ -75,7 +75,7 @@ def _kept(zoned: Mapping[str, Any], unit: str) -> tuple[str, ...]:
 
 
 @contextmanager
-def _as(user: pwd.struct_passwd, work: Callable[[BinaryIO], None]) -> Iterator[BinaryIO]:
+def as_user(user: pwd.struct_passwd, work: Callable[[BinaryIO], None]) -> Iterator[BinaryIO]:
     """What `work` writes, from a process of `user`. Whatever that process refuses or fails with is raised here."""
     out, into = os.pipe()
     err, tell = os.pipe()
@@ -166,7 +166,7 @@ def _look(home: Path, unit: str, names: tuple[str, ...], out: BinaryIO) -> None:
 def _asked(zoned: Mapping[str, Any], unit: str) -> dict[str, Any]:
     home, names = _home(zoned, unit), _kept(zoned, unit)
     _own(home, _user(zoned, unit))
-    with _as(_user(zoned, unit), lambda out: _look(home, unit, names, out)) as f:
+    with as_user(_user(zoned, unit), lambda out: _look(home, unit, names, out)) as f:
         return json.loads(f.read())
 
 
@@ -226,7 +226,7 @@ def take(zoned: Mapping[str, Any], custodian: bytes, *, project: str, now: datet
                 tar.addfile(info, io.BytesIO(raw))
                 for unit in UNITS:
                     home, names = _home(zoned, unit), _kept(zoned, unit)
-                    with _as(_user(zoned, unit), lambda out, h=home, u=unit, k=names: _copy(h, u, k, out)) as stream, \
+                    with as_user(_user(zoned, unit), lambda out, h=home, u=unit, k=names: _copy(h, u, k, out)) as stream, \
                             tarfile.open(fileobj=stream, mode="r|") as part:
                         for member in part:
                             tar.addfile(member, part.extractfile(member))
@@ -338,7 +338,7 @@ def put_back(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike
         for unit in sorted(todo, key=[SEAL_KEY, *KEPT].index):
             user = _user(zoned, unit)
             _directory(homes[unit], user)
-            with _as(user, lambda to, u=unit: to.write(json.dumps(_restore(f, custodian, u, homes[u], zoned, spent_since, said)).encode())) as got:
+            with as_user(user, lambda to, u=unit: to.write(json.dumps(_restore(f, custodian, u, homes[u], zoned, spent_since, said)).encode())) as got:
                 out[unit] = json.loads(got.read())
     return out
 
@@ -400,4 +400,4 @@ def zones() -> dict[str, Any] | None:
     return S.deployment(S.DEPLOYMENT) if S.DEPLOYMENT.exists() else None
 
 
-__all__ = ["put_back", "take", "try_out", "zones"]
+__all__ = ["as_user", "put_back", "take", "try_out", "zones"]

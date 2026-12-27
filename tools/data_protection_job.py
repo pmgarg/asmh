@@ -25,14 +25,15 @@ As root it refuses a copy that is not root's, reads the two keys, and then goes 
   data_protection_job.py recovery-demo [--config FILE] --copy FILE --away FILE
       restores a trial, and what the three services keep, from these two files alone and writes key-recovery.json for you to sign.
   data_protection_job.py recover-keys  [--config FILE] --copy FILE
-      after the loss of the custody volume: writes the missing key files.
+      after the loss of the custody volume: writes the missing key files, as files of the signer's user where that service is set up.
+      Stays root to its end; what the runner's user could have prepared is read as that user.
   data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR
       after the loss of the disk: the backups and the KMS copies from the drive, into the new directory DIR on an encrypted volume.
   data_protection_job.py restore-services [--config FILE] --copy FILE --away FILE [--spent-since USD]
       after a loss: what the three services keep, from the drive, for each of them that has nothing. They are stopped meanwhile.
       USD: what the provider's console shows as spent since the backup. Stays root to its end: each file is written by its service's user.
-  data_protection_job.py update-keys   [--config FILE]
-      once, before the signer service takes the keys over: wraps the project keys so that each names its project."""
+  data_protection_job.py renew-keys    [--config FILE]
+      a step of `setup_zones.py wrapping-keys`, not one of its own: puts what is under the runner's old keys under the signer's new ones."""
 from __future__ import annotations
 
 import argparse
@@ -173,7 +174,7 @@ def _passphrase(new: bool) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "update-keys",
+    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "renew-keys",
                  "restore-services"):
         s = sub.add_parser(name)
         s.add_argument("--config", default=os.environ.get(DATA_PROTECTION_ENV))
@@ -199,7 +200,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(KR.restore_services(a.config, a.copy, ask(new=False), a.away, spent_since=a.spent_since, checkout=ROOT),
                              indent=1, sort_keys=True))
             return 0
-        services = leave_root(a.config, {"away-backup": partial(KR.services_part, a.config, checkout=ROOT), "recovery-demo": lambda: KR.try_services(
+        if a.cmd == "recover-keys":
+            refuse_foreign_code_as_root()
+            print(json.dumps(KR.recover_keys(a.config, a.copy, ask(new=False), checkout=ROOT), indent=1, sort_keys=True))
+            return 0
+        services = leave_root(a.config, {"renew-keys": KR.staged_keys, "away-backup": partial(KR.services_part, a.config, checkout=ROOT), "recovery-demo": lambda: KR.try_services(
             a.config, a.copy, ask(new=False), a.away, checkout=ROOT)}.get(a.cmd, lambda: None))
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
@@ -216,10 +221,8 @@ def main(argv: list[str] | None = None) -> int:
             out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT, services=services), []
         elif a.cmd == "unpack-away":
             out, bad = KR.unpack_away(a.config, a.copy, ask(new=False), a.away, a.to, checkout=ROOT), []
-        elif a.cmd == "update-keys":
-            out, bad = KR.update_keys(a.config, checkout=ROOT), []
-        elif a.cmd == "recover-keys":
-            out, bad = KR.recover_keys(a.config, a.copy, ask(new=False), checkout=ROOT), []
+        elif a.cmd == "renew-keys":
+            out, bad = KR.renew_keys(a.config, services, checkout=ROOT), []
         else:
             out = SM.restore(a.config, a.backup, a.to, checkout=ROOT)
             bad = out["content_problems"]
