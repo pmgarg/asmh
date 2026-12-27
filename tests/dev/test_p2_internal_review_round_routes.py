@@ -32,6 +32,7 @@ OWNER = F.OWNER["id"]
 # ---------------------------------------------------------------------------------------------- every kind has a route
 # a person's work that is no approval (review_needs, human_needs, needs, waits.denied): how it is answered in the round
 NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest", "QA_REPLACEMENT": "qa-replacement",
+         "STAGE_WORK_REFUSED": "approval-review",            # with the ESCALATION of its task, which it explains
          "OWNER_DENIED_ESCALATION": "approval-review",       # as DENIED_ESCALATION, a question of Statements.questions
          "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
          "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",
@@ -44,7 +45,7 @@ SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operat
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?
-WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 3,
+WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 4,
          "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1, "asmh/sched/phase2_gates.py": 1,
          "asmh/sched/phase2_constraints.py": 1, "asmh/sched/phase2_package.py": 2, "asmh/sched/phase2_product.py": 1,
          "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1}
@@ -306,6 +307,22 @@ def test_a_need_that_only_a_change_of_scope_answers_does_not_wait_for_a_file(wor
     p, r = world
     c, _ = conductor(p, r.port)
     assert kind in c._nobody_answers([{"kind": kind, "action": "change the requirement"}])[0]
+
+
+@pytest.mark.parametrize("escalation, somebody", [("REQUESTED", True), ("DENIED", False), (None, False)])
+def test_refused_stage_work_is_answered_with_the_escalation_of_its_task_and_ends_with_its_no(world, escalation, somebody):
+    """V-RCA-01 in the signing round. BEFORE: after the owner's no the run waited for an answer that no file could give."""
+    p, r = world
+    tid = p.tasks("DISCOVERY")[0].entity_id
+    if escalation:
+        apr = p.cp.approvals.request(project_id=p.prj, kind="ESCALATION", scope={"action": "approve.ESCALATION", "target": f"task/{tid}"},
+                                     binds={"artifact_digests": []}, subject=("task", tid), requested_by=F.SVC, required_role="owner", authors=[],
+                                     idempotency_key="esc")
+        if escalation == "DENIED":
+            p.cp.approvals.deny(apr if isinstance(apr, str) else apr.entity_id, dict(F.OWNER))
+    c, _ = conductor(p, r.port)
+    told = c._nobody_answers([{"kind": "STAGE_WORK_REFUSED", "task": tid, "refused": "it names no route", "action": "-"}])
+    assert bool(told) is not somebody and (somebody or "it names no route" in told[0])
 
 
 @pytest.mark.parametrize("role, waits", [("security_approver", False), ("owner", True)])
