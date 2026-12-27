@@ -15,13 +15,14 @@ What the second job trusts: the process table, Docker's list, the trial record a
 with the runner's account could write these; the drill answers what a cancelled job does, it is no evidence about a trial."""
 import json
 import os
-import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
+
+from asmh.core.workdirs import remove_tree
 
 BASE, SPENT, HOLD_S = "cancel-drill", 0.25, 900
 OPENING = "CANCEL THIS JOB NOW: a container of the trial's verification runs"
@@ -111,7 +112,7 @@ if "ASMH_DRILL_STATE" not in os.environ:
         finally:
             for name in (x.split()[1] for x in left if x.startswith("container ")):
                 subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
-            shutil.rmtree(at)                                  # the next drill begins anew, also after a failed one
+            assert remove_tree(at), at                         # the next drill begins anew, also after a failed one; frozen candidates too
 elif os.environ.get("ASMH_DRILL_PRIVATE") == "1":
     from tests.dev.acceptance_run import run_private
 
