@@ -60,6 +60,14 @@ def copy_file(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
     return dst
 
 
+def copy_for_all(src: Any, dst: Any) -> None:
+    """:func:`copy_file` of what every user may read, and run where its owner may: a program wrote it under ``umask 077``, and another user takes it.
+    Whether a machine had to give the file back to us first (handback.hand_back opens it) makes no difference to that user."""
+    copy_file(src, dst)
+    mode = stat.S_IMODE(os.stat(dst).st_mode)
+    os.chmod(dst, mode | 0o444 | (0o111 if mode & 0o100 else 0))
+
+
 def dig(path: str | os.PathLike | bytes) -> None:
     """Free what the zeros in the caller's own regular file take of the disk; its content, size and mode stay. Where the disk has no holes
     nothing changes."""
@@ -96,4 +104,4 @@ def dig(path: str | os.PathLike | bytes) -> None:
         os.close(fd)
 
 
-__all__ = ["copy_data", "copy_file", "dig", "on_disk"]
+__all__ = ["copy_data", "copy_file", "copy_for_all", "dig", "on_disk"]
