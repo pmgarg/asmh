@@ -164,3 +164,33 @@ def test_a_record_that_was_cut_off_or_is_none_and_a_second_live_process(tmp_path
     ("[OVERRUN] a call cost more", True), ("request names no valid model", False), ("the run's budget is used up [LEDGER]", False)])
 def test_only_a_refusal_that_no_later_call_can_escape_stops_the_run(said, stops):
     assert bool(pb._NO_AUTHORITY.match(said)) is stops
+
+
+def test_the_money_of_a_call_in_flight_is_shared_once_among_the_trials_of_its_start(tmp_path, monkeypatch):
+    """Two trials at once were interrupted; the second start wrote one of them down and died too: the third counts only the rest."""
+    from asmh.evals.runner import TrialResult
+    from asmh.evals.trial_journal import TrialJournal
+    folder = pb.BaselineFolder
+    monkeypatch.setattr("baseline_folder.reservation_registry.account", lambda r: {"exposure_usd": 0.05 if r == "r:one" else 0.0})
+
+    def begin(r):
+        f = folder(tmp_path, {"price": 1}, reservation=r, key=lambda: "k")
+        f.begin()
+        return f
+    first = begin("r:one")
+    for n in (1, 2):
+        first.trial(f"c/t/trial-{n}")
+        log = tmp_path / f"c/t/trial-{n}/sample-1/usage.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"charged_usd": 0.01}) + "\n")
+    first.close()
+    second = begin("r:two")
+    lost = [second.lost(f"c/t/trial-{n}", 1.0)["spend"] for n in (1, 2)]
+    assert lost == [pytest.approx(0.025)] * 2 and second.lost("c/t/trial-3", 1.0) is None
+    j = TrialJournal(tmp_path / "trials.jsonl", {"c": 1})
+    j.add(("c", "t", 1), TrialResult({}, lost[0], "INFRA_FAILURE", "", None))
+    j.close()
+    second.close()
+    third = begin("r:three")
+    assert third.lost("c/t/trial-2", 1.0)["spend"] == pytest.approx(0.025) and third.lost("c/t/trial-2", 0.02)["spend"] == 0.02
+    assert third.account(0.05)["not_in_a_trial_usd"] == 0

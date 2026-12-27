@@ -74,7 +74,7 @@ class BaselineFolder:
         for x in self.lines:
             if "stopped" in x and hmac.compare_digest(_print_of(key(), x["salt"]), x["key"]):
                 raise SystemExit(f"refused: {x['stopped']}, in {x['trial']}, and the provider key is still the same: replace the key first")
-        self._finished: set[str] = set()
+        self._finished: dict[str, float] = {}         # trial -> what the journal says it spent
         self._shares: dict[str, float] = {}
         if not before:
             self._add({"settings": settings})
@@ -85,12 +85,12 @@ class BaselineFolder:
         for line in journal.read_bytes().splitlines()[1:] if journal.is_file() else ():
             try:
                 x = json.loads(line)
-                self._finished.add(f"{x['configuration']}/{x['task']}/trial-{x['trial']}")
+                self._finished[f"{x['configuration']}/{x['task']}/trial-{x['trial']}"] = float(x["result"]["spend_usd"])
             except (ValueError, KeyError, TypeError):
                 continue                                       # the journal itself refuses or drops it (trial_journal.py)
         started = self._started()
         for r in {r for r in started.values() if r}:
-            unlogged = self._held(r) - sum(self._logged(t) for t, of in started.items() if of == r)
+            unlogged = self._held(r) - sum(self._finished.get(t, self._logged(t)) for t, of in started.items() if of == r)
             lost = [t for t, of in started.items() if of == r and t not in self._finished]
             if unlogged > 1e-9:
                 self._shares |= dict.fromkeys(lost, unlogged / max(1, len(lost)))
