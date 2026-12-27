@@ -148,7 +148,9 @@ def test_the_protocol_route_needs_the_declared_transport_and_phase_2():
     assert _route([msg, http], names=["IF-ATTACH"])[0] is None
     # the needs the route does not cover stay needs
     assert _route([msg], timing={"max_ms": 5}) == (None, "NEED_TIMING")
-    assert _route([msg], expected={"events_emitted": ["x"]}) == (None, "NEED_EVENTS")
+    assert _route([msg], expected={"events_emitted": ["x"]}) == (None, "NEED_EVENT_SAID")     # nothing carries it: back to the design (V-P1B-03)
+    bus = {"id": "IF-BUS", "kind": "EVENT_MESSAGE", "name": "subscriber.attached"}
+    assert _route([msg, bus], names=["IF-ATTACH"], expected={"events_emitted": ["x"]}) == (None, "NEED_EVENTS")
     assert _route([msg], sequence=["restart the server"]) == (None, "NEED_RESTART")
 
 
