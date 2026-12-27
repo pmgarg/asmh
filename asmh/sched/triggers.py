@@ -56,6 +56,7 @@ REQUIREMENT = {"PROPOSED": ("Q02", "Q03"), "APPROVED": ("Q04",)}
 LEFT_REQUIREMENTS = ("P03", "P04")
 CHANGED = {"SUPERSEDED": "Q04", "WITHDRAWN": "Q05"}      # requirement state -> the transition that ended it
 TASK = {"SUSPENDED": ("T11", "T22")}
+AT_WORK = (*PROJECT, "VERIFICATION")
 MAX_ROUNDS = 25
 UNLEASED = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE")
 DONE = ("SUCCEEDED", "CANCELLED", "INVALIDATED")            # what the completion of an increment counts as done
@@ -79,17 +80,19 @@ class TriggerRouter:
         return fired                     # bounded: a non-converging loop is the convergence monitor's to report
 
     def _written_and_approved(self, project_id: str) -> None:
-        """The owner approved the current discovery report and the run that wrote it was lost or failed after it: a new run would write
-        another report, and the owner would be asked again for what is approved (the first baseline names that approval). So the task is
-        cancelled, by the scheduler as every other asked cancellation, and the project moves on."""
+        """The owner approved the current discovery report and the run that wrote it was lost or failed after it, or its verification sent
+        the task back: a new run would write another report, and the owner would be asked again for what is approved (the first baseline
+        names that approval). So the task is cancelled, by the scheduler as every other asked cancellation. A project past DISCOVERY has an
+        approved report (P02 is the only way out of that state)."""
         with self.engine.store.read() as u:
             pj = u.projections.get("project", project_id)
             tasks = u.projections.list("task")
-        if pj is None or pj.state != "DISCOVERY" or \
+        if pj is None or pj.state not in AT_WORK or pj.state == "DISCOVERY" and \
                 self.engine.check(Command("project", project_id, "P02", pj.version, ROUTER, f"trigger:P02:{project_id}:{pj.version}", project_id)):
             return
-        for t in left_behind(self.engine.k2, tasks, project_id, pj.state, "P02"):
-            if t.state in UNLEASED and not t.data.get("cancel_requested"):
+        for t in tasks:
+            if t.data.get("project_id") == project_id and t.data.get("kind") == "DISCOVERY" and t.state in UNLEASED \
+                    and not t.data.get("cancel_requested"):
                 try:
                     self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": "its discovery report is approved"},
                                             expected_version=t.version, project_id=project_id, actor=ROUTER, note="cancel: report approved")
@@ -136,10 +139,12 @@ class TriggerRouter:
 
 
 def left_behind(k2: Any, tasks: Iterable[Any], project_id: str, state: str, transition_id: str) -> list[Any]:
-    """The project's unfinished tasks whose kind may run in ``state`` and no longer in the state that ``transition_id`` leads to."""
+    """The project's unfinished tasks whose kind may run in ``state`` and no longer in the state that ``transition_id`` leads to. A discovery
+    that waits only for its verification holds nothing up: sent back later, it is cancelled (`TriggerRouter._written_and_approved`)."""
     kinds = allowed_task_kinds()
     lost = set(kinds.get(state, ())) - set(kinds.get(k2.transition(transition_id).to, ()))
-    return [t for t in tasks if t.data.get("project_id") == project_id and t.data.get("kind") in lost and t.state not in DONE]
+    return [t for t in tasks if t.data.get("project_id") == project_id and t.data.get("kind") in lost and t.state not in DONE
+            and (t.data["kind"], t.state) != ("DISCOVERY", "VERIFYING")]
 
 
 def _changed_since(u: Any, project: Any, reqs: list) -> bool:
