@@ -493,6 +493,91 @@ def _experiment_run(f, tid):
     return run, tok
 
 
+def _plan_reviews(f):
+    return [a for a in f.p.listing("approval") if a.data.get("kind") == "REVIEW" and a.data["subject"]["type"] == "artifact" and a.state == "REQUESTED"]
+
+
+@pytest.mark.parametrize("why", ["too large", "lost, then taken back", "lost, then no room"])
+def test_an_experiment_that_cannot_be_paid_holds_nobody(plane, why):
+    """V-VBA-01. BEFORE: granted, or run once, was enough: the lease was refused for ever, the project stayed in RESEARCH and nobody was asked."""
+    cost = {"too large": 50.0, "lost, then no room": 3.0}.get(why, 0.5)
+    f = plane(settings(experiment_budget={"tokens": 0, "cost_usd": cost, "wall_seconds": 60}))
+    res, _ = level2(f)
+    f.step()
+    f.step()
+    (exp,) = experiment(f)
+    if why != "too large":
+        assert not _plan_reviews(f)                                                          # payable: the review waits for it
+        _experiment_run(f, exp.entity_id)
+        if why == "lost, then taken back":
+            f.research.s.__dict__["experiment_budget"] = None
+        f.step()
+        assert "has not ended" in f.research.ctl.open_work(f.prj, res) and not _plan_reviews(f)          # its run works: a grant is not asked for
+        f.p.clock.advance(hours=1)
+        f.p.leases.reap()
+    for _ in range(4):
+        f.p.clock.advance(hours=1)
+        f.step()
+    assert f.state(exp.entity_id) == "READY" and len(records(f, "experiment_budget")) == (why != "too large")
+    assert f.research.ctl.open_work(f.prj, res) is None and len(_plan_reviews(f)) == 1
+
+
+def test_the_claims_of_a_lost_experiment_are_checked_though_no_second_one_can_be_paid(plane):
+    """The same mistake one step earlier: the check of the claims waited for the experiment's task to end, and the review for that check."""
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET))
+    res = f.new_product()
+    f.step()
+    run, tok = f.start(res)
+    f.research.fetch(run, tok, PG_DOC)
+    assert f.propose(res, run, tok, "research_plan.update", {"plan": f.by_run(run, {**spike_plan(f), "project_id": f.prj})})["status"] == "ACCEPTED"
+    assert f.finish(res, run, tok) == "SUCCEEDED"
+    f.step()
+    f.step()
+    (exp,) = experiment(f)
+    run, tok = _experiment_run(f, exp.entity_id)
+    found = {**f.evidence_body(run, [f.bodies().pg_claim(subtasks=["ST-1"])]), "level": 2}
+    assert f.propose(exp.entity_id, run, tok, "research_evidence.add", found)["status"] == "ACCEPTED"
+    f.step()
+    assert not f.p.tasks("VERIFICATION_JOB")                                                 # the experiment may still add claims
+    f.research.s.__dict__["experiment_budget"] = None
+    f.p.clock.advance(hours=1)
+    f.p.leases.reap()
+    f.step()
+    assert f.state(exp.entity_id) == "READY" and f.p.tasks("VERIFICATION_JOB")
+    f.check_run(res)
+    f.step()
+    assert f.research.ctl.open_work(f.prj, res) is None and len(_plan_reviews(f)) == 1
+
+
+@pytest.mark.parametrize("comes", [True, False])
+def test_the_plans_review_waits_for_the_replay_but_not_for_ever(plane, comes):
+    """V-VBA-02. BEFORE: a sandbox that did not start at once had the plan reviewed, and P05 fired, on a report nobody had replayed."""
+    got = [None]
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET, replayer=lambda pid, rep: got[0]))
+    res, _ = level2(f)
+    f.step()
+    f.step()
+    (exp,) = experiment(f)
+    run, tok = _experiment_run(f, exp.entity_id)
+    assert f.propose(exp.entity_id, run, tok, "spike_report.submit", {"report": f.by_run(run, spike_report(f))})["status"] == "ACCEPTED"
+    f.p.clock.advance(minutes=1)
+    assert f.finish(exp.entity_id, run, tok) == "SUCCEEDED"
+    for _ in range(3):
+        f.step()
+        assert "the replay of the experiment report" in f.research.ctl.open_work(f.prj, res) and not _plan_reviews(f)
+        f.p.clock.advance(minutes=15)
+    if comes:
+        got[0] = {"rel_tol": 0.1, "metrics": [{"name": "p95_ms", "option": "postgres", "value": 99.0}]}
+    else:
+        f.p.clock.advance(minutes=30)
+    f.step()
+    f.step()
+    assert [r.data["status"] for r in records(f, "spike_report")] == ["REPLAY_FAILED" if comes else "CLAIMED"]
+    assert f.research.ctl.open_work(f.prj, res) is None and len(_plan_reviews(f)) == 1
+    (shown,) = f.research.experiments_of(f.prj, res)
+    assert comes or shown["status"] == "CLAIMED" and "sandbox did not start" in shown["replay"]["problem"]          # the reviewer sees what is missing
+
+
 @pytest.mark.parametrize("replayed", [True, False])
 def test_an_experiment_lost_after_its_report_is_not_paid_four_times(plane, replayed):
     """V-UBB-01: the second run was refused ("already has a live spike report") and could not end, up to the last attempt. Replayed already, the
