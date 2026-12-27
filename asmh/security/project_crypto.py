@@ -455,6 +455,10 @@ class SealedLog:
             raise Unavailable(f"the sealed log {self.path(project).name} is there but cannot be read ({type(e).__name__})") from None
         return raw[:raw.rfind(b"\n") + 1].splitlines()           # P0A-10: a line cut off by a crash was never written
 
+    def length(self, project: str) -> int:
+        """How many lines were written, those past their retention period too."""
+        return len(self._lines(project))
+
     def append(self, project: str, record: Mapping[str, Any]) -> int:
         if isinstance(record.get("data_class"), str):          # CR-0029 R3-a: whatever the protection status
             from asmh.core.api import RUNTIME_PHASE, store_class_refusal
