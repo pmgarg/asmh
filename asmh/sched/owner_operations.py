@@ -186,8 +186,10 @@ class OwnerOperations:
             if any(r.get("authorization") == envelope_digest(envelope) for r in self.cp._security_rows("legal_hold", "legal hold")):
                 return False                                # applied before; only its file was left (a crash), or it is a copy
             begins = datetime.fromisoformat(str(operation_claims(envelope)["granted_at"]).replace("Z", "+00:00"))
-            owner_operation_authorizer(trust, clock=lambda: begins)(
+            grant = owner_operation_authorizer(trust, clock=lambda: begins)(
                 envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": claim["projects"][0]})
+            if self.cp._of_this_log(claim["projects"][0]):      # V-VD-01: a stranger's hold holds nothing back
+                self._owner(claim["projects"][0], grant)
         except (AsmhError, KeyError, TypeError, ValueError):
             return False
         return True
@@ -238,7 +240,7 @@ class OwnerOperations:
             raise Unavailable("the register of the owner's keys cannot be read")
         grant = owner_operation_authorizer(trust, clock=self.now)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
-        self._owner(grant)                                 # P0B-01: for every operation, not only where a handler asks
+        self._owner(project_id, grant)                     # P0B-01: for every operation, not only where a handler asks
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):
                 if p.data.get("nonce") == grant["nonce"] or p.data.get("authorization") == grant["authorization"]:
@@ -303,7 +305,7 @@ class OwnerOperations:
     def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import propose_owner_change
         _exactly(target, "requirement", "version", "change", "reason")
-        owner = self._owner(grant)
+        owner = self._owner(project_id, grant)
         others = [p for p in self.cp.directory.principals if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)]
         if not others:
             raise ValidationError("you would be the author of the new version, and its review needs another person with the owner role: "
@@ -313,7 +315,7 @@ class OwnerOperations:
     def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import withdraw_owner_change
         _exactly(target, "requirement", "reason")
-        return withdraw_owner_change(self.cp.requirements, project_id, target, self._owner(grant))
+        return withdraw_owner_change(self.cp.requirements, project_id, target, self._owner(project_id, grant))
 
     def _assess_risks(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "assessment", "reason")
@@ -322,7 +324,7 @@ class OwnerOperations:
             names = {"scope", "requirements", "outcome", "owner", "review_date", "risks"}
             if not isinstance(a, dict) or set(a) != names or not isinstance(a["risks"], list) or not all(isinstance(r, dict) for r in a["risks"]):
                 raise ValueError(f"it names exactly {', '.join(sorted(names))}")
-            done = self.cp.risk_register(project_id).assess(actor=self._owner(grant), **a)
+            done = self.cp.risk_register(project_id).assess(actor=self._owner(project_id, grant), **a)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
             raise ValidationError(f"not a risk assessment: {e}") from None
         return {k: done[k] for k in ("outcome", "owner", "risks", "requirements")}
@@ -330,14 +332,12 @@ class OwnerOperations:
     def _accept_risk(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "risk", "digest", "reason")
         done = self.cp.risk_register(project_id).accept_signed(self.cp.approvals, target["risk"], digest=target["digest"],
-                                                               owner=self._owner(grant), reason=target["reason"])
+                                                               owner=self._owner(project_id, grant), reason=target["reason"])
         return {"risk": target["risk"], "approval": done["acceptance"]["approval_ref"]}
 
-    def _owner(self, grant: dict) -> dict[str, str]:
-        who = grant["decided_by"]
-        if "owner" not in self.cp.directory.human_roles(who):
-            raise PolicyDenied(f"{who} is no human owner of this plane's directory")
-        return {"id": who, "kind": "human"}
+    def _owner(self, project_id: str, grant: dict) -> dict[str, str]:
+        self.cp.require_project_owner(project_id, grant["decided_by"], "owner operation")
+        return {"id": grant["decided_by"], "kind": "human"}
 
     def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "wait", "escalation", "reason")

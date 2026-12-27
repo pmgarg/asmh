@@ -9,7 +9,7 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -68,6 +68,55 @@ def test_an_operation_of_the_plane_needs_an_owner_of_the_plane(w, cap, op):  # n
             method = {"revoke": cp.revoke_project_key, "reinstate": cp.reinstate_project_key, "shred": cp.shred_project}[op]
             method(w.a, reason="r", authorization=key_authorization(w, op, w.a))
     assert w.dp.kms.project_status(w.a) == status and w.dp.store.holds(w.a) == []
+
+
+@pytest.fixture
+def two_owners(w):  # noqa: F811
+    """A trial's plane: its directory has everyone the register names, here one person more than the project has owners."""
+    from asmh.policy.api import data_protection_authorizer
+    trust = owner_register(owner_key("olivia-owner")[0], owner_key("other-owner")[0])
+    w.dp.owner_authorizer = data_protection_authorizer(lambda: trust)
+    who = w.p.cp.directory
+    w.p.cp.directory = type(who)({**who.principals, **{i: {"kind": "human", "roles": ["owner"]} for i in ("olivia-owner", "other-owner")}})
+
+    def order(who, op, project=None, method=None):
+        cp, project = w.p.cp, project or w.a
+        body = {**_body(cp.clock, "PROJECT_KEY_CONTROL", op, project, {"reason": "r"}), **cp.project_key_binding(project)}
+        now = datetime.now(timezone.utc)
+        body.update(granted_at=now.isoformat(), expires_at=(now + timedelta(hours=1)).isoformat())
+        return (method or getattr(cp, "shred_project" if op == "shred" else f"{op}_project_key"))(
+            project, reason="r", authorization=signed_operation(body, key=owner_key(who)))
+    w.order = order
+    return w
+
+
+def test_a_registered_owner_who_is_no_owner_of_the_project_orders_nothing(two_owners):
+    """V-VD-01: also while the key is revoked and the project's own record cannot be read; its owner can still reinstate it."""
+    w, status = two_owners, two_owners.dp.kms.project_status
+    for op in ("revoke", "shred"):
+        with pytest.raises(PolicyDenied, match="other-owner is not one of the owners"):
+            w.order("other-owner", op)
+    assert status(w.a) == "ACTIVE" and w.p.cp._key_status_rows() == []
+    w.order("olivia-owner", "revoke")
+    for op in ("reinstate", "shred"):
+        with pytest.raises(PolicyDenied, match="other-owner is not one of the owners"):
+            w.order("other-owner", op)
+    assert status(w.a) == "REVOKED"
+    w.order("olivia-owner", "reinstate")
+    assert status(w.a) == "ACTIVE"
+    w.order("olivia-owner", "revoke")
+    assert w.order("olivia-owner", "shred")["status"] == "SHREDDED"
+    assert all(r["project_owners"] == sorted([f"owner-{w.a}", "olivia-owner"]) for r in w.p.cp._key_status_rows())
+
+
+def test_a_project_without_recorded_human_owners_has_nobody_who_signs_for_it(two_owners):
+    w = two_owners
+    for owners in ([], [{"id": "olivia-owner", "kind": "service"}]):
+        project = type("P", (), {"data": {"owners": owners}})()
+        assert w.p.cp._project_owner_ids(project) == set()
+    assert w.p.cp._recorded_owners(new_id("prj")) == []
+    with pytest.raises(PolicyDenied, match="is not one of the owners"):
+        w.p.cp.require_project_owner(new_id("prj"), "olivia-owner", "x")
 
 
 # ---------------------------------------------------------------------------------------------------- P0B-02
