@@ -147,10 +147,13 @@ def test_continue_run_takes_only_the_folder_of_an_interrupted_run(tmp_path):
 def test_a_record_that_was_cut_off_or_is_none_and_a_second_live_process(tmp_path, monkeypatch, real_policy_register):
     ex = _executor(tmp_path, monkeypatch)
     at = tmp_path / "out/starts.jsonl"
+    ex.start()
     whole = at.read_bytes()
     ex.folder.close()
     at.write_bytes(whole + b'{"trial": "plain_ag')
-    _executor(tmp_path, monkeypatch).folder.close()
+    ex = _executor(tmp_path, monkeypatch)
+    ex.start()
+    ex.folder.close()
     lines = [json.loads(x) for x in at.read_text().splitlines()]
     assert [next(iter(x)) for x in lines] == ["settings", "start", "start"]
     at.write_text("not a record\n")
@@ -211,3 +214,141 @@ def test_the_repositories_are_measured_before_the_reservation_is_claimed(tmp_pat
     with pytest.raises(GraderUnavailable):
         pb.measure_tasks(["notes-saas", "rate-limiter", "invoice-incident", "colorama-truecolor"], Path("/tmp/asmh-eval-repo-cache"))
     assert len(asked) == 1 and asked[0][1]
+
+
+# ---------------------------------------------------------------- V-XC-01, 02, 03: what is no work of the agent gets no score
+def scores(got):
+    return sorted({(t["status"], t["score"]) for t in got["trials"].values()})
+
+
+@needs_ext4
+@pytest.mark.parametrize("what", ["key", "credit"])
+def test_a_provider_that_refuses_every_call_stops_the_run_and_no_trial_is_lost(tmp_path, what):
+    """V-XC-01: the report used to be COMPLETE with sixteen trials at zero."""
+    code, said, got = start(tmp_path, "r:one", provider=[5, 99, what])
+    assert code == 1 and got is None and calls(tmp_path) == 5
+    assert "plain_agent/md-table-injection/trial-5" in said and ("invalid x-api-key" if what == "key" else "credit balance") in said
+    assert "the whole one and not what is left of it" in said and "--continue-run" in said
+    assert len((tmp_path / "out/trials.jsonl").read_text().splitlines()) == 1 + 4
+    code, said, got = start(tmp_path, "r:two")                              # the refused call cost nothing: its trial runs again
+    assert code == 0, said
+    assert got["status"] == "COMPLETE" and scores(got) == [("OK", 1.0)] and len(got["trials"]) == 20
+    assert (tmp_path / f"out/plain_agent/{T}/unanswered-1-trial-5/sample-1/usage.jsonl").is_file()
+
+
+@needs_ext4
+@pytest.mark.parametrize("what", ["busy", "network"])
+def test_a_provider_that_is_away_stops_the_run_after_three_trials_in_a_row(tmp_path, what):
+    code, said, got = start(tmp_path, "r:one", provider=[5, 99, what])
+    assert code == 1 and got is None and calls(tmp_path) == 7 and "3 trials in a row were lost" in said
+    kept = [json.loads(x)["result"] for x in (tmp_path / "out/trials.jsonl").read_text().splitlines()[1:]]
+    assert [r["status"] for r in kept] == ["OK"] * 4 + ["INFRA_FAILURE"] * 2 and "the provider gave no answer" in kept[-1]["detail"]
+    code, said, got = start(tmp_path, "r:two")
+    assert code == 0, said
+    assert scores(got) == [("INFRA_FAILURE", 0.0), ("OK", 1.0)] and got["status"] == "COMPLETE"
+    lost = [t for t in got["trials"].values() if t["status"] != "OK"]
+    assert len(lost) == (2 if what == "busy" else 3)                        # a call nobody answered is counted with its maximum: not paid twice
+    held = sum(a["settled_usd"] + sum(a["inflight"].values()) for a in got["held"].values())
+    assert got["money"]["in_trials_usd"] == pytest.approx(held, abs=1e-5)
+
+
+@needs_ext4
+def test_a_provider_that_is_away_for_a_moment_costs_only_the_trials_it_hit(tmp_path):
+    code, said, got = start(tmp_path, "r:one", provider=[2, 3, "busy"])
+    assert code == 0, said
+    assert sorted(k for k, t in got["trials"].items() if t["status"] == "INFRA_FAILURE") == ["plain_agent/2", "plain_agent/3"]
+    code, said, got = start(tmp_path / "own", "r:one", provider=[2, 99, "long"])      # refused for what the agent wrote: its own failure
+    assert code == 1 and "no call of the agent got a model answer" in said
+
+
+@needs_ext4
+def test_agents_that_never_reach_the_model_are_no_failures_of_the_agent(tmp_path):
+    code, said, got = start(tmp_path, "r:one", silent=True)
+    assert code == 1 and got is None and "none reached the gateway" in said
+
+
+def _rec(status, usage="COMPLETE", reserved=0.1, problem=""):
+    return SimpleNamespace(status=status, usage_status=usage, reserved_usd=reserved, usage_problem=problem)
+
+
+@pytest.mark.parametrize("records,words,fault", [
+    ([_rec(200)], {}, None), ([], {}, None),
+    ([_rec(529), _rec(200)], {529: "Overloaded"}, None),                                                      # a later call made it good
+    ([_rec(200), _rec(529)], {529: "Overloaded"}, False), ([_rec(200), _rec(500, "ERROR")], {}, False),
+    ([_rec(200), _rec(429, reserved=0.0)], {429: "the run's budget is used up"}, None),                       # our own cap: the agent's budget
+    ([_rec(200), _rec(529), _rec(429, reserved=0.0)], {529: "Overloaded", 429: "the run's budget is used up"}, False),
+    ([_rec(200, "ERROR")], {}, False), ([_rec(200, "INVALID", problem="usage lacks a figure")], {}, None),    # the answer came, its figures are odd
+    ([_rec(401)], {401: "invalid x-api-key"}, True), ([_rec(402)], {}, True), ([_rec(403)], {}, True), ([_rec(404)], {404: "model: x"}, True),
+    ([_rec(400)], {400: "Your credit balance is too low"}, True), ([_rec(400)], {400: "You have reached your specified API usage limits"}, True),
+    ([_rec(400)], {400: "something new"}, False), ([_rec(413)], {}, None),
+    ([_rec(400)], {400: "prompt is too long: 201000 tokens > 200000 maximum"}, None), ([_rec(400)], {400: "messages.2.content: bad"}, None)])
+def test_what_counts_as_a_fault_of_the_provider(records, words, fault):
+    got = pb.provider_fault(records, words)
+    assert (got if got is None else got[1]) is fault
+
+
+@pytest.mark.parametrize("kept,fault", [(0, True), (1, True), (3, True), (6, False)])
+def test_a_streamed_answer_that_broke_off_is_none(kept, fault):
+    from asmh.security.gateway import assess_usage
+    usage = {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+    events = [("message_start", {"message": {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": [], "stop_reason": None,
+                                             "stop_sequence": None, "usage": usage}}),
+              ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+              ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": "hi"}}), ("content_block_stop", {"index": 0}),
+              ("message_delta", {"delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 2}}), ("message_stop", {})]
+    body = "".join(f"event: {k}\ndata: {json.dumps({'type': k, **v})}\n\n" for k, v in events[:kept]).encode()
+    v = assess_usage(200, "text/event-stream", body, "m")
+    assert bool(pb.provider_fault([_rec(200, v.status, problem=v.reason)], {})) is fault, v
+
+
+@needs_ext4
+def test_a_provider_that_was_away_until_the_time_was_up_is_no_timeout_of_the_agent(tmp_path, monkeypatch, real_policy_register):
+    ex = _executor(tmp_path, monkeypatch, vm=lambda at: {"timed_out": at.startswith("plain_agent") and "trial-2" in at})
+    inner = ex.session
+
+    def session(artefacts, rootfs, sd, slot, seed, gw, *a, **k):
+        if "plain_agent" in str(sd) and "trial-2" in str(sd):
+            gw.records.append(SimpleNamespace(charged_usd=0.0, refused="", **vars(_rec(529))))
+        return inner(artefacts, rootfs, sd, slot, seed, gw, *a, **k)
+    ex.session = session
+    _, trials = _compare(ex)
+    assert trials["plain_agent", 2]["status"] == "INFRA_FAILURE" and "HTTP 529" in trials["plain_agent", 2]["detail"]
+    assert trials["plain_agent", 1]["status"] == trials["plain_agent", 3]["status"] == "OK"
+
+
+@needs_ext4
+def test_a_start_that_the_grader_or_the_journal_refuses_uses_no_reservation(tmp_path):
+    """V-XC-02: each such start used to use up the owner's new reservation."""
+    assert start(tmp_path, "r:one", die=[f"plain_agent/{T}/trial-3", "during the call"])[0] == 9
+    code, said, _ = start(tmp_path, "r:two", no_grader=True)
+    assert code == 1 and "no container engine" in said
+    code, said, _ = start(tmp_path, "r:two", env="d")
+    assert code == 1 and "belongs to another comparison" in said and "its whole budget and not what is left of it" in said
+    code, said, got = start(tmp_path, "r:two")
+    assert code == 0, said
+    assert got["status"] == "COMPLETE" and got["money"]["starts"] == 2
+    code, said, again = start(tmp_path, "r:three")                         # everything is finished: the same report, no reservation used
+    assert code == 0 and again["trials"] == got["trials"] and "r:three" not in again["held"]
+
+
+def test_a_trial_whose_only_calls_were_refused_before_they_were_sent_runs_again(tmp_path, monkeypatch):
+    """V-XC-03: it counted as a failure with nothing spent."""
+    monkeypatch.setattr("baseline_folder.reservation_registry.account", lambda r: {})
+    f = pb.BaselineFolder(tmp_path, {}, reservation="r:one", key=lambda: "k")
+    f.begin()
+    for name, lines in {"1": [{"reserved_usd": 0.0, "charged_usd": 0.0, "refused": "[OVERRUN]"}], "2": [{"reserved_usd": 0.1, "charged_usd": 0.0}],
+                        "3": [{"charged_usd": 0.0}, {"charged_usd": 0.02}]}.items():
+        log = tmp_path / f"c/t/trial-{name}/sample-1/usage.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    (tmp_path / "c/t/trial-4/sample-1").mkdir(parents=True)
+    (tmp_path / "c/t/trial-4/sample-1/usage.jsonl").write_text('{"charged_usd": 0.0')                  # cut off: nobody knows what it cost
+    assert f.lost("c/t/trial-1", 1.0) is None and f.lost("c/t/trial-2", 1.0) is None and f.lost("c/t/trial-3", 1.0)["spend"] == 0.02
+    assert f.lost("c/t/trial-4", 0.5)["spend"] == 0.5
+    assert sorted(p.name for p in (tmp_path / "c/t").iterdir()) == ["trial-3", "trial-4", "unanswered-1-trial-1", "unanswered-1-trial-2"]
+
+
+def test_the_help_of_continue_run_names_the_budget(capsys):
+    with pytest.raises(SystemExit):
+        pb.main(["run", "--help"])
+    assert "WHOLE budget of the first command" in " ".join(capsys.readouterr().out.split())

@@ -41,8 +41,12 @@ its own budget stopped goes on with a higher one, within what the project's budg
 ``questions.json`` lists such tasks too (``budgets``).
 
 REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason}`` (CR-0083): the next version of an approved
-requirement is created and submitted; another person reviews it and the owner approves it like every other requirement, and only
+requirement is created and submitted; an owner who is another person reviews and approves it like every other requirement, and only
 then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
+
+QA_REPLACEMENT / ``approve``, target ``{signed, reason}`` (CR-0091, FR-POL-06): a QA manifest that changes or drops an earlier obligation
+is registered only when another person than its author approved that. The register states who holds the owner's key (``person``).
+``questions.json`` lists what waits (``replacements``).
 
 RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
 the JSON of asmh.policy.risk.RiskRegister.assess (scope, requirements, outcome, owner, review_date, risks). ``accept``, target
@@ -110,6 +114,7 @@ class OwnerOperations:
             ("TASK_BUDGET", "raise"): self._raise_budget,
             ("REQUIREMENT_CHANGE", "propose"): self._change_requirement,
             ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
+            ("QA_REPLACEMENT", "approve"): self._approve_replacement,
             ("RISK_ASSESSMENT", "record"): self._assess_risks,
             ("RISK_ASSESSMENT", "accept"): self._accept_risk}
 
@@ -203,7 +208,7 @@ class OwnerOperations:
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
         tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
         raises = getattr(self.cp, "budget_raises", None)
-        asks = {"tickets": tickets, "budgets": raises.needs(project_id) if raises is not None else [],
+        asks = {"tickets": tickets, "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
                 "risks": self.cp.risk_register(project_id).needs()}
         asks = {k: v for k, v in asks.items() if v}
@@ -299,18 +304,34 @@ class OwnerOperations:
             raise Unavailable("the project's product validation is not composed on this plane")
         return pv.close_ticket(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
+    def _approve_replacement(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "signed", "reason")
+        pv, trust = self.cp.products.get(project_id), self.trust_of()
+        if pv is None or trust is None:
+            raise Unavailable("the project's product validation or the register of the owner's keys cannot be read")
+        entry = trust.register.find(grant["decided_by"], "OWNER_APPROVER", grant["keyid"])
+        return pv.approve_replacement(project_id, target, entry or {})
+
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
     def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import propose_owner_change
+        from asmh.verify.api import independence_problem
         _exactly(target, "requirement", "version", "change", "reason")
         owner = self._owner(project_id, grant)
-        others = [p for p in self.cp.directory.principals if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)]
-        if not others:
-            raise ValidationError("you would be the author of the new version, and its review needs another person with the owner role: "
-                                  "none is in this plane's directory")
-        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"])
+        trust = self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        me = trust.register.find(owner["id"], "OWNER_APPROVER", grant["keyid"])
+        others = {p: independence_problem(me, trust.active(p, "OWNER_APPROVER")) for p in self.cp.directory.principals
+                  if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)}
+        if all(others.values()):
+            raise ValidationError("you would be the author of the new version, and its review and its approval need another person with the "
+                                  "owner role: " + ("; ".join(f"{p}: {why}" for p, why in sorted(others.items()))
+                                                    or "none is in this plane's directory"))
+        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"],
+                                    same_person=[p for p, why in others.items() if why])
 
     def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import withdraw_owner_change

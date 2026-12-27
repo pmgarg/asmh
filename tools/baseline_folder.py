@@ -30,11 +30,13 @@ FILE = "starts.jsonl"
 
 
 def logged(log: Path) -> tuple[int, float | None]:
-    """(calls, charged USD) of a gateway usage log; None when its last line was cut off, so that what the call cost is not known."""
+    """(calls that cost something, charged USD) of a gateway usage log; None when its last line was cut off, so that what the call cost is not
+    known. A call that was refused before it was sent, never sent, or refused by the provider costs nothing: no model answered it."""
     lines = log.read_text().splitlines() if log.exists() else []
     try:
-        return len(lines), sum(json.loads(x).get("charged_usd", 0.0) for x in lines)
-    except ValueError:
+        charged = [float(json.loads(x).get("charged_usd", 0.0)) for x in lines]
+        return sum(c != 0 for c in charged), sum(charged)
+    except (ValueError, TypeError, AttributeError):
         return len(lines), None
 
 
@@ -120,10 +122,15 @@ class BaselineFolder:
         self._add({"stopped": "the provider key was found in the output of a guest", "trial": trial, "salt": salt, "key": _print_of(key, salt)})
 
     def lost(self, trial: str, budget_usd: float) -> dict | None:
-        """What an interrupted trial of an earlier start cost, or None: it never called the model and may run."""
+        """What an interrupted trial of an earlier start cost, or None: no model ever answered it, so it may run (V-XC-03). What its
+        folder holds is set aside, so that the new attempt starts with an empty one."""
         seen = [logged(p) for p in sorted((self.out / trial).glob("sample-*/usage.jsonl"))]
         share = self._shares.get(trial, 0.0)
         if not share and not any(calls for calls, _ in seen):
+            old = self.out / trial
+            if old.exists():
+                n = next(n for n in range(1, 10_000) if not (old.parent / f"unanswered-{n}-{old.name}").exists())
+                old.rename(old.parent / f"unanswered-{n}-{old.name}")
             return None
         known = budget_usd if any(charged is None for _, charged in seen) else sum(charged for _, charged in seen)
         leak = next((x["stopped"] for x in self.lines if "stopped" in x and x["trial"] == trial), None)

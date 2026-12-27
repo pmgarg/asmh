@@ -533,8 +533,9 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
     success rate, as it counts zero in the score (C17.3). An obligation that applies and that a finished trial did not establish has no
     rate: neither success nor failure is known (`not_established` says in how many trials; V-UC-01). The rate of
     complete products of the tasks without an original repository then stands apart, since it can be known when that of all tasks cannot
-    (V-WC-02). The regression rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no
-    regression and no absence of one.
+    (V-WC-02): for every configuration, also for one whose repository tasks all failed, or the two could not be compared (V-XC-04).
+    The regression rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no regression and
+    no absence of one.
     `comparison`: the trials of every configuration, which show what applies to a task that no trial of this one finished."""
     comparison = trials if comparison is None else comparison
     if not any(t.get("metrics") for t in comparison):
@@ -553,7 +554,8 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
         unknown = sum(h is None for h in held)
         out[k] = {"rate": sum(h is True for h in held) / len(held) if held and not unknown else None, "applicable": len(held),
                   **({"not_established": unknown} if unknown else {})}
-    if out["COMPLETE_PRODUCT_SUCCESS"].get("not_established"):
+    if any(t.get("metrics") and t["metrics"]["project"].get("COMPLETE_PRODUCT_SUCCESS") is None
+           and (t.get("task", ""), "COMPLETE_PRODUCT_SUCCESS") in applies for t in comparison):
         held = [bool(t.get("metrics")) and t["metrics"]["project"].get("COMPLETE_PRODUCT_SUCCESS") for t in trials
                 if (task := t.get("task", ""), "REPO_INTEGRATION") not in applies and (task, "COMPLETE_PRODUCT_SUCCESS") in applies]
         known = held and all(h is not None for h in held)
