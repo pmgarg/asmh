@@ -1455,6 +1455,10 @@ class Flow:
         kws = [(k.arg, k.value) for k in e.keywords]
         if sc.depth >= 8 or self.steps > self.BUDGET:
             return
+        cls = self._class(e.func, sc)
+        for n, f in enumerate([x for x in cls.body if isinstance(x, ast.AnnAssign)] if cls is not None and self._method(cls, "__init__") is None else ()):
+            if f.value is not None and n >= len(e.args) and getattr(f.target, "id", "") not in [k for k, _v in kws]:
+                self._follow(f.value, self.module, idx, mode)               # a field of a data class that the call leaves at its default
         target = self._callable(e.func, sc)
         if target is not None:                                              # a function of the test: what it returns
             inner = self._call_scope(target, e, sc)
