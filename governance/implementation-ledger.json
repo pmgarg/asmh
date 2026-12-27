@@ -2225,7 +2225,7 @@
     "record": "governance/phase-exits/phase-0/",
     "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
    },
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2",
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; its scores are quarantined as descriptive since 2026-12-27 (P0EV-01, owner decision 31; candidates/cr-0006-baseline/QUARANTINE.md)",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
     "handoff": "governance/handoffs/cr-0006-baseline.md",
@@ -2384,7 +2384,7 @@
     "record": "governance/phase-exits/phase-0/",
     "owner_acceptance": "Prateek, 2026-12-12 17:26 UTC (implementation thread)"
    },
-   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py",
+   "note": "CR-0006 (approved 2026-12-11): satisfied in phase 0 by a cheap descriptive pipeline baseline; full baselines at S1.15.2; SR-23 promotion check asmh/evals/promotion.py; its scores are quarantined as descriptive since 2026-12-27 (P0EV-01, owner decision 31; candidates/cr-0006-baseline/QUARANTINE.md)",
    "candidate": {
     "branch": "phase0/cr-0006-baselines",
     "handoff": "governance/handoffs/cr-0006-baseline.md",
