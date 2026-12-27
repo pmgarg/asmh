@@ -302,6 +302,7 @@ WAIT_ESCALATION = "WAIT_ESCALATION"          # E2E-09: re-opens a wait whose esc
 REQUIREMENT_REVIEW_CONTROL = "REQUIREMENT_REVIEW_CONTROL"   # SW4-03: re-opens a requirement review whose grant they revoked
 INCREMENT_EXCLUSION = "INCREMENT_EXCLUSION"  # E2E-09: a verified build that is left out of the product for good
 TASK_BUDGET = "TASK_BUDGET"                  # CR-0082: raises the budget of a task its own budget stopped (FR-CP-08)
+QA_REPLACEMENT = "QA_REPLACEMENT"            # CR-0091: a QA manifest that replaces an obligation, approved by another person
 RISK_ASSESSMENT = "RISK_ASSESSMENT"          # CR-0089: the project's risks were assessed; a risk is accepted (FR-POL-13)
 REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
@@ -312,6 +313,7 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
                                                    REQUIREMENT_CHANGE: ("propose", "withdraw"),
+                                                   QA_REPLACEMENT: ("approve",),
                                                    RISK_ASSESSMENT: ("record", "accept"), **PLANE_OPERATIONS}
 
 
