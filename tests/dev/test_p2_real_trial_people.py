@@ -26,7 +26,7 @@ from tests.dev import test_cp23_trial_requirement_review as RR
 from tests.dev.k5_fixtures import typed_phrase
 from tests.dev.owner_protocol import OwnerProtocol
 from tests.dev.owner_signing import owner_key, owner_register
-from tests.dev.test_owner_protocol import protocol_record
+from tests.dev.test_owner_protocol import candidate, paid, protocol_record  # noqa: F401 (candidate: autouse)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -251,7 +251,7 @@ def _paid_baseline(tmp_path, monkeypatch, bundle, entry={}, *, scope=("res-x", "
     key.write_text("synthetic-test-credential-0004")
     vms = Path(tempfile.mkdtemp(prefix="asmh-vms-"))
     signed = OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=scope, key=signer), owner_register(
-        (signer or owner_key())[0])), "test")
+        (signer or owner_key())[0])), "test", paid("res-x"))
     base = S.Baseline(tmp_path / "b", bundle, KS.baseline_controls(
         budget=5.0, ledger_run="res-x-resume-2", key=key, image="asmh-pi-runtime:dev",
         runtime=lambda rec: MicrovmRuntime(tmp_path / "artefacts", vms, recorder=rec)), "python3",

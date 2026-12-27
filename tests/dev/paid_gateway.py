@@ -45,15 +45,16 @@ def gateway(reservation: str, budget_usd: float, *, ledger: Path, classes: froze
 class LaterBroker:
     """The broker's connection, whose session opens with the first call: the service grants one session at a time, and the paired baseline's
     gateway is made (and checked) while the full run still holds its own. Asked at once, at USD 0: would the service take this budget and these
-    prices, with this checkout's code? A session that cannot be had later sends nothing."""
+    prices, with this checkout's code, under the owner's signed `protocol` (tests/dev/owner_protocol.OwnerProtocol)? A session that cannot be had later sends nothing."""
 
-    def __init__(self, reservation: str, budget_usd: float):
+    def __init__(self, reservation: str, budget_usd: float, protocol: Any):
         from asmh.security import zones
-        from asmh.security.broker_zone import LOOK, open_broker
+        from asmh.security.broker_zone import open_broker
         from tests.dev.kvm_real_model_trial import ROOT, base_reservation, model_prices
-        self.ask = {"reservation": base_reservation(reservation), "budget_usd": budget_usd, "prices": model_prices()}
+        self.ask = {"reservation": base_reservation(reservation), "budget_usd": budget_usd, "prices": model_prices(),
+                    "protocol_review": getattr(protocol, "record", None)}
         self.broker, self._lock = None, threading.Lock()
-        open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, **{**self.ask, "reservation": LOOK}).close()
+        open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, look=True, **self.ask).close()
 
     def __call__(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         from asmh.core.api import AsmhError
@@ -71,9 +72,9 @@ class LaterBroker:
     def transport(self) -> "LaterBroker":
         return self
 
-    def report(self, charged_usd: float) -> dict[str, Any] | None:
-        """The broker's own count beside the caller's; None when nothing was sent through it."""
-        return self.broker and self.broker.report(charged_usd)
+    def report(self, booked: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The broker's own count beside the caller's (`booked`: calls, upper_usd, uncertain_usd); None when nothing was sent through it."""
+        return self.broker and self.broker.report(booked)
 
     def close(self) -> None:
         if self.broker is not None:
@@ -81,13 +82,16 @@ class LaterBroker:
 
 
 @contextmanager
-def paid_gateway(reservation: str, budget_usd: float, *, classes: frozenset[str] = frozenset({"SOURCE_CODE"})) -> Iterator[Any]:
-    ledger, key = Path(os.environ["ASMH_MODEL_LEDGER"]), provider_key()
-    later = LaterBroker(reservation, budget_usd) if key is None else None
+def paid_gateway(protocol: Any, *, classes: frozenset[str] = frozenset({"SOURCE_CODE"})) -> Iterator[Any]:
+    """`protocol`: the owner's signed one (tests/dev/owner_protocol.OwnerProtocol): its run's reservation and budget are the gateway's."""
+    from asmh.security.gateway import TRANSPORT_ERROR
+    ledger, key, (reservation, budget_usd) = Path(os.environ["ASMH_MODEL_LEDGER"]), provider_key(), (protocol.run.reservation, protocol.run.budget_usd)
+    later = LaterBroker(reservation, budget_usd, protocol) if key is None else None
     g = gateway(reservation, budget_usd, ledger=ledger, classes=classes, key=key, transport=later)
     try:
         yield g
-        books = later and later.report(sum(r.charged_usd for r in g.records))
+        books = later and later.report({"calls": len(g.records), "upper_usd": sum(r.charged_usd for r in g.records),
+                                        "uncertain_usd": sum(r.charged_usd for r in g.records if r.usage_status == TRANSPORT_ERROR)})
         if books:
             print("BROKER " + json.dumps(books, sort_keys=True), flush=True)
             assert books["agrees"], f"the broker's books and the gateway's do not agree: {books}"

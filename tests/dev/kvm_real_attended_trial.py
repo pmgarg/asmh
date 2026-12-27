@@ -20,4 +20,5 @@ CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_
 def test_one_real_model_trial_that_waits_for_its_owner(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
                                                        pi_image, monkeypatch):  # noqa: F811
     monkeypatch.setattr(K, "CONDUCTOR_OPTS", CONDUCTOR_OPTS)       # read by the environment identity and by drive_trial
-    K._drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image)
+    K._drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image,
+             program="tests/dev/kvm_real_attended_trial.py")

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
@@ -30,6 +31,7 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
 TASK = "S2-T2-compatible-api-extension"
+PROGRAM = "tests/dev/kvm_rm_slice2_t2.py"                 # what the owner signs as the program; the attended file names itself
 IMAGES = {P.NATIVE_IMAGE: "asmh/verify/images/cxx-verifier/build.sh", "asmh-abi-analyzer:dev": "asmh/verify/images/abi/build.sh",
           P.AGENT_IMAGE: "tools/build_pi_cxx_image.sh"}
 
@@ -46,7 +48,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
-    from tests.dev.owner_protocol import owner_signed_protocol
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
     refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
@@ -56,7 +58,8 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    protocol = owner_signed_protocol(K.base_reservation(run), also=(baseline_run(run),))       # EV2-09: signed for both arms of this run
+    paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
+    protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
     K.require_protected_runner()
     build_images()
     K.require_product_vm(artefacts, rootfs)
@@ -65,11 +68,11 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     archive, rep = P.drive(
         TASK, ledger_run=run, budget=budget, state=K.run_state(run), baseline_python="python3",
         archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
-        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=P.AGENT_IMAGE,
+        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=P.AGENT_IMAGE, protocol=protocol,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         plane=lambda allowance, trial_budget, gateways: {
             "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
-            "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
+            "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget, protocol=protocol)},
         policy_bundle=(owner_trust, owner_bundle), policy_activation=activation, protocol=protocol,
         baseline_owner=baseline_owner(protocol, register, producer),
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,

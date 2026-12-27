@@ -7,6 +7,8 @@ Roles and people
 * Two roles with separate credentials: RELEVANCE_REVIEWER (attests that admitted tests are relevant to the task's
   stated behaviour) and HELDOUT_TASK_AUTHOR (signs held-out task packages for Z6 ingestion). A key id is registered
   for one role only, and one role's credential cannot act for the other.
+* One registered identity never holds both OWNER_APPROVER and INDEPENDENT_VERIFIER (owner decision H of 2026-12-27). Two names in the
+  register do not show that two people reviewed: who did the technical review is the record's `review_author`, never the key's name.
 
 Secrets
 * A credential file holds the key. It is created with O_EXCL and mode 0600 by `provision`, and `load_credential`
@@ -347,14 +349,15 @@ class ReviewerRegister:
             if len(active) != len(set(active)):
                 raise ValidationError(f"an identity has two ACTIVE {role} keys; revoke the old one first")
         def holders(role):
-            return {e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
+            return {e["identity"].strip().casefold() for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
-            (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE))
+            (holders(OWNER_APPROVER) & (holders(EVALUATION_SERVICE) | holders(INDEPENDENT_VERIFIER)))
         if both:
             raise ValidationError(f"the same identity holds conflicting roles {sorted(both)}: the held-out task author "
                                   "and the relevance reviewer, and the independent verifier and the author or the "
-                                  "evaluation service, and the owner approver and the evaluation service, must be separate signers")
+                                  "evaluation service, and the owner approver and the evaluation service or the independent "
+                                  "verifier, must be separate signers")
 
     @classmethod
     def load(cls, path: Path) -> "ReviewerRegister":

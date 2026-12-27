@@ -31,6 +31,7 @@ ETC, UNITS, LIB, RUN = Path("/etc/asmh"), Path("/etc/systemd/system"), Path("/va
 SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker"}
 PRICE_FILE = "tests/dev/kvm_real_model_trial.py"
 PRICE_NAMES = ("input_per_mtok", "output_per_mtok", "long_input_per_mtok", "long_output_per_mtok", "long_above_tokens")
+GOVERNANCE_REF, REGISTER = "refs/remotes/origin/governance/phase1-controls", "governance/reviewers/register.json"
 KEY = re.compile(r"^[!-~]{20,300}$")
 
 UNIT = """[Unit]
@@ -83,14 +84,26 @@ def prices(source: Path = SOURCE) -> dict:
             for m, p in found["PRICES"].items()}
 
 
-def document(runner_uid: int, custody: Path, *, total_usd: float, max_run_usd: float) -> dict:
+def owners(source: Path = SOURCE) -> list[dict]:
+    """The owners whose signed protocol opens a broker session: public keys only, from the protected governance branch as GitHub gave it to
+    this clone (never from the checkout of a trial's commit)."""
+    said = subprocess.run(["git", "-C", source, "show", f"{GOVERNANCE_REF}:{REGISTER}"], capture_output=True)
+    if said.returncode != 0:
+        raise Refused(f"this clone has no {GOVERNANCE_REF}: sudo git -C {source} fetch origin")
+    found = [e for e in json.loads(said.stdout)["entries"] if e.get("role") == "OWNER_APPROVER"]
+    if not [e for e in found if e.get("status") == "ACTIVE"]:
+        raise Refused("the reviewer register of the governance branch names no owner with a key in use")
+    return found
+
+
+def document(runner_uid: int, custody: Path, *, total_usd: float, max_run_usd: float, owners: list[dict]) -> dict:
     s, b = custody / SERVICES["signer"], custody / SERVICES["broker"]
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
             "signer": {"user": SERVICES["signer"], "state": str(s), "socket": str(RUN / "asmh-signer/sessions.sock"),
                        "register": str(LIB / "register.json")},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
-                       "total_usd": total_usd, "prices": prices()}}
+                       "total_usd": total_usd, "prices": prices(), "owners": owners}}
 
 
 def unit(service: str, doc: dict) -> str:
@@ -152,7 +165,16 @@ def install(a: argparse.Namespace, do: Steps) -> None:
             pwd.getpwnam(user)
         except KeyError:
             do.run("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
-    doc = document(runner, custody, total_usd=a.total_usd, max_run_usd=a.max_run_usd)
+    try:
+        signers = owners()
+    except Refused as e:
+        if not do.dry:
+            raise
+        signers = []
+        print(f"[dry-run] {e}", flush=True)
+    for e in signers:
+        print(f"{'[dry-run] ' if do.dry else ''}owner whose signature opens a broker session: {e['identity']} {e['key_id']} {e['status']}", flush=True)
+    doc = document(runner, custody, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers)
     venv = BASE / "venv"
     if do.dry or not (venv / "bin/python").exists():
         do.run(a.python, "-m", "venv", "--copies", venv)
@@ -218,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--dry-run", action="store_true")
         if name == "install":
             p.add_argument("--runner", required=True, help="the user the GitHub runner works as")
-            p.add_argument("--total-usd", type=float, required=True, help="the most the broker ever spends, over all trials")
+            p.add_argument("--total-usd", type=float, required=True, help="the most the broker ever spends since its first install, over all trials")
             p.add_argument("--max-run-usd", type=float, default=5.0, help="the highest budget of one trial")
             p.add_argument("--custody", default="/srv/asmh/custody")
             p.add_argument("--python", default="/usr/bin/python3.12")

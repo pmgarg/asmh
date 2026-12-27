@@ -16,4 +16,5 @@ CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_
 
 def test_the_attended_research_slice(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     monkeypatch.setattr(K, "CONDUCTOR_OPTS", CONDUCTOR_OPTS)       # read by the environment identity and by drive_trial
+    monkeypatch.setattr(RUN, "PROGRAM", "tests/dev/kvm_rm_attended_research_slice.py")
     RUN.test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image)

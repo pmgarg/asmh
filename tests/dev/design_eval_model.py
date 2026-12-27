@@ -70,11 +70,10 @@ class Completion:
                 "input_tokens": sum(r.input_tokens for r in rows), "output_tokens": sum(r.output_tokens for r in rows)}
 
 
-def owner_admits(run: Mapping[str, Any], protocol: Any, trust: Any, state: Path, wait: float) -> str:
+def owner_admits(protocol: Any, trust: Any, state: Path, wait: float) -> str:
     """The owner's signature that this set's texts may go to the provider, on a project of the run's own. Returns the project's id.
     Every case is played on a throwaway plane in memory; this one admission, bound to the set's digest, is what the paid run rests on."""
-    from tests.dev.kvm_real_model_trial import base_reservation
-    if why := protocol.problems(base_reservation(run["reservation"]), trust):
+    if why := protocol.problems(trust):
         raise PolicyDenied("refused: " + "; ".join(why) + "; nothing was sent", issues=why)
     people = owner_admission.owners(trust, state / "review")
     if not people:
@@ -110,15 +109,16 @@ def evaluate(complete: Any, out: Path, work: Path, registry: Any, cases: str = "
 def test_the_set_with_the_configured_model(tmp_path, base_registry):
     from asmh.evals.reviewers import ReviewerTrust
     from tests.dev import kvm_real_model_trial as K
-    from tests.dev.owner_protocol import owner_signed_protocol
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     run = paid_run(os.environ)
-    protocol = owner_signed_protocol(K.base_reservation(run["reservation"]))   # EV2-09: signed for exactly this run, or nothing is opened
+    # EV2-09, CR-0098: signed for exactly this run, or nothing is opened
+    protocol = owner_signed_protocol(PaidRun(K.base_reservation(run["reservation"]), run["budget_usd"], "tests/dev/design_eval_model.py", K.MODEL_ID))
     K.require_protected_runner()
     kept = os.environ.get("ASMH_KVM_REPORT")
     out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or (Path(kept).parent / "design-eval" if kept else tmp_path / "out"))
     try:
-        with paid_gateway(run["reservation"], run["budget_usd"], classes=CLASSES) as g:      # no way to the provider: nobody is asked to sign
-            owner_admits(run, protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
+        with paid_gateway(protocol, classes=CLASSES) as g:      # no way to the provider: nobody is asked to sign
+            owner_admits(protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
             report = evaluate(Completion(g), out, tmp_path / "w", base_registry, os.environ.get("ASMH_DESIGN_EVAL_CASES", ""))
     finally:
         if kept and (out / "report.json").is_file():      # the workflow prints this file, also of a run that broke off

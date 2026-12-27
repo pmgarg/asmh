@@ -59,6 +59,7 @@ def _check_project(project_id: str) -> str:
 class Principal:
     identity: str
     projects: frozenset[str]
+    session: str | None = None             # the signer service's session the caller's certificate belongs to
 
 
 class ProjectKms:
@@ -103,18 +104,40 @@ class ProjectKeyring:
         """True once the project was retired: no key is ever made or used for it again."""
         return self.retired_path.exists() and project in json.loads(self.retired_path.read_text())
 
+    def _keys_on_disk(self, project: str = "prj_*", identity: str = "*") -> list[Path]:
+        """The version folders with a public key: a complete pair, or what is left of one that was retired or revoked."""
+        return [p.parent for p in self.dir.glob(f"{project}/{identity}/v*/cosign.pub")]
+
+    def _entries(self) -> list[dict[str, Any]]:
+        """The register. Keys without one are a loss for the operator to repair, never "no key history" (V-XE-06): new keys would be made
+        in the place of the old ones, and a revoked key's status forgotten."""
+        if self.register_path.exists():
+            return json.loads(self.register_path.read_text())
+        if self.retired_path.exists() or self._keys_on_disk():
+            raise Unavailable(f"the key register {self.register_path} is gone but keys or retirements are there: the signer's operator "
+                              "restores it from a backup; no key is made or used until then")
+        return []
+
     @contextmanager
     def _locked(self) -> Iterator[list[dict[str, Any]]]:
         with open(self.dir / ".lock", "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
-            entries = json.loads(self.register_path.read_text()) if self.register_path.exists() else []
+            entries = self._entries()
+            if not self.register_path.exists():                    # before the first key: from now on its absence is a loss
+                self._write([])
             before = json.dumps(entries, sort_keys=True)
             yield entries
             if json.dumps(entries, sort_keys=True) != before:
-                tmp = self.register_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(entries, indent=1, sort_keys=True))
-                tmp.replace(self.register_path)
+                self._write(entries)
                 self._publish()
+
+    def _write(self, entries: list[dict[str, Any]]) -> None:
+        tmp = self.register_path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            f.write(json.dumps(entries, indent=1, sort_keys=True))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(self.register_path)
 
     def publish(self, path: Path) -> None:
         """From now on `path` is a copy of the register that every user can read, renewed with every change, also by the operator's
@@ -133,17 +156,18 @@ class ProjectKeyring:
 
     def records(self) -> list[dict[str, Any]]:
         """The public key register (every version, with its status) for verifiers."""
-        return json.loads(self.register_path.read_text()) if self.register_path.exists() else []
+        return self._entries()
 
     def _keydir(self, project: str, identity: str, version: int) -> Path:
         return self.dir / project / identity / f"v{version}"
 
     def _new(self, entries: list[dict[str, Any]], project: str, identity: str) -> dict[str, Any]:
-        version = 1 + max([e["version"] for e in entries if (e["project_id"], e["identity"]) == (project, identity)],
-                          default=0)
+        # a key that the register does not name (a crash, or an older register put back) is left where it is
+        version = 1 + max([e["version"] for e in entries if (e["project_id"], e["identity"]) == (project, identity)]
+                          + [int(p.name[1:]) for p in self._keys_on_disk(project, identity)], default=0)
         d = self._keydir(project, identity, version)
         if d.exists():
-            shutil.rmtree(d)          # left by a crash before its register entry was written: never registered, unused
+            shutil.rmtree(d)          # half a key pair, left by a crash: never registered, unused
         d.parent.mkdir(parents=True, exist_ok=True)
         for p in (self.dir / project, self.dir / project / identity):
             os.chmod(p, 0o700)
@@ -270,7 +294,7 @@ class ProjectSigningService(SigningService):
             self._record(who, "REFUSED", "no_active_key", payload_type, payload, None, project_id)
             raise
         env = sign_envelope(payload, payload_type, [signer])
-        self._record(who, "SIGNED", "ok", payload_type, payload, signer.keyid, project_id)
+        self._record(who, "SIGNED", "ok", payload_type, payload, signer.keyid, project_id, principal.session)
         return env
 
 

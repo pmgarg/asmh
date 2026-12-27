@@ -74,12 +74,12 @@ from asmh.security.model_routes import (DATA_CLASSES, ModelRoute, RoutedGateway,
 
 # checkpoint 27 CP26-04: what a gateway settlement rests on, for the K5 usage producer's exact reconciliation
 # (asmh.api.usage): the pinned usage protocol version and the superseded ones, the settlement bases and TTL tiers
-from asmh.security.gateway import (CACHE_WRITE_FACTOR, CACHE_WRITE_FACTOR_1H, COMPLETE as USAGE_COMPLETE,  # noqa: F401,E402
+from asmh.security.gateway import (CACHE_WRITE_FACTOR, CACHE_WRITE_FACTOR_1H, COMPLETE as USAGE_COMPLETE, TRANSPORT_ERROR as USAGE_TRANSPORT_ERROR,  # noqa: F401,E402
                                    MAXIMUM as SETTLED_AT_MAXIMUM, MEASURED as SETTLED_MEASURED, PROTOCOL as _PROTOCOL,
                                    SPLIT_FIELDS as TTL_SPLIT_FIELDS, SUPERSEDED_PROTOCOLS as SUPERSEDED_USAGE_PROTOCOLS)
 USAGE_PROTOCOL_VERSION = _PROTOCOL.version
 
-__all__ += ["CACHE_WRITE_FACTOR", "CACHE_WRITE_FACTOR_1H", "USAGE_COMPLETE", "SETTLED_AT_MAXIMUM", "SETTLED_MEASURED",
+__all__ += ["CACHE_WRITE_FACTOR", "CACHE_WRITE_FACTOR_1H", "USAGE_COMPLETE", "USAGE_TRANSPORT_ERROR", "SETTLED_AT_MAXIMUM", "SETTLED_MEASURED",
             "TTL_SPLIT_FIELDS", "SUPERSEDED_USAGE_PROTOCOLS", "USAGE_PROTOCOL_VERSION"]
 from asmh.security.broker_zone import BrokerTransport  # noqa: F401,E402
 __all__ += ["BrokerTransport", "Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
