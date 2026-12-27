@@ -23,6 +23,7 @@ from asmh.evals import standing_maintenance as SM
 from asmh.security import restore as R
 from asmh.security import zones
 from asmh.security.api import Kms, refuse_foreign_code_as_root
+from tests.dev.as_root import needs_root
 from tests.dev.owner_signing import owner_register
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
@@ -33,7 +34,6 @@ from tests.dev.test_vzb_data_protection import _run, _two
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "setup_data_protection.sh"
 OWN = "/opt/asmh-zones/"
-as_root = pytest.mark.skipif(os.geteuid() != 0, reason="needs root to change the user")
 
 
 # ------------------------------------------------------------------------------------------------ V-YBB-01: what the guides say
@@ -73,7 +73,7 @@ def test_the_scan_of_the_guides_sees_what_it_is_for(line, bad):
 
 
 # ------------------------------------------------------------------------------------------------ V-YBB-01: the tools refuse
-@as_root
+@needs_root
 @pytest.mark.parametrize("what", ["file of another user", "file others may write", "folder above it", "nothing"])
 def test_a_command_as_root_refuses_a_tree_that_is_not_roots(tmp_path, monkeypatch, what):
     monkeypatch.setattr(zones.sys, "prefix", zones.sys.base_prefix)                          # this test's environment is not the matter
@@ -98,7 +98,7 @@ def test_a_command_as_root_refuses_a_tree_that_is_not_roots(tmp_path, monkeypatc
         refuse_foreign_code_as_root(top)
 
 
-@as_root
+@needs_root
 def test_the_setup_script_refuses_the_same(tmp_path):
     copy = tmp_path / "a" / "tools"
     copy.mkdir(parents=True, mode=0o755)
@@ -112,7 +112,7 @@ def test_the_setup_script_refuses_the_same(tmp_path):
     assert r.returncode == 2 and "not root's alone" in r.stderr and "WENT ON" not in r.stdout
 
 
-@as_root
+@needs_root
 def test_the_setup_script_follows_no_link_of_the_runners_user(tmp_path):
     """The tops of the volumes are open to the runner's group: a link there, or in the runner's home, led root to another file."""
     for p in (tmp_path, *tmp_path.parents[:-1]):
@@ -201,7 +201,7 @@ def _as_nobody(work):
     return there
 
 
-@as_root
+@needs_root
 def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(runners):
     d = runners
 
@@ -239,7 +239,7 @@ def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(ru
     assert d.fork(_as_nobody(look))[1] == ("ok", [])                                          # its memory has the keys
 
 
-@as_root
+@needs_root
 def test_a_link_of_the_runners_user_leads_the_key_commands_nowhere(runners, tmp_path):
     d, theirs = runners, tmp_path / "root-only"
     theirs.mkdir(mode=0o700)
@@ -253,7 +253,7 @@ def test_a_link_of_the_runners_user_leads_the_key_commands_nowhere(runners, tmp_
     assert list(theirs.iterdir()) == [] and theirs.stat().st_uid == 0
 
 
-@as_root
+@needs_root
 def test_leaving_root_fails_closed_and_leaves_a_deployment_of_roots_own_alone(runners, tmp_path):
     d = runners
     said, why = d.fork(lambda: D.leave_root(tmp_path / "none"))[1]
@@ -269,7 +269,7 @@ def test_leaving_root_fails_closed_and_leaves_a_deployment_of_roots_own_alone(ru
     assert d.fork(lambda: (D.leave_root(d.config), os.geteuid())[1])[1] == ("ok", 0)
 
 
-@as_root
+@needs_root
 def test_no_key_is_read_from_a_tree_that_is_not_roots(runners, monkeypatch):
     import asmh.security.api as A
     monkeypatch.setattr(A, "refuse_foreign_code_as_root", lambda: (_ for _ in ()).throw(PolicyDenied("not root's alone")))

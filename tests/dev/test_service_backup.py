@@ -30,6 +30,7 @@ from asmh.security.broker_zone import SpendBook
 from asmh.security.signer_deploy import keyring
 from asmh.security.toolchain import cache_dir
 from tests.dev import zone_services as Z
+from tests.dev.as_root import needs_root
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
 from tests.dev.test_controller_retention import Session, _fill
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401
@@ -186,7 +187,7 @@ def test_the_runners_user_sees_a_sealed_part_only(host, tmp_path):
     assert seal not in raw and host.prj.encode() not in raw
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs root to be another user")
+@needs_root
 def test_the_services_files_are_read_by_their_own_user(host):
     """A link that a service's user put there leads to what that user may read and no further."""
     secret = host.root / "roots-own"
@@ -469,7 +470,7 @@ def test_restore_services_refuses_a_foreign_tree_before_it_asks_for_the_passphra
         KR.restore_services(tmp_path / "c", tmp_path / "x", PASS, tmp_path / "y")
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs root to be another user")
+@needs_root
 def test_the_runners_user_is_told_to_use_sudo(host):
     with SB._as(pwd.getpwnam("nobody"), lambda out: out.write(_refusal(host).encode())) as f:
         assert "run this command with sudo" in f.read().decode()

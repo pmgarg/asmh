@@ -456,10 +456,10 @@ _SWITCHES = {"python": (r"-[bBdEIOPqsSuv]+|-[WX].+", r"-[WX]"), "sh": _SHELL, "b
              "node": (r"--(enable-source-maps|no-warnings|no-deprecation|trace-warnings|max-old-space-size=\d+)", r"(?!)"), "ruby": _NONE, "perl": _NONE, "php": _NONE}
 # the variables by which the loader, one of these interpreters or npm takes in code or options: never set by a start command
 _LOADS = re.compile(r"LD_.*|GCONV_PATH|GLIBC_TUNABLES|PATH|BASH_ENV|BASH_FUNC_.*|SHELLOPTS|BASHOPTS|PS4|IFS|(?i:npm_config_.*)"
-                    r"|PYTHON(PATH|HOME|STARTUP|USERBASE|PLATLIBDIR|PYCACHEPREFIX|EXECUTABLE|BREAKPOINT|INSPECT)"
+                    r"|PYTHON(PATH|SAFEPATH|HOME|STARTUP|USERBASE|PLATLIBDIR|PYCACHEPREFIX|EXECUTABLE|BREAKPOINT|INSPECT)"
                     r"|NODE_(OPTIONS|PATH|REPL_EXTERNAL_MODULE)|(JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|CLASSPATH"
                     r"|PERL(5?LIB|5OPT|5DB)|RUBY(OPT|LIB)|GEM_(HOME|PATH)|PHPRC|PHP_INI_SCAN_DIR")
-FORMS = ("accepted are a file of the candidate; python, sh, bash, dash, node, ruby, perl, php or `java -jar` with a file of the candidate next, "
+FORMS = ("accepted are a file of the candidate, named with a slash (./start.sh); python, sh, bash, dash, node, ruby, perl, php or `java -jar` with a file of the candidate next, "
          "and for python a folder with __main__.py or -m and a module of the candidate; `npm start` or `npm run NAME` with the candidate's package.json; `env NAME=value` before any of them")
 
 
@@ -482,7 +482,7 @@ def _start_problem(argv: list[str], files: Collection[str]) -> str:
         return PurePosixPath(name.removeprefix("/ws/")).as_posix() in files
     if not argv:
         return "it is empty"
-    if own(argv[0]):
+    if "/" in argv[0] and own(argv[0]):                             # a first word without a slash is looked up in PATH, never in the candidate (V-SBX-02)
         return ""
     if not re.fullmatch(r"(/usr/(local/)?bin/|/bin/)?[A-Za-z][A-Za-z0-9.+_-]*", argv[0]):
         return f"{argv[0]:.80} is neither a file of the candidate nor an installed program"
@@ -501,9 +501,11 @@ def _start_problem(argv: list[str], files: Collection[str]) -> str:
     if not python and program not in _SWITCHES:
         return f"{program:.80} is not an interpreter that starts the file it is given"
     alone, valued = _SWITCHES["python" if python else program]
-    words = iter(rest)
+    words, elsewhere = iter(rest), False
     for a in words:
         if python and a == "-m":
+            if elsewhere:                                           # with -I or -P the module is looked up among the installed ones only
+                return "-m after -I or -P starts an installed module"
             at = (module := next(words, "")).replace(".", "/")
             return "" if own(f"{at}.py") or own(f"{at}/__main__.py") else f"the module {module:.80} is not in the candidate"
         if own(a) or python and own(f"{a}/__main__.py"):
@@ -512,6 +514,7 @@ def _start_problem(argv: list[str], files: Collection[str]) -> str:
             next(words, "")
         elif not re.fullmatch(alone, a):
             return f"{a:.80} comes before any file of the candidate"
+        elsewhere = elsewhere or python and re.fullmatch(r"-[A-Za-z]*[IP][A-Za-z]*", a) is not None and a[1] not in "WX"
     return "it names no file of the candidate"
 
 
