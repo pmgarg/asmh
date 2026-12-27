@@ -1,23 +1,25 @@
 """The services of zone Z2 (signer; broker) as a deployment runs them: each a process of its own operating system user (HLD section 8,
 "Process and identity"; security architecture section 4; owner decision 12 of 2026-12-27).
 
-* **Deployment file.** `/etc/asmh/zones.json`, written by the owner's `tools/setup_zones.sh` as root: which user each service has, where
+* **Deployment file.** `/etc/asmh/zones.json`, written by the owner's `tools/setup_zones.py` as root: which user each service has, where
   its socket and state lie and which user may open a session. A caller reads it and can write none of it.
 * **Session.** A caller opens a session over the service's Unix socket. The kernel names both ends (SO_PEERCRED): the service serves the
   one user of the deployment file, the caller speaks only with the service's own user. The answer holds client certificates for this
   session; the calls themselves are mTLS. The caller keeps the keys in memory no file names (:class:`Credential`) and makes its memory
   unreadable for other processes of its user. The certificates count while the connection is open: the session ends with its process.
 * **What a session does not prove.** Any process of the permitted user may open a session while nobody holds the same scope. A service
-  therefore gives a scope to one session at a time and counts what it did for whom, so a use beside the trial shows.
+  therefore gives a scope to one session at a time and counts what it did for which session, so a use beside the trial shows.
 * :func:`separation_problems` asks, as the caller, whether the separation is real here: other users, state and code out of reach, and no
-  way for the caller's account to become root without a password (a Docker daemon that runs as root is one)."""
+  known way for the caller's account to become root without a password (a Docker daemon that runs as root is one)."""
 from __future__ import annotations
 
 import ctypes
+import grp
 import hashlib
 import json
 import os
 import pwd
+import re
 import socket
 import ssl
 import stat
@@ -34,6 +36,11 @@ DEPLOYMENT = Path("/etc/asmh/zones.json")
 FORMAT = "asmh-zones/1"
 SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker"}
 ROOT_HELPERS = frozenset({"/usr/local/sbin/asmh-bench-net"})      # tools/host/asmh-bench-net: takes a slot number and nothing else
+UNIT_FILES = tuple(f"/etc/systemd/system/{user}.service" for user in SERVICES.values())
+SUDO_TAGS = frozenset({"NOPASSWD:", "NOEXEC:", "NOFOLLOW:", "NOMAIL:", "LOG_INPUT:", "LOG_OUTPUT:"})   # any other changes what may run, or how
+SUDO_DEFAULTS = re.compile(r"!\s*(?:authenticate|env_reset)\b|(?<!!)\bsetenv\b|\bexempt_group\b|"
+                           r"\benv_(?:keep|check)\b[^,]*?(?:\*|\b(?:BASH_ENV|BASHOPTS|SHELLOPTS|PS4|ENV|LD_\w+|PYTHON\w+|PERL\w+)\b)")
+ROOT_GROUPS = frozenset({"disk", "shadow", "kmem", "lxd", "incus-admin", "libvirt"})
 SOURCE = Path(__file__).resolve().parents[2]
 MAX_LINE, MAX_SESSIONS, OPENING_S = 1 << 20, 8, 30.0
 CLOSING_S = 10.0                       # how long a caller waits for the service to end its session
@@ -227,9 +234,12 @@ class ServiceSession:
     def _ask(self, doc: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
             try:
-                self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                try:
+                    self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                except OSError:                                          # it may have refused and closed before it was asked (V-XA-05)
+                    pass
                 reply = _line(self._file)
-            except OSError as e:
+            except (OSError, ValidationError) as e:
                 raise Unavailable(f"the {self.service} service did not answer: {type(e).__name__}") from None
         if reply is None:
             raise Unavailable(f"the {self.service} service ended the session")
@@ -253,7 +263,7 @@ class ServiceSession:
 
 
 # ---------------------------------------------------------------------------------------- is the separation real here?
-def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path = SOURCE) -> list[str]:
+def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path = SOURCE, units: tuple[str, ...] = UNIT_FILES) -> list[str]:
     """Why a program of this account could use the services' keys without them (empty: it could not, as far as asked here). Asked as the
     caller's own user, by trying: nothing is read or changed."""
     if os.geteuid() == 0:
@@ -284,10 +294,32 @@ def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path 
         out.append("signer and broker share one user")
     if os.access(doc["signer"].get("register", ""), os.W_OK):
         out.append("this account can write the published key register")
-    code = Path(doc.get("code") or "/nonexistent")
-    for p in (code, code / "asmh", code / "asmh" / "security" / "zones.py", Path(doc.get("python") or "/nonexistent")):
+    python = Path(doc.get("python") or "/nonexistent")
+    trees = [Path(doc.get("code") or "/nonexistent")]
+    if (python.parent.parent / "pyvenv.cfg").exists():               # with its packages and, beside it, the signer's programs
+        trees += [python.parent.parent, python.parent.parent.parent / "bin"]
+    for p in (*trees, python):
         out += _writable(p, "the services' code")
+    for p in trees:
+        out += _tree_writable(p, "the services' code")
+    for unit in units:
+        if os.path.lexists(unit):
+            out += _writable(Path(unit), "a service's unit file")
     return out + root_ways() + lost_limits()
+
+
+def _tree_writable(root: Path, what: str) -> list[str]:
+    """The first thing under `root` that somebody who is not root could change."""
+    for where, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            p = os.path.join(where, name)
+            try:
+                st = os.lstat(p)
+            except OSError as e:
+                return [f"{what} cannot be asked for ({type(e).__name__}: {p})"]
+            if st.st_uid != 0 or not stat.S_ISLNK(st.st_mode) and os.access(p, os.W_OK):
+                return [f"{what} can be changed by somebody who is not root ({p})"]
+    return []
 
 
 def _writable(path: Path, what: str) -> list[str]:
@@ -311,20 +343,23 @@ def _said(*argv: str) -> tuple[int, str]:
         return 1, type(e).__name__
 
 
-def root_ways(*, sockets: tuple[str, ...] = ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock"),
+def root_ways(*, sockets: tuple[str, ...] = ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
+                                             "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket",
+                                             "/var/lib/incus/unix.socket", "/run/libvirt/libvirt-sock"),
               interop: str = "/proc/sys/fs/binfmt_misc", mounts: str = "/proc/mounts") -> list[str]:
-    """How a program of this account becomes root without a password: every boundary between users is then only a convention."""
+    """The ways of these kinds by which a program of this account becomes root without a password: every boundary between users is then
+    only a convention. A list of known ways, asked by trying where that changes nothing; it cannot show that there is no other."""
     out = [f"this account can write {s}: a container started there as root reads every file (rootless Docker: tools/setup_zones.md)"
            for s in sockets if os.access(s, os.W_OK)]
     code, text = _said("docker", "info", "--format", "{{json .SecurityOptions}}")
     if code == 0 and "name=rootless" not in text and not out:
         out.append("the Docker daemon this account uses is not rootless: a container started there as root reads every file")
+    out += [f"this account is in the group {g}, which opens root's files or programs" for g in sorted(_groups() & ROOT_GROUPS)]
+    if _said("sudo", "-n", "true")[0] == 0:
+        out.append("sudo runs 'true' for this account without a password, so it runs more than the root helpers")
     code, text = _said("sudo", "-n", "-l")
     if code == 0:
-        allowed = [part.strip() for line in text.splitlines() if "NOPASSWD:" in line for part in line.split("NOPASSWD:", 1)[1].split(",")]
-        out += [f"sudo runs {a!r} for this account without a password" for a in allowed if a not in ROOT_HELPERS]
-        for helper in ROOT_HELPERS & set(allowed):
-            out += _writable(Path(helper), "a root helper")
+        out += _sudo_rules(text)
     try:
         doors = [p for p in Path(interop).glob("WSLInterop*") if p.read_text().startswith("enabled")]
     except OSError:
@@ -338,6 +373,39 @@ def root_ways(*, sockets: tuple[str, ...] = ("/run/docker.sock", "/run/container
     out += [f"a Windows drive is mounted and writable ({r[1]}): what starts there may start `wsl.exe -u root`" for r in rows
             if len(r) > 3 and r[2] in ("9p", "drvfs") and r[0][1:2] == ":" and os.access(r[1].replace("\\040", " "), os.W_OK)]
     return out
+
+
+def _groups() -> set[str]:
+    names = set()
+    for g in {os.getegid(), *os.getgroups()}:
+        try:
+            names.add(grp.getgrgid(g).gr_name)
+        except KeyError:
+            pass
+    return names
+
+
+def _sudo_rules(text: str) -> list[str]:
+    """What `sudo -n -l` lists beyond the root helpers, each as a plain NOPASSWD rule."""
+    head, _, rules = text.partition("may run the following commands")
+    out, lines = [], (rules or text).splitlines()
+    loose = SUDO_DEFAULTS.search(" ".join(head.split()) if rules else "")
+    if loose:
+        out.append(f"sudo's defaults for this account hold {loose.group(0)!r}: a program or its environment then passes unasked")
+    helpers = set()
+    for line in lines:
+        tags = set(re.findall(r"\b[A-Z_]+:", line))
+        if "NOPASSWD:" not in tags:
+            continue
+        for part in re.split(r"\b[A-Z_]+:", line, maxsplit=1)[1].split(","):
+            command = re.sub(r"\b[A-Z_]+:", "", part).strip()
+            if command not in ROOT_HELPERS:
+                out.append(f"sudo runs {command!r} for this account without a password")
+            elif tags - SUDO_TAGS:
+                out.append(f"sudo runs {command!r} for this account with {' '.join(sorted(tags - SUDO_TAGS))} an environment of its choice")
+            else:
+                helpers.add(command)
+    return out + [p for h in sorted(helpers) for p in _writable(Path(h), "a root helper")]
 
 
 def lost_limits() -> list[str]:

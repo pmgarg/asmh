@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from importlib import resources
 from statistics import fmean
@@ -440,6 +441,41 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
     return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
                                         body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")), scope=tuple(scope)),
                          _VERIFIED)
+
+
+CLOCK_SKEW = timedelta(minutes=10)              # between the owner's machine and the one that asks
+
+
+def review_problems(review: Any, protocol: Mapping[str, Any], reservation: str, trust: Any) -> list[str]:
+    """Why this verified review does not cover a paid run on `reservation` now (owner decision EV2-09 of 2026-12-27); `trust`: a
+    ReviewerTrust over the governance reviewer register."""
+    from asmh.core.api import utc_of
+    from asmh.evals.reviewers import OWNER_APPROVER
+    if not getattr(review, "verified", False):
+        return ["the review of the evaluation protocol is not a verified owner-signed record"]
+    out = []
+    if review.decision != "APPROVED":
+        out.append(f"the owner's decision on the evaluation protocol is {review.decision}")
+    if review.protocol_digest != protocol_digest(protocol):
+        out.append("the owner approved another version of the evaluation protocol")
+    when, key = utc_of(review.reviewed_at), trust.register.find(review.reviewer, OWNER_APPROVER, review.signer_key_id) or {}
+    made = utc_of(key.get("provisioned_at"))
+    if when is None or when > datetime.now(timezone.utc) + CLOCK_SKEW or (made is not None and when < made - CLOCK_SKEW):
+        out.append(f"the owner's approval is dated {review.reviewed_at}: in the future, or before the key that signed it was made")
+    if reservation not in review.scope:
+        out.append(f"the owner's approval of the evaluation protocol is not for {reservation} but for {list(review.scope) or 'no paid run'}")
+    return out + review.authority_problems(trust)
+
+
+def protocol_review_problems(record: Any, reservation: str, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The same of a record that somebody else brings, for the protocol packaged here; `entries`: the register entries that count."""
+    from asmh.core.api import AsmhError
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    try:
+        trust = ReviewerTrust(ReviewerRegister(list(entries)))
+        return review_problems(verify_protocol_review(record, trust), load_protocol(), reservation, trust)
+    except (AsmhError, KeyError, TypeError, ValueError, RecursionError) as e:
+        return [f"the review of the evaluation protocol is refused: {type(e).__name__}: {e}"]
 
 
 _COMMIT = re.compile(r"^[0-9a-f]{40}\Z")

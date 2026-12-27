@@ -11,10 +11,21 @@ from typing import Any
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerService
 from asmh.security.signer_deploy import SignerSessions
+from tests.dev.owner_signing import owner_key
 from tests.dev.protected_composition import TRUST_FILE
 
 PRICE = {"input_per_mtok": 2.0, "output_per_mtok": 10.0}
 MODEL = "claude-test-1"
+
+
+def owners() -> list[dict]:
+    return [owner_key()[0]]
+
+
+def signed_for(*reservations: str, **kw: Any) -> dict:
+    """The test owner's signed review of the packaged evaluation protocol for these reservations."""
+    from tests.dev.test_owner_protocol import protocol_record
+    return protocol_record(scope=reservations, **kw)
 
 
 def deployment(root: Path, **broker: Any) -> Path:
@@ -30,7 +41,7 @@ def deployment(root: Path, **broker: Any) -> Path:
         "format": zones.FORMAT, "runner_uid": os.geteuid(), "code": str(zones.SOURCE), "python": "/usr/bin/python3",
         "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
-                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, **broker}}))
+                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
     return path
 
 

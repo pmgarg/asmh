@@ -13,13 +13,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT, OwnerPolicyRefused, protected_register
 
-CLOCK_SKEW = timedelta(minutes=10)              # between the owner's machine and the runner
 REVIEWS_DIR = "governance/reviews/evaluation-protocol"
 REGISTER_PATH = "governance/reviewers/register.json"
 
@@ -37,25 +35,12 @@ class OwnerProtocol:
     protocol: Mapping[str, Any]
     review: Any                          # asmh.evals.protocol.ProtocolReview, verified
     source: str
+    record: Mapping[str, Any] | None = None      # the owner's signed record itself: the broker service checks it again
 
     def problems(self, reservation: str, trust: Any) -> list[str]:
         """Why this review does not cover a paid run on `reservation` now; `trust`: the governance reviewer register."""
-        from asmh.core.api import utc_of
-        from asmh.evals.api import OWNER_APPROVER, protocol_digest
-        r, out = self.review, []
-        if not getattr(r, "verified", False):
-            return ["the review of the evaluation protocol is not a verified owner-signed record"]
-        if r.decision != "APPROVED":
-            out.append(f"the owner's decision on the evaluation protocol is {r.decision}")
-        if r.protocol_digest != protocol_digest(self.protocol):
-            out.append("the owner approved another version of the evaluation protocol")
-        when, key = utc_of(r.reviewed_at), trust.register.find(r.reviewer, OWNER_APPROVER, r.signer_key_id) or {}
-        made = utc_of(key.get("provisioned_at"))
-        if when is None or when > datetime.now(timezone.utc) + CLOCK_SKEW or (made is not None and when < made - CLOCK_SKEW):
-            out.append(f"the owner's approval is dated {r.reviewed_at}: in the future, or before the key that signed it was made")
-        if reservation not in r.scope:
-            out.append(f"the owner's approval of the evaluation protocol is not for {reservation} but for {list(r.scope) or 'no paid run'}")
-        return out + r.authority_problems(trust)
+        from asmh.evals.api import review_problems
+        return review_problems(self.review, self.protocol, reservation, trust)
 
     def as_report(self) -> dict:
         r = self.review
@@ -82,7 +67,8 @@ def owner_signed_protocol(reservation: str, *, also: Sequence[str] = (), record:
                                    f"(tools/reviewer_cli.py protocol-review {sign}): {e}") from None
     try:
         trust = ReviewerTrust(ReviewerRegister(json.loads(protected_register(root, REGISTER_PATH) if register is None else register)["entries"]))
-        got = OwnerProtocol(proto, verify_protocol_review(json.loads(raw), trust), source)
+        signed = json.loads(raw)
+        got = OwnerProtocol(proto, verify_protocol_review(signed, trust), source, signed)
     except (AsmhError, KeyError, TypeError, ValueError, RecursionError) as e:
         raise OwnerProtocolRefused(f"the review {source} of the evaluation protocol is refused: {e}") from None
     if problems := list(dict.fromkeys(p for x in (reservation, *also) for p in got.problems(x, trust))):

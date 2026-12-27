@@ -7,11 +7,13 @@ It runs under its own operating system user and holds the provider's key and the
 has neither. The caller opens a session for its trial's base reservation (asmh/security/zones.py) and sends each call over mTLS. For
 every call the service's own `ModelGateway` checks the request, holds its highest price in the :class:`SpendBook`, sends it to the one
 allowed host through the deny floor, with the key as a header, and settles with what the provider reported. The owner's limits lie in the
-deployment file, which only root writes: the highest budget of one trial and the most this service ever spends.
+deployment file, which only root writes: the highest budget of one trial and the most this service ever spends. A session opens only for
+a reservation that an owner signed the evaluation protocol for (owner decision 4): the caller brings the signed review, the service checks it
+against the owners' public keys in the deployment file, so a program of the caller's account without such a trial cannot spend.
 
 What stays with the caller, as control plane data: which run may call at all (data admission, policy, inventory), the reservation in the
 governance ledger, the run's and the project's budget. Its own gateway settles the same answer once more, so both books must agree
-(tests/dev/protected_composition.py compares them)."""
+(tests/dev/protected_composition.py compares them): the book here is kept by session, and a trial knows which sessions were its own."""
 from __future__ import annotations
 
 import argparse
@@ -25,9 +27,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError, body_length
 from asmh.security import gateway as G
 from asmh.security.model_routes import redact_request
 from asmh.security.sandbox import trust_zones
@@ -36,7 +38,6 @@ from asmh.security.signer_server import SignerCa, fingerprint
 from asmh.security.zones import Credential, ServiceSession, SessionDesk, code_facts, own_state
 
 ANSWER, NOT_SENT, LOST = "ANSWER", "NOT_SENT", "LOST"
-LOOK = "look"
 OUTCOME, WHY = "x-asmh-broker", "x-asmh-broker-why"
 RESERVATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
 
@@ -55,7 +56,8 @@ class SpendBook:
         self.path, self.total, self._lock = Path(path), _usd(total_usd, "total_usd"), threading.Lock()
         self._rows: dict[str, dict[str, Any]] = json.loads(self.path.read_text()) if self.path.exists() else {}
         for row in self._rows.values():
-            row["spent"] += sum(row["held"].values())
+            for session, amount in row["held"].values():
+                row["spent"][session] = row["spent"].get(session, 0.0) + amount
             row["held"] = {}
         self._write()
 
@@ -69,21 +71,35 @@ class SpendBook:
 
     @staticmethod
     def _used(row: Mapping[str, Any]) -> float:
-        return row["spent"] + sum(row["held"].values())
+        return sum(row["spent"].values()) + sum(amount for _, amount in row["held"].values())
 
-    def open(self, reservation: str, budget: float) -> dict[str, float]:
-        """The trial's limit is the lowest budget any of its sessions named: a later one never raises it."""
+    def open(self, reservation: str, budget: float, *, look: bool = False) -> dict[str, float]:
+        """The trial's limit is the lowest budget any of its sessions named: a later one never raises it. Refused unless the whole rest of
+        that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened."""
         with self._lock:
-            row = self._rows.setdefault(reservation, {"limit": budget, "spent": 0.0, "held": {}})
-            row["limit"] = min(row["limit"], budget)
-            self._write()
-            return {"limit_usd": row["limit"], "spent_usd": self._used(row)}
+            row = self._rows.get(reservation) or {"limit": budget, "spent": {}, "held": {}}
+            limit, used = min(row["limit"], budget), self._used(row)
+            left = self.total - sum(map(self._used, self._rows.values()))
+            if limit - used <= 0:
+                raise PolicyDenied(f"OWNER: the broker's books say that {reservation} has spent its limit (USD {used:.4f} of {limit})")
+            if limit - used > left + 1e-9:
+                raise PolicyDenied(f"OWNER: the broker's total limit (USD {self.total}) has USD {max(left, 0.0):.4f} left, and {reservation} may "
+                                   f"still spend USD {limit - used:.4f}: raise the total (tools/setup_zones.md)")
+            if not look:
+                self._rows[reservation] = {**row, "limit": limit}
+                self._write()
+            return {"limit_usd": limit, "spent_usd": used}
 
-    def spent(self, reservation: str) -> float:
+    def sessions(self, reservation: str) -> dict[str, float]:
+        """What each session of this reservation has spent, calls under way at their highest price."""
         with self._lock:
-            return self._used(self._rows[reservation])
+            row = self._rows[reservation]
+            out = dict(row["spent"])
+            for session, amount in row["held"].values():
+                out[session] = out.get(session, 0.0) + amount
+            return out
 
-    def reserve(self, reservation: str, amount: float) -> str:
+    def reserve(self, reservation: str, amount: float, session: str = "") -> str:
         with self._lock:
             row = self._rows[reservation]
             if self._used(row) + amount > row["limit"] + 1e-9:
@@ -91,26 +107,30 @@ class SpendBook:
             if sum(map(self._used, self._rows.values())) + amount > self.total + 1e-9:
                 raise PolicyDenied(f"the broker's total limit (USD {self.total}) leaves no room for USD {amount:.4f}: the owner sets it")
             ticket = os.urandom(8).hex()
-            row["held"][ticket] = amount
-            self._write()
+            row["held"][ticket] = [session, amount]
+            try:
+                self._write()
+            except OSError:                                          # the call is not sent, so nothing is held for it
+                del row["held"][ticket]
+                raise
             return ticket
 
     def settle(self, reservation: str, ticket: str, charged: float) -> None:
         with self._lock:
             row = self._rows[reservation]
-            row["held"].pop(ticket)
-            row["spent"] += charged
+            session, _ = row["held"].pop(ticket)
+            row["spent"][session] = row["spent"].get(session, 0.0) + charged
             self._write()
 
 
 class _Account:
     """One session's reservation as the gateway's account (asmh.security.gateway.Authority)."""
 
-    def __init__(self, book: SpendBook, reservation: str):
-        self.book, self.reservation = book, reservation
+    def __init__(self, book: SpendBook, reservation: str, session: str):
+        self.book, self.reservation, self.session = book, reservation, session
 
     def reserve(self, amount_usd: float) -> str:
-        return self.book.reserve(self.reservation, amount_usd)
+        return self.book.reserve(self.reservation, amount_usd, self.session)
 
     def settle(self, ticket: str, charged_usd: float, *, basis: str | None = None) -> None:
         self.book.settle(self.reservation, ticket, charged_usd)
@@ -126,11 +146,14 @@ class BrokerService:
         self.max_run = _usd(entry["max_run_usd"], "max_run_usd")
         self.config = {"upstream_host": str(entry["upstream_host"]), "secret": file_secret(entry["key_file"]),
                        "prices": {m: G.Price(**p) for m, p in entry["prices"].items()}}
+        from asmh.evals.api import protocol_review_problems          # loaded here, so that the digests below cover it
+        self.owners, self._review_problems = list(entry["owners"]), protocol_review_problems      # copied at the owner's setup
         self.book = SpendBook(self.state / "spend.json", total_usd=entry["total_usd"])
         self._lock, self._session = threading.Lock(), None
         (self.identity,) = trust_zones()["services"]["broker"]["accepts_identities"]
         self.ca = SignerCa(self.state / "ca", clients=[self.identity])
         self.http = self._serve_https()
+        self._code = code_facts()                                    # of what was loaded, not of what lies there later (V-XA-09)
         self.desk = SessionDesk(entry["socket"], uid=uid, open_=self._open)
 
     def _log(self, **entry: Any) -> None:
@@ -138,41 +161,60 @@ class BrokerService:
             f.write(json.dumps({"at": time.time(), **entry}, sort_keys=True) + "\n")
 
     def _open(self, request: dict, pid: int) -> tuple[dict, Any, Any]:
-        if set(request) != {"reservation", "budget_usd", "prices"} or not RESERVATION.match(str(request["reservation"])) or \
-                not isinstance(request["prices"], dict) or not request["prices"]:
-            raise ValidationError("a session names its reservation, budget_usd and prices")
+        if set(request) != {"reservation", "budget_usd", "prices", "protocol_review", "look"} or not isinstance(request["prices"], dict) or \
+                not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool:
+            raise ValidationError("a session names its reservation, budget_usd and prices, and brings the owner's protocol_review")
         reservation, budget = request["reservation"], _usd(request["budget_usd"], "budget_usd")
-        look = reservation == LOOK                                   # asked before a trial opens: would a session be granted?
+        self._signed_for(reservation, request["protocol_review"])
         if budget > self.max_run:
             raise PolicyDenied(f"a budget of USD {budget} is above the owner's limit of one trial (USD {self.max_run})")
         for model, digest in request["prices"].items():
             price = self.config["prices"].get(model)
             if price is None or G.price_table_digest(model, price) != digest:
                 raise PolicyDenied(f"OWNER: the deployment file has another price of {model}, so the two books would differ")
-        if look:
-            return {"code": code_facts(), "upstream": self.upstream}, dict, lambda: None
+        session_id, facts = os.urandom(12).hex(), {"code": self._code, "upstream": self.upstream}
+        if request["look"]:                                          # asked before a trial opens: would a session be granted, and reached?
+            room = self.book.open(reservation, budget, look=True)
+            self._renew()
+            credential, _ = self.ca.credential(f"look-{pid}-{session_id}", identity=self.identity)
+            return {**facts, **self._where(), "client": credential, **room}, dict, lambda: None
         with self._lock:
             if self._session is not None:
                 raise PolicyDenied("another session calls the provider now")
-            self._session = session = {"reservation": reservation, "calls": 0, "print": None}
+            self._session = session = {"id": session_id, "reservation": reservation, "calls": 0, "print": None}
         try:
+            self._renew()
             credential, session["print"] = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=self.identity)
             room = self.book.open(reservation, budget)
-            session["before"] = room["spent_usd"]
             session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **self.config), transport=self._transport)
         except BaseException:
             self._session = None
             raise
-        self._log(event="session", reservation=reservation, pid=pid, **room)
+        self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
 
         def status() -> dict:
-            return {"calls": session["calls"], "spent_usd": self.book.spent(reservation), "before_usd": session["before"]}
+            return {"calls": session["calls"], "spent_by_session": self.book.sessions(reservation)}
 
         def end() -> None:
             self._session = None
-            self._log(event="end", reservation=reservation, **status())
-        return {"address": list(self.http.server_address[:2]), "server_name": self.host, "ca_pem": self.ca.ca_pem.read_text("ascii"),
-                "client": credential, "code": code_facts(), "upstream": self.upstream, "limit_usd": room["limit_usd"], **status()}, status, end
+            self._log(event="end", session=session_id, reservation=reservation, **status())
+        return {**facts, **self._where(), "client": credential, "session": session_id, **room, **status()}, status, end
+
+    def _where(self) -> dict[str, Any]:
+        return {"address": list(self.http.server_address[:2]), "server_name": self.host, "ca_pem": self.ca.ca_pem.read_text("ascii")}
+
+    def _renew(self) -> None:
+        """The server's certificate ends after 7 days (V-XA-01): a new one for the connections from now on."""
+        with self._renewing:
+            self._tls.load_cert_chain(*map(str, self.ca.issue("broker-server", server_host=self.host)))
+
+    def _signed_for(self, reservation: str, record: Any) -> None:
+        """Owner decision 4 here too: no session without an owner's own signature of the evaluation protocol for this reservation. The keys
+        are those of the owner's last setup; what the governance ref says today is asked by the caller."""
+        problems = self._review_problems(record, reservation, self.owners)
+        if problems:
+            raise PolicyDenied(f"OWNER: the broker opens no session for {reservation} without the owner's signed review of the evaluation "
+                               "protocol: " + "; ".join(problems))
 
     def _call(self, mark: str, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes, str, str]:
         session = self._session
@@ -180,7 +222,7 @@ class BrokerService:
             return 403, "text/plain", b"", NOT_SENT, "the session of this client certificate has ended"
         clean, _ = redact_request(body)
         own: list = []
-        status, ctype, answer = session["gateway"].handle(path, headers, clean, authority=_Account(self.book, session["reservation"]),
+        status, ctype, answer = session["gateway"].handle(path, headers, clean, authority=_Account(self.book, session["reservation"], session["id"]),
                                                           sink=own)
         rec = own[-1]
         with self._lock:
@@ -195,11 +237,11 @@ class BrokerService:
 
     def _serve_https(self) -> ThreadingHTTPServer:
         service, limit = self, G.GatewayConfig.max_request_bytes
-        cert, key = self.ca.issue("broker-server", server_host=self.host)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx = self._tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version, ctx.verify_mode = ssl.TLSVersion.TLSv1_3, ssl.CERT_REQUIRED
         ctx.load_verify_locations(cafile=str(self.ca.ca_pem))
-        ctx.load_cert_chain(str(cert), str(key))
+        self._renewing = threading.Lock()
+        self._renew()
 
         class Handler(BaseHTTPRequestHandler):
             timeout = 60
@@ -229,7 +271,7 @@ class BrokerService:
                 pass
 
         class Server(ThreadingHTTPServer):
-            daemon_threads = True
+            daemon_threads, request_queue_size = True, 64
 
             def handle_error(self, request: Any, client_address: Any) -> None:
                 service._log(event="broken connection", error=type(sys.exc_info()[1]).__name__)
@@ -247,21 +289,43 @@ class BrokerTransport:
     """The caller's gateway sends through the broker instead of to the provider: a paid transport (it does not declare otherwise). What
     the broker did not send cost nothing (`NotSent`); a call whose end nobody knows raises and is booked at its highest price."""
 
-    def __init__(self, session: ServiceSession, *, timeout: float = 660.0):
+    def __init__(self, session: ServiceSession, *, timeout: float = 660.0, reopen: Callable[[ServiceSession], ServiceSession] | None = None):
+        """`reopen`: gives the session that takes this one's place after the service was started again (V-XA-02)."""
+        self.timeout, self._reopen, self._lock = timeout, reopen, threading.Lock()
+        self._use(session)
+
+    def _use(self, session: ServiceSession) -> None:
         a = session.answer
-        self.session, self.address, self.server_name, self.timeout = session, tuple(a["address"]), a["server_name"], timeout
+        self.session, self.address, self.server_name = session, tuple(a["address"]), a["server_name"]
         self.upstream = a["upstream"]                                # None: a stand-in answers there (tests)
         self.credential = Credential(a["ca_pem"], a["client"]["cert"], a["client"]["key"])
+
+    def _connected(self) -> http.client.HTTPSConnection:
+        with self._lock:
+            session, conn = self.session, http.client.HTTPSConnection(*self.address, timeout=self.timeout, context=self.credential.context)
+        try:
+            conn.connect()
+            return conn
+        except OSError as e:                                         # nothing was sent
+            conn.close()
+            if self._reopen is None:
+                raise G.NotSent(f"no connection to the broker: {type(e).__name__}") from e
+        try:
+            with self._lock:
+                if self.session is session:                          # no other call has renewed it meanwhile
+                    self._use(self._reopen(session))
+                conn = http.client.HTTPSConnection(*self.address, timeout=self.timeout, context=self.credential.context)
+            conn.connect()
+            return conn
+        except (OSError, AsmhError) as e:
+            conn.close()
+            raise G.NotSent(f"no connection to the broker, and no new session: {type(e).__name__}") from e
 
     def __call__(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         if G._CALL_TICKET.get() is None:
             raise PolicyDenied("[AUTHORITY] the broker is called only for a call that holds a ticket of a reservation's aggregate account")
-        conn = http.client.HTTPSConnection(*self.address, timeout=self.timeout, context=self.credential.context)
+        conn = self._connected()
         try:
-            try:
-                conn.connect()
-            except OSError as e:
-                raise G.NotSent(f"no connection to the broker: {type(e).__name__}") from e
             conn.request("POST", path, body=body, headers={k: v for k, v in headers.items() if k.lower() in G.FORWARD_HEADERS})
             r = conn.getresponse()
             answer, outcome, why = r.read(), r.getheader(OUTCOME), r.getheader(WHY) or ""
@@ -274,9 +338,11 @@ class BrokerTransport:
             conn.close()
 
 
-def open_broker(doc: Mapping[str, Any], *, reservation: str, budget_usd: float, prices: Mapping[str, G.Price], **kw: Any) -> ServiceSession:
-    """`budget_usd`: the trial's whole budget, the same for each of its generations."""
-    return ServiceSession("broker", {"reservation": reservation, "budget_usd": budget_usd,
+def open_broker(doc: Mapping[str, Any], *, reservation: str, budget_usd: float, prices: Mapping[str, G.Price],
+                protocol_review: Mapping[str, Any] | None, look: bool = False, **kw: Any) -> ServiceSession:
+    """`budget_usd`: the trial's whole budget, the same for each of its generations. `protocol_review`: the owner's signed record for this
+    reservation. `look`: nothing is opened; the answer says that a session would be, and how the service is reached."""
+    return ServiceSession("broker", {"reservation": reservation, "budget_usd": budget_usd, "look": look, "protocol_review": protocol_review,
                                      "prices": {m: G.price_table_digest(m, p) for m, p in prices.items()}}, doc=doc, **kw)
 
 

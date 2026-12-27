@@ -76,10 +76,14 @@ def accounting(records: Mapping[str, Iterable[Mapping[str, Any]]], provenance: M
 
 def provider_total(report: Mapping[str, Any], earlier: Mapping[str, Any] | None) -> dict[str, Any]:
     """What a generation keeps for the next one: the provider's calls and money of the trial up to its end. Read from the gateways'
-    own settled calls, so a generation whose plane never came up keeps its figures too."""
+    own settled calls, so a generation whose plane never came up keeps its figures too. `upper_usd` also holds the calls that were still
+    under way, `uncertain_usd` is the part of it that was booked at the highest price because the end of the call is not known."""
     before = earlier or {"calls": 0, "usd": 0.0, "probe_usd": 0.0}
     gw = [float(c.get("usd") or 0.0) for c in report.get("calls") or ()]
+    upper = float(report.get("charged_upper_usd") or 0.0)
     return {"calls": before["calls"] + len(gw), "usd": round(before["usd"] + sum(gw), 6),
+            "upper_usd": round(before.get("upper_usd", before["usd"]) + upper, 6),
+            "uncertain_usd": round(before.get("uncertain_usd", 0.0) + float(report.get("charged_uncertain_usd") or 0.0), 6),
             "probe_usd": round(before["probe_usd"] + float((report.get("protocol_probe") or {}).get("usd") or 0.0), 6)}
 
 
