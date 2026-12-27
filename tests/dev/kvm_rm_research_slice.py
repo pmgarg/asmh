@@ -1,12 +1,18 @@
 """S2.7.6: the research-to-code slice with a real model, on the owner's KVM runner only (named kvm_*.py: never collected by the
 suite; dispatched with .github/workflows/real-model-trial.yml, input `test` = this file). It has NOT been run. The harness is
-tests/dev/research_slice.py; the environment is that of kvm_real_model_trial.py plus [ASMH_SLICE_ARCHIVE=~/asmh-slice-archive].
+tests/dev/research_slice.py; the environment is that of kvm_real_model_trial.py plus [ASMH_SLICE_ARCHIVE], where the finished
+slice is archived for its review (default `slices` beside the trial's kept state). The archive holds what the protected stores keep sealed,
+opened, so it must be on the runner's encrypted storage; the run is refused before anything is spent where it is not.
 
 Money: two OPEN reservations of the governance ledger, both checked before anything is spent. The dispatch's own
 (`ledger_run`, purpose naming real-model-trial.yml) carries the full run; `<ledger_run>-baseline` (purpose naming "benchmark",
 workstream A or EXIT, reserved_usd at least the dispatch budget) carries the standalone baseline. Each arm may spend up to the
 dispatch budget, so a slice costs at most twice that. A continuation `<ledger_run>-resume-<N>` uses the same baseline
 reservation: the baseline runs once, after the full run has ended for good.
+
+The owner's signatures before anything is spent: the evaluation protocol for BOTH reservations in one review (tools/reviewer_cli.py
+protocol-review --scope <ledger_run> --scope <ledger_run>-baseline), merged to the governance ref; then, while the run waits, the data
+admission of the baseline's project and that of the full run's (tools/owner_round.py brings both).
 
 Baseline sessions run in one Firecracker microVM each, on the same runtime, image and pinned artefacts as the full run's
 builders (asmh.evals.arm_isolation); its spend is in the slice's report (`slice.cost_usd.baseline`) for the ledger.
@@ -22,6 +28,7 @@ from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
 from asmh.core.api import workdirs
+from tests.dev import owner_admission
 from tests.dev import research_slice as S
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
@@ -54,8 +61,15 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path, runtime, ima
     return controls
 
 
+def baseline_owner(protocol, register, producer) -> S.BaselineOwner:
+    """The owner's part of the paid baseline: as the full run's, never a synthetic key and never without data protection."""
+    return S.BaselineOwner(protocol, register, protect=lambda p: K._data_protection({}, p, producer, required=True),
+                           wait_s=owner_admission.wait_s())
+
+
 def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     from asmh.evals.replay_gate import require_gate_pass
+    from asmh.evals.reviewers import ReviewerTrust
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
@@ -68,21 +82,22 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
-    K._governance_register()
+    register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    protocol = owner_signed_protocol(K.base_reservation(run))              # EV2-09: signed for exactly this run
+    protocol = owner_signed_protocol(K.base_reservation(run), also=(baseline_run(run),))       # EV2-09: signed for both arms of this run
     K.require_protected_runner()
     K.require_product_vm(artefacts, rootfs)
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
-        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
         baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         baseline_python="python3",
         plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
                                                          "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
         policy_bundle=(owner_trust, owner_bundle), policy_activation=activation, protocol=protocol,
+        baseline_owner=baseline_owner(protocol, register, producer),
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume

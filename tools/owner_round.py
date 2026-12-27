@@ -119,11 +119,18 @@ def _questions(state: Path) -> dict[str, dict]:
     return out
 
 
+def _newest_baseline(state: Path) -> list[Path]:
+    name = f"{state.name}-baseline-"
+    kept = [d for d in state.parent.glob(f"{name}*") if d.name[len(name):].isdecimal()]
+    return sorted(kept, key=lambda d: int(d.name[len(name):]))[-1:]
+
+
 def _admissions(state: Path) -> dict[str, dict]:
-    """The owner's data admission the run waits for (asmh.evals.data_admission_channel)."""
+    """The owner's data admission the run waits for (asmh.evals.data_admission_channel): of its own project and, for a paired run, of the
+    baseline's, whose plane is kept beside the trial's state, one per generation (tests/dev/research_slice.py): only the newest one waits."""
     from asmh.evals.data_admission_channel import PACKET_FILE, SIGNED_FILE
     return {f"{ADMISSION}/{d.name}": {"kind": ADMISSION, "dir": d, "answer": d / SIGNED_FILE}
-            for d in sorted((state / "data-admission").glob("prj_*"))
+            for d in sorted(d for s in (state, *_newest_baseline(state)) for d in (s / "data-admission").glob("prj_*"))
             if (d / PACKET_FILE).is_file() and not (d / SIGNED_FILE).exists() and not any(d.glob(f"{SIGNED_FILE}.applied-*"))}
 
 

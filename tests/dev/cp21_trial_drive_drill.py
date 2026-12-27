@@ -139,12 +139,13 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
 
 def protocol():
     """ASMH_DRILL_PROTOCOL_REVIEW: the owner's signed review of the evaluation protocol for this ledger run, read as the paid driver reads
-    it from the governance ref; unset: a development run on a synthetic review."""
+    it from the governance ref, for both reservations of a slice; unset: a development run on a synthetic review."""
     f = os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW")
     if not f:
         return None
+    from tests.dev.kvm_rm_research_slice import baseline_run
     from tests.dev.owner_protocol import owner_signed_protocol
-    return owner_signed_protocol(K.base_reservation(LEDGER_RUN), record=Path(f).read_bytes(),
+    return owner_signed_protocol(K.base_reservation(LEDGER_RUN), also=(baseline_run(LEDGER_RUN),) if SLICE else (), record=Path(f).read_bytes(),
                                  register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
 
 
@@ -223,6 +224,9 @@ def _generation(**kw) -> dict:
     def controls(root, _plane):
         return {**TS.baseline_agent(root), "isolation": MicrovmSessionIsolation(compat, "asmh-eval-runner:dev", root / "iso")}
     del kw["report_path"]
+    if kw["protocol"] is not None:              # as the paid driver: the owner's register, admission and data protection for the baseline too
+        kw["baseline_owner"] = S.BaselineOwner(kw["protocol"], ReviewerTrust(K._governance_register()),
+                                               protect=lambda p: K._data_protection({}, p, kw["producer"]))
     archive, rep = S.drive(**kw, archive_root=STATE.parent / "slices", provenance="SCRIPTED", baseline_controls=controls,
                            baseline_python="python3", script=TS.SCRIPT,
                            research=S.settings(transport=TS.DictTransport({S.DOC: TS.PAGE}),

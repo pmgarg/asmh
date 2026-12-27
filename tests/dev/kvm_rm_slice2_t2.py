@@ -4,6 +4,7 @@ What it is not: slice evidence (tests/dev/slice2_pair.py says why; the task is a
 
 Money: as kvm_rm_research_slice.py, two OPEN reservations: the dispatch's own (real-model-trial.yml) for the full run and
 `<ledger_run>-baseline` (purpose "benchmark") for the baseline, each at least the dispatch budget. At most twice the budget is spent.
+The owner's signatures (protocol for both reservations, one data admission per arm) and the archive's place are that file's too.
 
 Isolation: the agents of both arms run in Firecracker microVMs on the same image. The C++ build and tests of the verifier, and the
 development grader, run in containers (asmh.verify.native_verify has no microVM path), so the trial's evidence class stays below
@@ -23,7 +24,7 @@ from pathlib import Path
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
 from asmh.core.api import workdirs
 from tests.dev import slice2_pair as P
-from tests.dev.kvm_rm_research_slice import baseline_controls
+from tests.dev.kvm_rm_research_slice import baseline_controls, baseline_owner, baseline_run
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
@@ -40,6 +41,7 @@ def build_images() -> None:
 
 def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     from asmh.evals.replay_gate import require_gate_pass
+    from asmh.evals.reviewers import ReviewerTrust
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
@@ -52,9 +54,9 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
-    K._governance_register()
+    register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    protocol = owner_signed_protocol(K.base_reservation(run))              # EV2-09: signed for exactly this run
+    protocol = owner_signed_protocol(K.base_reservation(run), also=(baseline_run(run),))       # EV2-09: signed for both arms of this run
     K.require_protected_runner()
     build_images()
     K.require_product_vm(artefacts, rootfs)
@@ -62,13 +64,14 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = P.drive(
         TASK, ledger_run=run, budget=budget, state=K.run_state(run), baseline_python="python3",
-        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
         baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=P.AGENT_IMAGE,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         plane=lambda allowance, trial_budget, gateways: {
             "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
             "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
         policy_bundle=(owner_trust, owner_bundle), policy_activation=activation, protocol=protocol,
+        baseline_owner=baseline_owner(protocol, register, producer),
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
