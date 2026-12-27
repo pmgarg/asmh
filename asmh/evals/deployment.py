@@ -187,13 +187,15 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
                             checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
                             encryption_status: Callable[..., Any] | None = None,
                             retention_days: Mapping[tuple[str, str], int] | None = None,
-                            owner_trust_of: Callable[[], Any] | None = None,
+                            owner_trust_of: Callable[[], Any] | None = None, recovery_trust_of: Callable[[], Any] | None = None,
                             owner_clock: Callable[[], datetime] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
     lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner's reviewer register (ReviewerTrust) read
     from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
     on it (SEC-04; `owner_authorizer` replaces it in tests), on `owner_clock` (default the plane's clock; a trial whose plane
     keeps its own time passes the machine's, because the owner signs in real time); without either, a qualified deployment is refused;
+    `recovery_trust_of`: the same register for the one check of the key recovery made here, before any run is live, so it may wait
+    longer for the ref (default `owner_trust_of`);
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
@@ -221,7 +223,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         status.composed = True
         from asmh.evals import key_recovery
         problems = [*cp.data_protection_problems(),
-                    *key_recovery.problems(config_path, doc, trust_of=owner_trust_of, now=(owner_clock or cp.clock.dt)(),
+                    *key_recovery.problems(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
                                            encryption_status=encryption_status)]
     status.problems = list(problems)
     if problems:

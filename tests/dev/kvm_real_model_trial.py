@@ -38,6 +38,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import pickle
@@ -232,7 +233,7 @@ def require_protected_runner() -> None:
         problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
         problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
                                        "trial states": run_state("reservation:any").parent})
-        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=owner_trust, now=real_time())
+        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=partial(owner_trust, patient=True), now=real_time())
     if problems:
         raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
                            issues=list(problems))
@@ -1410,7 +1411,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None), owner_trust_of=owner_trust,
-                                   owner_clock=real_time)
+                                   recovery_trust_of=partial(owner_trust, patient=True), owner_clock=real_time)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied
