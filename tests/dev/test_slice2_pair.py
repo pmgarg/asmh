@@ -65,7 +65,7 @@ def test_the_development_grader_tells_a_solution_from_the_start_tree_and_from_a_
 
 # --------------------------------------------------------------------------------- arm F on the running plane, scripted
 SPEC = [  # title, request parts, given, when, then, (argument, expected), prohibitions
-    ("ASCII text", ("S1.a", "S2.a", "S4.a"), "the installed library simdjson", 'simdjson::is_ascii is called with "plain", where every byte is below 128',
+    ("ASCII text", ("S1.a", "S2.a", "S3.a", "S4.a"), "the installed library simdjson", 'simdjson::is_ascii is called with "plain", where every byte is below 128',
      "it returns true",
      ("plain", True), ()),
     ("Text with another byte", ("S3.a",), "the installed library simdjson",

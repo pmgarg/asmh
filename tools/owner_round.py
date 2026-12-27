@@ -37,7 +37,7 @@ from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
 OWNER_KINDS = ("stakeholder-map", "requirement-review")
-QA_KINDS = ("qa-manifest", "qa-verdict")
+QA_KINDS = ("qa-manifest", "qa-replacement", "qa-verdict")
 SETTLE_S = 10.0
 QUESTION = "owner-question"             # an agent's blocking question (RUN-05): answered with one signed owner operation
 CHARGE = "unclear-charge"               # a model call whose cost is not known (CR-0074): accepted at its maximum with one signed owner operation
@@ -91,14 +91,15 @@ def _research(state: Path) -> dict[str, dict]:
 
 
 def _qa(state: Path) -> dict[str, dict]:
-    """What the QA person still signs (asmh.evals.qa_review): the runtime manifest while the run waits for it, and after the run the
-    verdict on its evidence packet."""
-    from asmh.evals.qa_review import DECISION_FILE, PACKET_FILE, QA_DIR, VERDICT_FILE, VERDICT_PACKET_FILE
+    """What the QA person still signs (asmh.evals.qa_review): the runtime manifest while the run waits for it, what a signed one
+    replaces (another QA person approves that, CR-0091), and after the run the verdict on its evidence packet."""
+    from asmh.evals.qa_review import APPROVAL_FILE, APPROVAL_REFUSAL_FILE, DECISION_FILE, PACKET_FILE, QA_DIR, REPLACEMENT_FILE, VERDICT_FILE, VERDICT_PACKET_FILE
     out = {}
     for d in sorted((state / "requirement-review").glob(f"prj_*/{QA_DIR}")):
-        for kind, packet, answer in (("qa-manifest", PACKET_FILE, DECISION_FILE), ("qa-verdict", VERDICT_PACKET_FILE, VERDICT_FILE)):
+        for kind, packet, answer in (("qa-manifest", PACKET_FILE, DECISION_FILE), ("qa-replacement", REPLACEMENT_FILE, APPROVAL_FILE), ("qa-verdict", VERDICT_PACKET_FILE, VERDICT_FILE)):
             if (d / packet).is_file() and not (d / answer).exists():
-                out[f"{kind}/{d.parent.name}"] = {"kind": kind, "dir": d, "packet": d / packet, "answer": d / answer}
+                out[f"{kind}/{d.parent.name}"] = {"kind": kind, "dir": d, "packet": d / packet, "answer": d / answer,
+                                                       **({"refusal": APPROVAL_REFUSAL_FILE} if kind == "qa-replacement" else {})}
     return out
 
 
@@ -190,8 +191,8 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
                 item["job"] = p["job"]
-            refused = p["dir"] / "refused.txt"           # one per folder: research decisions of one project share it
-            if refused.is_file() and p["kind"] != "qa-verdict" and ("answer" not in p or p["kind"] == "qa-manifest" or p["answer"].name in
+            refused = p["dir"] / p.get("refusal", "refused.txt")           # one per folder: research decisions of one project share it
+            if refused.is_file() and p["kind"] != "qa-verdict" and ("answer" not in p or p["kind"] in QA_KINDS or p["answer"].name in
                                                                     refused.read_text(encoding="utf-8", errors="replace")):
                 item["refused_before"] = refused.read_text(encoding="utf-8", errors="replace")[:2000]
         items.append(item)
@@ -399,6 +400,8 @@ def _sign_qa(item: dict, qa: dict, ask) -> dict:
         raise ValidationError("this item needs --qa-key" + (" and --suite" if item["kind"] == "qa-manifest" else ""))
     key = Path(qa["key"]).expanduser()
     who = {"identity": qa["identity"], "key_id": Q.key_id_of(key), "use": qa["use"], "ask": ask, "sign": lambda b: Q.signed_with(b, key)}
+    if item["kind"] == "qa-replacement":
+        return Q.approve(item["packet"], **who)
     return Q.answer(item["packet"], Q.load_suite(Path(qa["suite"]).expanduser()), **who) if item["kind"] == "qa-manifest" \
         else Q.decide(item["packet"], **who)
 
