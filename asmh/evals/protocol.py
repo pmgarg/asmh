@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -45,6 +45,14 @@ REQUIRED_LABELS = ["PLANNED", "SIMULATED", "IMPLEMENTED", "RUNTIME_VERIFIED"]
 ENDPOINT_ANALYSES = ("PAIRED", "DESCRIPTIVE", "PIPELINE")
 REQUIRED_QUALIFICATION_ITEMS = ("benchmark-environment", "hidden-variants-frozen", "ablation-control-equivalence")
 RATE_PLACEHOLDER = "OWNER_TO_SET"
+
+
+def require_separated_grader(grader: Any) -> None:
+    """A trial's grader port says by which method it grades (its attribute `grading`), or its answer is not taken (P0EV-01). The harness's
+    own composition says it, never the candidate; that the method is what it says is the grader's own tests' business, not this check's."""
+    how = getattr(grader, "grading", None)
+    if how != SEPARATE_GRADING:
+        raise PolicyDenied(f"the composed grader names the method {how!r}, not {SEPARATE_GRADING}: the candidate may be able to write its result")
 
 
 def _positive_number(x) -> bool:
@@ -211,7 +219,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     return out
 
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 MATCHED_SPEND_KINDS = ("BEST_OF_N", "REFINEMENT")   # arms whose spend (not only allocation) is matched (CP15-04)
 QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
 
@@ -434,8 +442,8 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
                          _VERIFIED)
 
 
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/3"   # CP17-03: binds the preregistered arm configurations
 PRODUCER_REPORT = "PRODUCER_REPORT"          # the only evidence source kind that resolves (CP16-02)
 

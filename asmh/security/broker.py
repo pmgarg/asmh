@@ -15,8 +15,8 @@ from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.egress import canonical_host
 from asmh.security.telemetry import RedactingSink
 
-_HANDLE = re.compile(r"^cred:[a-z0-9][a-z0-9._-]{0,62}$")
-_HEADER = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_HANDLE = re.compile(r"^cred:[a-z0-9][a-z0-9._-]{0,62}\Z")
+_HEADER = re.compile(r"^[A-Za-z0-9-]{1,64}\Z")
 FORBIDDEN_HEADERS = frozenset({"host", "content-length", "transfer-encoding", "connection", "proxy-authorization",
                                "cookie", "set-cookie"})
 

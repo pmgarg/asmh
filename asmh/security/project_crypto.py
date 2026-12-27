@@ -43,6 +43,7 @@ through the plane.
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import re
@@ -54,7 +55,7 @@ from typing import Any, Callable, Iterator, Mapping
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
 MAGIC = b"ASMHPE1\0"
@@ -315,9 +316,10 @@ class SealedLog:
 
     def _lines(self, project: str) -> list[bytes]:
         try:
-            return self.path(project).read_bytes().splitlines()
+            raw = self.path(project).read_bytes()
         except FileNotFoundError:
             return []
+        return raw[:raw.rfind(b"\n") + 1].splitlines()           # P0A-10: a line cut off by a crash was never written
 
     def append(self, project: str, record: Mapping[str, Any]) -> int:
         if isinstance(record.get("data_class"), str):          # CR-0029 R3-a: whatever the protection status
@@ -327,16 +329,19 @@ class SealedLog:
         if gate is not None and isinstance(record.get("data_class"), str):
             gate(record["data_class"])            # checkpoint 23 fix wave 2 (Fpolicy-08): a classed log line too
         with self._lock:
-            n = len(self._lines(project))
-            tag = record["data_class"] if isinstance(record.get("data_class"), str) else "EVIDENCE_AUDIT"
-            blob = self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)),
-                                    scope=self.cipher.day_scope(tag))
-            fd = os.open(self.path(project), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "ab") as f:
-                f.write(base64.b64encode(blob) + b"\n")
-                f.flush()
-                os.fsync(f.fileno())
+            fd = os.open(self.path(project), os.O_RDWR | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "r+b") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                raw = f.read()
+                f.truncate(raw.rfind(b"\n") + 1)                # what a crash left of a line, never acknowledged
+                n = len(raw[:raw.rfind(b"\n") + 1].splitlines())
+                line_log.append_line(f, self._sealed_line(project, record, n))
             return n
+
+    def _sealed_line(self, project: str, record: Mapping[str, Any], n: int) -> bytes:
+        tag = record["data_class"] if isinstance(record.get("data_class"), str) else "EVIDENCE_AUDIT"
+        return base64.b64encode(self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)),
+                                                 scope=self.cipher.day_scope(tag)))
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
         """The lines that are not past their retention period."""

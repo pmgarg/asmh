@@ -332,6 +332,7 @@ def _trust():
     the PROTECTED governance ref ($ASMH_REVIEWER_REGISTER, outside the checkout). None (nothing is released, the block
     holds) without one."""
     from asmh.evals import trial_resume as TR
+    from asmh.core.api import key_counts
     from asmh.evals.reviewers import OWNER_APPROVER, ReviewerTrust
     path = os.environ.get(TR.REVIEWER_REGISTER_ENV)
     if not path:
@@ -344,7 +345,7 @@ def _trust():
         print(f"REPLAY: governance reviewer register refused ({e}); no owner invalidation can release a blocking case "
               "(fail closed)")
         return None
-    owners = [e for e in reg.entries if e.get("role") == OWNER_APPROVER and e.get("status") == "ACTIVE"]
+    owners = [e for e in reg.entries if e.get("role") == OWNER_APPROVER and key_counts(e)]
     if not owners:
         print("REPLAY: the governance reviewer register holds no ACTIVE OWNER_APPROVER key: no owner invalidation can "
               "release a blocking case (fail closed)")

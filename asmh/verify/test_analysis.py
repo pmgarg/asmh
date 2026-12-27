@@ -55,7 +55,7 @@ from asmh.core.api import workdirs
 from asmh.verify.test_capacity import not_exceeded
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/12"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06
+ANALYSIS_VERSION = "cr0024-test-analysis/12"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -422,6 +422,21 @@ _BOUND = re.compile(r"\b(?:at (?:most|least)|(?:more|less|fewer|greater|longer|s
                     r"|(?<![\w.-])\d[\d.,]*\s*(?:to|through|until|[-–—])\s*\d|\b[1-5]xx\b", re.I)      # "400 to 499", "4xx"
 
 
+_NUM = r"(?<![\w.-])(-?\d+(?:\.\d+)?)(?![\w-]|\.\d)"
+_INCLUSIVE = re.compile(rf"\bbetween\s+{_NUM}\s+and\s+{_NUM}|\bat\s+(?:most|least)\s+{_NUM}|(?<![\w.-])(-?\d+(?:\.\d+)?)\s*(?:to|through|[-–—])\s*{_NUM}"
+                        rf"|{_NUM}\s+or\s+(?:higher|above|more|greater|lower|below|less|fewer)\b|[≤≥]\s*{_NUM}", re.I)
+_EXCLUSIVE = re.compile(rf"\b(?:more|less|fewer|greater|longer|shorter|larger|smaller|higher|lower)\s+than\s+{_NUM}|\b(?:under|over|below|above|exceeds?)\s+{_NUM}"
+                        rf"|[<>]\s*{_NUM}|\bexclusive\b", re.I)
+
+
+def _inclusive_limits(text: str, ends: Iterable[str]) -> set[float]:
+    """The limits a criterion states that a right answer may have itself: "400 to 499", "at most 5", "any 4xx status". None that it also
+    states as excluded ("at least 8, never more than 8 ...": the reader of the test decides)."""
+    if (out := {float(x) for m in _EXCLUSIVE.finditer(text) for x in m.groups() if x}) or "exclusive" in text.lower():
+        return set() if "exclusive" in text.lower() else {float(x) for m in _INCLUSIVE.finditer(text) for x in m.groups() if x} - out
+    return {float(x) for m in _INCLUSIVE.finditer(text) for x in m.groups() if x} | {float(e) for e in ends}
+
+
 _ORDERED = re.compile(r"\bin\s+(?:this|that|the\s+(?:same|given|stated|listed)|alphabetical|ascending|descending|reverse|chronological|numeric(?:al)?|creation|"
                       r"insertion)\b[^.;]{0,30}\border\b|\b(?:sorted|ordered)\s+(?:by|alphabetically|ascending|descending|from)\b|"
                       r"\b(?:newest|oldest|latest|earliest|largest|smallest|highest|lowest|most recent)\s+(?:\w+\s+)?first\b", re.I)
@@ -577,6 +592,148 @@ def _for_the_review(missing: Iterable[str], tree: ast.Module, flow: Flow) -> str
             f"{missing}?")
 
 
+_FILES_ON_DISK = re.compile(r"\bfiles?\b(?=[^.;]*\b(?:director\w*|folder|disk|created|written|changed|removed)\b)|\b(?:director\w*|folder|disk|creates?|writes?|created|"
+                            r"written|changed|removed)\b[^.;]*\bfiles?\b", re.I)
+_REQUEST = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[`\"']?(/[^\s`\"',;]*)|(?<![\w/.:?=&-])[`\"']?(/[^\s`\"',;]*)")
+
+
+def explicit_requests(when: str) -> list[tuple[str, str, Any]]:
+    """The requests a When writes out, each once: (method, path with its query, JSON body or None). A further path without a method
+    ("GET /fib?n=x, /fib?n= and /fib") has the method before it when it is about the same resource. LIMIT: a request that prose
+    describes ("with an empty n"), or that has a placeholder, is none: the reviewer of the test decides."""
+    import json
+    found = list(_REQUEST.finditer(when))
+    out: list[tuple[str, str, Any]] = []
+    method = first = ""
+    for m, after in zip(found, [*found[1:], None]):
+        target = (m.group(2) or m.group(3)).rstrip(".):")
+        if m.group(1):
+            method, first = m.group(1), re.split(r"[/?]", target)[1]
+        elif not method or re.split(r"[/?]", target)[1] != first:
+            continue
+        body, rest = None, when[m.end():after.start() if after else len(when)]
+        if re.search(r"[<{]|\.\.\.|…|/:[A-Za-z_]", target):
+            continue
+        if (at := re.search(r"[{\[]", rest)) is not None:
+            try:
+                body = json.JSONDecoder().raw_decode(when, m.end() + at.start())[0]
+            except ValueError:
+                pass
+        if (method, target, body) not in out:
+            out.append((method, target, body))
+    return out
+
+
+class _Written:
+    """What a test body writes for its requests: literals that are whole, those that something is added to, and the values put in."""
+
+    def __init__(self, tree: ast.Module, kept: Any):
+        parent = {id(c): x for x in ast.walk(tree) for c in ast.iter_child_nodes(x)}
+        self.whole: set[str] = set()
+        self.parts: set[str] = set()
+        self.values: set = set()
+        self.names = {n.lower() for x in ast.walk(tree) for n in (getattr(x, "id", None), getattr(x, "attr", None), getattr(x, "name", None), getattr(x, "arg", None))
+                      if isinstance(n, str)}
+        nodes = list(ast.walk(tree))
+        self.no_fields = any(isinstance(x, ast.Dict) and not x.keys or isinstance(x, ast.Call) and call_name(x.func) == "dict" and not x.args and not x.keywords
+                             for x in nodes)
+        self.no_items = any(isinstance(x, ast.List) and not x.elts for x in nodes)
+        for x in ast.walk(tree):
+            if not isinstance(x, ast.Constant) or isinstance(up := parent.get(id(x)), (ast.Expr, ast.Compare, ast.BoolOp, ast.arguments)) \
+                    or x.value is None and (isinstance(up, (ast.IfExp, ast.Return)) or isinstance(parent.get(id(up)), ast.Return)) or isinstance(up, ast.Assert) and up.msg is x:
+                continue
+            v = x.value.decode("utf-8", "replace") if isinstance(x.value, bytes) else x.value
+            if not kept(v):
+                continue
+            self.values.add((type(v).__name__, v) if isinstance(v, bool) or v is None else v)
+            if not isinstance(v, str):
+                continue
+            node, cut = x, False
+            while isinstance(up := parent.get(id(node)), (ast.JoinedStr, ast.BinOp, ast.FormattedValue, ast.IfExp)):
+                cut |= isinstance(up, ast.JoinedStr) and up.values[-1] is not node or isinstance(up, ast.BinOp) and up.left is node
+                node = up
+            if isinstance(up, ast.Attribute) and up.attr == "format" or isinstance(up, ast.Call) and any(k.arg == "params" for k in up.keywords):
+                cut = True
+            (self.parts if cut else self.whole).add(v)
+
+    def has(self, text: str) -> bool:
+        from urllib.parse import unquote_plus
+        return any(t in self.values or re.fullmatch(r"-?\d+(?:\.\d+)?", t) and carried(t, [v for v in self.values if not isinstance(v, tuple)])
+                   for t in {text, unquote_plus(text)})
+
+    def sends(self, method: str, target: str, body: Any) -> bool:
+        return self._method(method, body) and self._target(target) and self._body(body)
+
+    def _method(self, method: str, body: Any) -> bool:
+        word = re.compile(rf"(?:^|_){method.lower()}(?:_|$)")
+        return method == "GET" or method in {str(v).upper() for v in self.values if not isinstance(v, tuple)} or any(word.search(n) for n in self.names) \
+            or method == "POST" and "data" in self.names
+
+    def _target(self, target: str) -> bool:
+        from urllib.parse import parse_qsl
+        path, _q, query = target.partition("?")
+        if target == "/":                                                                    # urlopen(os.environ["ASMH_TARGET"])
+            return True
+        pairs = sorted(parse_qsl(query, keep_blank_values=True))
+        ends = lambda v, t: v == t or v.endswith(t) and "?" not in v[:-len(t)] and re.fullmatch(r"(?:https?://[^/]*)?", v[:-len(t)]) is not None      # noqa: E731
+        added = lambda vs: vs | {path + v for v in vs if v.startswith("?") and self.has(path)}             # self.base + "?n=x"    # noqa: E731
+        whole, parts = added(self.whole), added(self.parts)
+        for v in whole:
+            p, _s, q = v.strip().partition("?")
+            if ends(p, path) and sorted(parse_qsl(q, keep_blank_values=True)) == pairs and (pairs or not q):
+                return True
+            if v.strip() == path.lstrip("/") and not pairs and self._joins:                   # urljoin(BASE, "fib")
+                return True
+        for v in {re.split(r"%[sdr]|%\(|\{", v)[0] for v in parts | whole}:         # "/fib?n=%s", "/fib?" + urlencode({...})
+            p, sep, q = v.partition("?")
+            if ends(p, path) and (q == "" or query.startswith(q)):
+                left = query[len(q):] if sep else query
+                asked = [t for pair in left.split("&") if pair for t in (pair.split("=", 1) if "=" in pair else [pair])] if left else [""]
+                if (v in parts or bool(left) or v not in whole) and (all(map(self.has, asked)) or left and (self.has(left) or not sep and self.has("?" + left))):
+                    return True
+            elif path.startswith(at := re.sub(r"^https?://[^/]*", "", p)) and at.endswith("/") and not sep and self.has(path[len(at):]) and not query:
+                return True                                                                  # "/items/%s" % name
+        return False
+
+    @property
+    def _joins(self) -> bool:
+        return "urljoin" in self.names
+
+    def _body(self, body: Any) -> bool:
+        """A body with values is looked at field by field in _unsent; here only what that leaves out: {}, "", null, true."""
+        import json
+        if body is None:
+            return True
+        for v in self.whole:
+            try:
+                if v[:1] in "{[" and json.loads(v) == body:
+                    return True
+            except ValueError:
+                pass
+        if body in ({}, []):
+            return self.no_fields if body == {} else self.no_items
+
+        def leaves(v: Any) -> Any:
+            for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+                yield from leaves(x) if isinstance(x, (dict, list)) and x else (x,)
+        return all((type(v).__name__, v) in self.values if isinstance(v, bool) or v is None else (self.no_fields if v == {} else self.no_items) if v in ({}, [])
+                   else self.has(str(v)) for v in leaves(body))
+
+
+def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> list[str]:
+    """V-TB-03: of the requests a When writes out, those the test does not send. When the Then speaks of every answer, a request that
+    stands in the file but goes into no call whose answer is asserted is not enough."""
+    asked = explicit_requests(when)
+    if not asked:
+        return []
+    import json
+    kept = _constants(tree)
+    if re.search(r"\b(?:every|each|all|both)\b", then, re.I):
+        kept &= flow.sent | flow.observed
+    w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept)
+    return [f"{m} {t}" + ("" if b is None else f" with the body {json.dumps(b)}") for m, t, b in asked if not w.sends(m, t, b)]
+
+
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
             criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None) -> dict:
     """The deterministic CR-0024 checks of one protected test (results only). ``ok`` is True only when every applicable
@@ -599,7 +756,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     ends = [e for e in _class_ends(states) if str(int(e) + 1) not in map(str, values or ())]      # "below 500" states 499
     flow = Flow(tree, helpers, negated=bool(_NEGATED.search(then)), bounded=bool(_BOUND.search(then)),
                 choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[*map(str, values or ()), *ends],
-                ordered=bool(_ORDERED.search(then)), given=str(crit.get("given") or ""))
+                ordered=bool(_ORDERED.search(then)), given=str(crit.get("given") or ""), inclusive=_inclusive_limits(then, ends))
     missing = [f.name for f in fns if f.name not in flow.checked and not _real_assertions(f, helpers)]
     checks["assertion"] = {"ok": bool(fns) and not missing,
                            "detail": "no test function" if not fns else
@@ -623,7 +780,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         extra += " " + " ".join(str(g) for c in ("created", "changed", "removed")
                                 for g in ((record.get("disk") or {}).get(c) or []))
         disk = record.get("disk") or {}
-        if disk.get("start") == "empty" and re.search(r"\bfiles?\b", then):   # "contains 0 files": the controller counts them, not the body
+        if disk.get("start") == "empty" and _FILES_ON_DISK.search(then):   # "contains 0 files": the controller counts them, not the body
             extra += f" {len(disk.get('created') or ())}"
         names = [str(k) for k in ((record.get("launch") or {}).get("settings") or {})]
         miss = [str(v) for v in values if not value_present(str(v), flow, extra, names)]
@@ -644,8 +801,10 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                             f"allowed values, a check in a branch that depends on the answer or whose failure is caught do not count){hint}"
                             if miss else unread}
         sent = _unsent(str(crit.get("when") or ""), tree, flow, extra)
-        checks["request"] = {"ok": not sent, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
-                             "request the criterion states, with these fields and values" if sent else ""}
+        left = _requests_not_sent(str(crit.get("when") or ""), then, tree, flow)
+        checks["request"] = {"ok": not sent and not left, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
+                             "request the criterion states, with these fields and values" if sent else
+                             f"requests of the When that the test does not send: {left}: send each of them as the criterion writes it, and assert its answer" if left else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
         followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(states))}

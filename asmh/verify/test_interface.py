@@ -46,8 +46,8 @@ READ_KINDS = ("list", "get", "read", "search", "health")
 FORWARD_HEADERS = ("content-type", "accept")
 # Only these answer headers reach the caller (no Set-Cookie, Location, Server ...).
 RETURN_HEADERS = ("content-type",)
-_SEGMENT = re.compile(r"^[A-Za-z0-9._~!$&'()*+,;=:@-]+$")
-_PARAM = re.compile(r"^\{[A-Za-z_][A-Za-z0-9_]*\}$")
+_SEGMENT = re.compile(r"^[A-Za-z0-9._~!$&'()*+,;=:@-]+\Z")
+_PARAM = re.compile(r"^\{[A-Za-z_][A-Za-z0-9_]*\}\Z")
 
 
 @dataclass(frozen=True)

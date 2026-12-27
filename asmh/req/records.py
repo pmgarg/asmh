@@ -357,14 +357,15 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
         digests.append(record_digest({"assumptions": assumed}))
     if not d.get("derived_from"):
         # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
-        # describes the accepted request, the requirements or the owner resolutions makes the approval not current
+        # describes the accepted request, the requirements or the owner resolutions makes the approval not current. V-TA-03: a
+        # proposed next version of an approved requirement is not one of them until it is approved, and never if it is withdrawn
         from asmh.req import coverage
         cov = d["review"].get("coverage")
         if cov is None:
             if coverage.enabled() and coverage.accepted_request(view, d["project_id"]) is not None:
                 return None                     # the pass is on: a review without its coverage report binds nothing
         else:
-            if coverage.report_stale(view, d["project_id"], cov):
+            if coverage.report_stale(view, d["project_id"], cov, of_approved=p.state == "APPROVED"):
                 return None
             digests.append(record_digest(cov))
     return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": digests}
@@ -373,12 +374,17 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
 # ----------------------------------------------------------------------------------------- human REQUIREMENT_REVIEW gate
 # cp22 F-runtime-02 (owner decision 2026-12-18): readers over controller records only (C06.7, FR-RQ-13).
 
-def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]], str | None, str]:
-    """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now."""
+def current_review_set(view: Any, project_id: str, *, in_force: bool = False) -> tuple[list[dict[str, Any]], str | None, str]:
+    """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now. `in_force`: without
+    the proposed next version of an approved requirement, which changes nothing until it is approved (V-TA-03, CR-0083)."""
     from asmh.req import review as RV
     from asmh.req.withdrawal import standing
     members = [(p.state, p.data) for p in view.projections("requirement")
                if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
+    if in_force:
+        from asmh.req.coverage import pending_changes
+        pending = pending_changes(view, project_id)
+        members = [(state, d) for state, d in members if d.get("id") not in pending]
     entries = RV.set_entries(members, spec_binding, lambda d: cited_assumptions(view, d))
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
     map_digest = thaw(m.data).get("digest") if m is not None else None
@@ -388,13 +394,14 @@ def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]]
 def requirement_review_binds(view: Any, review_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement_review` (the REVIEW approval of a human verdict record): the
     record and the set digest it was made for. None once the project's requirement set or stakeholder map changed, so
-    the REVIEW approval cannot be granted and goes STALE (FR-GT-05)."""
+    the REVIEW approval cannot be granted and goes STALE (FR-GT-05). A proposed change of an approved requirement is no such change
+    (V-TA-03): the review stays that of the set in force; `spec_quality_problem` never lets it approve the proposed version."""
     from asmh.req import review as RV
     p = view.projection(f"record:{RV.QUALITY_RECORD}", review_id)
     if p is None:
         return None
     rec = thaw(p.data)
-    if current_review_set(view, rec.get("project_id", ""))[2] != rec.get("set_digest"):
+    if rec.get("set_digest") not in (current_review_set(view, rec.get("project_id", ""), in_force=f)[2] for f in (False, True)):
         return None
     return {"artifact_digests": [RV.review_binding(rec)]}
 

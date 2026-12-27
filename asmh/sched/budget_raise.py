@@ -11,6 +11,10 @@ that names the task, the ``digest`` of exactly this stop, the new amounts and a 
   what was spent and reserved stays, and T11/T22's own guard decides the resumption.
 * A registered trial runs at its preregistered budget: refused there.
 
+K2 T17 and the K4 body of a reopening carry the owner's new limits for a FAILED_TERMINAL task (P0C-03, `reopened_limits`): the number of
+attempts and a budget that is not above the present one. More money or time is given only by the signed operation (owner decision 24), so
+a reopening or a resumption that asks for more is refused and names it; nothing the owner states is left out of a 2xx answer.
+
 Trusts: the caller's verified signature and the composed directory for who the owner is; the committed task, project and accounts.
 """
 from __future__ import annotations
@@ -18,7 +22,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import (NotFound, PolicyDenied, PreconditionFailed, ReadView, ValidationError, budget_account, budget_amounts,
+from asmh.core.api import (Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, ValidationError, budget_account, budget_amounts,
                            budget_resume_headroom, evaluation_of, record_digest, thaw)
 from asmh.sched.budget import first_call
 from asmh.sched.predicates import BUDGET_REASONS
@@ -33,6 +37,31 @@ def stop_digest(task_id: str, data: Mapping[str, Any]) -> str:
     d = thaw(data)
     return record_digest({"task": task_id, "budget": d.get("budget"), "run": d.get("current_run_id"),
                           "need": d.get("suspension_need"), "raises": len(d.get("budget_raises") or [])})
+
+
+def reopened_limits(view: Any, task: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The checked `max_attempts` and `budget` of a T17 command as task fields; {} for one that states neither (the reopening by the
+    owner's grant alone keeps both). Refused: more budget than the task has, a budget that no call fits, other limits for a
+    registered trial, which runs as it was preregistered."""
+    if not {"max_attempts", "budget"} & set(payload):
+        return {}
+    d = thaw(task.data)
+    attempts, now = payload.get("max_attempts"), d["budget"]
+    asked = payload.get("budget")
+    if type(attempts) is not int or attempts < 1 or not isinstance(asked, Mapping) or set(asked) != set(RAISABLE):
+        raise ValidationError(f"a reopening states max_attempts (1 or more) and a budget of {', '.join(RAISABLE)}")
+    budget_amounts(asked)                                                   # finite and not negative
+    new = {**now, **thaw(asked)}
+    if (new, attempts) != (now, d.get("max_attempts")) and BudgetRaise._registered(view, d["project_id"]):
+        raise PolicyDenied("a registered trial runs at its preregistered limits: nobody changes them")
+    more = [f"{k} {new[k]:g} > {now.get(k, 0):g}" for k in RAISABLE if new[k] > now.get(k, 0)]
+    if more:
+        raise Conflict(f"more than the task's present budget: {'; '.join(more)}. Only a signed decision raises it (CR-0082); nothing was "
+                       f"changed. Reopen the task within its budget; once it has stopped at it, {ACTION}")
+    short = {k: v for k, v in first_call(None).items() if v > new.get(k, v)}
+    if short:
+        raise Conflict(f"the task could never run: its first call needs at least {', '.join(f'{k} {v:g}' for k, v in sorted(short.items()))}")
+    return {"budget": new, "max_attempts": attempts}
 
 
 def _amount(name: str, text: Any) -> float | int:
@@ -162,4 +191,4 @@ class BudgetRaise:
             raise ValidationError(f"the raised budget still refuses the call the task stopped at: {'; '.join(why)}")
 
 
-__all__ = ["ACTION", "BudgetRaise", "RAISABLE", "stop_digest"]
+__all__ = ["ACTION", "BudgetRaise", "RAISABLE", "reopened_limits", "stop_digest"]

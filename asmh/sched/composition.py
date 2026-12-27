@@ -2769,7 +2769,7 @@ class ControlPlane:
                                + "; ".join(problems[:5])[:2000])
 
     def uncertain_charges(self) -> list[dict]:
-        """The plane's charges at their maximum that wait for the owner (CR-0074; asmh.api.usage.uncertain_charges); [] on a
+        """The plane's charges, not proven or above their reservation, that wait for the owner (CR-0074; asmh.api.usage.uncertain_charges); [] on a
         plane without a paid model route, where nothing is charged."""
         if not self._paid_models:
             return []
@@ -2781,15 +2781,15 @@ class ControlPlane:
         """Before every paid call of every live run (owner decision 15, CR-0074 clause 3): PolicyDenied while a charge of the plane is not
         proven and not resolved. The runs end as an outage, no task is leased (scheduler), and the owner is asked."""
         if held := self.uncertain_charges():
-            raise PolicyDenied(f"[ACCOUNTING] no further paid call: {len(held)} model charge(s) of this plane are booked at their maximum "
-                               f"without proof ({', '.join(str(h['usage_record']) for h in held[:3])}) until the owner resolves them "
+            raise PolicyDenied(f"[ACCOUNTING] no further paid call: {len(held)} model charge(s) of this plane are booked without "
+                               f"proof or above their reservation ({', '.join(str(h['usage_record']) for h in held[:3])}) until the owner resolves them "
                                "(USAGE_RESOLUTION)", gateway_error=ACCOUNTING_HOLD)
 
     def charge_needs(self, project_id: str) -> list[dict]:
         """The conductor's human dependency: each charge of the project that only the owner can resolve."""
         return [{"kind": "UNCERTAIN_CHARGE", **{k: v for k, v in c.items() if k != "project"},
                  "action": "the owner signs an owner operation USAGE_RESOLUTION / accept naming the usage record, its digest and a reason "
-                           "(tools/reviewer_cli.py owner-operation); the charge stays booked at its maximum"}
+                           "(tools/reviewer_cli.py owner-operation); the charge stays booked as it is"}
                 for c in self.uncertain_charges() if c["project"] == project_id]
 
     def model_inventory(self, project_id: str) -> Any:

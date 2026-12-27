@@ -32,10 +32,10 @@ SCENARIOS = ("GREENFIELD_SAAS", "LARGE_BROWNFIELD_CHANGE", "LEGACY_MIGRATION", "
 PROJECT_METRICS = ("BUILD_SUCCESS", "REQUIREMENT_COVERAGE", "PUBLIC_INTERFACE_COMPATIBILITY", "REPO_INTEGRATION",
                    "COMPLETE_PRODUCT_SUCCESS")
 COVERAGE_TAGS = ("PROJECT_CREATION_FROM_REQUIREMENTS", "LIBRARY_FROM_SPEC")   # C17.5 obligations not in setting
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}\Z")
 _BEH = re.compile(r"\[(B\d+)\]")
-_SHA = re.compile(r"^[0-9a-f]{40}$")
-_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_SHA = re.compile(r"^[0-9a-f]{40}\Z")
+_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 
 
 @dataclass(frozen=True)

@@ -119,11 +119,14 @@ _THEN = re.compile(r"(?:[:;]|\s[-–—]+\s|\bthen\b)|(?<=\w)\s+(?=" + _DO + r"\
                    r"|(?<=\w)\s+(?=(?:the (?:service|system|app|application|server|api|page|program|response|request)|it|we|you|they)"
                    r"\s+" + _AUX + r"\b)", re.IGNORECASE)
 # a negated modifier of the subject or of a refused object: "a note that does not exist", "a request without a token"
-_MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:\w+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
+# or whose list of cases ends in one: "a request whose `a` is missing, empty or not an integer"
+_MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+){0,3}?(?:is|are|was|were|has|have|had)\s+(?:[\w\u00a4-]+,?\s+){1,12}?(?:or|and)\s+"
+                       r"(?:not|no|never|without)|(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
                        r"|would|should|may|must)\s+(?:not|never|no)|cannot|never|\w+n['’]t|contains? no|carr(?:y|ies) no)|without|"
                        r"with (?:no|neither)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
                        r"(?<!must )(?<!may )(?<!can )(?<!should )(?<!shall )(?<!will )(?<!has )(?<!have )(?<!and )(?<!but )(?<!, )"
                        r"not (?=\w+(?:ed|in|ing|able|own|sent|set)\b))\b", re.IGNORECASE)
+_ENDPOINT = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[/\u00a4]\S*")
 # a clause that says which subject is meant, with a negation somewhere in it: "whose a is missing, empty or not a number" (V-TB-06)
 _WHICH = re.compile(r"\b(?:that|which|who|whose)\s+(?:[^\s,;:(]+\s+){0,4}?(?P<verb>" + _AUX + r")\b(?:\s+(?:not|never|no))?(?:\s+[^\s,;:(]+)?", re.IGNORECASE)
 _ASKS = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b(?=\s*(?:/|\u00a4))")        # "A GET /add whose ...": no verb
@@ -333,7 +336,8 @@ def _reading(text: str) -> _Reading:
             main = main[:x.start()] + " " + main[then.start():]
     while (x := _MODIFIER.search(main)) is not None:
         before, own = main[:x.start()], re.compile(r"\s*\w+").match(main, x.end())
-        subject = before.strip() and not _FINITE.search(before) and not _IMPERATIVE.match(before)
+        plain = _ENDPOINT.sub("\u00a4", before)             # "GET /add with ..." starts with a name, not with a verb
+        subject = before.strip() and not _FINITE.search(plain) and not _IMPERATIVE.match(plain)
         then = _FINITE.search(main, own.end() if own else x.end())
         if then and (stop := re.compile(r"[:;]\s").search(main, x.end(), then.start())):
             then = stop                                    # "a login without a password: the user gets a link": the clause ends there
@@ -654,10 +658,18 @@ def _said(text: str) -> list[_Said]:
     return out
 
 
+_CASES = re.compile(r"(?P<head>\S*\s*\b(?:is|are|was|were)\s+)(?P<cases>[^.;:]*?(?:,|\bor\b)[^.;:]*?\b(?:not|no|never|without)\b[^.;:,]*)", re.IGNORECASE)
+
+
+def _each_case(text: str) -> str:
+    """"a is missing, empty or not an integer" is three cases, and only the last one is said with a "not"."""
+    return _CASES.sub(lambda m: "; ".join(m["head"] + c for c in re.split(r",\s*(?:or\s+)?|\s+or\s+", m["cases"]) if c.strip()), text)
+
+
 def _opposite_words(wanted: str, stated: str) -> bool:
     """`stated` affirms what `wanted` denies, or denies what it affirms, and nowhere says the same as it."""
     worse = same = False
-    for w in _said(wanted):
+    for w in _said(_each_case(wanted)):
         for x in _said(stated):
             bare = bool(w.bare & x.bare and (w.words & x.words or "$" in wanted and "$" in stated))
             if w.denied:
@@ -1315,16 +1327,34 @@ def project_findings(view: Any, project_id: str) -> list[str]:
     return [f["message"] for f in rep["findings"]] if rep else []
 
 
-def report_stale(view: Any, project_id: str, report: Mapping[str, Any]) -> str | None:
+def pending_changes(view: Any, project_id: str) -> frozenset[str]:
+    """The proposed next versions of requirements that are approved: until one is approved itself, the approved one stays in force and
+    the proposal changes nothing (CR-0083 clauses 3 and 5, V-TA-03)."""
+    mine = [p for p in view.projections("requirement") if p.data.get("project_id") == project_id]
+    approved = {p.entity_id for p in mine if p.state == "APPROVED"}
+    return frozenset(p.entity_id for p in mine if p.state in ("DRAFT", "PROPOSED") and p.data.get("supersedes") in approved)
+
+
+def requirements_in_force(view: Any, project_id: str) -> list[dict[str, Any]]:
+    """`project_requirements` without the pending changes: the approved version stays, the one that would replace it is left out."""
+    pending = pending_changes(view, project_id)
+    return [r for r in project_requirements(view, project_id, replaced_by=("APPROVED",)) if r["id"] not in pending]
+
+
+def report_stale(view: Any, project_id: str, report: Mapping[str, Any], *, of_approved: bool = False) -> str | None:
     """Why a coverage report no longer describes committed state (CR-0021 section 10), or None: the accepted request
-    changed, a requirement it read changed or left, one it did not read appeared, or the resolutions changed."""
+    changed, a requirement it read changed or left, one it did not read appeared, or the resolutions changed.
+    `of_approved`: the report is bound by the approval of an APPROVED requirement; a pending change of one is then no change of
+    what is in force (V-TA-03, CR-0083 clauses 3 and 5), as long as it is not approved."""
     got = accepted_request(view, project_id)
     if got is None:
         return "the project has no accepted request"
     if report.get("request_digest") != request_digest(got[1]):
         return "the accepted request changed since the coverage report"
     reqs = sorted((requirement_reading(r) for r in project_requirements(view, project_id)), key=lambda x: x["id"])
-    if reqs != list(thaw(report.get("requirements")) or []):
+    read = list(thaw(report.get("requirements")) or [])
+    if reqs != read and not (of_approved and read == sorted((requirement_reading(r) for r in requirements_in_force(view, project_id)),
+                                                            key=lambda x: x["id"])):
         return "the requirements changed since the coverage report"
     if resolutions_of(view, project_id, got[1], current=RESOLUTION_CURRENT) != dict(thaw(report.get("resolutions")) or {}):
         return "the owner resolutions changed since the coverage report"

@@ -13,7 +13,7 @@ derived from the register only (`TrialRegister.scores`), so
 * the report carries the count of trials by outcome per arm and the register digest.
 
 The register is an append-only JSON-lines file whose entries are hash-chained, so a removed or edited line is found
-when it is loaded (`TrialRegister.load` raises).
+when it is loaded (`TrialRegister.load` raises). A last line cut off by a crash is refused too, with the command that drops it.
 
 Human cost (EXIT 8): every human minute is accounted by kind (`HUMAN_COST_PARTS`):
 
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, line_log, record_digest, thaw
 
 HUMAN_COST_PARTS = ("approval_review", "fallback_qa", "owner_audit", "qa_preparation")
 PER_TRIAL_PARTS = ("approval_review", "fallback_qa")
@@ -209,21 +209,16 @@ class TrialRegister:
         line["hash"] = record_digest(line)
         if self.path is not None:
             import fcntl
-            with self.path.open("a+", encoding="utf-8") as f:
+            with self.path.open("a+b") as f:
                 # CP18-04: one writer at a time, and only on the head this register replayed; another process's
                 # line (a concurrent start, a second runner) makes this write a Conflict: reload and look again
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX)
                 f.seek(0)
-                last = None
-                for raw in f:
-                    last = raw if raw.strip() else last
-                on_disk = json.loads(last)["hash"] if last else GENESIS
+                lines = line_log.whole_lines(f.read(), self.path)
+                on_disk = json.loads(lines[-1])["hash"] if lines else GENESIS
                 if on_disk != self.head:
                     raise Conflict(f"trial register {self.path} was written by another writer: reload it (CP18-04)")
-                f.seek(0, os.SEEK_END)
-                f.write(json.dumps(line, sort_keys=True) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+                line_log.append_line(f, json.dumps(line, sort_keys=True).encode())
         self._lines.append(line)
         self.head = line["hash"]
         self._apply(body, line["hash"])
@@ -233,13 +228,17 @@ class TrialRegister:
     def load(cls, batch_id: str, path: str | os.PathLike, *, preregistration: Any = None) -> "TrialRegister":
         """Rebuild a register from disk by replaying every line through the same checks as a write (M04): the chain,
         then `_check` against the state before the line, then the same `_apply` (the registration digest is the
-        start line's hash). A duplicate, a line out of rule, or anything after the seal is refused."""
+        start line's hash). A duplicate, a line out of rule, or anything after the seal is refused. So is a file whose last line
+        was cut off by a crash, with the repair (tools/repair_line_log.py) that drops that line only (P0A-10)."""
         reg = cls(batch_id)
         if preregistration is not None:
             reg._bind(preregistration)
         p = Path(path)
-        for n, raw in enumerate(p.read_text("utf-8").splitlines(), 1):
-            line = json.loads(raw)
+        for n, raw in enumerate(line_log.whole_lines(p.read_bytes(), p), 1):
+            try:
+                line = dict(json.loads(raw))
+            except (ValueError, TypeError):
+                raise PolicyDenied(f"trial register line {n} altered: it is no record (no silent discards)") from None
             h = line.pop("hash", None)
             if line.get("prev") != reg.head or record_digest(line) != h or line.get("batch_id") != batch_id:
                 raise PolicyDenied(f"trial register line {n} altered, removed or out of order (no silent discards)")

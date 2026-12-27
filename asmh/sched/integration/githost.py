@@ -24,10 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, ValidationError, extract_tree, tree_archive
+from asmh.core.api import AGENT_GIT_ENV, Conflict, ValidationError, agent_repository, extract_tree, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
 TRAILER = "ASMH-Merge-Intent"
 IDENT = {"GIT_AUTHOR_NAME": "asmh-integration-controller", "GIT_AUTHOR_EMAIL": "integration@asmh.invalid",
          "GIT_COMMITTER_NAME": "asmh-integration-controller", "GIT_COMMITTER_EMAIL": "integration@asmh.invalid"}
@@ -99,7 +99,7 @@ class GitHost:
     def fetch_commit(self, source: Path | str, sha: str, branch: str) -> dict:
         """Bring exactly the commit ``sha`` from the builder's workspace repository ``source`` into this host as the NEW
         branch ``branch`` (refs/heads/<branch>). Only that object graph is fetched (no tags, no other refs, no
-        FETCH_HEAD); the source repository's own configuration and hooks are neutralised for the upload side. Refused
+        FETCH_HEAD); the source repository's own configuration and hooks never apply (P0A-04). Refused
         when the source does not have the commit, when what arrived is not exactly ``sha``, or when the branch already
         exists at another commit (a branch already at ``sha`` is left as it is). Returns {branch, commit, created}."""
         sha = _sha(sha, "requested commit")
@@ -114,15 +114,12 @@ class GitHost:
         src = Path(source)
         if not src.is_dir():
             raise ValidationError("the candidate source is not a repository path")
-        safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
-        e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
-        has = subprocess.run(["git", *safe, "-C", str(src.resolve()), "cat-file", "-e", f"{sha}^{{commit}}"],
-                             capture_output=True, text=True, timeout=60, env=e, errors="backslashreplace")
-        if has.returncode != 0:                 # checked on the source itself: an object the host already holds never counts
-            raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
-        upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c uploadpack.allowAnySHA1InWant=false upload-pack"
-        r = self._git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload,
-                      "--", str(src.resolve()), sha, ok=(0, 1, 128))
+        with agent_repository(src.resolve()) as own:
+            if own.run("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:    # an object the host already holds never counts
+                raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
+            upload = "git -c uploadpack.allowAnySHA1InWant=false upload-pack"
+            r = self._git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack", upload,
+                          "--", str(own.dir), sha, ok=(0, 1, 128), env=AGENT_GIT_ENV)
         if r.returncode != 0 or not self.is_commit(sha):
             raise ValidationError(f"the candidate source does not provide commit {sha[:12]}: {r.stderr[:200]}")
         made = self._git("update-ref", ref, sha, "0" * 40, ok=(0, 1, 128))     # create only: never moves a branch

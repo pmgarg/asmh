@@ -40,9 +40,9 @@ import json
 import os
 import shlex
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from asmh.core.api import AsmhError, thaw
+from asmh.core.api import AsmhError, key_counts, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
@@ -246,12 +246,12 @@ CREDENTIAL_PLACEHOLDER = f'"${CREDENTIAL_ENV}"'     # shell-safe: the owner expo
 
 
 def register_owners(trust: Any) -> dict[str, dict[str, Any]]:
-    """The owners a plane's directory gets from the owner's reviewer register: who holds an ACTIVE OWNER_APPROVER key. No
+    """The owners a plane's directory gets from the owner's reviewer register: whose OWNER_APPROVER key counts now. No
     register gives no owner."""
     from asmh.evals.reviewers import OWNER_APPROVER
     register = getattr(trust, "register", None)
     return {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]} for e in getattr(register, "entries", ())
-            if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE"}
+            if e["role"] == OWNER_APPROVER and key_counts(e)}
 
 
 class RequirementReviewChannel:

@@ -244,7 +244,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import PolicyDenied, ValidationError  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry  # noqa: E402
 from asmh.evals.reviewers import (ALGORITHMS, EVALUATION_SERVICE, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
                                   ReviewerTrust, load_credential, prepare_record, provision, sign_record,
                                   verify_record)
@@ -821,6 +821,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p = sub.add_parser("provision")
     p.add_argument("--role", required=True, choices=ROLES)
     p.add_argument("--identity", required=True)
+    p.add_argument("--expires-at", help="the key counts until this time (YYYY-MM-DDTHH:MM:SSZ); without it, until it is revoked")
     p.add_argument("--credential-file", required=True)
     p.add_argument("--algorithm", default=HMAC, choices=ALGORITHMS)
     p = sub.add_parser("prepare")
@@ -986,7 +987,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     from asmh.evals.trial_resume import TrialStateError
     try:
         if args.cmd == "provision":
-            entry = provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm)
+            until = {"expires_at": args.expires_at} if args.expires_at is not None else {}
+            check_expiry(until)                                    # before a key is made
+            entry = {**provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm), **until}
             print(json.dumps(entry, indent=1, sort_keys=True))
         elif args.cmd == "prepare":
             reg = json.loads(Path(args.registry).read_text(encoding="utf-8"))

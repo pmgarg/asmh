@@ -41,8 +41,8 @@ VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
 CORRECTION_FILE = "correction-packet.json"
 VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
-CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)$")
+CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)\Z")
 SOURCE_ITEM = "the source and the packaged product satisfy criterion "
 
 

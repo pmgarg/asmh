@@ -262,3 +262,73 @@ def test_pi_sends_the_reminder_as_a_turn_of_its_own_and_the_effort_in_every_requ
         assert not any("asmh reminder" in t for t in env.model.tool_results())
     finally:
         env.close()
+
+
+# ------------------------------------------------------------------------------------- V-UA-01: values without a known ending, comments of every kind, cycles
+def both_sides(tmp_path, step, rounds, reads=0, anew=False):
+    """(after which round the runtime suspends, the control plane): `step(n)` is the file written before the test call of round n."""
+    w, m, first = Work(tmp_path), RunLoopMonitor(SimpleNamespace()), {}
+    for n in range(rounds):
+        rel, text = step(n)
+        change = {"path": rel, "old": f"line {n}", "new": f"line {n}\n{text}"} if anew else {"path": rel, "content": text}
+        w.d.observe_tool_call("edit" if anew else "write", change, w.state.digest())
+        m.verdict(run_id="r", tool="edit_file" if anew else "write_file", params=change)
+        w.write(rel, text)
+        for i in range(reads):
+            w.d.observe_tool_call("view", {"path": f"{n} {i}"}, w.state.digest())
+            m.verdict(run_id="r", tool="read_file", params={"path": f"{n} {i}"})
+        if w.test() == "SUSPEND":
+            first.setdefault("runtime", n)
+        if m.verdict(run_id="r", tool=TEST[0], params=TEST[1]).action == "SUSPEND":
+            first.setdefault("plane", n)
+    return first.get("runtime"), first.get("plane")
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("requirements.txt", "flask==2.{n}\n"), ("Dockerfile", "FROM python:3.{n}\n"), ("Dockerfile.dev", "FROM a\nEXPOSE 80{n}\n"), ("Makefile", "N={n}\nall:\n"),
+    ("Procfile", "web: serve -b :80{n} app\n"), (".env", "LIMIT={n}\n"), ("tests/expected.txt", "total {n}\n"), ("src/logs/x.py", "x = {n}\n"),
+    ("a.css", "a {{ color: #00{n} }}\n"), ("a.yml", "color: '#{n}'\n"), ("a.sh", "echo ${{x#{n}}}\n"), ("a.jsx", "<a>http://a.b/{n}</a>\n"),
+    ("a.py", 'x = """{n}"""\n'), ("a.py", "print('total : {n}')\n")])
+def test_a_new_value_is_progress_in_every_file_of_the_work(tmp_path, rel, text):
+    assert both_sides(tmp_path, lambda n: (rel, text.format(n=n)), 10) == (None, None)
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("a.html", "<p>a</p><!-- try {n} -->\n"), ("a.vue", "<!-- {n} --><p/>\n"), ("a.sql", "select 1; -- try {n}\n"), ("a.py", "x = 1  # don't, try {n}\n"),
+    ("a.py", "x = 1;# try {n}\n"), ("a.py", 'def f():\n    """try {n}"""\n    return 1\n'), ("a.js", "let a = 1;// try {n}\n"),
+    ("Dockerfile", "# try {n}\nFROM a\n"), ("Makefile", "# try {n}\nall:\n"), ("a.py", "x{pad}={pad}1\n"), ("NOTES.md", "tried {words}\n"),
+    ("junit.xml", "<t time='{n}'/>\n"), ("dist/app.js", "{n}")])
+def test_no_kind_of_comment_note_or_report_hides_a_loop(tmp_path, rel, text):
+    got = both_sides(tmp_path, lambda n: (rel, text.format(n=n, pad=" " * n, words="abcdefgh"[n])), 8)
+    assert got == (3, 3), got
+
+
+@pytest.mark.parametrize("states,reads", [(2, 0), (2, 2), (3, 0), (3, 2), (4, 1), (5, 3), (7, 8)])
+@pytest.mark.parametrize("anew", [False, True])
+def test_a_cycle_longer_than_the_window_is_a_loop(tmp_path, states, reads, anew):
+    """The fourth test in a state that was left and come back to, whatever lies between. An edit worded anew is seen by the runtime only."""
+    runtime, plane = both_sides(tmp_path, lambda n: ("app.py", f"x = {n % states}\n"), 4 * states, reads, anew)
+    assert runtime == 3 * states and (plane is None if anew else plane is not None and plane <= runtime), (runtime, plane)
+
+
+def test_reading_again_far_apart_in_one_state_is_no_loop():
+    """A planner changes nothing and reads a file now and then: calls of one stay are counted in the window, as before."""
+    for state in ("s", None):
+        d = LoopDetector()
+        for k in range(8):
+            assert d.observe_tool_call("view", {"path": "a.py"}, state).action == "CONTINUE"
+            for i in range(20):
+                assert d.observe_tool_call("search", {"term": f"{k} {i}"}, state).action == "CONTINUE"
+
+
+def test_no_text_an_agent_writes_makes_the_reading_slow():
+    """The control plane reads it inside a permission decision (250 ms)."""
+    import time
+
+    from asmh.context.loop import meaning
+    for piece in ("/*", "<!--", '\\"', "\"'", "`\\", '\n"""x""".f()', '"""', "\n'''", ")", "def ", "class :", "\n", "a  ", "- ", "#"):
+        text = piece * (60_000 // len(piece))
+        for rel in ("a.py", "a.js", "a.html", "a.sql", "a.sh", "a.css", "a.md"):
+            t0 = time.process_time()
+            meaning(rel, text)
+            assert time.process_time() - t0 < 0.5, (piece, rel)

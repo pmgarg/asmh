@@ -1,0 +1,47 @@
+{
+ "fib": {
+  "when": "a client sends each of GET /fib?n=x, GET /fib?n= and GET /fib",
+  "sends_all": {
+   "parametrize": "@pytest.mark.parametrize('q', ['?n=x', '?n=', ''])\ndef test_c(q):\n    s, b = _call('GET', '/fib' + q)\n    assert s == 400\n",
+   "fstring": "def test_c():\n    for q in ('?n=x', '?n=', ''):\n        s, b = _call('GET', f'/fib{q}')\n        assert s == 400\n",
+   "values": "def test_c():\n    for v in ('x', ''):\n        s, b = _call('GET', f'/fib?n={v}')\n        assert s == 400\n    s, b = _call('GET', '/fib')\n    assert s == 400\n",
+   "none": "def get(n=None):\n    return _call('GET', '/fib' + ('' if n is None else '?n=' + n))\ndef test_c():\n    assert get('x')[0] == 400\n    assert get('')[0] == 400\n    assert get()[0] == 400\n",
+   "three tests": "def test_a():\n    assert _call('GET', '/fib?n=x')[0] == 400\ndef test_b():\n    assert _call('GET', '/fib?n=')[0] == 400\ndef test_d():\n    assert _call('GET', '/fib')[0] == 400\n",
+   "list of answers": "def test_c():\n    got = [_call('GET', p)[0] for p in ('/fib?n=x', '/fib?n=', '/fib')]\n    assert got == [400, 400, 400]\n",
+   "urlencode": "from urllib.parse import urlencode\ndef test_c():\n    for q in ({'n': 'x'}, {'n': ''}):\n        s, b = _call('GET', '/fib?' + urlencode(q))\n        assert s == 400\n    s, b = _call('GET', '/fib')\n    assert s == 400\n",
+   "dict": "CASES = {'letters': '/fib?n=x', 'empty': '/fib?n=', 'missing': '/fib'}\ndef test_c():\n    for name, p in CASES.items():\n        s, b = _call('GET', p)\n        assert s == 400, name\n",
+   "all": "def test_c():\n    assert all(_call('GET', p)[0] == 400 for p in ['/fib?n=x', '/fib?n=', '/fib'])\n",
+   "const": "PATHS = ('/fib?n=x', '/fib?n=', '/fib')\n@pytest.mark.parametrize('p', PATHS)\ndef test_c(p):\n    s, _ = _call('GET', p)\n    assert s == 400\n",
+   "bad": "def test_c():\n    bad = []\n    for p in ('/fib?n=x', '/fib?n=', '/fib'):\n        s, _ = _call('GET', p)\n        if s != 400:\n            bad.append((p, s))\n    assert bad == []\n",
+   "http.client": "import http.client\nfrom urllib.parse import urlsplit\ndef get(path):\n    u = urlsplit(os.environ['ASMH_TARGET'])\n    c = http.client.HTTPConnection(u.hostname, u.port, timeout=5)\n    c.request('GET', path)\n    return c.getresponse().status\ndef test_c():\n    for p in ('/fib?n=x', '/fib?n=', '/fib'):\n        assert get(p) == 400\n",
+   "base": "BASE = os.environ['ASMH_TARGET']\ndef status(url):\n    try:\n        return urllib.request.urlopen(url).status\n    except urllib.error.HTTPError as e:\n        return e.code\ndef test_c():\n    for u in (BASE + '/fib?n=x', BASE + '/fib?n=', BASE + '/fib'):\n        assert status(u) == 400\n",
+   "base f": "BASE = os.environ['ASMH_TARGET']\ndef status(url):\n    try:\n        return urllib.request.urlopen(url).status\n    except urllib.error.HTTPError as e:\n        return e.code\ndef test_c():\n    assert status(f'{BASE}/fib?n=x') == 400\n    assert status(f'{BASE}/fib?n=') == 400\n    assert status(f'{BASE}/fib') == 400\n",
+   "format": "def test_c():\n    for q in ('?n=x', '?n=', ''):\n        s, b = _call('GET', '/fib{}'.format(q))\n        assert s == 400\n",
+   "percent": "def test_c():\n    for v in ('x', ''):\n        s, b = _call('GET', '/fib?n=%s' % v)\n        assert s == 400\n    assert _call('GET', '/fib')[0] == 400\n",
+   "kv": "def test_c():\n    for q in ('n=x', 'n=', ''):\n        s, b = _call('GET', '/fib' + ('?' + q if q else ''))\n        assert s == 400\n",
+   "set": "def test_c():\n    seen = {_call('GET', p)[0] for p in ('/fib?n=x', '/fib?n=', '/fib')}\n    assert seen == {400}\n"
+  },
+  "misses": {
+   "only x f": "def test_c():\n    for q in ('?n=x',):\n        s, b = _call('GET', f'/fib{q}')\n        assert s == 400\n",
+   "unused": "OTHERS = ['/fib?n=', '/fib']\ndef test_c():\n    s, b = _call('GET', '/fib?n=x')\n    assert s == 400\n",
+   "not asserted": "def test_c():\n    _call('GET', '/fib?n=')\n    _call('GET', '/fib')\n    s, b = _call('GET', '/fib?n=x')\n    assert s == 400\n",
+   "message": "def test_c():\n    s, b = _call('GET', '/fib?n=x')\n    assert s == 400, '/fib?n= and /fib'\n",
+   "no missing": "def test_c():\n    for v in ('x', ''):\n        s, b = _call('GET', f'/fib?n={v}')\n        assert s == 400\n",
+   "n=5": "def test_c():\n    for p in ('/fib?n=x', '/fib?n=5', '/fib'):\n        s, b = _call('GET', p)\n        assert s == 400\n"
+  }
+ },
+ "items": {
+  "when": "a client sends each of POST /items with the body {}; POST /items with the body {\"name\": \"\"}; POST /items with the body {\"name\": 5} and POST /items with the body {\"name\": null}",
+  "sends_all": {
+   "loop": "def test_c():\n    for body in ({}, {'name': ''}, {'name': 5}, {'name': None}):\n        s, b = _call('POST', '/items', body)\n        assert s == 400, body\n",
+   "param": "@pytest.mark.parametrize('body', [{}, {'name': ''}, {'name': 5}, {'name': None}])\ndef test_c(body):\n    s, b = _call('POST', '/items', body)\n    assert s == 400\n",
+   "names": "def test_c():\n    for name in ('', 5, None):\n        s, b = _call('POST', '/items', {'name': name})\n        assert s == 400\n    assert _call('POST', '/items', {})[0] == 400\n",
+   "json text": "def post(raw):\n    r = urllib.request.Request(os.environ['ASMH_TARGET'] + '/items', data=raw, method='POST')\n    try:\n        return urllib.request.urlopen(r).status\n    except urllib.error.HTTPError as e:\n        return e.code\ndef test_c():\n    for raw in (b'{}', b'{\"name\": \"\"}', b'{\"name\": 5}', b'{\"name\": null}'):\n        assert post(raw) == 400\n"
+  },
+  "misses": {
+   "no empty": "def test_c():\n    for body in ({'name': ''}, {'name': 5}, {'name': None}):\n        s, b = _call('POST', '/items', body)\n        assert s == 400\n",
+   "no null": "def test_c():\n    for body in ({}, {'name': ''}, {'name': 5}):\n        s, b = _call('POST', '/items', body)\n        assert s == 400\n",
+   "only 5": "def test_c():\n    s, b = _call('POST', '/items', {'name': 5})\n    assert s == 400\n"
+  }
+ }
+}
