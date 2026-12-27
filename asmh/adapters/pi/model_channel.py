@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from asmh.adapters.pi.channel import NOTHING, _UnixConn, _UnixHTTPServer
-from asmh.core.api import body_length, cost_nothing
+from asmh.core.api import body_length, cost_nothing, http_post
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
 MAX_BODY = 8_000_000
@@ -188,9 +188,8 @@ def unix_transport(sock_path: str | Path, *, timeout_s: float = 600.0):
     def send(path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         conn = _UnixConn(str(sock_path), timeout_s)
         try:
-            conn.request("POST", path, body=body, headers={**dict(headers), "Accept-Encoding": "identity"})
-            r = conn.getresponse()
-            return r.status, r.getheader("Content-Type", ""), r.read()
+            r, answer = http_post(conn, path, body, {**dict(headers), "Accept-Encoding": "identity"})
+            return r.status, r.getheader("Content-Type", ""), answer
         finally:
             conn.close()
     return send

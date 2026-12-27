@@ -71,6 +71,14 @@ class VerificationService:
         """The service's receipt for the end of a retention scope whose period, by its own clock too, is over."""
         return self.ask("end_scope", project=self.project, scope=scope, days=days)
 
+    def project_key(self, operation: str, envelope: Mapping[str, Any], *, project: str, **order: Any) -> dict[str, Any]:
+        """The service's receipt for the owner's signed order to revoke, reinstate or shred the project's keys there (controller_orders)."""
+        return self.ask("project_key", project=project, operation=operation, envelope=dict(envelope), **order)
+
+    def revoke_evidence(self, envelope: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, Any]:
+        """The revocation record that the owner's signed operation orders."""
+        return self.ask("revoke_evidence", envelope=dict(envelope), evidence_id=target["evidence_id"], reason=target["reason"])
+
     def store(self, *, operator: Callable[[str], bool] | None = None) -> "RemoteStore":
         return RemoteStore(self, operator)
 

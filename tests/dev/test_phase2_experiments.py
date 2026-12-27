@@ -425,6 +425,7 @@ def test_a_file_that_holds_a_secret_is_named_and_its_text_withheld(tmp_path):
 
 @pytest.mark.parametrize("command,problem", [
     (f"cp {NOTE_FILE} metrics.json", None),                                       # replays, and the file is shown
+    (f"cp {NOTE_FILE} metrics.json && chmod 000 metrics.json", None),             # V-YDD-03: closed against its own user (not seen by root)
     ("git show HEAD:metrics.json > m2 && mv m2 metrics.json", "ended with exit code"),
     ("git show HEAD~1:old.json > metrics.json", "ended with exit code")])
 def test_the_replay_gives_the_commands_only_files_the_reviewer_is_shown(tmp_path, command, problem):
@@ -433,6 +434,9 @@ def test_the_replay_gives_the_commands_only_files_the_reviewer_is_shown(tmp_path
     root, tid = tmp_path / "root", "tsk_1"
     (root / INPUTS / tid).mkdir(parents=True)
     _, commit = committed(root / SCRATCH / tid, {"old.json": COPY}, {"old.json": "", NOTE_FILE: COPY, METRICS_FILE: COPY})
+    if "chmod" in command:
+        for p in (root / SCRATCH / tid / ".git" / "objects").glob("??"):
+            p.chmod(0)
 
     def run_once(_image, argv, _flags, _timeout):
         (clone,) = (root / INPUTS / tid).glob(".replay-*/workspace")

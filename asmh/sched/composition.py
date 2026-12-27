@@ -1345,6 +1345,7 @@ class ControlPlane:
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
         cipher = ProjectCipher(kms)
         cipher.days = lambda project, tag: store._days(project, tag)
+        cipher.ended_elsewhere = expiry.ended_elsewhere
         sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
 
         def lifecycle_log(e: Mapping[str, Any]) -> None:
@@ -1375,11 +1376,13 @@ class ControlPlane:
             opener = ProjectCipher(kms_of_backup(clean, m))
             for project, scope in cipher.expired_scopes():     # SEC-01: what this plane's log records as deleted opens no more
                 opener.expire(project, scope)
+            opener.ended_elsewhere = expiry.ended_elsewhere        # V-ZB-02: what another trial's job deleted on the shared volumes neither
             return opener
 
         def deleted_since(tree: str, file: Any) -> bool:
             """SEC-01: whether a file of an earlier backup was deleted at the end of its retention period: every value in it names a
-            scope that this plane's log records as deleted. The word of the older backup, never a mark in the live store."""
+            scope that this plane's log records as deleted, or that another trial's job ended (V-ZB-02). The word of the older backup,
+            never a mark in the live store."""
             from asmh.verify.api import stored_content
             if tree == "protected_tests" and file.name.endswith(".protected-tests.sqlite"):
                 values = [v for _handle, v in stored_content(file)]
@@ -1388,7 +1391,8 @@ class ControlPlane:
             else:
                 return False
             project = file.name.split(".", 1)[0] if tree == "protected_tests" else file.parents[1].name
-            return bool(values) and all(cipher.expired(project, cipher.scope_of(v)) for v in values)
+            scopes = {cipher.scope_of(v) for v in values}
+            return bool(scopes) and None not in scopes and all(cipher.expired(project, s) or expiry.ended_elsewhere(project, s) for s in scopes)
 
         in_custody: set[str] = set()
 
@@ -1730,7 +1734,43 @@ class ControlPlane:
         owners = self._recorded_owners(project_id)         # while its record can still be read
         dp.kms.revoke_project(project_id, reason=reason)
         dp.cipher.block(project_id, "REVOKED")
-        return self._record_key_status(project_id, "REVOKED", reason, decision, owners=owners)
+        rid = self._record_key_status(project_id, "REVOKED", reason, decision, {k: decision[k] for k in ("envelope", "prior", "verified_at")},
+                                      owners=owners)
+        self.finish_key_status(project_id)
+        return rid
+
+    def _ordered_there(self, project_id: str, operation: str, rec: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The verification controller's service keeps the project's protected tests under keys of its own: the owner's signed operation goes
+        there too, which verifies it itself. Its receipt; None where no service is composed."""
+        service = self._data_protection.expiry.service
+        if service is None:
+            return None
+        if rec.get("envelope") is None:                      # recorded before the envelope was kept, so before there was such a service
+            if service.project == project_id and not any(service.holdings().values()):
+                return None
+            raise PolicyDenied(f"the {rec.get('status')} of {project_id} keeps no signed operation that the verification controller's service "
+                               f"could verify (owner action: sign the operation anew)")
+        at = {} if operation == "reinstate" else {"verified_at": rec.get("verified_at")}
+        return service.project_key(operation, rec["envelope"], project=project_id, plane=self._data_protection.project, prior=rec.get("prior"),
+                                   reason=str(rec["reason"]), **at)
+
+    def finish_key_status(self, project_id: str | None = None) -> list[str]:
+        """What a recorded revocation or shred of the project (default: of every one) still owes: a shred that did not end, and the same status
+        in the verification controller's service. Safe to repeat; the data_lifecycle job does. Raises what the service or the KMS says."""
+        out, failed = [], []
+        for r in self._key_status_records():
+            if project_id not in (None, r["subject_project"]):
+                continue
+            try:
+                if r["status"] == "REVOKED" and self._ordered_there(r["subject_project"], "revoke", r) is not None:
+                    out.append(f"{r['subject_project']}: REVOKED there")
+                elif r["status"] == "SHRED_PENDING" and project_id is not None:          # all of them: complete_project_shreds, which escalates
+                    self._complete_shred(r["subject_project"], r["_id"])
+            except AsmhError as e:
+                failed.append(e)
+        if failed:
+            raise failed[0]
+        return out
 
     def reinstate_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                               actor: Mapping[str, str] | None = None) -> str:
@@ -1752,6 +1792,11 @@ class ControlPlane:
             dp.cipher.block(project_id, "REVOKED")
             raise Unavailable(f"reinstate of {project_id} refused: {report.reason or 'chain verification failed'} "
                               f"(the store is read-only; human restore required; the key stays revoked)")
+        try:                                       # there first: while it does not answer nothing is reinstated, and the owner's file is tried again
+            self._ordered_there(project_id, "reinstate", {**decision, "reason": reason})
+        except BaseException:
+            dp.cipher.block(project_id, "REVOKED")
+            raise
         dp.kms.reinstate_project(project_id, reason=reason)
         return self._record_key_status(project_id, "ACTIVE", reason, decision)
 
@@ -1835,6 +1880,9 @@ class ControlPlane:
         dp.cipher.block(project_id, "SHREDDED")
         out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
         out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
+        there = self._ordered_there(project_id, "shred", rec)          # before the proof: while it fails the intent stays, and is finished later
+        if there is not None:
+            out["verification_controller"] = there
         with self.store.transaction() as u:
             out["projections_dropped"] = u.projections.drop_project(project_id) if hasattr(
                 u.projections, "drop_project") else 0
@@ -1845,7 +1893,7 @@ class ControlPlane:
         proof = dp.store.project_shred_proof(
             proof_id, project_id, rec["reason"],
             {k: v for k, v in out.items() if k in ("data_keys_destroyed", "kms_snapshots_rewritten",
-                                                   "custody_backups_rewritten", "keys_left")},
+                                                   "custody_backups_rewritten", "keys_left", "verification_controller")},
             rec["by"], dp.lifecycle.signer)
         from asmh.core.api import canonical_json
         env_sha = hashlib.sha256(canonical_json(proof["envelope"])).hexdigest()
@@ -1925,7 +1973,7 @@ class ControlPlane:
                 from asmh.security.api import RetentionIncomplete
                 raise RetentionIncomplete(f"nothing was deleted: {why}")
             return step()
-        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
+        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
                            ("retention", lambda: ended(dp.lifecycle.run, dp.store.any_due))):
             try:
                 out[name] = step()
@@ -1949,13 +1997,15 @@ class ControlPlane:
         shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
         known: dict[tuple[str, str, str | None], bool] = {}
 
+        last = dp.expiry.last()
+
         def kept(project: str, data_class: str, scope: str | None) -> bool:
             key = (project, data_class, scope)
             if key not in known:
-                known[key] = (project in shredded or dp.cipher.expired(project, scope)
+                known[key] = (project in shredded or dp.cipher.expired(project, scope) or dp.expiry.not_yet(project, scope, last.get(project))
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
-        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(), kept=kept)
+        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=last, kept=kept)
 
     def kept_in_use(self) -> list[dict[str, Any]]:
         """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project
@@ -2034,6 +2084,9 @@ class ControlPlane:
         else:
             out += dp.backups.shipping_problems()          # SEC-07: the events only the data volume holds
             out += [f"backup {b}: its manifest does not read, so it can restore nothing (owner action: remove it)" for b in dp.backups.damaged()]
+        why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
+        if why is not None:                                # V-ZB-03: asked before content is written too, not only before it is deleted
+            out.append(why)
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")

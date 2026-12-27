@@ -96,7 +96,7 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
     """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
     if out := os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW"):      # signed before the run, as the owner does for a paid one
-        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", *(x for r in (P.BASE, f"{P.BASE}-baseline") for x in ("--scope", str(PaidRun(r, 5, DRILL)))), "--out", out], confirm=_person("", [])[1]) == 0
+        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", *(x for r in (P.BASE, f"{P.BASE}-baseline") for x in ("--scope", str(PaidRun(r, 5, DRILL, settings={"request": "full"})))), "--out", out], confirm=_person("", [])[1]) == 0
     state, reviews, rounds, err = root / "s", root / "reviews" / "run-1", [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
     over = threading.Event()

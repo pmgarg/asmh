@@ -57,9 +57,10 @@ QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
 # asmh packages besides asmh/verify whose code or contracts decide a verdict: the commit's tree and digests (core), the
 # K5 shapes a result must have (schemas), design facts (arch), the evidence it is signed as (thread)
 # checks and gate bindings (gates), signatures and the microVM plan (security), the limits and approval bindings (policy), the
-# requirement bindings (req), what counts as a source (repo), the secret patterns a redaction mark is judged by (context). Every package
-# asmh/verify imports; a test keeps the list equal to its imports.
-VERDICT_ROOTS = ("arch", "context", "core", "gates", "policy", "repo", "req", "schemas", "security", "thread")
+# requirement bindings (req), what counts as a source (repo), the secret patterns a redaction mark is judged by (context), the recorded
+# checkout a task's work began with (adapters), whose order revokes evidence (evals: the register of owners). Every package asmh/verify
+# imports; a test keeps the list equal to its imports.
+VERDICT_ROOTS = ("adapters", "arch", "context", "core", "evals", "gates", "policy", "repo", "req", "schemas", "security", "thread")
 
 
 def verifier_version(executor: Any) -> str:
@@ -239,11 +240,8 @@ def remove_tree(path: Path, executor: Any) -> None:
     release = getattr(executor, "release", None)
     if release is not None:
         release(path)
-    for dirpath, dirnames, _files in os.walk(path):
-        for d in [dirpath, *(os.path.join(dirpath, n) for n in dirnames)]:
-            if not os.path.islink(d) and os.stat(d).st_uid == os.getuid():
-                os.chmod(d, 0o700)
-    shutil.rmtree(path)
+    if not workdirs.remove_tree(path):
+        raise OSError(f"{path} could not be removed")
 
 
 def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:00:00Z") -> dict:

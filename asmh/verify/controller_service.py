@@ -13,6 +13,7 @@ asks over it (asmh/verify/controller_client.py):
 * **product**, **publish_journey**: whole-product sessions and their evidence (asmh/verify/controller_product.py).
 * **acceptance**, **qa_answer**: the task of the independent suite and the outline of the signed manifest (asmh/verify/controller_acceptance.py).
 * **holdings**, **end_scope**: what is kept of a project, and its end after the retention period (asmh/verify/controller_retention.py).
+* **project_key**, **revoke_evidence**: what only the owner's signed operation orders, verified here (asmh/verify/controller_orders.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -46,6 +47,7 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, Valida
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
+from asmh.verify import controller_orders as orders
 from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
 from asmh.verify import controller_retention as retention
@@ -67,11 +69,13 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
-                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **phase2.CALLS}
+                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS,
+                                    **orders.CALLS, **phase2.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
 REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
+BEGUN = "BEGUN"
 _LOG = logging.getLogger("asmh.verify.controller")
 
 
@@ -206,6 +210,7 @@ class ControllerSession:
         self.lock, self.commands = threading.Lock(), None             # asmh/verify/controller_phase2.py: what runs a repository's own commands
         self.signing: Any = None
         try:
+            orders.prepare(service, project)
             retention.prepare(service, project)
             self.reload()
             self.signing = _Signing(lambda: service.open_signer(project), project, self._signs_in)
@@ -213,23 +218,31 @@ class ControllerSession:
             self.close()
             raise
 
-    def reload(self) -> None:
+    def reload(self, *, reinstated: bool = False) -> None:
+        if self.project in self.service.withheld and not reinstated:
+            self.store = None                                            # no call reaches it (`call`)
+            return
+        self.service.begin(self.project)
         self.store = persistent_protected_store(self.service.stores, self.project, now_iso, seal_key=self.service.seal_key, cipher=self.service.cipher,
                                                 operator_allowed=lambda _p: getattr(self._operator, "on", False))
 
     @contextmanager
-    def idle(self) -> Iterator[None]:
+    def idle(self, wait: float = 0.5) -> Iterator[None]:                 # a job that has just answered ends now
         """No job of this session runs, and none begins."""
         got = 0
         try:
             while got < JOBS_AT_ONCE:
-                if not self._slots.acquire(timeout=0.5):                 # a job that has just answered ends now
+                if not self._slots.acquire(timeout=wait):
                     raise Unavailable("a verification of this project runs: ask again when it has ended")
                 got += 1
             yield
         finally:
             for _ in range(got):
                 self._slots.release()
+
+    def halt(self) -> None:
+        for job in list(self._jobs.values()):
+            job.stop.set()
 
     def _signs_in(self, signer_session: str) -> None:
         self.service.ledger(self.project, {"kind": "SESSION", "session": self.id, "signer_session": signer_session})
@@ -242,6 +255,8 @@ class ControllerSession:
             fn = partial(CALLS[name], self)
         if fn is None:
             raise NotFound(f"no call {name}")
+        if self.project in self.service.withheld and name not in orders.WHILE_WITHHELD:
+            orders.refuse(self.service.withheld[self.project])
         return wire.encode(fn(body) if fn == self._candidate else fn(**_named(wire.decode(body))))
 
     def _store(self, *, method: str, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None, operator: bool = False) -> Any:
@@ -416,8 +431,7 @@ class ControllerSession:
                 "not_by_this_service": sum(sum(n.values()) for s, n in mine.items() if s not in signer)}
 
     def close(self) -> None:
-        for job in list(self._jobs.values()):
-            job.stop.set()
+        self.halt()
         if self.signing is not None:
             self.signing.close()
         workdirs.release(self.dir)
@@ -441,17 +455,18 @@ def without_test_text(run: VerificationRun) -> VerificationRun:
 
 
 class _Look:
-    """A session without a project: where candidates would run, what the task of an acceptance suite is, and the retention of projects that no
-    session has open."""
+    """A session without a project: where candidates would run, what the task of an acceptance suite is, and, for projects that no session has
+    open, the retention and the owner's order about their keys."""
 
     def __init__(self, service: "ControllerService"):
         self.service = service
 
     def call(self, name: str, body: bytes) -> bytes:
         fn = {"identity": lambda: self.service.executor_identity(), "acceptance": partial(acceptance.suite, self),
-              **{n: partial(f, self) for n, f in retention.CALLS.items()}}.get(name)
+              "project_key": partial(orders.project_key, self), **{n: partial(f, self) for n, f in retention.CALLS.items()}}.get(name)
         if fn is None:
-            raise PolicyDenied("a session without a project asks for the executor's identity, an acceptance suite's task or the retention only")
+            raise PolicyDenied("a session without a project asks for the executor's identity, an acceptance suite's task, the retention or "
+                               "an owner's order about a project's keys only")
         return wire.encode(fn(**_named(wire.decode(body))))
 
     def status(self) -> dict[str, Any]:
@@ -483,14 +498,19 @@ class ControllerService:
         self.retention_days: dict[str, int] = dict(entry.get("retention_days", {}))
         self.clock, self.clock_check = time.time, S.clock_problem
         master = retention.master_key(entry)
+        self._keys_are_there(own_key=master is None)
         self.seal_key = self._key("seal.key") if master is None else hmac.digest(master, b"asmh protected store seal", "sha256")
-        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master)
+        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master, clock=lambda: self.clock())
+        self.kms.clock_check = lambda: self.clock_check()           # V-ZB-03: asked before a test is written too
         self.cipher = S.ProjectCipher(self.kms)
         # each log its own cipher: what an ended scope held is listed for each of them
         self.details = S.SealedLog(self.state / "log", S.ProjectCipher(self.kms), name="verification")
         self.qa = S.SealedLog(self.state / "qa", S.ProjectCipher(self.kms), name="manifests")
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
+        self.owners = tuple(entry.get("owners") or ())               # whose signed operation counts: copied at the owner's setup, root's file
+        self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
+        self.orders = threading.Lock()
         self._held: dict[str, str] = {}
         self._live: dict[str, ControllerSession | _Look] = {}
         ca = S.SignerCa(self.state / "ca", clients=[CLIENT])
@@ -498,12 +518,25 @@ class ControllerService:
         self.ca, self._code = ca, S.code_facts()
         self.desk = S.SessionDesk(entry["socket"], uids=(uid,), open_=self._open)
 
+    def _keys_are_there(self, *, own_key: bool) -> None:
+        """A key is made at the first start only (V-ZF-01): beside content of earlier sessions a missing one is a loss, and a new one would
+        open nothing of that content and forget which keys were destroyed."""
+        used = [d for d in ("stores", "log", "qa", "ledger") if any((self.state / d).iterdir())]
+        for name in ("kms/kms.sqlite", *(["seal.key"] if own_key else [])):
+            p = self.state / name
+            if used and not (p.is_file() and p.stat().st_size):
+                raise Unavailable(f"OWNER: the verification controller's keys {p} are gone or empty, but its directories {', '.join(used)} hold what "
+                                  "was sealed with them: put the file back from a backup (tools/setup_zones.md says what to do without one)")
+
     def _key(self, name: str) -> bytes:
         p = self.state / name
-        if not p.exists():
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        if not p.is_file():
+            fd, half = tempfile.mkstemp(dir=self.state)              # 0600
             with os.fdopen(fd, "wb") as f:
                 f.write(secrets.token_bytes(32))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(half, p)                                      # never half a key
         key = p.read_bytes()
         if len(key) != 32:
             raise Unavailable(f"{p} is not a key of 32 bytes")
@@ -528,7 +561,31 @@ class ControllerService:
                 f.seek(0, os.SEEK_END)
                 line_log.append_line(f, json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
 
+    def begin(self, project: str) -> None:
+        """The project's first line, before anything of it is stored: from here on a missing ledger is a loss."""
+        if not self.entries(project):
+            self.ledger(project, {"kind": BEGUN})
+
+    def _is_whole(self, project: str, lines: Sequence[Mapping[str, Any]]) -> None:
+        """What the ledger says and what lies here belong together. A file that is gone is not a project's beginning: its stored outcomes, orders
+        and ended periods would be forgotten."""
+        if any(e.get("kind") == orders.KEY and e.get("status") == "SHREDDED" for e in lines):
+            return                                                   # its files are deleted on purpose
+        there = {"STORE": any(self.stores.glob(f"{project}.*")), "RUN": self.details.path(project).exists(), "QA": self.qa.path(project).exists()}
+        gone = [what for kind, what in (("STORE", "protected tests"), ("RUN", "log of its runs"), ("QA", "QA manifests"))
+                if not there[kind] and any(e.get("kind") == kind for e in lines)]
+        if not lines and any(there.values()):
+            gone = ["ledger"]
+        if gone:
+            raise Unavailable(f"OWNER: the {' and the '.join(gone)} of {project} in {self.state} are gone, though other files there say that they were "
+                              "written: put them back from a backup (tools/setup_zones.md says what to do without one)")
+
     def entries(self, project: str) -> list[dict[str, Any]]:
+        lines = self._lines(project)
+        self._is_whole(project, lines)
+        return lines
+
+    def _lines(self, project: str) -> list[dict[str, Any]]:
         try:
             raw = self._ledger_file(project).read_bytes()
         except FileNotFoundError:
@@ -552,6 +609,13 @@ class ControllerService:
             if project in self._held:
                 raise PolicyDenied(f"another session has {project} verified now")
             self._held[project] = by
+
+    def held(self, project: str) -> bool:
+        with self._lock:
+            return project in self._held
+
+    def sessions(self, project: str) -> list[ControllerSession]:
+        return [s for s in list(self._live.values()) if isinstance(s, ControllerSession) and s.project == project]
 
     def _release(self, project: str | None) -> None:
         with self._lock:

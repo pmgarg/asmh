@@ -520,6 +520,27 @@ def test_a_lost_key_register_is_a_loss_and_never_a_new_beginning(root):
     assert next(k.dir.glob(f"{OPS}/*/v1/cosign.pub")).read_bytes() == old
 
 
+@pytest.mark.parametrize("how", ["gone", "empty"])
+def test_a_lost_kms_file_of_the_signer_is_named_and_no_key_is_made(root, how):
+    """V-ZF-01, the signer's own: the signer started with a new KMS file, and a rotation retired the key it could not open any more."""
+    from asmh.security.signer_deploy import keyring
+    from tests.dev.policy_fixtures import ensure_tools
+    ensure_tools()
+    k = keyring(root / "s")
+    k.ensure(PRJ, CONTROLLER)
+    file, register = root / "s/kms/kms.sqlite", k.register_path.read_bytes()
+    kept = file.read_bytes()
+    file.unlink()
+    if how == "empty":
+        file.touch(mode=0o600)
+    for ask in (lambda: keyring(root / "s"), lambda: Z.start_signer(Z.deployment(root))):
+        with pytest.raises(Unavailable, match="kms.sqlite.*gone or empty.*backup"):
+            ask()
+    assert not (file.exists() and file.stat().st_size) and k.register_path.read_bytes() == register
+    file.write_bytes(kept)
+    assert [r["status"] for r in keyring(root / "s").records()] == ["ACTIVE"]
+
+
 @pytest.mark.parametrize("kw, why", [
     ({"protocol_review": None}, "protocol review"), ({"protocol_review": Z.signed_for("reservation:other")}, "is not for reservation:zones-1"),
     ({"protocol_review": Z.signed_for(RES, decision="CHANGES_REQUESTED")}, "decision"),

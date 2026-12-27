@@ -284,12 +284,12 @@ def require_replay_gate(reservation: str | None = None) -> dict:
         raise SystemExit(str(exc)) from None
 
 
-def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str) -> dict:
+def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str, settings: dict | None = None) -> dict:
     """V-VA-04 (owner decisions 4 and 21): a paid step runs only under the owner's own signatures of the evaluation protocol and of the data
     it sends, both for exactly this run (tests/dev/owner_paid_tool.py). SystemExit otherwise: nothing is spent."""
     from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
     try:
-        return require_owner(tool, reservation, budget_usd=budget_usd, model=model)
+        return require_owner(tool, reservation, budget_usd=budget_usd, model=model, settings=settings)
     except OwnerProtocolRefused as exc:
         raise SystemExit(f"refused: {exc}; nothing was spent") from None
 

@@ -18,6 +18,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import standing_maintenance as SM
+from asmh.verify import controller_orders as orders
 from asmh.verify import controller_retention as R
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
@@ -41,6 +42,7 @@ class Session:
         import threading
         self.real.service, self.real.project, self.real._operator = service, project, threading.local()
         self.real._slots = threading.BoundedSemaphore(4)
+        self.status = orders.prepare(service, project)
         R.prepare(service, project)
         self.real.reload()
 
@@ -90,7 +92,7 @@ def test_the_plane_sees_what_is_kept_and_nothing_of_its_content(svc):
     assert {(store, cls) for store, cls, *_ in got["items"]} == {("verification controller: protected tests", "TEST_DATA"),
                                                                   ("verification controller: logs", "EVIDENCE_AUDIT")}
     assert len(got["items"]) == 4 and other not in json.dumps(got) and "secret" not in json.dumps(got) and len(got["keys"]) == 2
-    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": []}
+    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}}
     s = Session(svc.now, prj).real
     with pytest.raises(PolicyDenied, match="own project"):
         R.holdings(s, project=other)
@@ -115,7 +117,7 @@ def test_a_scope_ends_when_its_period_is_over_by_the_services_clock(svc):
     with pytest.raises(Unavailable, match="not synchronised"):
         c.end_scope(tests, 365)
     svc.why = None
-    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t")) == 2 and _scope(c) == tests      # nothing was touched so far
+    assert len(c.holdings()["items"]) == 4 and _scope(c) == tests                   # nothing was touched so far (to open a test is to use it)
     svc.days = 366 + 1
     receipt = c.end_scope(tests, 365)
     assert receipt["records"] == {"verification controller: protected tests": 2}
@@ -125,6 +127,25 @@ def test_a_scope_ends_when_its_period_is_over_by_the_services_clock(svc):
     for scope in ("SPEC/state-1", "TEST_DATA", "NOTHING/d2020-01-01", "TEST_DATA/../x", 3):
         with pytest.raises(ValidationError):
             c.end_scope(scope, 3650)
+
+
+@pytest.mark.parametrize("off", [-400, 500])
+def test_what_the_service_wrote_with_a_wrong_clock_counts_from_when_it_is_right(svc, off):
+    """V-ZB-03: behind, the first job after the correction would have ended it at once; ahead, it stayed longer by as much."""
+    prj = new_id("prj")
+    svc.days, svc.why = off, "the clock is not synchronised"
+    _fill(svc.now, prj)
+    c = svc.look(prj)
+    tests = _scope(c)
+    assert c.holdings()["undated"][tests] is None
+    svc.days, svc.why = 0, None
+    assert abs(c.holdings()["undated"][tests] - time.time()) < 60
+    svc.restart()
+    svc.days = 363
+    with pytest.raises(PolicyDenied, match="not over by the clock"):
+        c.end_scope(tests, 365)
+    svc.days = 365
+    assert c.end_scope(tests, 365)["records"] == {"verification controller: protected tests": 2}
 
 
 def test_nothing_of_an_ended_scope_opens_again_after_a_restart_and_the_project_goes_on(svc):
@@ -139,7 +160,7 @@ def test_nothing_of_an_ended_scope_opens_again_after_a_restart_and_the_project_g
     svc.restart()
     s = Session(svc.now, prj)
     assert s.store.inventory(CONTROLLER, purpose="t") == [] and list(svc.now.details.read(prj)) == [] and list(svc.now.qa.read(prj)) == []
-    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] * 2
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["BEGUN"] + ["RETENTION_INTENT", "RETENTION"] * 2
     svc.now.close()                                                                 # OLDER COPY: the key file from before
     shutil.rmtree(svc.root / "c/kms")
     shutil.copytree(copy, svc.root / "c/kms")
@@ -172,7 +193,7 @@ def test_a_deletion_that_was_cut_off_is_finished_by_the_next_session(svc, monkey
             svc.look(prj).end_scope(scope, 365)
     svc.restart()
     assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t") == []
-    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] and scope not in svc.look(prj).holdings()["keys"]
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["BEGUN"] + ["RETENTION_INTENT", "RETENTION"] and scope not in svc.look(prj).holdings()["keys"]
 
 
 def test_nothing_ends_under_work_that_runs(svc):
@@ -306,3 +327,97 @@ def test_a_key_that_is_there_again_is_told_and_ended_again(trial, svc):
     assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
     said = t.on(367)
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == {"EVIDENCE_AUDIT"}, said
+
+
+def test_what_is_kept_in_use_is_said_also_while_the_service_does_not_answer(tmp_path, svc):
+    from asmh.sched.content_expiry import ContentExpiry
+    e = ContentExpiry.__new__(ContentExpiry)
+    e.service = VerificationService(lambda *_: (_ for _ in ()).throw(Unavailable("no connection")), new_id("prj"))
+    asked = []
+    e.items = lambda *, there=True: asked.append(there) or []
+    e.last = lambda found=None: {}
+    from asmh.sched.composition import ControlPlane
+    dp = SimpleNamespace(expiry=e, store=SimpleNamespace(_days=lambda *_: 1), cipher=SimpleNamespace(today=time.time, expired=lambda *_: False))
+    assert ControlPlane.kept_in_use(SimpleNamespace(_require_dp=lambda: dp)) == [] and asked == [False]
+
+
+def test_the_daily_job_finds_the_deployed_service(svc, monkeypatch):
+    from asmh.security import zones
+    from tools import data_protection_job as job
+    here, prj = SimpleNamespace(signer=None, signer_zone=None), new_id("prj")
+    _fill(svc.now, prj)
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.path)
+    with job._controller(here) as service:
+        assert len(service(prj).holdings()["items"]) == 4 and svc.now._live
+    assert not svc.now._live                                                        # its session ended with the job
+    with job._controller(SimpleNamespace(signer=None, signer_zone="/x")) as service:
+        assert service is None                                                      # a computer without the services' setup
+    svc.now.close()
+    with job._controller(here) as service, pytest.raises(Unavailable, match="verification controller's service"):
+        service(prj).holdings()
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.root / "none")
+    with job._controller(here) as service:
+        assert service is None
+    svc.start()
+
+
+@pytest.mark.parametrize("content", ["stores", "log", "qa", "ledger"])
+@pytest.mark.parametrize("key", ["seal.key", "kms/kms.sqlite"])
+@pytest.mark.parametrize("how", ["gone", "empty"])
+def test_a_lost_key_is_never_made_anew_beside_what_it_sealed(tmp_path, key, content, how):
+    """V-ZF-01: a development service without a key file of its own on the custody volume makes seal.key itself, at its first start only."""
+    from asmh.verify.controller_service import ControllerService
+    doc = json.loads(Z.deployment(tmp_path).read_text())["controller"]
+    doc.pop("seal_key_file", None)
+    doc["socket"] = str(tmp_path / "c.sock")
+
+    def start():
+        return ControllerService(doc, uid=os.geteuid(), executor=SimpleNamespace(identity=dict), open_signer=lambda p: None)
+    first = start()
+    was, lost = first.seal_key, first.state / key
+    first.close()
+    second = start()                                                      # nothing was sealed yet; the key stays the same all the same
+    assert second.seal_key == was
+    second.close()
+    kept = lost.read_bytes()
+    (first.state / content / "prj_x.something").write_bytes(b"x")
+    lost.unlink()
+    if how == "empty":
+        lost.touch(mode=0o600)
+    with pytest.raises(Unavailable, match=f"{lost} are gone or empty.*{content}.*backup"):
+        start()
+    assert lost.exists() == (how == "empty") and not (how == "empty" and lost.stat().st_size)      # and nothing was made
+    lost.write_bytes(kept)
+    lost.chmod(0o600)
+    last = start()
+    assert last.seal_key == was
+    last.close()
+
+
+@pytest.mark.parametrize("what, said", [("stores", "protected tests"), ("log", "log of its runs"), ("qa", "QA manifests"), ("ledger", "ledger")])
+def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
+    """Same class as V-ZF-01: an empty store, log or ledger in its place would forget outcomes, orders and ended periods."""
+    prj, other = new_id("prj"), new_id("prj")
+    for p in (prj, other):
+        _fill(svc.now, p)
+        for kind in ("STORE", "RUN", "QA"):                               # as the calls write them, each after its file
+            svc.now.ledger(p, {"kind": kind})
+    scope = _scope(svc.look(prj))
+    kept = [(f, f.read_bytes()) for f in (svc.now.state / what).glob(f"{prj}*")]
+    assert kept
+    for f, _ in kept:
+        f.unlink()
+    for again in (False, True):
+        if again:
+            svc.restart()
+        with pytest.raises(Unavailable, match=f"the {said} of {prj} .* are gone.*backup"):
+            Session(svc.now, prj)
+        for asked in (lambda: svc.look(prj).end_scope(scope, 365), lambda: svc.look(prj).holdings()):
+            with pytest.raises(Unavailable, match="are gone"):
+                asked()
+        assert not list((svc.now.state / what).glob(f"{prj}*"))           # nothing was made in its place
+        assert Session(svc.now, other).store.inventory(CONTROLLER, purpose="test")
+    for f, raw in kept:
+        f.write_bytes(raw)
+        f.chmod(0o600)
+    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")) == 2

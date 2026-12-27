@@ -142,7 +142,7 @@ def governed(file: str, source: Path = SOURCE) -> str:
 
 
 def owners(source: Path = SOURCE) -> list[dict]:
-    """The owners whose signed protocol opens a broker session: public keys only."""
+    """The owners whose signed protocol opens a broker session, and whose signed operations the controller follows: public keys only."""
     found = [e for e in json.loads(governed(REGISTER, source))["entries"] if e.get("role") == "OWNER_APPROVER"]
     if not [e for e in found if e.get("status") == "ACTIVE"]:
         raise Refused("the reviewer register of the governance branch names no owner with a key in use")
@@ -161,7 +161,7 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
             "controller": {"user": CONTROLLER, "state": str(c), "socket": str(RUN / CONTROLLER / "sessions.sock"),
                            "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
                            "qa_signers": str(ETC / "qa-signers.json"), "reviewers": str(ETC / "reviewers.json"),
-                           "seal_key_file": str(custody / CONTROLLER / "seal.key")},
+                           "seal_key_file": str(custody / CONTROLLER / "seal.key"), "owners": owners},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners}}

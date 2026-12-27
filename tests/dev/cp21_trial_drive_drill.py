@@ -152,7 +152,8 @@ def protocol():
 
     from tests.dev.kvm_rm_research_slice import baseline_run
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
-    run = PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py")
+    run = PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py",
+                  settings={"request": K.request_variant()})
     return owner_signed_protocol(run, also=(replace(run, reservation=baseline_run(LEDGER_RUN)),) if SLICE else (), record=Path(f).read_bytes(),
                                  register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
 

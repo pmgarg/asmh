@@ -36,7 +36,8 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.context.api import contains_secret
-from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, Unavailable, agent_repository, documents, record_digest, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, Unavailable, agent_repository, documents, open_to_owner, \
+    record_digest, thaw
 from asmh.adapters.container import compat
 
 PROFILE = "research_experiment"
@@ -232,6 +233,7 @@ class ExperimentWorkspaces:
         work = Path(tempfile.mkdtemp(prefix=".replay-", dir=base))
         clone = work / "workspace"
         try:
+            open_to_owner(paths["scratch_workspace"])        # what the agent closed against its own user (V-YDD-03)
             problem = self._clone(paths["scratch_workspace"], commit, clone)
             if problem:
                 return {**out, "problem": problem}
@@ -255,6 +257,7 @@ class ExperimentWorkspaces:
             out.update(exit=code, output_digest="sha256:" + hashlib.sha256(text.encode()).hexdigest())
             if code != 0:
                 return {**out, "problem": f"the reported commands ended with exit code {code}"}
+            open_to_owner(clone)
             metrics, problem = self._metrics(clone)
             return {**out, "metrics": metrics, "problem": problem}
         finally:

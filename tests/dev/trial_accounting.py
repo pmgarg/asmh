@@ -80,7 +80,7 @@ def provider_total(report: Mapping[str, Any], earlier: Mapping[str, Any] | None)
     under way, `uncertain_usd` is the part of it that was booked at the highest price because the end of the call is not known."""
     before = earlier or {"calls": 0, "usd": 0.0, "probe_usd": 0.0}
     gw = [float(c.get("usd") or 0.0) for c in report.get("calls") or ()]
-    upper = float(report.get("charged_upper_usd") or 0.0)
+    upper = max(float(report.get("charged_upper_usd") or 0.0), sum(gw))        # a report without the figure: at least what was settled
     return {"calls": before["calls"] + len(gw), "usd": round(before["usd"] + sum(gw), 6),
             "upper_usd": round(before.get("upper_usd", before["usd"]) + upper, 6),
             "uncertain_usd": round(before.get("uncertain_usd", 0.0) + float(report.get("charged_uncertain_usd") or 0.0), 6),

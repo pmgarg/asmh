@@ -110,7 +110,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, workdirs
+from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, open_to_owner, workdirs
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
@@ -383,6 +383,7 @@ class NamespaceIsolation:
         dest = self.root / "ws" / key
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
+        open_to_owner(source)                               # what an agent closed against its own user (V-YDD-03)
         shutil.copytree(source, dest, symlinks=True, ignore=_special)
         return dest
 

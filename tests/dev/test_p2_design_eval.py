@@ -642,5 +642,7 @@ def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
     text = inspect.getsource(DM.test_the_set_with_the_configured_model)
     order = [text.index(x) for x in ("owner_signed_protocol(PaidRun(K.", "PC.with_deployed_keys(K.require_protected_runner)", "owner_admits(", "evaluate(")]
     assert order == sorted(order)
+    assert '{"cases": "+".join(c for c in cases.split(",") if c) or "all"}' in text and "base_registry, cases)" in text       # V-ZA-04: which cases is signed too
+    assert 'settings={"fetch": "live" if LIVE_FETCH else "recorded"}' in inspect.getsource(L)
     for mod in (E, L):
         assert f"owner_signed_run(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"], budget_usd=" in inspect.getsource(mod)

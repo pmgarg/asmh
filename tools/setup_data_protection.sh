@@ -397,6 +397,8 @@ if doc:
         if devices.get(k) is not None and devices[k] in data_devs:
             problems.append(f"{k} is on the same device ({devices[k]}) as the protected data: it must be on "
                             "the SEPARATE custody volume")
+from asmh.security.api import clock_problem
+problems += filter(None, [clock_problem()])        # what is written is dated by this clock, and its retention period ends by it
 for p in problems:
     print(f"FAIL {p}")
 if not problems:

@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Mapping
 
 from asmh.core.api import workdirs
-from asmh.core.api import bounded
+from asmh.core.api import bounded, hand_back
 from asmh.verify import journeys as J
 from asmh.verify.jcs_values import encode, readable
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
@@ -56,6 +56,16 @@ PRODUCT_USER = "10001:10001"
 LIMITS = ("--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "256")
 HARDENING = ("--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "none",
              "--user", PRODUCT_USER)
+
+
+def given_back(folder: Path, what: str) -> None:
+    """Before this process reads ``folder``, which the product's own user wrote: a build or an installation under ``umask 077`` closed it to every
+    other user (V-YDD-01). A machine that cannot open it says nothing about the product."""
+    why = hand_back(folder)
+    if why:
+        raise ExecutorUnavailable(f"{what} could not be read: {why}")
+
+
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}\Z")           # a locally built image named by its content id is pinned too
 MAX_OUTPUT = 1024 * 1024
 EXCERPT = 4000
@@ -331,6 +341,7 @@ class CliSandbox:
         if self.packaged:
             art = b.get("artifact")
             bout = self._work / "out"
+            given_back(bout, "the build output")
             p = bout / art if _rel(art) else None
             # a regular file inside the output folder: a link the build made is never followed out of it
             if p is None or any(q.is_symlink() for q in [p, *p.parents] if q.is_relative_to(bout)) \
@@ -468,12 +479,20 @@ class CliSandbox:
         return {"status": "PASS", "lines": list(self._stderr_tail)}
 
     def has_installed(self, path: str) -> bool:
-        """Whether the installed prefix holds a file at ``path``; a link counts by itself and is resolved only in the container."""
+        """Whether the installed prefix holds a file at ``path``; a link counts by itself and is resolved only in the container. Where the
+        installation closed a folder to everybody but the product's user, that user looks: the modes are the product's and stay."""
+        if not (self._installed and _rel(path)):
+            return False
         p = self._work / "prefix" / path
-        return self._installed and _rel(path) and (p.is_symlink() or p.is_file())
+        try:
+            return p.is_symlink() or p.is_file()
+        except PermissionError:
+            return self._run(["sh", "-c", '[ -h "$1" ] || [ -f "$1" ]', "sh", f"/opt/product/{path}"], [("prefix", "/opt/product", True)], timeout=60).returncode == 0
 
     def export_prefix(self, dest: Path) -> Path:
-        """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept."""
+        """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept. The last thing a
+        session does: what the installation closed is opened for the copy."""
+        given_back(self._work / "prefix", "the installed product")
         shutil.copytree(self._work / "prefix", dest, symlinks=True)
         return dest
 

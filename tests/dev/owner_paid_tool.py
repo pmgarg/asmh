@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from typing import Mapping
 
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT, OwnerPolicyRefused, protected_register
 from tests.dev.owner_protocol import REGISTER_PATH, OwnerProtocol, OwnerProtocolRefused, PaidRun, owner_signed_protocol
@@ -29,6 +30,10 @@ DATA = {"pi_smoke": ("the synthetic calculator task of the smoke run", ("tools/p
                                    ("tests/dev/kvm_explorer_model_run.py", "tests/dev/test_explorer_job.py", "tests/dev/test_product_validation.py")),
         "research_level1_run": ("the synthetic documents and questions of the level 1 research",
                                 ("tests/dev/research_level1_run.py", "tests/dev/research_world.py", "tests/dev/test_research_broker.py"))}
+
+
+# what a tool lets its caller choose beside budget and model; the owner signs it with the run (V-ZA-04)
+SETTINGS = {"pipeline_baseline": {"mode", "tasks", "trials", "upstream", "price"}, "research_level1_run": {"fetch"}}
 
 
 def data_digest(tool: str, root: Path = ROOT) -> str:
@@ -54,13 +59,17 @@ def require_owner(tool: str, reservation: str, **kw) -> dict:
     return owner_signed_run(tool, reservation, **kw)[1]
 
 
-def owner_signed_run(tool: str, reservation: str, *, budget_usd: float, model: str, protocol: bytes | None = None, admission: bytes | None = None,
-                     register: bytes | None = None, root: Path = ROOT) -> tuple[OwnerProtocol, dict]:
+def owner_signed_run(tool: str, reservation: str, *, budget_usd: float, model: str, settings: Mapping[str, str] | None = None,
+                     protocol: bytes | None = None, admission: bytes | None = None, register: bytes | None = None,
+                     root: Path = ROOT) -> tuple[OwnerProtocol, dict]:
     """(the protocol under the owner's review for this run, what the owner signed, for its report); OwnerProtocolRefused when either
     signature is missing or for something else. The records and the register are parameters for the tests; a run passes none of them."""
     from asmh.core.api import AsmhError, verify_data_statement
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
-    signed = owner_signed_protocol(PaidRun(reservation, budget_usd, tool, model), record=protocol, register=register, root=root)
+    settings = dict(settings or {})
+    if set(settings) != SETTINGS.get(tool, set()):
+        raise OwnerProtocolRefused(f"{tool} says {sorted(settings)} of what it is about to do, not {sorted(SETTINGS.get(tool, set()))}")
+    signed = owner_signed_protocol(PaidRun(reservation, budget_usd, tool, model, settings), record=protocol, register=register, root=root)
     path = f"{ADMISSIONS_DIR}/{reservation.removeprefix('reservation:')}.json"
     try:
         raw = protected_register(root, path) if admission is None else admission

@@ -37,7 +37,7 @@ def runtime() -> R.Runtime:
     rt.cfg, rt.loop, rt.suspended, rt.pi = {"model_id": "m"}, LoopDetector(), None, None
     rt._lock, rt._answers, rt._answered, rt.calls = threading.Lock(), threading.Condition(), {}, []
     rt.config_refused = rt.start_failed = rt.last_model_call = None
-    rt._last_asked, rt._taps = float("-inf"), []
+    rt._last_asked, rt._taps = 0, []
     rt.span, rt.killed = (lambda *a, **k: None), []
     rt._kill_pi = lambda: rt.killed.append(True)
     return rt
@@ -127,7 +127,7 @@ def test_three_malformed_answers_in_a_row_suspend_the_run_and_a_good_one_resets_
 def test_a_failed_call_is_no_malformed_answer_and_a_refused_one_is_asked_again():
     rt = runtime()
     for _ in range(6):
-        rt.model_call({"start": 0, "end": 1, "status": 529, "error": "overloaded_error", "model": None})
+        rt.model_call({"asked": rt._last_asked + 1, "start": 0, "end": 1, "status": 529, "error": "overloaded_error", "model": None})
     assert rt.suspended is None and not rt.killed and rt.failed_last_call()["class"] == "INFRASTRUCTURE"
 
 
@@ -138,7 +138,7 @@ def test_pi_is_stopped_when_asking_again_cannot_help_or_the_answer_was_lost(erro
     rt = runtime()
     rt.model_call(tapped(_sse(turn_events({"text": "ok"}, 0))))
     assert not rt.killed
-    rt.model_call({"start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model, "lost": lost})
+    rt.model_call({"asked": rt._last_asked + 1, "start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model, "lost": lost})
     assert rt.killed
 
 

@@ -483,6 +483,17 @@ def test_declared_dependency_without_environment_service_is_unverifiable(tmp_pat
 
 
 @needs_grader
+def test_a_build_that_closes_its_output_gives_its_artifact(tmp_path):
+    """V-YDD-01, as an ordinary user: after `umask 077` in the build the artifact's folder belonged to the product's user alone and the build
+    was reported as failed."""
+    from asmh.verify.product_runtime import ProductSandbox
+    m = manifest()
+    m["build"] = {**m["build"], "command": ["sh", "-c", "umask 077; sh build.sh"]}
+    with ProductSandbox(sample(tmp_path), m, SERVICES) as sb:
+        assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
+
+
+@needs_grader
 def test_product_sandbox_has_no_route_to_the_signing_service(tmp_path):
     """FR-VR-39: a stand-in signing service on the host's Docker network is reachable from an ordinary container (positive control)
     and unreachable from inside the product sandbox."""
