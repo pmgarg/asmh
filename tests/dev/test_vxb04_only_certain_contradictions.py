@@ -52,12 +52,24 @@ def _changed(report):
      "HTTP 200 with a body that says that the format is not supported"),
     ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", 'exit code 0 and the line "skipped: contacts.xlsx"'),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
-     "HTTP 200 and the message \"not supported\" is returned")])
+     "HTTP 200 and the message \"not supported\" is returned"),
+    # V-SAA-09
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
+     "HTTP 200 and the answer says that XML is unavailable"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "exit code 0 and 0 contacts are saved"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the contacts are created and no warning appears")])
 def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, right, when, then):
     got = _report(request_text, (RUN, right, "the entries are listed"), (RUN, when, then))
     assert _changed(got) == []
     (q,) = open_questions(got)
     assert "r1.AC2" in q["question"] and q["text"] in request_text
+
+
+def test_a_denial_beside_a_success_blocks_nothing():
+    """V-SAA-09: "nothing" is the denial itself, and no word for an error that is denied."""
+    got = _report("The API accepts only JSON.", (RUN, "a client sends POST /notes with a JSON body", "the entries are listed"),
+                  (RUN, "a client sends POST /notes with an XML body", "HTTP 200 and nothing is stored"))
+    assert _changed(got) == []
 
 
 def test_another_format_in_the_requests_place_is_asked_when_the_list_is_only_shown():
