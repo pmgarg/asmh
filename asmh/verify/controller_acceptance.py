@@ -2,7 +2,8 @@
 (asmh/verify/controller_service.py; CP33-IR04; owner decision I of 2026-12-27). The control plane gets the task, the digests and the outline of the
 manifest (asmh/verify/acceptance_suite.py); requests and expected answers stay in the service's state.
 
-  sudo python -m asmh.verify.controller_acceptance FILE        # the owner, on the computer of the service: a suite file or decision.json
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_acceptance FILE
+                                                               # the owner, on the computer of the service: a suite file or decision.json
 
 The owner's command puts the file into the service's directory ``acceptance``, where neither the runner's account nor a candidate reads. Suite files
 are found by their hash, which the protected governance ref names; an answer is accepted for exactly the packet the control plane asks about."""
@@ -137,6 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--deployment", default=str(S.DEPLOYMENT))
     a = ap.parse_args(argv)
     try:
+        S.refuse_foreign_code_as_root()
         got = give(a.file, S.deployment(a.deployment)["controller"])
     except (AsmhError, OSError) as e:
         print(f"refused: {e}", file=sys.stderr)

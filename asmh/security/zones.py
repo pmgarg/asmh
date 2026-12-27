@@ -48,6 +48,20 @@ CLOSING_S = 10.0                       # how long a caller waits for the service
 _ERRORS = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}
 
 
+def refuse_foreign_code_as_root(root: Path = Path(__file__).resolve().parents[2]) -> None:
+    """The owner's commands run with sudo (V-YBB-01). From a checkout, or with a Python environment, that somebody other than root can
+    change, that somebody is root at the next command. It cannot protect from a tree that was already changed; it stops the owner from
+    making a habit of one that can be."""
+    if os.geteuid() != 0:
+        return
+    for top in {root, Path(sys.prefix).resolve(), Path(sys.executable).resolve()}:
+        for p in (top, *top.parents, *(top.rglob("*") if top != Path(sys.base_prefix) and top.is_dir() else ())):
+            st = os.lstat(p)
+            if st.st_uid != 0 or not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+                raise PolicyDenied(f"{p} is not root's alone, so whoever can change it would be root with this command. Use root's own copy: "
+                                   f"cd / && sudo /opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/... (tools/setup_zones.md, section 2)")
+
+
 def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
     p = Path(path)
     try:
