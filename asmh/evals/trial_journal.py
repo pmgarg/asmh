@@ -49,7 +49,8 @@ class TrialJournal:
             if n == 1:
                 if rec != {"comparison": self.of}:
                     raise ValidationError(f"{self.path.name} belongs to another comparison (other tasks, tests, configurations, budget, "
-                                          "environment or grading): use a new folder")
+                                          "environment or grading): use what the first command named, with its whole budget and not what is "
+                                          "left of it, or a new folder")
             else:
                 self.done[(rec["configuration"], rec["task"], rec["trial"])] = rec["result"]
         if not whole:

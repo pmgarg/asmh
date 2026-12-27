@@ -956,11 +956,13 @@ def status_of(outcome: str | None) -> str:
 
 def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_usd: float,
              project_id: str | None = None, carry_bytes: bytes | None = None,
-             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None) -> dict:
+             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None,
+             now: datetime | None = None) -> dict:
     """The orderly end of the RUNNING process: adds its spend (`charged_usd`, an upper bound including calls still
     in flight) to the cumulative spend, keeps the new carried state (written BEFORE the record that names it) and
     sets the status from the outcome. With no carry_bytes the previous carried state stays the trial's. With
-    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it."""
+    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it. The record states the machine's time (`now`) of this end: the
+    trial's own clock stands still between its processes, and a retention period counts from the last real use (V-WB-01)."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -983,6 +985,7 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
     if store_spent_usd is not None:
         cumulative = max(cumulative, _amount(store_spent_usd, "the trial store's project spend"))
     new = {**rec, "project_id": project, "status": status, "carry": carry,
+           "ended_at": (now or datetime.now(timezone.utc)).isoformat(),
            "charged_usd": round(cumulative, 6),
            "process": {**rec["process"], "charged_usd": round(spent, 6), "outcome": outcome},
            "carried": {**rec["carried"], **json.loads(canonical(dict(carried or {})))}}
@@ -1011,6 +1014,31 @@ def keep_first_carry(state_dir: Path, *, reservation: str, project_id: str, carr
     atomic_write(state_dir / name, carry_bytes)
     return _write_record(state_dir, {**rec, "project_id": project_id,
                                      "carry": {"file": name, "sha256": sha256_bytes(carry_bytes), "project_id": project_id}})
+
+
+def begin_upkeep(state_dir: Path, summary: Mapping[str, Any] | None) -> None:
+    """Before the standing job writes to the store of a trial that may be resumed (owner choice G): the record keeps the log anchor
+    (run_archive.log_anchor_summary) as the trial left it, so that `end_upkeep` can tell the job's own writes from a generation that
+    was never archived, also when the job was killed in between. Under the state lock."""
+    rec = read_record(state_dir)
+    if "upkeep" not in rec:
+        _write_record(Path(state_dir), {**rec, "upkeep": {"before": None if summary is None else dict(summary)}})
+
+
+def end_upkeep(state_dir: Path, summary: Mapping[str, Any] | None, *, recorded: Callable[[], Any], write: Callable[[Mapping[str, Any]], Any]) -> bool:
+    """After those writes. CR-0070 refuses a resume when the store moved on after its last archive entry. Only where that entry was
+    exactly the anchor the job began with does the store's new anchor get one (`write`): a generation that was killed before its
+    entry stays as impossible to resume as it was (owner decision 20). True: there is a new entry, and the owner signs a new archive
+    checkpoint before a resume. What `recorded` or `write` raises leaves the record as it is, for the next run."""
+    rec = read_record(state_dir)
+    if "upkeep" not in rec:
+        return False
+    before, new = rec["upkeep"]["before"], False
+    if before is not None and summary is not None and dict(summary) != before and recorded() == before:
+        write(summary)
+        new = True
+    _write_record(Path(state_dir), {k: v for k, v in rec.items() if k != "upkeep"})
+    return new
 
 
 def resumable(record: Mapping[str, Any]) -> bool:
@@ -1098,10 +1126,12 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
 
 
-def latest_event_time(store: Any) -> datetime | None:
-    """The latest time stamped on any event committed in the trial store (None for an empty store)."""
+def latest_event_time(store: Any, project_id: str | None = None) -> datetime | None:
+    """The latest time stamped on any event committed in the trial store, or on any of ``project_id`` (None: there is none)."""
     latest = None
     for e in store.iter_events():
+        if project_id is not None and e.envelope["project_id"] != project_id:
+            continue
         t = _parse_ts(str(e.envelope["ts"]))
         latest = t if latest is None or t > latest else latest
     return latest
@@ -1111,7 +1141,8 @@ def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
     """Bring the carried state up to what the trial store has committed since it was kept (P2-2). The carried state
     comes from the last ORDERLY finalization; after an abrupt process loss the store holds later commits stamped by a
     plane clock that moved on. The carried plane clock (an object with a timezone-aware `at`) is moved forward to the
-    latest committed event time, never backwards. The carried project must be the record's. The real-model trial
+    latest committed event time of the trial's project, never backwards. The operations project's events do not count: the
+    standing data-protection job writes them in the machine's time while the trial waits (V-SA-02, owner choice G). The carried project must be the record's. The real-model trial
     carries nothing else that the store supersedes (its agents' repositories come from the runtime, not the carry).
     Returns what changed (reported)."""
     if not isinstance(carry, Mapping) or carry.get("project") != project_id:
@@ -1120,7 +1151,7 @@ def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
     at = getattr(clock, "at", None)
     if not isinstance(at, datetime) or at.tzinfo is None:
         raise TrialStateError("the carried state has no plane clock with a timezone-aware time")
-    latest = latest_event_time(store)
+    latest = latest_event_time(store, project_id)
     out = {"clock": {"carried": at.isoformat(), "latest_event": latest.isoformat() if latest else None}}
     if latest is not None and latest > at:
         clock.at = latest

@@ -26,7 +26,7 @@ from asmh.evals import qa_review as Q
 from asmh.evals.conductor import UNREADABLE_NEED, Conductor
 from asmh.security import signer_server as S
 from asmh.verify.api import CONTROLLER
-from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
+from asmh.verify.manifest import ReplacementApprovalNeeded, RequirementsView, RuntimeManifestRegistry
 from tests.dev import acceptance_run as A
 from tests.dev import protected_ref as R
 from tests.dev import test_cp33_heldout_approval as HT
@@ -309,9 +309,16 @@ class Project:
         a = Q.answer(pk, self.loaded, ask=lambda text: self.shown.append(text) or typed(text), **T.signer())
         return a, pk, req
 
-    def register(self, a, pk, req):
-        return self.reg.register_signed(a["manifest"], a["signed"], pk, req, registrar=CONTROLLER, signers=T.register(),
-                                        require_use="DEVELOPMENT")
+    def register(self, a, pk, req, **kw):
+        return self.reg.register_signed(a["manifest"], a["signed"], pk, req, registrar=CONTROLLER,
+                                        **{"signers": T.register(), "require_use": "DEVELOPMENT", **kw})
+
+    def approved(self, a, pk, req):
+        """Registered, with the approval of another person where one is needed (CR-0091)."""
+        try:
+            return self.register(a, pk, req)
+        except ReplacementApprovalNeeded as e:
+            return self.register(a, pk, req, approval=Q.approve(e.request, ask=T.typed("each new check shows it"), **T.approver()))
 
 
 @pytest.mark.parametrize("first, second, replaced", [
@@ -327,15 +334,18 @@ def test_the_person_signs_what_replaces_the_earlier_obligations(loaded, first, s
     p = Project(loaded)
     assert p.register(*p.ask(*first)).version == 1
     a, pk, req = p.ask(*second)
+    if replaced:
+        with pytest.raises(ReplacementApprovalNeeded):
+            p.register(a, pk, req)
     assert "SENTINEL" not in json.dumps(pk) and "/add?" not in json.dumps(pk)               # facts and digests, no check content
-    m = p.register(a, pk, req)
+    m = p.approved(a, pk, req)
     assert m.version == 2 and [r["obligation"] for r in m.manifest.get("replacements") or []] == replaced
     if replaced:
-        assert m.manifest["replacement_decision"]["by"] == {"kind": "human", "id": T.IF.QA_HUMAN["id"]}
+        assert m.manifest["replacement_decision"]["by"] == {"kind": "human", "id": "rhea"}
         assert m.manifest["replacement_decision"]["replaced"] == replaced and "v1" in m.manifest["replacement_decision"]["reason"]
         assert all(f"{x} is replaced by" in p.shown[-1] for x in replaced)                   # shown before the confirmation
     third = p.ask([A1, B1], [P1], "2", "SOURCE")
-    assert p.register(*third).version == 3
+    assert p.approved(*third).version == 3
 
 
 def test_a_change_nobody_signed_for_is_refused(loaded):

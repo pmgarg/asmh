@@ -293,7 +293,7 @@ SPEC_CONTENT = ("id", "version", "data_class", "title", "statement", "kind", "pr
 # ambiguity flag, reviews, scope) and what follows an approval
 SPEC_NOT_CONTENT = ("project_id", "created_at", "created_by", "elicitation_report", "lint_errors", "blocking_ambiguity",
                     "needs_spec_approval", "scope_review", "derivation_scope", "review", "review_set", "review_binding", "quality_defects",
-                    "quality_review", "returned_with_set", "spec_submitted_by", "pending_change", "approver", "stale", "state",
+                    "quality_review", "returned_with_set", "spec_submitted_by", "same_person", "pending_change", "approver", "stale", "state",
                     "digest")
 
 
@@ -342,10 +342,11 @@ def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, M
 
 def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Q01's `payload.approval` in WS-B's contract (asmh.policy approvals PAYLOAD_KEYS): kind, subject {type, id} and
-    the UNVALIDATED assumptions to acknowledge. What the approval binds is not sent: B's effect asks the subject's
+    the UNVALIDATED assumptions to acknowledge, and who wrote the content: an author never approves it (FR-POL-06). What the approval binds is not sent: B's effect asks the subject's
     binds provider (`requirement_binds`), so the version and the content digest come from current state."""
+    from asmh.req.review import requirement_authors
     d = thaw(data)
-    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]},
+    return {"kind": "SPEC", "subject": {"type": "requirement", "id": d["id"]}, "authors": requirement_authors(d),
             "must_acknowledge": unvalidated_assumptions(d, assumptions)}
 
 
@@ -442,6 +443,8 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     smap = thaw(m.data).get("map") if m is not None else None
     if approver is not None and approver in RV.simulated_stakeholders(smap):
         return f"{approver} is a simulated stakeholder: a simulated persona never approves anything (C06.7)"
+    if approver is not None and approver in RV.requirement_authors(d):
+        return f"{approver} wrote {requirement_id} (or is not shown to be another person than its author): an author never approves it (FR-POL-06)"
     ptr = d.get("quality_review")
     if not isinstance(ptr, Mapping) or not isinstance(ptr.get("review_id"), str):
         return f"no independent requirement-quality review (REQUIREMENT_REVIEW) of {requirement_id} (C06.7)"

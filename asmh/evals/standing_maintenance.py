@@ -9,9 +9,11 @@ operations project's due jobs. Each job keeps its own schedule in the store, so 
 It is not a control plane: it starts no recovery, dispatches nothing and serves no command. It verifies the store's event
 chain against the trial's signed log anchor before it writes, and refuses a store that does not verify.
 
-A trial that may still be resumed gets a full copy of its stores and nothing is written to it (V-SA-02): its events carry the
-trial's own clock, which a resume takes from the newest event, and its resume compares the log anchor with the owner's
-archive checkpoint (CR-0070). Its drill, retention and the owner's files wait for its resume; what waits is said.
+A trial that waits for a person, was stopped or was killed gets a full copy of its stores, and nothing is written to it (V-SA-02)
+until the retention period of something in it is over. Then that is deleted as anywhere else (owner choice G of 27 December 2026).
+A resume still works: it takes the trial's clock from the trial's own events only, and the store's new log anchor gets its entry in
+the archive inventory when the one before was there (CR-0070; the owner signs a new checkpoint before that resume). Its drill and
+the owner's files wait for its resume, except a legal hold, which is applied before anything is deleted; what waits is said.
 
 `restore(...)` and `backups(...)` are the operator's side (tools/restore.md): a backup and the events shipped after it,
 opened with the custodian's keys, into an empty directory."""
@@ -24,9 +26,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError
+from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, hand_over, key_bytes
 from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
@@ -55,8 +57,14 @@ def _verified(store: SqliteStateStore, anchor: Any) -> None:
 
 def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner_trust_of: Callable[[], Any],
                    checkout: Path | str | None, encryption_status: Callable[..., Any] | None = None,
-                   now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, str]:
-    """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it."""
+                   now: Callable[[], datetime] | None = None, clock_check: Callable[[], str | None] | None = None,
+                   keys: Any = None) -> dict[str, str]:
+    """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it. `now`: another time
+    than the machine's (tests). `clock_check`: why the time may not be believed (V-XE-03); default for the machine's time: the kernel's word.
+    `keys`: the port to the service that holds the wrapping keys (owner choice A); None: this user reads the key files."""
+    from asmh.security.api import clock_problem
+    if now is None:
+        now, clock_check = (lambda: datetime.now(timezone.utc)), clock_check or clock_problem
     from asmh.sched.api import OwnerOperations, data_protection_plane
     try:
         lock = TR.lock_state(state, purpose=TR.STANDING_JOB)
@@ -72,18 +80,23 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             owner_trust_of, directory = _owners(owner_trust_of)
             cp = data_protection_plane(store, directory, now, protected if protected.is_dir() else None)
             st = compose_data_protection(cp, config, signer=signer or NoSigner(), qualified=False, checkout=checkout,
-                                         encryption_status=encryption_status, owner_trust_of=owner_trust_of)
+                                         encryption_status=encryption_status, owner_trust_of=owner_trust_of, clock_check=clock_check, keys=keys)
             if not st.composed:
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
             inbox = state / "owner-operations"
+            if rec["project_id"] and rec.get("ended_at"):          # V-WB-01: signed with the runner's key, in the machine's time
+                cp.data_protection.expiry.used_until[rec["project_id"]] = datetime.fromisoformat(rec["ended_at"]).timestamp()
             if rec["status"] != TR.FINISHED:
-                return {**_of_waiting(cp, inbox), **_unprotected(cp)}
+                return {**_retention_of_waiting(cp, state, store, anchor, inbox, owner_trust_of), **_of_waiting(cp, inbox), **_unprotected(cp)}
             cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
             jobs = cp.maintenance(cp.data_protection.project)
             for name in set(jobs.jobs) - set(JOBS):              # the project's other jobs belong to its control plane
                 del jobs.jobs[name]
             ran = jobs.run_due()                                 # its data_lifecycle takes the signed holds out of the inbox first
-            for project in sorted({f.parent.name for f in inbox.glob("prj_*/*.json")} - {cp.data_protection.project}):
+            files, unread = _files(inbox)
+            if unread:
+                ran["owner_operations"] = f"FAILED: {unread}"
+            for project in sorted({f.parent.name for f in files} - {cp.data_protection.project}):
                 ran[f"owner_operations of {project}"] = _said(cp.owner_operations.step(project))      # V-SB-03
             anchor.anchor(store)
             kept = cp.kept_in_use()
@@ -124,16 +137,63 @@ def _unprotected(cp: Any) -> dict[str, str]:
     return {"data_protection": "FAILED: " + "; ".join(bad)} if bad else {}
 
 
+def _retention_of_waiting(cp: Any, state: Path, store: Any, anchor: Any, inbox: Path, owner_trust_of: Callable[[], Any]) -> dict[str, str]:
+    """Owner choice G: retention does not wait for a trial's resume. The store is written to only when there is something to delete and
+    it can be deleted."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals import run_archive as RA
+    from asmh.sched.api import OwnerOperations
+    unfinished = "upkeep" in TR.read_record(state)
+    dp, said = cp.data_protection, None
+    if dp.expiry.pending():
+        why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
+        if why is None and getattr(dp.lifecycle.signer, "absent", False):
+            why = "no signing service for the proof of deletion is given (--signer-zone)"
+        if why is not None:
+            return {"data_lifecycle": f"FAILED: content past its retention period, nothing was deleted: {why}"}
+        TR.begin_upkeep(state, RA.log_anchor_summary(anchor))
+        unfinished, said = True, "RAN"
+        cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
+        try:
+            cp.run_data_lifecycle()
+        except Exception as e:  # noqa: BLE001 - said, as a job's failure is; the anchor below covers what was written before it
+            said = f"FAILED: {type(e).__name__}: {e}"[:500]
+    if not unfinished:
+        return {}
+    try:
+        anchor.anchor(store)
+        if TR.end_upkeep(state, RA.log_anchor_summary(anchor), recorded=lambda: RA.recorded_log_anchor(anchor.store_id), write=lambda s:
+                         RA.write_log_anchor_entry(RG.paid_archive_root(), f"data-protection-{state.name}-{s['generation']}", s)):
+            said = f"{said or 'RAN'} (the owner signs a new archive checkpoint before this trial is resumed)"
+    except Exception as e:  # noqa: BLE001 - the next run tries again: until then the trial cannot be resumed, and nothing else is lost
+        said = f"FAILED: the archive inventory did not take the trial's new log anchor, so it cannot be resumed yet: {type(e).__name__}: {e}"[:500]
+    return {"data_lifecycle": said} if said is not None else {}
+
+
 def _of_waiting(cp: Any, inbox: Path) -> dict[str, str]:
-    """The jobs of a trial that may be resumed, without a write to its store (module doc)."""
+    """The other jobs of a trial that may be resumed, without a write to its store (module doc)."""
     out = {"backup": "RAN" if cp.data_protection.backups.copy_idle() else "nothing new since the last copy"}
-    late = cp.overdue_records()
-    if late:
-        out["data_lifecycle"] = f"{WAITS} {sum(r['records'] for r in late)} records are past their retention period"
-    files = sorted(f"{f.parent.name}/{f.name}" for f in inbox.glob("prj_*/*.json"))
-    if files:
-        out["owner_operations"] = f"{WAITS} {', '.join(files)}"
+    files, unread = _files(inbox)
+    if files or unread:
+        out["owner_operations"] = f"{WAITS} {'; '.join([*(f'{f.parent.name}/{f.name}' for f in files), *([unread] if unread else [])])}"
     return out
+
+
+def _files(inbox: Path) -> tuple[list[Path], str]:
+    """The operation files in the inbox, and what of it cannot be read (V-XE-02)."""
+    files, unread = [], []
+    try:
+        boxes = listing.entries(inbox, "prj_*")
+    except OSError as e:
+        return [], f"the inbox cannot be read: {e}"
+    for d in boxes:
+        try:
+            files += listing.entries(d, "*.json")
+        except NotADirectoryError:
+            continue
+        except OSError as e:
+            unread.append(f"{d.name} cannot be read: {e}")
+    return files, "; ".join(unread)
 
 
 def _said(lines: list[str]) -> str:
@@ -142,13 +202,13 @@ def _said(lines: list[str]) -> str:
 
 
 def deployment_problems(state_root: str | os.PathLike, config: str | os.PathLike, *, checkout: Path | str | None = None,
-                        encryption_status: Callable[..., Any] | None = None) -> list[str]:
+                        encryption_status: Callable[..., Any] | None = None, keys: Any = None) -> list[str]:
     from asmh.security.api import unencrypted_paths
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="own" if keys is None else "away")
     if doc is not None and not bad:
         from asmh.evals import key_recovery
         bad = unencrypted_paths({k: doc[k] for k in PATH_KEYS}, status=encryption_status)
-        bad += key_recovery.custody_problems(doc, encryption_status=encryption_status)
+        bad += key_recovery.custody_problems(doc, encryption_status=encryption_status, keys=keys)
     root = Path(state_root).expanduser()
     if not root.is_dir():
         bad.append(f"the state root {root} does not exist: is the data volume open?")
@@ -160,16 +220,31 @@ def maintain(state_root: str | os.PathLike, config: str | os.PathLike, **kw: Any
     refused never keeps the others from their backup. Nothing is touched, and DEPLOYMENT is refused, while the configuration or
     the state root is absent or a directory of the configuration is on no encrypted volume (V-RB-03): a closed volume looks like
     that, and what is written under its mount point is lost from sight when it opens."""
-    bad = deployment_problems(state_root, config, checkout=kw.get("checkout"), encryption_status=kw.get("encryption_status"))
+    bad = deployment_problems(state_root, config, checkout=kw.get("checkout"), encryption_status=kw.get("encryption_status"),
+                              keys=kw.get("keys"))
     if bad:
         return {DEPLOYMENT: {"refused": "; ".join(bad)}}
     out: dict[str, dict[str, str]] = {}
-    for db in sorted(Path(state_root).glob(f"*/{STORE_FILE}")):
+    try:
+        states = listing.entries(Path(state_root).expanduser(), "*")
+    except OSError as e:                                        # V-XE-02: "cannot be read" is never "no trial"
+        return {DEPLOYMENT: {"refused": f"the state root cannot be read: {e}"}}
+    for state in states:
         try:
-            out[db.parent.name] = maintain_store(db.parent, config, **kw)
+            if not _there(state / STORE_FILE):
+                continue
+            out[state.name] = maintain_store(state, config, **kw)
         except Exception as e:  # noqa: BLE001 - whatever is wrong with this store (V-SA-07: a damaged file) is its own problem
-            out[db.parent.name] = {"refused": f"{type(e).__name__}: {e}"[:500]}
+            out[state.name] = {"refused": f"{type(e).__name__}: {e}"[:500]}
     return out
+
+
+def _there(f: Path) -> bool:
+    try:
+        os.stat(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def problems(report: Mapping[str, Mapping[str, str]]) -> list[str]:
@@ -179,8 +254,8 @@ def problems(report: Mapping[str, Mapping[str, str]]) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------ the operator's restore
-def _config(config: str | os.PathLike, checkout: Path | str | None) -> dict[str, Any]:
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+def _config(config: str | os.PathLike, checkout: Path | str | None, key_files: str) -> dict[str, Any]:
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files=key_files)
     if doc is None or bad:
         raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
     return doc
@@ -189,31 +264,47 @@ def _config(config: str | os.PathLike, checkout: Path | str | None) -> dict[str,
 def backups(config: str | os.PathLike, *, checkout: Path | str | None = None) -> list[dict[str, Any]]:
     """Every backup of the deployment, by log and oldest first: its name, when it was taken, the log it is of (`log`: the first event; trials
     share the volume), its events and the events shipped for that log."""
+    return backups_in(_config(config, checkout, "away"))
+
+
+def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     from asmh.security.api import shipped_events, shipped_path
-    root = Path(_config(config, checkout)["backups_root"])
+    root = Path(doc["backups_root"])
+    if not root.is_dir():                                     # `setup` makes it, so its absence is never "no backup"
+        raise ValidationError(f"the backups' directory {root} does not exist: is the volume open?")
     out = []
-    for d in root.glob("backup-*"):
-        if not (d / "manifest.json").is_file():
-            continue                                          # interrupted while it was taken: not a backup
-        m = json.loads((d / "manifest.json").read_text())
-        path = shipped_path(root, d / "state.db")
-        out.append({"backup": d.name, "taken_at": m["taken_at"], "events": m["events"],
-                    "log": path.stem if path else None, "shipped_events": shipped_events(path)})
-    return sorted(out, key=lambda b: (str(b["log"]), b["events"], b["taken_at"]))
+    for d in listing.entries(root, "backup-*"):
+        try:
+            if not _there(d / "manifest.json"):
+                continue                                      # interrupted while it was taken: not a backup
+            m = json.loads((d / "manifest.json").read_text())
+            path = shipped_path(root, d / "state.db")
+            out.append({"backup": d.name, "taken_at": m["taken_at"], "events": m["events"],
+                        "files": {name: len(files) for name, files in (m.get("trees") or {}).items()},
+                        "log": path.stem if path else None, "shipped_events": shipped_events(path)})
+        except Exception as e:  # noqa: BLE001 - V-XE-04: one damaged backup never hides the others from who needs them now
+            out.append({"backup": d.name, "damaged": f"{type(e).__name__}: {e}"[:300]})
+    return sorted(out, key=lambda b: ("damaged" in b, str(b.get("log")), b.get("events", 0), b.get("taken_at", 0)))
 
 
-def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None,
-            keys: tuple[bytes, bytes] | None = None) -> dict[str, Any]:
+def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
-    `keys`: (custodian key, wrapping key) to use instead of the deployment's files (asmh.evals.key_recovery.demonstrate)."""
+    Run as the owner (root) once the key files are another user's."""
+    doc = _config(config, checkout, "held")
+    out = restore_in(doc, backup, dest, keys=key_bytes(doc))
+    hand_over(Path(dest).parent, Path(dest), *Path(dest).rglob("*"))
+    return out
+
+
+def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes]) -> dict[str, Any]:
+    """`restore` for the directories `doc` names, with `keys`: (custodian key, wrapping key)."""
     from asmh.sched.api import restored_tree_problems
     from asmh.security.api import Kms, KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
-    doc = _config(config, checkout)
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
         raise ValidationError(f"{backup!r} is no backup of this deployment")
-    custodian, master = keys or key_bytes(doc)
+    custodian, master = keys
     custody = KmsCustody(doc["kms_custody_root"], custodian, master=master)
     bad = custody.unreadable()
     if len(bad) == len(custody.backups()):

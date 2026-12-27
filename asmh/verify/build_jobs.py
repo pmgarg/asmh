@@ -283,16 +283,15 @@ def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | 
 
 def start_commit(engine: Any, task_id: str, project_id: str, candidate: str) -> str | None:
     """The commit a task's work began with: its recorded checkout of the verified baseline; in a project that never integrated (one
-    shared development clone), the commit the project's first run was given. None: neither is recorded."""
+    shared development clone), the commit that was checked out there when the task was first leased (V-WB-03: C02's start tree;
+    asmh.verify.regression.first_start_tree). None: nothing was recorded, or there was no commit yet: the commit before the candidate."""
     from asmh.adapters.api import increment_record
+    from asmh.verify.regression import first_start_tree
     rec = increment_record(engine, task_id)
     if rec is not None:
         return str(rec["workspace_commit"])
-    with engine.store.read() as u:
-        runs = [(p.last_seq, p.data["commit"]) for p in ReadView(u).projections("record:run_result")
-                if p.data.get("project_id") == project_id and p.data.get("commit")]
-    first = min(runs)[1] if runs else None
-    return first if first != candidate else None
+    head = (first_start_tree(engine, project_id, task_id) or {}).get("head")
+    return head if head != candidate else None
 
 
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],

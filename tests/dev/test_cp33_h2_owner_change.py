@@ -1,5 +1,5 @@
 """CR-0083 (SW3-09; K2 Q01, Q04, P06; FR-SM-07, FR-RQ-13): the owner's signed operation makes the next version of an approved
-requirement. It approves nothing: another person reviews it, the owner approves it, and only then the old version and what rests
+requirement. It approves nothing: an owner who is another person reviews and approves it, and only then the old version and what rests
 on it end. Probes: ABSENT (no other owner to review), OLDER COPY (a version that is no longer the approved one), ALTERED (fields nobody
 may set), the author reviewing their own change, a change whose content fails its checks, a repeat after a crash."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ from asmh.core.api import AsmhError, InMemoryStateStore, PreconditionFailed, new
 from asmh.policy.api import Directory
 from asmh.sched.api import OwnerOperations
 from tests.dev import test_integration_flow as IF
-from tests.dev.owner_signing import owner_register, signed_operation
+from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 
 AUTHOR = {"id": "olivia-owner", "kind": "human"}                 # signs the change; IF.OWNER is the other person with the owner role
 NEW = "A manager can approve or reject a pending expense."
@@ -27,7 +27,9 @@ class World:
         p.tick()
         self.ops = tmp / "ops" / p.prj
         self.ops.mkdir(parents=True)
-        p.cp.owner_operations = OwnerOperations(p.cp, tmp / "ops", trust_of=owner_register)
+        self.people = {AUTHOR["id"]: "Olivia One", IF.OWNER["id"]: "Oliver Two"}      # who holds which owner key, as the register says
+        p.cp.owner_operations = OwnerOperations(p.cp, tmp / "ops", trust_of=lambda: owner_register(
+            *({**(owner_key() if i == AUTHOR["id"] else owner_key(i))[0], **({"person": who} if who else {})} for i, who in self.people.items())))
 
     def sign(self, operation="propose", **target):
         now = self.p.cp.clock.dt()
@@ -73,8 +75,12 @@ def test_the_change_is_reviewed_by_another_person_approved_by_the_owner_and_then
         IF.quality_review(p, reviewer=AUTHOR)                           # the author does not review the change
     IF.quality_review(p, reviewer=IF.OWNER)
     w.untouched()
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])      # reviewed, and still not by its author
+    assert "requester or an author" in str(e.value.extensions["failed"])
+    w.untouched()
     old_spec = [a.entity_id for a in p.listing("approval") if a.state == "GRANTED" and a.data.get("kind") == "SPEC"]
-    p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
     fired = p.cp.triggers.advance(p.prj)
     assert [t for _, _, t in fired][:3] == ["Q02", "Q04", "P06"] or {"Q02", "Q04", "P06"} <= {t for _, _, t in fired}
     assert p.state("requirement", new.entity_id) == "APPROVED" and p.state("requirement", w.old) == "SUPERSEDED"
@@ -149,6 +155,37 @@ def test_a_repeat_after_a_crash_finishes_the_same_version(w, monkeypatch):
     assert len([r for r in w.p.listing("requirement") if r.data.get("supersedes") == w.old]) == 1
 
 
+@pytest.mark.parametrize("people, why", [
+    ({"olivia": "olivia  ONE"}, "are the same person"), ({"olivia": None}, "do not say which person holds the key of olivia"),
+    ({AUTHOR["id"]: None}, "do not say which person holds the key of olivia-owner"), ({"olivia": "gone"}, "not ACTIVE")])
+def test_two_owner_names_are_no_proof_of_two_people(w, people, why):
+    w.people.update(people)
+    if "gone" in w.people.values():
+        del w.people["olivia"]                                          # in the directory, and without a key in the register
+    line = w.change()
+    assert "refused" in line and why in line and w.next() is None
+    w.untouched()
+
+
+def test_an_owner_not_shown_to_be_another_person_neither_reviews_nor_approves(tmp_path):
+    """Three owners: one is the author's second name. The change is taken because of the third; the second name decides nothing."""
+    alias = {"id": "olivia-2", "kind": "human"}
+    w = World(tmp_path, Directory({**IF.DIRECTORY.principals, **{i: {"kind": "human", "roles": ["owner"]} for i in (AUTHOR["id"], alias["id"])}}))
+    w.people[alias["id"]] = "Olivia One"
+    p = w.p
+    assert "applied" in w.change()
+    with pytest.raises(AsmhError, match="author"):
+        IF.quality_review(p, reviewer=alias)
+    IF.quality_review(p, reviewer=IF.OWNER)
+    apr = w.next().data["pending_spec_approval"]
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, alias, p.cp.approvals.record(apr)["binds_digest"])
+    assert "requester or an author" in str(e.value.extensions["failed"])
+    p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.triggers.advance(p.prj)
+    assert p.state("requirement", w.old) == "SUPERSEDED"
+
+
 def test_without_a_second_person_who_can_review_the_operation_says_so(tmp_path):
     only = {k: v for k, v in IF.DIRECTORY.principals.items() if "owner" not in (v.get("roles") or ())}
     w = World.__new__(World)
@@ -217,7 +254,7 @@ def test_a_second_requirement_is_changed_only_when_the_first_change_is_decided(w
     assert not [r for r in p.listing("requirement") if r.data.get("supersedes") == other]
     IF.quality_review(p, reviewer=IF.OWNER)
     apr = new.data["pending_spec_approval"]
-    p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
     p.cp.triggers.advance(p.prj)
     _maintain(p)
     assert "applied" in w.sign(requirement=other, version="1", change=title)
@@ -235,7 +272,7 @@ def test_an_approved_change_still_ends_the_approval_of_the_old_version(w):
     new = w.next()
     IF.quality_review(p, reviewer=IF.OWNER)
     apr = new.data["pending_spec_approval"]
-    p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
     p.cp.triggers.advance(p.prj)
     _maintain(p)
     held = _granted(p)

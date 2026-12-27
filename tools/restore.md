@@ -8,50 +8,84 @@ What is kept, on the backup volume of the data-protection file (`backups_root`):
 
 The keys are not there. They are at the KMS custodian (`kms_custody_root`), encrypted with the custodian key.
 
-## The recovery copy of the keys
+## Before a paid run: the copy of the keys, and the backup away from the computer
 
 Two keys on the custody volume open everything: `kms-wrapping.key` (the project keys in the KMS file) and `kms-custodian.key` (the
-KMS copies). If that volume is lost without a copy of them, all content is lost. A paid or qualified trial is refused until you
-have made a copy, tried it, and signed that you did. Do this once, and again after one of the keys changes.
+KMS copies). Both volumes are files on one disk. So a paid or qualified trial is refused until all of this holds:
 
-1. Have one trial without provider calls run on the deployment, so that there is a backup to restore.
-2. On the runner, in the checkout, with `ASMH_DATA_PROTECTION_CONFIG` set:
-   `.venv/bin/python tools/data_protection_job.py recovery-copy --to ~/asmh-exchange/asmh-recovery.json`. It asks for a new
-   passphrase of at least 16 characters. The file must not be on the two volumes. Windows opens the folder (`mkdir -p -m 700
-   ~/asmh-exchange`) as `\\wsl.localhost\Ubuntu\home\YOU\asmh-exchange`, also when `/mnt/c` is switched off (`tools/setup_zones.md`).
-3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy ~/asmh-exchange/asmh-recovery.json`. This restores
-   the newest backup with the keys from the copy alone, deletes the result again, and writes `key-recovery.json` beside the
-   data-protection file.
-4. Move the copy away from this machine, for example to a USB stick in a safe place. Keep the passphrase in your password manager,
-   not with the copy. Delete the file on the runner.
-5. On your own machine, with `key-recovery.json` copied there, sign it (the command is in one line):
+* the custody volume opens with a passphrase of its own (`setup` checks it), which you know and which is not stored on the computer;
+* the runner's user cannot read the two keys: they belong to the signer's user, whose service uses them for the runner
+  (`tools/setup_zones.md`);
+* you have a copy of the two keys away from the computer;
+* you have a backup away from the computer, not older than seven days;
+* you restored a trial from these two things alone, and signed that you did.
+
+Do this once, and the steps from 3 on again before a paid run when the backup is older than seven days. The commands need `sudo`, because the
+keys are the signer's. They run in the checkout; give the data-protection file with `--config`.
+
+1. Have one trial without provider calls run on the deployment, so that there is a backup with evidence to restore.
+2. The copy of the keys: `sudo .venv/bin/python tools/data_protection_job.py recovery-copy --config CONFIG --to /mnt/usb/asmh-recovery.json`. It
+   asks for a new passphrase of at least 16 characters. The file must not be on the two volumes. Keep the passphrase in your password
+   manager, not with the copy.
+3. The backup, onto a drive that you take away: `sudo .venv/bin/python tools/data_protection_job.py away-backup --config CONFIG --to /mnt/usb`. It
+   makes one sealed file with the newest backup of every trial and removes the older ones of this deployment there.
+4. Try both: `sudo .venv/bin/python tools/data_protection_job.py recovery-demo --config CONFIG --copy /mnt/usb/asmh-recovery.json
+   --away /mnt/usb/asmh-away-backup-....bin` (in one line). It restores a trial with its evidence from the two files alone, deletes the
+   result again, and writes `key-recovery.json` beside the data-protection file.
+5. Take the drive away from the computer. Keep the copy of the keys and the backup in two places if you can: together they open everything
+   for somebody who also has the passphrase.
+6. On your own machine, with `key-recovery.json` copied there, sign it (the command is in one line):
    `python tools/reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project OPERATIONS_PROJECT
-   --status key-recovery.json --target kept="USB stick, safe at home" --ref REF --credential-file PATH --out key-recovery.signed.json`
-6. Put `key-recovery.signed.json` beside the data-protection file on the runner.
+   --status key-recovery.json --target kept="USB stick, safe at home" --target backup_kept="USB drive, at the office"
+   --target custody_passphrase=own --ref REF --credential-file PATH --out key-recovery.signed.json`
+7. Put `key-recovery.signed.json` beside the data-protection file on the runner.
 
-The copy holds the two wrapping keys only, no project key. A project that was shredded, and content that was deleted at the end of
-its period, stay gone.
+WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).
+`C:` is the same disk as the two volumes: the command cannot see that, so do not use it.
+
+**Why seven days.** The backup holds the keys of the content as it was. What is deleted later on the computer can still be opened with it.
+So it counts as long as the other key copies are kept, and not longer: when you make a new one, delete every older copy that you
+keep elsewhere, and when you stop making new ones, delete the last one after seven days too.
+
+The copy of the keys holds the two wrapping keys only, no project key.
+
+### Once: the keys move to the signer's user
+
+Before `tools/setup_zones.md` gives the keys to the signer's user, with no trial running:
+`.venv/bin/python tools/data_protection_job.py update-keys`. It wraps every project key so that it names its project. The service
+refuses a KMS file that did not go through this, and says so.
 
 ### The custody volume is lost
 
 1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
    `sudo tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
-2. `.venv/bin/python tools/data_protection_job.py recover-keys --copy FILE` writes the two keys. A key that is there is never replaced.
+2. `sudo .venv/bin/python tools/data_protection_job.py recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
+   never replaced. Then give them to the signer's user again (`tools/setup_zones.md`).
 3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
 4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new
    signing key; the old proofs of deletion stay bound in the logs, but their signature can no longer be checked. The KMS copies on the lost volume are
    gone; this makes new ones from the KMS file on the data volume.
 
-If both volumes are lost (they are files on the same disk), the backups are lost too, and the recovery copy alone brings nothing
-back. A copy of the backups and of the KMS copies on another machine is not part of this setup.
+### The whole disk is lost
+
+You need the copy of the keys and the newest backup from the drive.
+
+1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
+   in the first line of the backup file. Do step 1 and 2 of "The custody volume is lost", so that the old keys are back.
+2. `sudo .venv/bin/python tools/data_protection_job.py unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
+   drive's file onto the data volume, for the runner's user.
+3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
+
+What was written after that backup is gone, so a loss of the disk can cost up to seven days. A loss of one volume costs less than a second.
 
 ## The standing job
 
 While a trial runs, it does its own backups, drill and retention, and the timer below skips it. For the others the timer does:
 
 * a finished trial: backup, drill, retention, and the owner's signed files.
-* a trial that waits for a person: only a copy of its store, when something is new. Nothing is written into it, because it may be
-  resumed. Signed files for it and records past their period are named; the unit then ends as failed until the trial goes on.
+* a trial that waits for a person, was stopped or was killed: a copy of its store when something is new, and retention. Its store is
+  written to only when content is past its period. Signed files for it wait and are named; the unit then ends as failed until the trial
+  goes on.
 
 Both volumes must be open (`tools/setup_data_protection.md`); while one is closed the job touches nothing and ends as failed.
 
@@ -106,13 +140,17 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
 * A period begins with the day (UTC) something was written, and the content of a day goes during the last day of the period, never
   later while the timer runs. If the machine was off, or a volume was closed, it goes with the first run after that.
 * A signed legal hold keeps it. The job applies every hold file in `owner-operations/` first. While one of them cannot be applied, for
-  example because its hours are over, nothing is deleted and the job says which file it is: sign it again or take it away.
-* A trial that waits, was stopped or was killed is not touched until it is resumed. If you give such a trial up, its content stays for
-  good; the job names it on every run.
+  example because its hours are over or it is only partly copied, nothing is deleted and the job says which file it is: sign it again or take it away.
+* A trial that waits for you, was stopped or was killed is treated the same: what is past its period is deleted, also when nobody ever
+  resumes it. A resume still works afterwards, without the deleted content. The job then says that the archive has a new entry: sign a new
+  archive checkpoint before you resume that trial.
+* All periods count by this computer's clock, and only while it is synchronised with a time server. `timedatectl` must say
+  "System clock synchronized: yes"; if not, `sudo timedatectl set-ntp true`. Without it nothing is deleted, and the job fails and says so.
 * The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
   (`kept_because_in_use`). This is no failure.
 * Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
-  of the timer's command: the job then uses that service. If the signing service does not start, the job fails and nothing is deleted.
+  of the timer's command: the job then uses that service. If the signing service does not start, nothing is deleted; the backups, drills and
+  checks still run, and the job ends with a failure that says why.
 
 ## Restore after a loss
 
@@ -122,9 +160,9 @@ The commands run in `~/asmh-data-protection` (above).
 2. Open the backup and custody volumes, and set `ASMH_DATA_PROTECTION_CONFIG`.
 3. `.venv/bin/python tools/data_protection_job.py backups` lists the backups. `log` tells the trials apart. Take the last one of
    the log you need.
-4. `.venv/bin/python tools/data_protection_job.py restore --backup backup-... --to /srv/asmh/data/restored`. The target must be
+4. `sudo .venv/bin/python tools/data_protection_job.py restore --config CONFIG --backup backup-... --to /srv/asmh/data/restored`. The target must be
    empty and on an encrypted volume. The command checks every file, the event chain, and that the state, the newest evidence and
-   artifacts open with the custodian's keys. If anything does not verify it says so and ends with 1: take the backup before. Lines
+   artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result is given to the runner's user.) If anything does not verify it says so and ends with 1: take the backup before. Lines
    that begin with `PROBLEM` name evidence or artifacts that are missing or do not open, while the rest is whole.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the
