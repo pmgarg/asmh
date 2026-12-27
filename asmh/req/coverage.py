@@ -510,6 +510,21 @@ def _number_spans(text: str, value: str) -> list[tuple[int, int]]:
             if m.group(1) == num and (not unit or _number(num, m.group(2)).partition(" ")[2] == unit)]
 
 
+# the address of a server before a path: "http://localhost:8080/items", "localhost:8080/items"
+_SERVER = re.compile(r"(?:://(?:[\w.-]+|\[[0-9a-f:]+\])(?::\d+)?|(?<![\w./-])[a-z][\w.-]*:\d+)$", re.IGNORECASE)
+
+
+def _ends_there(value: str, before: str, after: str) -> bool:
+    """FR-04-4: a value that begins or ends with a sign is a whole value too: "/items" is not stated by "/items/7" or "/api/items", "$HOST" not by
+    "$HOSTNAME", "-5" not by "-50" or "-5.5". A file in a folder states the folder ("stored under /data": "/data/a.txt").
+    LIMIT: so "GET /files" is carried by "GET /files/a.txt"."""
+    if value[0] == "/" and re.match(r"(?:/[\w-]+)*/[\w-]*\.[a-z]\w{0,4}(?![\w/])", after[:300]):
+        after = ""
+    if re.search({"/": r"[\w$/]$", "$": r"[\w$]$", "-": r"\w$"}.get(value[0], r"[\w$]$" if value[0].isalnum() else r"(?!)"), before[-1:]) and not (value[0] == "/" and _SERVER.search(before[-300:])):
+        return False
+    return not re.match(r"[\w<{:]" if value == "/" else r"[\w-]|/[\w<{:]|\.\d" if re.search(r"\w$", value) else r"(?!)", after)
+
+
 def _carries(text: str, value: str) -> bool:
     """Whole-token match; case-insensitive except for a $VARIABLE, whose name is matched exactly (environment
     variable names are case-sensitive, and the word "port" is not the variable PORT). A number with a unit is
@@ -526,7 +541,7 @@ def _carries(text: str, value: str) -> bool:
         if re.match(r"^\w", lv) and re.search(r"\w$", lv):
             if re.search(r"(?<![\w$])" + re.escape(lv) + r"(?!\w)", low):
                 return True
-        elif lv in low:
+        elif any(_ends_there(lv, low[:m.start()], low[m.end():]) for m in re.finditer(re.escape(lv), low)):
             return True
     return False
 

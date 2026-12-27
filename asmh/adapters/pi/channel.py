@@ -377,7 +377,7 @@ class ModelTap:
         text = self._body.decode("utf-8", errors="replace")
         opened: dict[Any, tuple[str, list[str]]] = {}        # content block index -> (tool call id, its input's fragments)
         free = False
-        for line in text.splitlines():
+        for line in text.split("\n"):                     # a line of the stream; splitlines() also cuts at U+2028 inside a JSON text (FR-13-10)
             if not line.startswith("data:"):
                 continue
             try:

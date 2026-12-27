@@ -4,7 +4,7 @@ Ported from the frozen reference kernel (design/baseline/tools/asmh_ref/compat.p
 differentially against the reference. One deviation (internal review P2C-02): the witness search is bounded. The reference builds
 strings and arrays of any declared length and matches any pattern on them, so an ordinary e-mail pattern or `maxLength` 2147483647
 hangs it or exhausts the memory. Here a candidate larger than MAX_CANDIDATE is not built and a pattern whose worst-case matching
-exceeds MATCH_BUDGET is not run: the pair is then UNKNOWN unless it is decided without it (never COMPATIBLE for that reason). Used by asmh.sched.design_stage for data-flow compatibility (SR-01).
+exceeds MATCH_BUDGET is not run, and one comparison ends after WORK steps: the pair is then UNKNOWN unless it is decided without it (never COMPATIBLE for that reason). Used by asmh.sched.design_stage for data-flow compatibility (SR-01).
 
 Contract. For a schema an interface ACCEPTS (INPUT) a change is compatible only if every instance the OLD schema accepts is still
 accepted by the NEW one (old is contained in new). For a schema an interface RETURNS (OUTPUT) a change is compatible only if every
@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from contextvars import ContextVar
 from functools import lru_cache
 
 from jsonschema import Draft202012Validator
@@ -168,6 +169,26 @@ def _types(s):
 MAX_CANDIDATE = 65536           # characters and members of one candidate
 MAX_ITEMS = 1024                # items of one candidate array
 MATCH_BUDGET = 200_000          # backtracking paths of the patterns of one validation, worst case
+WORK = 5_000_000                # values that one comparison may meet, of schemas and of candidates: a few seconds (FR-14-4)
+_LEFT: ContextVar = ContextVar("work left of this comparison", default=None)
+
+
+class TooCostly(ValueError):
+    """The comparison used up its work: UNKNOWN."""
+
+
+def _spend(n):
+    left = _LEFT.get()
+    if left is not None:
+        left[0] -= n
+        if left[0] < 0: raise TooCostly("the comparison is larger than its bound")
+
+
+def _count(x):
+    """How many values there are in x: an `enum` of n values costs a validator n steps for each instance."""
+    if isinstance(x, dict): return 1 + sum(map(_count, x.values()))
+    if isinstance(x, list): return 1 + sum(map(_count, x))
+    return 1 + (len(x) // 100 if isinstance(x, str) else 0)
 
 
 def _ways(tree, length):
@@ -224,6 +245,7 @@ def _size(x):
 
 
 def _valid(schema, inst):
+    _spend(100 + _count(schema) + _count(inst))                     # 100: what starting the validator costs
     if not _affordable(schema, inst): return None                   # not decided (P2C-02), as a validator error
     try: return Draft202012Validator(schema).is_valid(inst)
     except Exception: return None
@@ -366,6 +388,7 @@ def _candidates(S, depth=0):
     keys = list(props) + ["zz_extra"]
     for k in keys:
         for v in _candidates(props.get(k, {}), depth + 1)[:60]:
+            _spend(1 + len(base))
             if whole + _size(v) <= MAX_CANDIDATE: out.append(dict(base, **{k: v}))
     return out
 
@@ -388,10 +411,14 @@ def compare(old, new, direction="INPUT"):
     if not isinstance(outer, (dict, bool)) or not isinstance(inner, (dict, bool)): return "UNKNOWN", None
     # review round 18: a schema that is not a valid 2020-12 schema, or uses a pattern outside the dialect-safe fragment, is never decided
     # (no proof and no witness from a validator that may disagree with the declared ECMA-262 dialect)
-    if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
+    token = _LEFT.set([WORK])
     try:
+        _spend(50 * (_count(outer) + _count(inner)))                # well_formed reads each part of both a few dozen times
+        if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
         if contains(outer, inner): return "COMPATIBLE", None
         w = witness(outer, inner)
     except (TypeError, ValueError, OverflowError, RecursionError, MemoryError):
         return "UNKNOWN", None          # input the checker cannot decide is never COMPATIBLE (fail closed, J07 type 7)
+    finally:
+        _LEFT.reset(token)
     return ("BREAKING", w) if w is not None else ("UNKNOWN", None)

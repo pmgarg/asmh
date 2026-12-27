@@ -430,6 +430,9 @@ def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"no stage obligation for task kind {stage_key(task)}: its proposals are refused"]
+    from asmh.sched.api import too_long
+    if long := too_long(kind, body):
+        return [long]
     out: list[str] = []
     if run_id:
         task = {**task, "current_run_id": run_id}

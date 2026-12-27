@@ -563,10 +563,21 @@ def new_version(old: Mapping[str, Any], old_state: str, *, new_id: str, task: Ma
     and only once it is APPROVED may the old version take Q04 (kernel propose_requirement_version)."""
     if old_state != "APPROVED":
         raise ValidationError(f"{old['id']} is {old_state}; only an APPROVED version can be superseded")
-    return requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
+    data = requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
                              created_at=created_at, version=int(old["version"]) + 1, supersedes=old["id"],
                              elicitation_report=elicitation_report, elicitation_ref=elicitation_ref,
                              data_class=old.get("data_class", "SPEC"))
+    return {**data, "clarifications": kept_clarifications(old, data)}
+
+
+def kept_clarifications(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """FR-04-7: the owner's answers recorded on `old`, for its revision or next version `new`: an answer is applied once, so what is left
+    out here is lost. Each keeps its author; it names a criterion only while that criterion reads the same."""
+    o = thaw(old)
+    said = {tuple(c[k] for k in ("given", "when", "then")): c["id"] for c in reversed(new["acceptance_criteria"])}
+    now = {c["id"]: said.get(tuple(c[k] for k in ("given", "when", "then"))) for c in o["acceptance_criteria"]}
+    return [{**c, "criterion": now.get(c.get("criterion"))}
+            for c in [*(o.get("clarifications") or []), *([o["pending_change"]] if o.get("pending_change") else [])]]
 
 
 def clarification(data: Mapping[str, Any], state: str, *, task: Mapping[str, Any], body: Mapping[str, Any],
