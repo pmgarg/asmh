@@ -139,10 +139,10 @@ def test_the_signed_records_and_the_check_tools_are_protected_by_both_checks():
     assert set(plan["protected_paths"]) <= here
     assert here - set(plan["protected_paths"]) == {p for p in here if p.startswith("design/")}     # the plan forbids design/ itself
     assert any("design/".startswith(p) for p in plan["forbidden_paths"])
-    # no path that does not exist: acceptance/ and evidence/ are reserved by AGENTS.md, and three files are on one side only
+    # no path that does not exist: acceptance/ and evidence/ are reserved by AGENTS.md, and three files are on one side only until the
+    # product takes the governance line in: the first in the product, the other two on that line
     missing = {p for p in here - {"acceptance/", "evidence/"} if not (root / p).exists()}
-    assert missing in ({"tools/check_governance_record.py"},                                    # the product
-                       {"tools/check_bundle_digest.sh", "tests/dev/scenario_hits.py"})          # the governance line
+    assert missing in (set(), {"tools/check_governance_record.py"}, {"tools/check_bundle_digest.sh", "tests/dev/scenario_hits.py"})
     for f in ("governance/phase-exits/phase-0/decision.json", "governance/interpreter-pin.txt", "governance/heldout-suite-approvals.json",
               "governance/acceptance-suites.json", "governance/archive-chain-checkpoints.json", "tools/check_repo_controls.py",
               "tools/run_formal.py", "tools/check_gate_state_writers.py"):

@@ -116,20 +116,28 @@ class SpendBook:
         session of this trial may have spent it (spent_by_hand). In the total that amount stands once, as a reservation of its own."""
         return cls._used(row) + row.get("since_backup", 0.0)
 
-    def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False) -> dict[str, float]:
+    def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False,
+             beside: Mapping[str, Any] | None = None) -> dict[str, float]:
         """The trial's limit is the lowest budget any of its sessions named: a later one never raises it. Refused unless the whole rest of
-        that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened."""
-        with self._lock:
+        that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened.
+        `beside`: another trial (`reservation`, `budget_usd`) that spends before this one: its whole rest has to be left too (V-QBC-04)."""
+        def rest(reservation: str, budget: float) -> tuple[dict[str, Any], float, float]:
             row = self._rows.get(reservation) or {"limit": budget, "spent": {}, "held": {}}
-            limit, used = min(row["limit"], budget), self._of_limit(row)
+            return row, min(row["limit"], budget), self._of_limit(row)
+        with self._lock:
+            row, limit, used = rest(reservation, budget)
             left = self.total - sum(map(self._used, self._rows.values()))
+            if beside is not None:
+                _, first, spent = rest(beside["reservation"], _usd(beside["budget_usd"], "budget_usd"))
+                left -= max(first - spent, 0.0)
             if limit - used <= 0:
                 raise PolicyDenied(f"OWNER: the broker's books say that {reservation} has spent its limit (USD {used:.4f} of {limit})" +
                                    (f"; USD {since} of it is what was named as spent since a backup, when this trial had a session open: begin a new "
                                     "trial under a new reservation" if (since := row.get("since_backup")) else ""))
             if limit - used > left + 1e-9:
-                raise PolicyDenied(f"OWNER: the broker's total limit (USD {self.total}) has USD {max(left, 0.0):.4f} left, and {reservation} may "
-                                   f"still spend USD {limit - used:.4f}: raise the total (tools/setup_zones.md)")
+                raise PolicyDenied(f"OWNER: the broker's total limit (USD {self.total}) has USD {max(left, 0.0):.4f} left" +
+                                   (f" after what {beside['reservation']} may still spend" if beside is not None else "") +
+                                   f", and {reservation} may still spend USD {limit - used:.4f}: raise the total (tools/setup_zones.md)")
             if not look:
                 self._rows[reservation] = {**row, "limit": limit, "sessions": [*row.get("sessions", ()), session]}
                 self._write()
@@ -246,8 +254,8 @@ class BrokerService:
             f.write(json.dumps({"at": time.time(), **entry}, sort_keys=True) + "\n")
 
     def _open(self, request: dict, pid: int, _uid: int) -> tuple[dict, Any, Any]:
-        if set(request) != {"reservation", "budget_usd", "prices", "protocol_review", "look"} or not isinstance(request["prices"], dict) or \
-                not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool:
+        if set(request) != {"reservation", "budget_usd", "prices", "protocol_review", "look", "beside"} or not isinstance(request["prices"], dict) or \
+                not RESERVATION.match(str(request["reservation"])) or not request["prices"] or type(request["look"]) is not bool or not self._beside(request):
             raise ValidationError("a session names its reservation, budget_usd and prices, and brings the owner's protocol_review")
         reservation, budget = request["reservation"], _usd(request["budget_usd"], "budget_usd")
         self._signed_for(reservation, request["protocol_review"], budget_usd=budget, models=None if request["look"] else list(request["prices"]))
@@ -259,7 +267,7 @@ class BrokerService:
                 raise PolicyDenied(f"OWNER: the deployment file has another price of {model}, so the two books would differ")
         session_id, facts = os.urandom(12).hex(), {"code": self._code, "upstream": self.upstream}
         if request["look"]:                                          # asked before a trial opens: would a session be granted, and reached?
-            room = self.book.open(reservation, budget, look=True)
+            room = self.book.open(reservation, budget, look=True, beside=request["beside"])
             self._renew()
             credential, _ = self.ca.credential(f"look-{pid}-{session_id}", identity=self.identity)
             return {**facts, **self._where(), "client": credential, **room}, dict, lambda: None
@@ -284,6 +292,13 @@ class BrokerService:
             self._session = None
             self._log(event="end", session=session_id, reservation=reservation, **status())
         return {**facts, **self._where(), "client": credential, "session": session_id, **room, **status()}, status, end
+
+    @staticmethod
+    def _beside(request: Mapping[str, Any]) -> bool:
+        """Only a look asks for the room of another trial too, and that trial is another one."""
+        b = request["beside"]
+        return b is None or (request["look"] and isinstance(b, dict) and set(b) == {"reservation", "budget_usd"}
+                             and bool(RESERVATION.match(str(b["reservation"]))) and b["reservation"] != request["reservation"])
 
     def _where(self) -> dict[str, Any]:
         return {"address": list(self.http.server_address[:2]), "server_name": self.host, "ca_pem": self.ca.ca_pem.read_text("ascii")}
@@ -424,10 +439,11 @@ class BrokerTransport:
 
 
 def open_broker(doc: Mapping[str, Any], *, reservation: str, budget_usd: float, prices: Mapping[str, G.Price],
-                protocol_review: Mapping[str, Any] | None, look: bool = False, **kw: Any) -> ServiceSession:
+                protocol_review: Mapping[str, Any] | None, look: bool = False, beside: Mapping[str, Any] | None = None, **kw: Any) -> ServiceSession:
     """`budget_usd`: the trial's whole budget, the same for each of its generations. `protocol_review`: the owner's signed record for this
-    reservation. `look`: nothing is opened; the answer says that a session would be, and how the service is reached."""
-    return ServiceSession("broker", {"reservation": reservation, "budget_usd": budget_usd, "look": look, "protocol_review": protocol_review,
+    reservation. `look`: nothing is opened; the answer says that a session would be, and how the service is reached.
+    `beside`: with `look`, another trial (`reservation`, `budget_usd`) that spends first; the room of both is asked for."""
+    return ServiceSession("broker", {"reservation": reservation, "budget_usd": budget_usd, "look": look, "beside": beside, "protocol_review": protocol_review,
                                      "prices": {m: G.price_table_digest(m, p) for m, p in prices.items()}}, doc=doc, **kw)
 
 

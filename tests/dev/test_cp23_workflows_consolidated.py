@@ -133,10 +133,15 @@ def test_the_governance_files_of_the_patch_parse():
     sys.path.insert(0, str(WF.parents[1]))
     from asmh.evals import interpreter_pin as IP
     from asmh.evals import replay_gate as RG
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     entries = IP.parse((gov / "interpreter-pin.txt").read_text())
     assert [e["kind"] for e in entries] == ["system"] and entries[0]["executable"] == "/usr/bin/python3.12"
     cp = json.loads((gov / "archive-chain-checkpoints.json").read_text())
-    assert cp == {"format": RG.CHECKPOINTS_FORMAT, "checkpoints": []}       # fails closed until the owner signs one
+    assert set(cp) == {"format", "checkpoints"} and cp["format"] == RG.CHECKPOINTS_FORMAT
+    trust = ReviewerTrust(ReviewerRegister.load(gov / "reviewers/register.json"))             # none (fails closed), or the owner's signed ones
+    assert [RG.checkpoint_signature_problems(c, trust) for c in cp["checkpoints"]] == [[]] * len(cp["checkpoints"])
+    generations = [c["body"]["generation"] for c in cp["checkpoints"]]
+    assert generations == sorted(set(generations))
 
 
 def test_every_paid_job_writes_no_bytecode_and_never_sets_a_job_wide_pycache_prefix():

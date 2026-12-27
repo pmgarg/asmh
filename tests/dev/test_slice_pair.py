@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +30,7 @@ class Side:
     def __init__(self, tmp_path, monkeypatch):
         self.root, self.m, self.dies, self.full, self.base, self.admitted, self.left = tmp_path, monkeypatch, "", 0, [], 0, 1e9
         self.state, self.archive, self.record, self.budgets = tmp_path / "abc123", tmp_path / "slices", {}, []
+        self.ends: list[dict] = []                                    # how the next baselines end, when not well
         (self.state / "evidence").mkdir(parents=True)
         (self.state / "evidence" / "e1.json").write_text("{}")
         src = self.state / "src"
@@ -56,7 +59,8 @@ class Side:
                 (self.root / S.STARTED).write_text(json.dumps({"reservation": self.reservation, "budget_usd": budget}))
                 side.base.append(self.reservation)
                 side.die("in the baseline")
-                return {"paid": False, "candidate": None, "grading": None, "spend": {"model_usd": 0.5}, "result": "DIAGNOSTIC", "budget_usd": budget}
+                return {"paid": False, "candidate": None, "grading": None, "spend": {"model_usd": 0.5}, "result": "DIAGNOSTIC", "budget_usd": budget,
+                        **(side.ends.pop(0) if side.ends else {})}
 
             def close(self):
                 self.store.close()
@@ -214,3 +218,81 @@ def test_whichever_reservation_is_dispatched_names_the_trial_and_what_the_owner_
         assert (S.trial_of(run), S.baseline_run(run)) == (trial, base)
         assert [p.reservation for p in RUN.signed_runs(run, 5.0, "tests/dev/x.py")] == signed
     assert S.trial_of(f"{RES}-baseline-1") != RES                    # no such number: the first one has none
+
+
+def failed(usd, **kw):
+    return {"result": "INFRASTRUCTURE_FAILURE", "error": "provider 429", "spend": {"model_usd": usd}, **kw}
+
+
+@pytest.mark.parametrize("end, counted", [(failed(1.25), 1.25), (failed(0.0, broker={"agrees": False}), 5.0)], ids=["spent", "the broker counted otherwise"])
+def test_a_baseline_that_failed_outside_the_agent_ends_no_pair(side, end, counted):
+    """V-QBC-04: an outage of the provider was archived as the baseline's result, and the paid full arm went with it."""
+    side.ends = [end]
+    archive, rep = side.run()
+    assert archive is None and rep["baseline"]["result"] == "INFRASTRUCTURE_FAILURE" and "provider 429" in rep["baseline_left"]
+    assert f"{BASE}-2, and is dispatched on that" in rep["baseline_left"] and SA.kept(side.archive, "reservation-pair-1", "full")
+    with pytest.raises(RuntimeError, match=rf"ended INFRASTRUCTURE_FAILURE.*after USD {counted}.*{BASE}-2"):
+        side.run(BASE)
+    side.dies = "in the baseline"
+    with pytest.raises(Killed):
+        side.run(f"{BASE}-2")
+    said = whole(side, side.run(f"{BASE}-3")[0])
+    assert side.base == [BASE, f"{BASE}-2", f"{BASE}-3"]
+    assert [(b["reservation"], b["result"], b["spent_usd"]) for b in said["earlier_baselines"]] == [
+        (BASE, "INFRASTRUCTURE_FAILURE", counted), (f"{BASE}-2", None, 5.0)]                       # whoever reviews the pair sees them
+
+
+def test_a_baseline_that_failed_and_spent_nothing_leaves_its_reservation(side):
+    side.ends = [failed(0.0)]
+    archive, rep = side.run()
+    assert archive is None and f"It spent nothing: dispatch {BASE} with USD 5.0 again" in rep["baseline_left"]
+    said = whole(side, side.run(BASE)[0])
+    assert side.base == [BASE, BASE] and [b["spent_usd"] for b in said["earlier_baselines"]] == [0.0]
+
+
+def test_a_stop_before_any_write_after_the_full_arm_loses_no_arm(tmp_path_factory):
+    """V-QBC-01: the old copy was deleted before the new one had its place."""
+    seen = []
+    for at in range(1, 80):
+        with pytest.MonkeyPatch.context() as m:
+            side, left = Side(tmp_path_factory.mktemp("s"), m), [None]
+            for owner, name in ((shutil, "rmtree"), (tempfile, "mkdtemp"), (Path, "rename"), (Path, "write_bytes"), (Path, "write_text")):
+                def step(*a, _real=getattr(owner, name), _name=name, **kw):
+                    if left[0] is not None:
+                        left[0] -= 1
+                        if left[0] == 0:
+                            left[0] = None
+                            raise Killed(_name)
+                    return _real(*a, **kw)
+                m.setattr(owner, name, step)
+            real = side.drive_trial
+            m.setattr(K, "drive_trial", lambda **kw: (real(**kw), left.__setitem__(0, at))[0])
+            try:
+                side.run()
+                break
+            except Killed as e:
+                left[0] = None
+                seen.append(str(e))
+            for run in (BASE, f"{BASE}-2"):
+                try:
+                    side.run(run)
+                    break
+                except RuntimeError as e:
+                    assert "wholly spent" in str(e) or "archived already" in str(e), (at, seen[-1], e)
+            assert side.full == 1 and [p.name for p in side.archive.iterdir()] == ["slice-reservation-pair-1"], (at, seen[-1])
+    assert len(seen) > 20 and seen.count("rename") == 4, seen
+
+
+def test_the_end_of_one_pair_takes_nothing_of_another_whose_name_begins_the_same(side):
+    """V-QBC-02: the folder is shared by all trials."""
+    others = ["reservation-pair-1-b", "reservation-pair-1-full.x", "reservation-pair-1-resume"]
+    for run in others:
+        SA.keep(side.archive, run, "full", {"records.json": b"{}"})
+        (side.archive / f".arm-{run}-full.abcd_123.tmp").mkdir()
+    (side.archive / ".arm-reservation-pair-1-full.abcd_123.tmp").mkdir()                           # of this one: a process killed while it wrote
+    side.run()
+    assert all(SA.kept(side.archive, run, "full") for run in others)
+    assert {p.name for p in side.archive.iterdir()} == {"slice-reservation-pair-1", *(f"arm-{r}-full" for r in others),
+                                                         *(f".arm-{r}-full.abcd_123.tmp" for r in others)}
+    with pytest.raises(ValidationError, match="one of full, baseline"):
+        SA.keep(side.archive, "r", "b-full", {})

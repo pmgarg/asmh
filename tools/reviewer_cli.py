@@ -782,6 +782,8 @@ def slice_review(cred, directory: Path, *, verdict: str, notes: str, minutes: fl
     body = review_body(directory, verdict=verdict, notes=notes, minutes=minutes, identity=cred.identity, at=_now())
     d = body["manifest_digest"]
     known = "\n".join(f"  - {quoted(x)}" for x in slice_problems(directory))
+    before = json.loads((Path(directory) / "slice.json").read_text(encoding="utf-8")).get("earlier_baselines") or []
+    known += "".join(f"\n  - a baseline before the archived one: {quoted(json.dumps(b, sort_keys=True))}" for b in before)
     return _owner_sign(cred, REVIEW_FORMAT, body, f"Slice run {quoted(body['run'])}, manifest {d}\nWhat the archive does not show:\n{known}\n"
                        f"Your verdict: {verdict}", f"{verdict.lower()} {d[7:19]}", confirm)
 

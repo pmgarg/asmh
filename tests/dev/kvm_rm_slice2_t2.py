@@ -83,6 +83,6 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
     assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
-    if archive is not None:
-        assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
-        assert P.S.broker_problems(rep["baseline"]) == []
+    if (arm := rep.get("baseline")) is not None:                    # an unfinished slice is a pause; a baseline that failed is a red job
+        assert arm["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline_left"]
+        assert P.S.broker_problems(arm) == []

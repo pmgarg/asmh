@@ -119,6 +119,25 @@ def test_the_paired_baselines_own_controls_have_the_brokers_route(world, tmp_pat
     assert c["routes"][0].gateway.secret() == "" and c["secret_paths"] == PG.key_places(None)
 
 
+def test_the_room_of_both_arms_is_asked_for_before_the_first_one_spends(world, tmp_path):
+    """V-QBC-04: with a total for one and a half arms the full arm spent, and the baseline's session was refused at its first call."""
+    from tests.dev import kvm_rm_research_slice as KS
+
+    def controls(run):
+        return KS.baseline_controls(ledger_run=run, key=None, image="i", protocol=signed("res-x-baseline"), runtime=lambda _rec: SimpleNamespace())(
+            tmp_path / run, SimpleNamespace(engine=None), 1.0)
+    book = world.broker.book
+    book.total = 1.5
+    for run in ("res-x", "res-x-resume-1"):
+        with pytest.raises(PolicyDenied, match="after what res-x may still spend, and res-x-baseline may still spend USD 1.0000"):
+            controls(run)
+    assert controls("res-x-baseline") and not book._rows and world.provider.keys == []            # alone: the full arm has ended
+    book.total = 2.0
+    book.open("res-x", 1.0)
+    book.settle("res-x", book.reserve("res-x", 0.75, "s"), 0.75)                                  # resumed: only its rest is asked for
+    assert controls("res-x-resume-2")
+
+
 def test_the_folders_no_session_may_see_are_the_services_own(world):
     places = PG.key_places(PG.provider_key())
     root = Path(world.services.path).parent

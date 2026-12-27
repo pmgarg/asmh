@@ -151,6 +151,19 @@ def test_cycles_including_existing_tasks_are_rejected(w):
     w.submit([w.item("y", deps=[x])])
 
 
+def test_a_planning_task_gives_the_same_work_out_once(w):
+    """V-PAA-03: a second proposal of the same planning task with the same criteria would build and merge the product twice."""
+    (x,) = w.submit([w.item("x")])
+    for state in ("PENDING", "RUNNING", "SUCCEEDED"):
+        w.set("task", x, state)
+        why = rejected(w, [w.item("again")])
+        assert x in why and "already gave exactly these acceptance criteria" in why
+    w.submit([w.item("other", acceptance_criteria_refs=[f"{w.req}.AC2"]), w.item("more", deps=[x])])       # other work, and one that extends it
+    w.set("task", x, "PENDING", created_by={"id": new_id("tsk"), "kind": "agent_role"})                    # another planning task's
+    (y,) = w.submit([w.item("anew", acceptance_criteria_refs=[f"{w.req}.AC1", f"{w.req}.AC2"])])
+    w.submit([w.item("instead", acceptance_criteria_refs=[f"{w.req}.AC1", f"{w.req}.AC2"])], remove=[y])   # replaced before it started
+
+
 def test_dangling_dependencies_are_rejected(w):
     """Proves AT-FR-TG-01: dangling dependencies (unknown, ended, other project) are rejected with a validation error."""
     assert "dangling" in rejected(w, [w.item("a", deps=["nope"])])  # AT-FR-TG-01: NEGATIVE dangling-dependency-rejected

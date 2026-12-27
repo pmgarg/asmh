@@ -61,7 +61,7 @@ def test_a_step_no_record_allows_is_undecided_and_says_what_would_decide_it(sq, 
     s, found = judged(sq, monkeypatch, APPROVED, {n: [] for n in APPROVED}, allowed={"pay_expense": lambda _done: False})
     (why,) = s.record["reasons"]
     assert s.verdict == "UNVERIFIABLE" and "the product refused ['pay_expense'] on every record" in why and "a mandatory journey" in why, why
-    assert "a journey with \"mandatory\": false" in why
+    assert "a NEW journey with \"mandatory\": false" in why
     assert found == []
 
 
@@ -103,7 +103,7 @@ def test_the_state_that_loses_the_record_is_found_whichever_it_is(sq, monkeypatc
 def test_without_its_values_the_message_says_what_is_enough(sq, monkeypatch):  # noqa: F811
     s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, [])
     (why,) = s.record["reasons"]
-    assert s.verdict == "UNVERIFIABLE" and found == [] and "uses the operation with each of them is enough" in why, why
+    assert s.verdict == "UNVERIFIABLE" and found == [] and "QA adds a NEW journey" in why and "that uses the operation with each of them" in why, why
 
 
 # ------------------------------------------------------------------------------------------- each value is tried, or the reasons name it (V-OBB-01)
@@ -143,11 +143,33 @@ def test_the_value_that_loses_the_record_is_found_on_whichever_branch(sq, monkey
 def test_a_value_the_product_takes_nowhere_is_named(sq, monkeypatch):  # noqa: F811
     s, found = _status(sq, monkeypatch, {"DONE": "out"}, ["PAID", "GONE", "DONE"], lambda v, _done: v in ("PAID", "DONE"))
     (why,) = s.record["reasons"]
-    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "GONE"}' in why and "PAID" not in why and "a mandatory journey" in why, why
+    assert s.verdict == "UNVERIFIABLE" and found == [] and 'status="GONE"' in why and "PAID" not in why and "a new mandatory journey" in why, why
 
 
 def test_a_value_behind_one_the_manifest_does_not_name_says_what_is_enough(sq, monkeypatch):  # noqa: F811
     """paid, sent, done in a row, and nobody named "sent"; with it named the same product passes (the test above)."""
     s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, ["PAID"])
     (why,) = s.record["reasons"]
-    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "DONE"}' in why and "uses the operation with each of those is enough" in why, why
+    assert s.verdict == "UNVERIFIABLE" and found == [] and 'status="DONE"' in why and "QA adds a NEW journey" in why, why
+
+
+@pytest.mark.parametrize("sets", [[{"state": "done"}], [{"state": s} for s in ("packed", "sent", "delivered", "done")],
+                                  [{"status": f"WAITING_FOR_DELIVERY_{n}", "reason": "r" * 300} for n in range(5)]], ids=["one", "four", "long"])
+def test_the_reason_names_the_value_and_the_way_on_before_any_reader_cuts_it(sets):
+    """V-QBC-03: readers keep 300, 500 or 600 characters of a reason."""
+    from asmh.verify.journeys import derive_product_verdict
+    (why,) = [r for r in derive_product_verdict({"untried_values": {"set_order_status": sets}, "exploration": {"completed": True}}, {})["reasons"]
+              if "write verification" in r]
+    field, value = next(iter(sets[0].items()))
+    assert "set_order_status" in why[:300] and f'{field}="{value}"' in why[:300] and 'a NEW journey, "mandatory": false' in why[:300]
+    assert "an old journey cannot be changed" in why[:500] and len(why) < 1500
+    assert all(f'{f}="{str(v)[:30]}' in why for s in sets for f, v in list(s.items())[:1])
+
+
+def test_the_reason_shows_only_the_values_the_manifest_names():
+    from asmh.verify.journeys import Explorer, values_key
+    ex = object.__new__(Explorer)
+    ex.named, ex.M = {}, type("M", (), {"shown": type("S", (), {"declared": {"set_x": [("list_x", {"state": ["done"]})]}, "returns": {}})})
+    made_up, named = ex._values("set_x", ["id", "state", "note", "reason"], {})
+    assert set(named) == {"state", "note", "reason"} and ex.named["set_x", values_key(named)] == {"state": "done"}
+    assert ex.named["set_x", values_key(made_up)] == made_up
