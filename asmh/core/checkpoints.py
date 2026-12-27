@@ -42,13 +42,14 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.core.agent_repo import agent_repository
 from asmh.core.frozen import thaw
+from asmh.core.gittree import TreeRefused
 from asmh.core.interfaces import Conflict, NotFound, ValidationError
 from asmh.core.transitions import GuardContext, ReadView
 
@@ -64,8 +65,7 @@ VERIFIED_BASELINE = "verified_baseline"
 SETTLED_BY = "asmh-verification-controller"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _GIT_ENV = {"GIT_AUTHOR_NAME": "asmh-checkpoints", "GIT_AUTHOR_EMAIL": "checkpoints@asmh.invalid",
-            "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+            "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid"}
 
 
 def checkpoint_id(run_or_task: str, seq: int) -> str:
@@ -147,13 +147,24 @@ def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: by
 
 
 def _git_bytes(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> bytes:
-    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    e.update(_GIT_ENV)
-    e.update(env or {})
-    r = subprocess.run(["git", "-C", str(repo), *args], env=e, input=input, capture_output=True, timeout=120)
+    """Git on a run's work tree, whose repository settings are the agent's and never apply (P0A-04)."""
+    try:
+        with agent_repository(repo) as own:
+            r = own.run(*args, env={**_GIT_ENV, **(env or {})}, input=input)
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
     if r.returncode != 0:
         raise Conflict(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
     return r.stdout
+
+
+def _head(repo: Path) -> str | None:
+    """The commit the work tree's HEAD names (None: no commit yet)."""
+    try:
+        with agent_repository(repo) as own:
+            return own.run("rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.decode().strip() or None
+    except TreeRefused as exc:
+        raise Conflict(str(exc)) from None
 
 
 def tree_digest(repo: Path, commit: str) -> str:
@@ -187,8 +198,7 @@ def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
     index. HEAD, branches, the real index and the work tree are left as they were."""
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True)
-        if head.returncode == 0:
+        if _head(repo) is not None:
             _git(repo, "read-tree", "HEAD", env=env)
         _git(repo, "add", "-A", ".", env=env)
         tree = _git(repo, "write-tree", env=env).strip()
@@ -653,14 +663,13 @@ class Checkpoints:
         if repo is None:
             raise Conflict(f"no work tree located for run {run_id}: no start tree (fail closed)")
         commit = snapshot(Path(repo), start_tree_ref(task_id), None, f"asmh start tree {task_id}")
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True,
-                              text=True)
+        head = _head(Path(repo))
         tree = _git(Path(repo), "rev-parse", f"{commit}^{{tree}}").strip()
         # CR-0030: the verified integration baseline the work tree is a clean checkout of (None: none)
-        vb = verified_baseline_at(self.engine, pid, head.stdout.strip() or None, tree)
+        vb = verified_baseline_at(self.engine, pid, head, tree)
         data = {"task_id": task_id, "run_id": run_id, "lease_seq": first[0], "workspace_commit": commit,
                 "workspace_snapshot_digest": tree_digest(Path(repo), commit), "tree": tree,
-                "head": head.stdout.strip() or None, "workspace": str(repo), "project_id": pid,
+                "head": head, "workspace": str(repo), "project_id": pid,
                 **({"verified_baseline": vb} if vb is not None else {})}
         version = task.version
 

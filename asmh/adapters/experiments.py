@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.context.api import contains_secret
-from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, record_digest, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, Unavailable, agent_repository, record_digest, thaw
 from asmh.adapters.container import compat
 
 PROFILE = "research_experiment"
@@ -265,10 +265,13 @@ class ExperimentWorkspaces:
         """The run's committed tree in a repository the controller made: only objects cross, so no configuration, hook or
         filter program of the agent's repository applies."""
         _ok(_git("init", "-q", str(clone)), "replay clone")
-        upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c safe.directory=* " \
-                 "-c uploadpack.allowAnySHA1InWant=true upload-pack"
-        r = _git("-C", str(clone), "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--upload-pack", upload, "--",
-                 str(source), commit)
+        upload = "git -c uploadpack.allowAnySHA1InWant=true upload-pack"
+        try:
+            with agent_repository(source) as own:
+                r = _git("-C", str(clone), "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--upload-pack", upload, "--",
+                         str(own.dir), commit)
+        except TreeRefused as exc:
+            return f"the scratch workspace of the experiment run is no repository that can be read: {exc}"
         if r.returncode == 0:
             r = _git("-C", str(clone), "checkout", "-q", "--detach", commit)
         return None if r.returncode == 0 else f"commit {commit[:12]} of the experiment run is not in its scratch workspace"

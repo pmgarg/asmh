@@ -55,10 +55,10 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 from urllib.parse import urlsplit
 
-from asmh.core.api import ValidationError
+from asmh.core.api import TreeRefused, ValidationError, agent_repository
 from asmh.policy.api import parse_shell
 from asmh.verify.diagnosis import rule_label
 
@@ -314,24 +314,35 @@ _MARKING = frozenset(("add_marker", "mark", "slow", "integration", "e2e", "unit"
 def run_context(work_tree: Path | str | None, *, intake_commit: str | None, greenfield: bool = False) -> TaskContext:
     """What the monitor must know of a builder run's repository (VER-07): the runner files of the commit the project was
     taken in with (``greenfield``: none) and what the run's HEAD contains, read by the controller from the run's Git
-    work tree. Anything unreadable stays unknown (harness_paths None, no own refs): the stricter reading."""
+    work tree, whose settings are the agent's and never apply (P0A-04). Anything unreadable stays unknown (harness_paths None, no
+    own refs): the stricter reading."""
     def git(*args: str) -> list[str] | None:
+        if own is None:
+            return None
         try:
-            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(work_tree), *args], capture_output=True,
-                               timeout=60, env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent",
-                                                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"})
+            r = own.run(*args, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             return None
         return r.stdout.decode(errors="replace").split("\n")[:-1] if r.returncode == 0 else None
+    if work_tree is not None:
+        try:
+            with agent_repository(work_tree) as own:
+                return _run_context(git, intake_commit, greenfield)
+        except (TreeRefused, OSError):
+            pass
+    own = None
+    return _run_context(git, intake_commit, greenfield)
+
+
+def _run_context(git: Callable[..., "list[str] | None"], intake_commit: str | None, greenfield: bool) -> TaskContext:
     paths = [] if greenfield else None
-    if not greenfield and work_tree is not None and intake_commit:
+    if not greenfield and intake_commit:
         paths = git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", intake_commit)
     refs = (git("rev-list", "HEAD") or []) + (git("for-each-ref", "--merged", "HEAD", "--format=%(refname:short)",
-                                                  "refs/heads", "refs/tags", "refs/remotes") or []) if work_tree is not None else []
+                                                  "refs/heads", "refs/tags", "refs/remotes") or [])
     return TaskContext(harness_paths=None if paths is None else tuple(p for p in paths if _glob(p, RUNNER_FILES)),
                        own_refs=(*refs, *_amended(git, refs)), greenfield=greenfield,
-                       own_paths=tuple(git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", "HEAD") or ())
-                       if work_tree is not None else ())
+                       own_paths=tuple(git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", "HEAD") or ()))
 
 
 def _loopback(url: str) -> bool:
