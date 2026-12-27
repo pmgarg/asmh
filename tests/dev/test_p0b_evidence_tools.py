@@ -68,3 +68,44 @@ def test_an_operation_of_the_plane_needs_an_owner_of_the_plane(w, cap, op):  # n
             method = {"revoke": cp.revoke_project_key, "reinstate": cp.reinstate_project_key, "shred": cp.shred_project}[op]
             method(w.a, reason="r", authorization=key_authorization(w, op, w.a))
     assert w.dp.kms.project_status(w.a) == status and w.dp.store.holds(w.a) == []
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-02
+@pytest.mark.parametrize("line, node", [
+    ("FAILED tests/dev/test_a.py::test_x - AssertionError", "tests/dev/test_a.py::test_x"), ("FAILED tests/dev/test_a.py::test_x", "tests/dev/test_a.py::test_x"),
+    ("FAILED tests/dev/test_a.py::test_x[two words] - assert [1] == [2]", "tests/dev/test_a.py::test_x[two words]"),
+    ("ERROR tests/dev/test_a.py::test_x[a - b] - RuntimeError: x", "tests/dev/test_a.py::test_x[a - b]"),
+    ("FAILED tests/dev/test_a.py::test_x[l[0] is 1]", "tests/dev/test_a.py::test_x[l[0] is 1]"), ("ERROR tests/dev/test_a.py - ImportError: y", "tests/dev/test_a.py")])
+def test_a_failed_case_is_read_with_its_whole_name(line, node):
+    log = f"2026-12-20T10:00:00.0Z {line}\n2026-12-20T10:00:00.0Z FAILED tests/dev/test_b.py::test_y - z\n"
+    assert RE.failing_nodes(log.encode()) == sorted([node, "tests/dev/test_b.py::test_y"])
+
+
+@pytest.mark.parametrize("line", ["FAILED tests/dev/test_a.py::test_x[a] - b] - AssertionError", "FAILED tests/dev/test_a.py::test_x[two wor"])
+def test_a_line_that_cannot_be_read_leaves_the_failure_to_the_whole_shard(line):
+    assert RE.failing_nodes(f"FAILED tests/dev/test_b.py::test_y - z\n{line}\n".encode()) == []
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-03, 04
+@pytest.fixture
+def repo(tmp_path):
+    g = tmp_path / "r"
+    (g / "tests/dev").mkdir(parents=True)
+    (g / "tests/dev/test_a.py").write_text("def test_x():\n    assert True\n")
+    (g / ".gitignore").write_text("__pycache__/\n")
+    subprocess.run("git init -q . && git add -A && git -c user.name=x -c user.email=x@x commit -qm m", shell=True, cwd=g, check=True)
+    return g
+
+
+def test_nothing_recorded_is_nothing_verified(repo):
+    out = RE.verify_ci(repo, repo / "none.json", fetch=lambda p: pytest.fail("not asked"))
+    assert out["checked"] == 0 and any("nothing was verified" in p for p in out["problems"])
+
+
+def test_a_run_that_died_records_no_earlier_report(repo, tmp_path):
+    failed = []
+    assert [set(r["nodes"].values()) for r in RE.run_local(["tests/dev/test_a.py::test_x"], repo, failed=failed)] and failed == []
+    dead = tmp_path / "python"
+    dead.write_text("#!/bin/sh\nexit 137\n")
+    dead.chmod(0o755)
+    assert RE.run_local(["tests/dev/test_a.py::test_x"], repo, python=str(dead), failed=failed) == [] and "137" in failed[0]
