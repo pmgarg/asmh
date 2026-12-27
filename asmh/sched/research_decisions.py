@@ -43,7 +43,8 @@ PACKET, REFUSED = "packet.json", "refused.txt"
 ACTOR = {"id": "asmh-research-controller", "kind": "service"}
 SOURCES_PATH = "/v1/projects/{projectId}/research/sources"
 BODY_KEYS = {"project_id", "decision", "replaces", "content", "decided_by", "decided_at"}
-OPTIONAL_KEYS = ("approved_stack", "experiment_budget")
+OPTIONAL_KEYS = ("approved_stack", "experiment_budget", "requirement_tags")
+TAGS = ("MAJOR", "NOVEL_ALGORITHM")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
 
 
@@ -75,9 +76,11 @@ def _checked(hosts: Iterable[Any], problem: Callable[[str], str | None], left_ou
 
 def catalog_content(content: Any, *, left_out: list[str] | None = None) -> dict[str, Any]:
     """The checked content of a catalogue decision: {catalog: {organisation: {quality, domains, current_version?,
-    version_pattern?}}, extra_allow: [host], approved_stack?: [name], experiment_budget?: {tokens, cost_usd, wall_seconds}}.
-    An empty catalogue is valid: it closes the web for the project. approved_stack: technologies the project has already
-    approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased).
+    version_pattern?}}, extra_allow: [host], approved_stack?: [name], experiment_budget?: {tokens, cost_usd, wall_seconds},
+    requirement_tags?: {requirement id: [MAJOR | NOVEL_ALGORITHM]}}. An empty catalogue is valid: it closes the web for the project. approved_stack: technologies the project has already
+    approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased);
+    requirement_tags: what only a person can say of a requirement, for the depth selector (C09.1): it needs a new algorithm (level
+    3), or the decision research prepares for it is a major one (level 2). No agent's field is read for either.
     `left_out`: for a decision already in force, read again after the list of shared hosts grew: such a host is left out and named
     here, and the rest of the decision stands. Without it (signing and applying) the whole decision is refused."""
     if not isinstance(content, Mapping) or set(content) - {"catalog", "extra_allow", *OPTIONAL_KEYS} \
@@ -111,6 +114,12 @@ def catalog_content(content: Any, *, left_out: list[str] | None = None) -> dict[
                 or type(b["cost_usd"]) not in (int, float) or not 0 < b["cost_usd"] < float("inf"):
             raise ValidationError("experiment_budget is {tokens, cost_usd, wall_seconds}, each more than 0")
         checked["experiment_budget"] = dict(b)
+    if "requirement_tags" in content:
+        tags = content["requirement_tags"]
+        if not isinstance(tags, Mapping) or any(not isinstance(r, str) or not isinstance(t, (list, tuple)) or not t
+                                                or any(x not in TAGS for x in t) for r, t in tags.items()):
+            raise ValidationError(f"requirement_tags is {{requirement id: [{' or '.join(TAGS)}]}}")
+        checked["requirement_tags"] = {r: sorted(set(t)) for r, t in sorted(tags.items())}
     return checked
 
 
@@ -215,6 +224,28 @@ def owner_catalog(cp: Any, project_id: str, view: Any = None, left_out: list[str
     return True, content
 
 
+def requirement_tags(cp: Any, project_id: str, view: Any) -> dict[str, tuple[str, ...]]:
+    """{APPROVED requirement: the tags of the owner's decision in force}. A tag stays with the requirement when another
+    version replaces the one it was given to. A decision that does not verify tags nothing (and closes every source)."""
+    tags = (owner_catalog(cp, project_id, view)[1] or {}).get("requirement_tags") or {}
+    if not tags:
+        return {}
+    reqs = {p.entity_id: p for p in view.projections("requirement") if p.data.get("project_id") == project_id}
+    out: dict[str, tuple[str, ...]] = {}
+    for rid, p in reqs.items():
+        if p.state != "APPROVED":
+            continue
+        got, seen, cur = set(), set(), rid
+        while cur in reqs and cur not in seen:
+            seen.add(cur)
+            got |= set(tags.get(cur) or ())
+            s = reqs[cur].data.get("supersedes")
+            cur = s.get("id") if isinstance(s, Mapping) else s
+        if got:
+            out[rid] = tuple(sorted(got))
+    return out
+
+
 class ResearchDecisions:
     def __init__(self, cp: Any, root: Any, *, log: Callable[[str], None] = lambda s: None):
         self.cp, self.root, self.log = cp, Path(root), log
@@ -233,6 +264,8 @@ class ResearchDecisions:
             checks = [(p, u.projections.get("record:claim_ledger", str(p.data.get("ledger_id"))))
                       for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
                       if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
+            reqs = [{"id": p.entity_id, "title": p.data.get("title")} for p in sorted(u.projections.list("requirement"), key=lambda p: p.entity_id)
+                    if p.data.get("project_id") == project_id and p.state in ("SUBMITTED", "APPROVED")]
         left_out: list[str] = []
         owner_catalog(self.cp, project_id, None, left_out)
         proposed = self.cp.phase2_research.proposed_sources(project_id)
@@ -240,6 +273,7 @@ class ResearchDecisions:
                 "catalog": {"replaces": state_of(cat), "in_force": self.cp.phase2_research.catalog_view(project_id),
                             **({"proposed": proposed} if proposed is not None else {}),
                             **({"left_out": left_out} if left_out else {})},
+                "requirements": reqs,                                # what requirement_tags of a catalogue decision may name
                 "depths": [{"task_id": p.data["task_id"], "objective": tasks[p.entity_id].data.get("objective"),
                             "level": p.data["level"], "rule": p.data["rule"], "replaces": state_of(p)}
                            for p in depths if tasks[p.entity_id] is not None and tasks[p.entity_id].state in
@@ -268,10 +302,13 @@ class ResearchDecisions:
                 str(body["content"].get("task_id")), body["content"].get("level"))):
             _fresh(body["decided_at"], _now())
         if body["decision"] == CATALOG:
-            catalog_content(body["content"])
+            tagged = catalog_content(body["content"]).get("requirement_tags") or {}
             rid = catalog_id(project_id)
             with self.cp.store.read() as u:
                 prior = u.projections.get(f"record:{CATALOG_RECORD}", rid)
+                known = {p.entity_id for p in u.projections.list("requirement") if p.data.get("project_id") == project_id}
+            if missing := sorted(set(tagged) - known):              # a misspelt id would tag nothing, and nobody would know
+                raise ValidationError(f"requirement_tags: this project has no requirement {', '.join(missing)}: the packet lists them")
             self._current(prior, body)
             v = 0 if prior is None else prior.version
             self.cp.engine.put_record(CATALOG_RECORD, rid, {"signed": thaw(dict(signed))}, project_id=project_id, actor=ACTOR,
@@ -346,5 +383,5 @@ class ResearchDecisions:
         return out
 
 
-__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "OPTIONAL_KEYS", "ResearchDecisions", "SOURCES_PATH", "api_operation_in_force", "catalog_content", "catalog_id",
+__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "OPTIONAL_KEYS", "ResearchDecisions", "SOURCES_PATH", "TAGS", "api_operation_in_force", "catalog_content", "catalog_id", "requirement_tags",
            "decision_body", "owner_catalog", "state_of", "verify_api_catalog", "verify_decision"]

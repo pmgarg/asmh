@@ -27,7 +27,20 @@ Q2 = "The Serializable isolation level provides the strictest transaction isolat
     ("error rate 5%", "error rate 5", False), ("error rate 5%", "error rate 5 %", True),
     ("change of -3 dB", "change of 3 dB", False), ("1e6 rows", "1,000,000 rows", True), ("1e6 rows", "1e-6 rows", False),
     ("since v2.3.1", "since 2.3.1", True), ("since 2.3", "since 2.3.1", False), ("p95 is 31 ms", "p99 is 31 ms", False),
-    ("costs $5", "costs 5 EUR", False), ("it is fast", "it is very fast", True)])
+    ("costs $5", "costs 5 EUR", False), ("it is fast", "it is very fast", True),
+    # V-P2-03: a unit behind a space or a hyphen, rates, calendar units, a version's last zero
+    ("kept 3 years", "kept 3 months", False), ("3 years", "3 days", False), ("100 Gbps", "100 Mbps", False),
+    ("version 1.10", "version 1.1", False), ("Python 3.10", "Python 3.1", False), ("Python 3.1", "Python 3.10", False),
+    ("a 2-second timeout", "2 minutes", False), ("5 USD", "5 EUR", False), ("5 dollars", "5 euros", False),
+    ("64-bit", "64 bytes", False), ("100 MB/s", "100 Mbit/s", False), ("10-fold", "10 percent", False),
+    ("1 MBps", "1 Mbps", False), ("31 ms", "31", False), ("costs $5", "costs 5 euros", False),
+    ("a 2-second timeout", "2 seconds", True), ("2 seconds", "a 2-second timeout", True), ("1 year", "12 months", True),
+    ("100 Gbps", "100 Gbit/s", True), ("8 Mbps", "1 MB/s", True), ("version 1.10", "Python 1.10", True),
+    ("1.10 s", "1.1 s", True), ("64-bit", "64 bits", True), ("31 users", "31 clients", True),
+    ("10-20 ms", "between 10 ms and 20 ms", True), ("$5", "5 dollars", True), ("5 USD", "$5", True),
+    ("2-core machine", "2 cores", True), ("1,500 rows", "1500 rows", True), ("1.5k rows", "1500 rows", True),
+    ("3-year", "3 years", True), ("ratio 1.5", "ratio 1.5", True), ("10-fold", "10 times", True),
+    ("0.50%", "0.5 percent", True), ("a 3-tier design", "three tiers with 3 layers", True)])
 def test_number_check(statement, quote, ok):
     assert Q.stated(statement, quote) is ok
 

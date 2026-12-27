@@ -29,7 +29,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, ReadView, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import RUNTIME_PHASE, AsmhError, ReadView, Unavailable, ValidationError, new_id, thaw
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
@@ -135,22 +135,40 @@ class ProductDefects:
             if store is None:
                 out.append({"action": "WAITING", "scenario": sid, "reason": "no protected test store is composed (fail closed)"})
                 continue
-            if e.status == "REVIEWED":
-                ob = self.cp._obligation(self.pid, e.review["obligation_id"])
-                if ob is None:
-                    out.append({"action": "WAITING", "scenario": sid,
-                                "reason": f"obligation {e.review['obligation_id']} is not in the current design"})
-                    continue
-                suite.submit(store, sid, obligation=ob, approved_criteria=self.cp._approved_criteria(self.pid),
-                             request_review=lambda h, rec: request_test_review(self.cp.approvals, self.cp.store, self.pid, store, h))
-                out.append({"action": "TEST_REVIEW_REQUESTED", "scenario": sid, "approval": suite.entries[sid].approval})
-                continue
-            a = self._view(lambda v: v.projection("approval", str(e.approval)))
-            rec = None if a is None or a.data.get("project_id") != self.pid else {**thaw(a.data), "id": a.entity_id, "state": a.state}
-            now = suite.bind_review(store, sid, rec)
-            if now != "SUBMITTED":
-                out.append({"action": {"REVIEWED": "TEST_REVIEW_LAPSED"}.get(now, now), "scenario": sid})
+            try:
+                out += self._admission(suite, store, sid, e)
+            except Unavailable:
+                raise
+            except AsmhError as x:                          # one scenario's refusal keeps none of the others and no route waiting
+                out.append({"action": "WAITING", "scenario": sid, "reason": f"{type(x).__name__}: {str(x)[:300]}"})
         return out
+
+    def _admission(self, suite: Any, store: Any, sid: str, e: Any) -> list[dict]:
+        if e.status == "REVIEWED":
+            if self.cp._compilation(self.pid) is None:
+                return [{"action": "WAITING", "scenario": sid, "reason": "no valid design is in force"}]
+            gone = self._gone(e.review)
+            if gone:
+                suite.reopen(sid, gone)
+                return [{"action": "SCENARIO_ASKED_AGAIN", "scenario": sid, "reason": gone}]
+            suite.submit(store, sid, obligation=self.cp._obligation(self.pid, e.review["obligation_id"]),
+                         approved_criteria=self.cp._approved_criteria(self.pid),
+                         request_review=lambda h, rec: request_test_review(self.cp.approvals, self.cp.store, self.pid, store, h))
+            return [{"action": "TEST_REVIEW_REQUESTED", "scenario": sid, "approval": suite.entries[sid].approval}]
+        a = self._view(lambda v: v.projection("approval", str(e.approval)))
+        rec = None if a is None or a.data.get("project_id") != self.pid else {**thaw(a.data), "id": a.entity_id, "state": a.state}
+        now = suite.bind_review(store, sid, rec)
+        return [] if now == "SUBMITTED" else [{"action": {"REVIEWED": "TEST_REVIEW_LAPSED"}.get(now, now), "scenario": sid}]
+
+    def _gone(self, review: Mapping) -> str:
+        """What the acceptance bound the test to and is not in force any more ('' = all of it still is)."""
+        ob, criterion, req = self.cp._obligation(self.pid, review["obligation_id"]), review["criterion"], review["requirement"]
+        if ob is None or criterion not in (ob.get("criteria") or ()):
+            return f"obligation {review['obligation_id']} of the current design does not cover {criterion} any more"
+        now = self._view(lambda v: v.projection("requirement", str(req["id"])))
+        if criterion not in set(self.cp._approved_criteria(self.pid)) or now is None or now.data.get("version", now.version) != req["version"]:
+            return f"criterion {criterion} is not in version {req['version']} of an approved requirement any more"
+        return ""
 
     def _triage(self, tickets: Mapping[str, dict]) -> list[dict]:
         """A SPEC_GAP review is recorded on its K5 ticket (P09 §2.3) once."""

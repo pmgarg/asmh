@@ -294,7 +294,7 @@ STATUSES = ("PROPOSED", "REVIEWED", "SUBMITTED", "ADMITTED", "REJECTED", "WITHDR
 class _Entry:
     scenario: dict
     ticket: dict
-    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED -> (SUBMITTED ->) ADMITTED | REJECTED (-> WITHDRAWN)
+    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED (-> PROPOSED) -> (SUBMITTED ->) ADMITTED | REJECTED (-> WITHDRAWN)
     review: dict | None = None
     handle: str | None = None
     approval: str | None = None              # the TEST_REVIEW approval of a SUBMITTED scenario
@@ -302,6 +302,7 @@ class _Entry:
     version: int = 0
     head: str = GENESIS
     withdrawal: dict | None = None           # who ended an ADMITTED or REJECTED scenario, when and why (CR-0068); its review and test stay
+    lapsed: list = field(default_factory=list)   # the acceptances whose criterion or obligation left before the test was admitted, each with why
 
 
 @dataclass
@@ -386,6 +387,13 @@ class RegressionSuite:
         else:
             raise ValidationError("decision is ACCEPT, REJECT or SPEC_GAP")
         return copy.deepcopy(e.review)
+
+    def reopen(self, scenario_id: str, why: str) -> None:
+        """What a person's acceptance named is not in force any more and no test was admitted: the scenario is put to a person again."""
+        e = self.entries.get(scenario_id)
+        if e is None or e.status != "REVIEWED":
+            raise ValidationError("not a REVIEWED regression scenario")
+        self._change(e, status="PROPOSED", review=None, lapsed=[*e.lapsed, {"review": e.review, "why": why, "at": self.clock()}])
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str, defect: str | None) -> dict:
         """CR-0068: a person ends an ADMITTED or REJECTED scenario that no longer applies. Refused unless its defect is CLOSED."""
@@ -494,7 +502,7 @@ def _handle_of(store, body: bytes) -> str | None:
 def _body(e: _Entry) -> dict:
     return {"scenario_id": e.scenario["id"], "scenario": copy.deepcopy(e.scenario), "ticket": copy.deepcopy(e.ticket),
             "status": e.status, "review": copy.deepcopy(e.review), "handle": e.handle, "approval": e.approval, "prev": e.head,
-            **({"withdrawal": copy.deepcopy(e.withdrawal)} if e.withdrawal else {})}
+            **({"withdrawal": copy.deepcopy(e.withdrawal)} if e.withdrawal else {}), **({"lapsed": copy.deepcopy(e.lapsed)} if e.lapsed else {})}
 
 
 def committed_writes(view: ReadView, record_type: str, rid: str, project_id: str) -> list[dict]:
@@ -527,7 +535,8 @@ def _load_entry(view: ReadView, p, project_id: str) -> _Entry:
     if _digest({k: v for k, v in sc.items() if k != "digest"}) != sc.get("digest") or d.get("scenario_id") != sc.get("id") \
             or d.get("status") not in STATUSES:
         raise Conflict(f"regression scenario record {p.entity_id}: scenario changed after it was derived (refused)")
-    return _Entry(sc, d["ticket"], d["status"], d.get("review"), d.get("handle"), d.get("approval"), p.entity_id, p.version, head, d.get("withdrawal"))
+    return _Entry(sc, d["ticket"], d["status"], d.get("review"), d.get("handle"), d.get("approval"), p.entity_id, p.version, head, d.get("withdrawal"),
+                  list(d.get("lapsed") or ()))
 
 
 def _task_id(ticket: Mapping) -> str:

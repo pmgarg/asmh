@@ -37,7 +37,7 @@ from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDeni
 from asmh.research import api as R
 from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
 from asmh.sched.leases import lease_of
-from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog
+from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog, requirement_tags
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
 from asmh.security.api import ResearchEgress, experiment_dependency_committers, experiment_plan_check, run_profile_of
@@ -219,14 +219,16 @@ class ResearchPlane:
                 else "the owner has not decided the research sources of this project yet")
 
     def granted(self, project_id: str, key: str, view: Any = None) -> Any:
-        """`approved_stack` or `experiment_budget` of the owner's decision in force (one that does not verify grants
+        """`approved_stack`, `experiment_budget` or `requirement_tags` of the owner's decision in force (one that does not verify grants
         nothing); the deployment policy while the owner's decision leaves it out or there is none."""
         decided, c = owner_catalog(self.cp, project_id, view)
         if decided and c is None:
             return None
         if c is not None and key in c:
             return c[key]
-        return self.s.experiment_budget if key == "experiment_budget" else tuple(self.s.approved_stack(project_id))
+        if key == "approved_stack":
+            return tuple(self.s.approved_stack(project_id))
+        return self.s.experiment_budget if key == "experiment_budget" else None            # requirement tags come from the owner alone
 
     def catalog_view(self, project_id: str) -> dict[str, Any]:
         """The sources in force, in the form an owner's decision has."""
@@ -354,13 +356,24 @@ class ResearchPlane:
                  and t.data.get("kind") == "RESEARCH" and t.entity_id != task.entity_id and t.state == "SUCCEEDED"
                  and ctl.level1_linked(project_id, t.entity_id) and ctl.outcome(project_id, t.entity_id) == "SUFFICIENT"
                  for a in areas(t.data)}
+        tags = requirement_tags(self.cp, project_id, view)                            # the owner's word, never an agent's field
+        named = {ref(x) for x in task.data.get("requirement_refs") or ()} & {r.entity_id for r in reqs} or set(tags)
+        stack = tuple(self.granted(project_id, "approved_stack", view) or ())
+        known_stack = {R.canon_name(n) for n in stack}
+        asked = [p.data for p in view.projections("record:dependency_proposal")              # admitted for the product, asked for by name:
+                 if p.data.get("direct") is True and p.data.get("status") == "ADMITTED"]     # what such a package needs itself is no choice
+        packages = {str(d.get("name")) for d in asked if (t := view.projection("task", str(d.get("task_id")))) is not None
+                    and t.data.get("project_id") == project_id}
         return R.DepthSignals(
+            dependencies_outside_stack=tuple(sorted(n for n in packages if R.canon_name(n) not in known_stack)),
+            major_decision=any("MAJOR" in tags.get(r, ()) for r in named),
             approved_requirements=tuple({"id": r.entity_id, "version": r.data.get("version"),
+                                         **({"novel_algorithm": True} if "NOVEL_ALGORITHM" in tags.get(r.entity_id, ()) else {}),
                                          "source_refs": thaw(r.data.get("source_refs") or [])} for r in reqs),
             domain_profile=numeric[0] if numeric else "", numeric_claim_to_reproduce=bool(locators & {"TABLE", "FIGURE"}),
             new_product=level >= 2 and rule == "new_product", feasibility_technical=feas.get("technical"),
             research_needed=tuple(str(x) for x in feas.get("research_needed") or ()),
-            touched_areas=tuple(sorted(areas(task.data))), approved_stack=tuple(self.granted(project_id, "approved_stack") or ()),
+            touched_areas=tuple(sorted(areas(task.data))), approved_stack=stack,
             researched_areas=tuple(sorted(known)))
 
     def _derive(self, view: Any, project_id: str, task: Any) -> dict[str, Any]:

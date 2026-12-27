@@ -182,7 +182,10 @@ class Statements:
     def questions(self, pid: str) -> list[dict]:
         """What waits for a person's statement or for the owner's word on an ask they denied, where no approval carries the answer: a
         machine without the API puts these to the person by signed files (asmh.evals.approval_review)."""
-        out = [{"id": sid, "kind": "REGRESSION_SCENARIO", "role": "reviewer", "content": self._shown(pid, sid)} for sid in self.proposed(pid)]
+        # asked again under a name of its own: beside the first question's packet lies its answer
+        shown = [(sid, self._shown(pid, sid)) for sid in self.proposed(pid)]
+        out = [{"id": sid + (f"-again-{len(c['lapsed'])}" if c["lapsed"] else ""), "kind": "REGRESSION_SCENARIO", "role": "reviewer", "content": c}
+               for sid, c in shown]
         w = self.cp.waits.record(pid, WAIT_ENVIRONMENTS) or {}
         if w.get("status") == "ESCALATED":
             out.append({"id": w["escalation"]["approval"], "kind": "ENVIRONMENT_REGISTRY", "role": "owner",
@@ -202,7 +205,7 @@ class Statements:
     def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str]) -> None:
         """Apply the person's answer with the same call, and so the same checks, as a statement made through the API."""
         if question["kind"] == "REGRESSION_SCENARIO":
-            self._scenario(pid, question["id"], said, by)
+            self._scenario(pid, question["content"]["id"], said, by)
             self._ask_scenarios(pid)
         elif question["kind"] == "ENVIRONMENT_REGISTRY":
             self.cp.phase2.trajectory.register_environments(pid, said.get("environments"), actor=by)
@@ -241,7 +244,7 @@ class Statements:
         approved = set(self.cp._approved_criteria(pid))
         return {"id": sid, "artifact_type": "REGRESSION_SCENARIO", "project_id": pid, "status": e.status, "scenario": thaw(e.scenario),
                 "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None,
-                "withdrawal": thaw(e.withdrawal) if e.withdrawal else None, "bindings": [
+                "withdrawal": thaw(e.withdrawal) if e.withdrawal else None, "lapsed": thaw(e.lapsed), "bindings": [
                     {"criterion": c, "obligation_id": o["id"]} for o in (self.cp._compilation(pid) or {}).get("test_obligations") or []
                     for c in o.get("criteria") or () if c in approved]}
 

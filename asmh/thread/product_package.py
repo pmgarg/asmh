@@ -37,7 +37,7 @@ from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_di
 
 RESTRICTED_CLASSES = frozenset({"SECRET", "CUSTOMER_DATA", "EVIDENCE_AUDIT", "PROMPT_TRACE", "TEST_DATA"})
 PROTECTED_FLAGS = ("protected", "held_out", "evaluator_only", "sealed")
-HEADER_RE = re.compile(r"^<!-- asmh-generated (\{.*\}) -->\n", re.DOTALL)
+HEADER_RE = re.compile(r"^<!-- asmh-generated (\{[^\n]*?\}) -->\n")              # one line; the text after it may hold anything
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,9 @@ def _allowed(e: Mapping[str, Any], prot: ProtectedSet) -> bool:
 
 
 def _slug(s: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-") or "item"
+    """The file name of an id. One that could not be kept as it is gets a mark of its own: two ids never share a file."""
+    plain = re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-")
+    return plain if plain == s and s.strip(".") else f"{plain.strip('.') or 'item'}-{bytes_digest(s.encode()).split(':')[-1][:8]}"
 
 
 def _file(body: str, sources: Iterable[Mapping[str, Any]]) -> str:

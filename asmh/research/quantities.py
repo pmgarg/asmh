@@ -7,14 +7,17 @@ that the quote gives without its unit, is not stated (the passage is then no val
 sees it). Rules, each with its own test:
 
 * a unit is part of the quantity whether or not a space precedes it (31ms = 31 ms; 31 ms is not 95 ms, 31 s or 31);
-  time and data sizes are compared across SI/IEC prefixes (0.031 s = 31 ms); 95% = 95 percent, never 0.95;
+  time, data sizes and data rates are compared across SI/IEC prefixes (0.031 s = 31 ms); 95% = 95 percent, never 0.95;
+  a hyphen before a unit is a space (a 2-second timeout is 2 seconds); a word after a space that is in none of the tables below
+  is no unit ("31 users"): it is not compared here, the judge reads it in the passage;
 * magnitude suffixes scale (1.5k = 1500, 2 million = 2,000,000); 10x is not 10;
 * thousands separators (1,500; 1 500 with a no-break space; 1_500; 1'500) are not decimals: 1,500 = 1500, never 1.5;
   a comma followed by anything but groups of three digits is a decimal comma (1,5 = 1.5; 0,500 = 0.5);
 * signs count (-5 is not 5) but a hyphen after a word or digit is not a sign (10-20 ms is the range 10 and 20);
 * exponents (1e3, 1.5E-3, 1.5 x 10^3, 10**3, 10³) are read as numbers;
 * versions and other dotted runs (v2.3.1, 2.3.1, v16) and identifiers with digits (p95, HTTP/2, utf-8) are compared as
-  names, not as numbers: v2.3.1 is not v1.0.0, p95 is not p99.
+  names, not as numbers: v2.3.1 is not v1.0.0, p95 is not p99;
+* a decimal without a unit may be a version, so its last zero counts: 1.10 is not 1.1 (1.10 s is 1.1 s).
 """
 from __future__ import annotations
 
@@ -31,15 +34,32 @@ _TIME = {"ns": "1e-9", "nanosecond": "1e-9", "nanoseconds": "1e-9", "us": "1e-6"
          "millisecond": "1e-3", "milliseconds": "1e-3", "s": "1", "sec": "1", "secs": "1", "second": "1", "seconds": "1",
          "min": "60", "mins": "60", "minute": "60", "minutes": "60", "h": "3600", "hr": "3600", "hrs": "3600",
          "hour": "3600", "hours": "3600", "day": "86400", "days": "86400", "week": "604800", "weeks": "604800"}
+_MONTHS = {"month": "1", "months": "1", "quarter": "3", "quarters": "3", "yr": "12", "yrs": "12", "year": "12", "years": "12", "decade": "120",
+           "decades": "120", "century": "1200", "centuries": "1200"}        # no fixed number of days
 _SIZE = {"byte": "1", "bytes": "1", "kib": str(2**10), "mib": str(2**20), "gib": str(2**30), "tib": str(2**40),
          "kilobyte": "1e3", "kilobytes": "1e3", "megabyte": "1e6", "megabytes": "1e6", "gigabyte": "1e9",
-         "gigabytes": "1e9", "terabyte": "1e12", "terabytes": "1e12", "bit": "0.125", "bits": "0.125"}
+         "gigabytes": "1e9", "terabyte": "1e12", "terabytes": "1e12", "bit": "0.125", "bits": "0.125",
+         "kbit": "125", "kbits": "125", "mbit": "125e3", "mbits": "125e3", "gbit": "125e6", "gbits": "125e6", "tbit": "125e9", "tbits": "125e9",
+         "kilobit": "125", "kilobits": "125", "megabit": "125e3", "megabits": "125e3", "gigabit": "125e6", "gigabits": "125e6"}
+_RATE = {"kbps": "125", "mbps": "125e3", "gbps": "125e6", "tbps": "125e9"}                                     # bits; with a capital B: _CASED
 _CASED = {"B": ("size", "1"), "kB": ("size", "1e3"), "KB": ("size", "1e3"), "MB": ("size", "1e6"), "GB": ("size", "1e9"),
           "TB": ("size", "1e12"), "PB": ("size", "1e15"), "kb": ("size", "125"), "Kb": ("size", "125"), "Mb": ("size", "125000"),
           "Gb": ("size", "125000000"), "k": ("", "1e3"), "K": ("", "1e3"), "M": ("", "1e6"), "MM": ("", "1e6"),
+          "kBps": ("size/s", "1e3"), "KBps": ("size/s", "1e3"), "MBps": ("size/s", "1e6"), "GBps": ("size/s", "1e9"),
           "bn": ("", "1e9"), "V": ("V", "1"), "W": ("W", "1"), "Hz": ("Hz", "1"), "kHz": ("Hz", "1e3"),
           "MHz": ("Hz", "1e6"), "GHz": ("Hz", "1e9"), "C": ("C", "1"), "F": ("F", "1"), "m": ("m", "1"), "g": ("g", "1")}
 _WORDS = {**{k: ("time", v) for k, v in _TIME.items()}, **{k: ("size", v) for k, v in _SIZE.items()},
+          **{k: ("month", v) for k, v in _MONTHS.items()}, **{k: ("size/s", v) for k, v in _RATE.items()},
+          "usd": ("USD", "1"), "eur": ("EUR", "1"), "gbp": ("GBP", "1"), "inr": ("INR", "1"), "jpy": ("JPY", "1"), "chf": ("CHF", "1"),
+          "dollar": ("USD", "1"), "dollars": ("USD", "1"), "euro": ("EUR", "1"), "euros": ("EUR", "1"), "rupee": ("INR", "1"), "rupees": ("INR", "1"),
+          "yen": ("JPY", "1"), "cent": ("cent", "1"), "cents": ("cent", "1"), "db": ("dB", "1"), "rpm": ("/min", "1"), "px": ("px", "1"),
+          "pixel": ("px", "1"), "pixels": ("px", "1"), "volt": ("V", "1"), "volts": ("V", "1"), "watt": ("W", "1"), "watts": ("W", "1"),
+          "kilowatt": ("W", "1e3"), "kilowatts": ("W", "1e3"), "wh": ("Wh", "1"), "kwh": ("Wh", "1e3"), "mwh": ("Wh", "1e6"), "joule": ("J", "1"),
+          "joules": ("J", "1"), "kj": ("J", "1e3"), "gram": ("g", "1"), "grams": ("g", "1"), "kilogram": ("g", "1e3"), "kilograms": ("g", "1e3"),
+          "meter": ("m", "1"), "meters": ("m", "1"), "metre": ("m", "1"), "metres": ("m", "1"), "kilometer": ("m", "1e3"), "kilometers": ("m", "1e3"),
+          "kilometre": ("m", "1e3"), "kilometres": ("m", "1e3"), "mile": ("mile", "1"), "miles": ("mile", "1"), "foot": ("foot", "1"),
+          "feet": ("foot", "1"), "ft": ("foot", "1"), "inch": ("inch", "1"), "inches": ("inch", "1"), "hertz": ("Hz", "1"),
+          "megahertz": ("Hz", "1e6"), "gigahertz": ("Hz", "1e9"),
           "%": ("%", "1"), "percent": ("%", "1"), "pct": ("%", "1"), "‰": ("%", "0.1"), "pp": ("pp", "1"), "bps": ("bps", "1"),
           "thousand": ("", "1e3"), "million": ("", "1e6"), "billion": ("", "1e9"), "trillion": ("", "1e12"),
           "x": ("x", "1"), "×": ("x", "1"), "times": ("x", "1"), "fold": ("x", "1"), "-fold": ("x", "1"),
@@ -62,7 +82,7 @@ _NUMBER = re.compile(
 # names with digits: versions, dotted runs, and words that carry digits after a letter (p95, HTTP/2, utf-8, sha256)
 _VERSION = re.compile(r"(?<![\w.])[vV]\.?\s?\d+(?:\.\d+)*(?:[-+.]?[A-Za-z][\w.]*)?(?![\w])|(?<![\w.])\d+(?:\.\d+){2,}(?:[-+.]?[A-Za-z][\w.-]*)?(?![\w])")
 _TOKEN = re.compile(r"[^\W_]+(?:[-/_.][^\W_]+)*", re.U)
-_UNIT = re.compile(r"(?P<gap>\s?)(?P<u>%|‰|°[CcFf]?|×|-fold|[^\W\d_]+)(?:(?:\s?/\s?|(?P<per>\sper\s))(?P<den>[A-Za-z]+))?", re.U)
+_UNIT = re.compile(r"(?P<gap>\s?|-(?=[A-Za-z]))(?P<u>%|‰|°[CcFf]?|×|-fold|[^\W\d_]+)(?:(?:\s?/\s?|(?P<per>\sper\s))(?P<den>[A-Za-z]+))?", re.U)
 _RANGE = re.compile(r"\s*(?:-|–|—|\.\.+|to)\s*")
 
 
@@ -188,10 +208,16 @@ def spans(text: str) -> list[tuple[tuple, int, int]]:
     return out
 
 
+def _spelled(text: str) -> set[tuple]:
+    """The quantities of a text, a decimal without a unit with its last zeros."""
+    s = _norm(text)
+    return {(*q, len(z[0]) if q[0] == "num" and not q[2] and (z := re.search(r"(?<=[.\d])0*$", s[a:b])) and re.search(r"\.\d*$", s[a:b]) else 0)
+            for q, a, b in spans(text)}
+
+
 def stated(statement: str, quote: str) -> bool:
     """Every quantity of the statement is stated by the quote (no quantity = nothing to recompute)."""
-    need = set(quantities(statement))
-    return not need or need <= set(quantities(quote))
+    return _spelled(statement) <= _spelled(quote)
 
 
 def cut_quantity(source: str, start: int, end: int) -> bool:
