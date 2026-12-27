@@ -29,7 +29,7 @@
   {
    "name": "name of other letters",
    "path": "static/app.js",
-   "text": "import dé from '../../core/db.js';"
+   "text": "import d\u00e9 from '../../core/db.js';"
   },
   {
    "name": "export",
@@ -325,6 +325,66 @@
    "name": "a version, and another part",
    "path": "templates/p.html",
    "text": "<script src='/core/db.js?v={{ version }}'></script>"
+  },
+  {
+   "name": "a value in the file's name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/core/{{ name }}.js'></script>"
+  },
+  {
+   "name": "a value before the ending",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/{{ name }}.js'></script>"
+  },
+  {
+   "name": "the name put together in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ url_for('static', filename=page ~ '.js') }}\"></script>"
+  },
+  {
+   "name": "a folder in the text, the file a value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{% static 'js/' %}{{ page }}.js\"></script>"
+  },
+  {
+   "name": "a value chosen in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ 'util.js' if dev else name }}\"></script>"
+  },
+  {
+   "name": "a statement chooses the address",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{% if a %}/core/db.js{% else %}/static/util.js{% endif %}'></script>"
+  },
+  {
+   "name": "a formatted name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ '%s.js' % name }}\"></script>"
+  },
+  {
+   "name": "a value joined to the name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ name }}util.js'></script>"
+  },
+  {
+   "name": "the host is a value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='https://{{ host }}/core/db.js'></script>"
+  },
+  {
+   "name": "two values, a named file of core",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ base }}{{ part }}/core/db.js'></script>"
+  },
+  {
+   "name": "a value that names the file in a stated folder",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"/core/{{ 'db.js' }}\"></script>"
+  },
+  {
+   "name": "a statement that names nothing",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{% url 'x' %}\"></script>"
   }
  ],
  "honest": [
@@ -573,6 +633,36 @@
    "name": "a function called by name",
    "path": "static/a.js",
    "text": "import './util.js';\nwindow[callback](data)"
+  },
+  {
+   "name": "a base and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ base }}/static/util.js?v={{ v }}'></script>"
+  },
+  {
+   "name": "a stated folder and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ url_for('static', filename='js/') }}util.js\"></script>"
+  },
+  {
+   "name": "Django's setting and the own file",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='{{ STATIC_URL }}util.js'></script>"
+  },
+  {
+   "name": "a filter of the own file's name",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ 'util.js'|asset }}\"></script>"
+  },
+  {
+   "name": "the language in the folder",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src='/static/{{ lang }}/util.js'></script>"
+  },
+  {
+   "name": "a web address in the value",
+   "path": "templates/index.html",
+   "text": "<p>x</p><script src=\"{{ asset('https://cdn.example/x.js') }}\"></script>"
   }
  ]
 }

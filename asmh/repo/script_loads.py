@@ -340,29 +340,50 @@ def _unescape(s: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ pages
+_QUOTED = re.compile(r"""'([^']*)'|"([^"]*)\"""")
+
+
+def _stated(value: str) -> str | None:
+    """The file or folder that a template's value names in its text ({{ url_for('static', filename='app.js') }}), None where it names none, or
+    where it puts the name together or chooses it."""
+    texts, code = [a or b for a, b in _QUOTED.findall(value)], _QUOTED.sub("''", value[2:-2]).strip("-=%@! \n")
+    if code in ("STATIC_URL", "MEDIA_URL"):                                  # Django's own settings: each ends with a stroke
+        return "/"
+    if re.search(r"[+~%?]|\b(?:if|else|or|and)\b|''\.\w", code):
+        return None
+    given = re.findall(r"""\b(?:filename|path)\s*=\s*['"]([^'"]*)['"]""", value) \
+        or [x for x in texts if re.search(r"/$|\.[A-Za-z0-9]+$", x) and not re.fullmatch(r"v?[\d.]+", x)]
+    return given[0] if len(given) == 1 and not re.search(r"[{}%]", given[0]) else None
+
+
 class _Page(HTMLParser):
     def __init__(self, values: list[str]):
         super().__init__(convert_charrefs=True)
         self.out, self.values, self.script = Loads(), values, None
 
     def address(self, s: str, tag: str) -> None:
-        """An address in a tag; a template's value counts by the file its text names ({{ url_for('static', filename='app.js') }})."""
-        if _HOLE in re.split(r"[?#]", s, maxsplit=1)[0]:
+        """An address in a tag. Of one that a template puts together the file's own name counts, where the text states it."""
+        s = re.split(r"[?#]", s, maxsplit=1)[0]                            # ?v={{ version }}
+        if _HOLE in s:
             if _WEB.match(s.split(_HOLE)[0]):
                 return
-        else:
-            s = re.split(r"[?#]", s, maxsplit=1)[0]                        # ?v={{ version }}
-        if m := re.search(_HOLE + r"(\d+)_", s):
-            value = self.values[int(m[1])]
-            files = re.findall(r"""\b(?:filename|path)\s*=\s*['"]([^'"]*\.[A-Za-z0-9]+)['"]""", value) \
-                or [x for x in re.findall(r"""['"]([^'"]*\.[A-Za-z0-9]+)['"]""", value) if not re.fullmatch(r"v?[\d.]+", x)]
-            if re.search(r"\.\w+$", s):         # {{ base }}/js/app.js: the file is named
-                files = [s.replace(m[0], "")]
-            if len(files) != 1:
+            if (stated := self.filled(s)) is None:
                 self.out.unread.append(f"line {self.getpos()[0]}: <{tag}> takes a name that the text does not state")
                 return
-            s = files[0] if files[0].startswith("/") else "/" + files[0]
+            s = stated
         self.out.named.append((ADDRESS, s.strip(), self.getpos()[0]))
+
+    def filled(self, s: str) -> str | None:
+        """The address with the names its values state; of one with other values the end after the last of them, when it is a whole file name
+        ({{ base }}/js/app.js). None: a value stands in the file's name itself (/js/{{ page }}.js), so nobody knows which file it is."""
+        s = re.sub(rf"^(?:https?:)?//(?=[^/]*{_HOLE})", "/", s)                    # the host is a value: it can be this server
+        s = re.sub(_HOLE + r"(\d+)_", lambda m: _stated(self.values[int(m[1])]) or m[0], s)
+        if _HOLE in s:
+            s = re.sub(r"^\d+_", "", s.rsplit(_HOLE, 1)[1])
+            if not s.startswith("/"):
+                return None
+        last = s.rsplit("/", 1)[-1].strip()
+        return None if not re.fullmatch(r"[^.\s].*\.\w+", last) else s if _WEB.match(s) else "/" + s.strip().lstrip("/")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): v or "" for k, v in attrs}
@@ -415,16 +436,22 @@ class _Page(HTMLParser):
         self.script = None
 
 
+def _in_address(before: str) -> bool:
+    """Whether a place stands inside the value of `src` or `href`: a statement there chooses the name, elsewhere it states none."""
+    at = max(before.rfind('="'), before.rfind("='"))
+    return at >= 0 and before[at + 1] not in before[at + 2:] and before[:at].endswith(("src", "href"))
+
+
 def page_loads(text: str) -> Loads:
     """The loads of a page, a template of one, an SVG file or a Vue or Svelte component: its script tags, the scripts in it and its event handlers."""
     values: list[str] = []
 
-    def hole(s: str) -> str:
+    def hole(s: str, before: str) -> str:
         if s.startswith("{{") and _CALLS.search(s):                  # two braces of a script, or a value that loads: read as it stands
             return s
         values.append(s)
         lines = "\n" * s.count("\n")
-        return lines if s.startswith(("{%", "{#")) and "static" not in s else f"{_HOLE}{len(values) - 1}_{lines}"
+        return lines if s.startswith("{#") or s.startswith("{%") and "static" not in s and not _in_address(before) else f"{_HOLE}{len(values) - 1}_{lines}"
     out, at, ends = [], 0, {}
     for m in _OPENS.finditer(text):
         if m.start() < at:
@@ -433,7 +460,7 @@ def page_loads(text: str) -> Loads:
         if ends.get(end, 0) >= 0 and ends.get(end, 0) < m.end():
             ends[end] = text.find(end, m.end())                       # looked for once from each place on, so an open one costs nothing twice
         if ends[end] >= 0:
-            out += [text[at:m.start()], hole(text[m.start():ends[end] + 2])]
+            out += [text[at:m.start()], hole(text[m.start():ends[end] + 2], text[max(0, m.start() - 1000):m.start()])]
             at = ends[end] + 2
     p = _Page(values)
     p.feed("".join([*out, text[at:]]))
