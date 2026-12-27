@@ -129,6 +129,17 @@ def parses(path: str, text: str, lang: str | None = None) -> bool | None:
         return False
 
 
+def _indent_step(text: str) -> int | None:
+    """The file's own indentation when it is not four spaces (its smallest odd indent), else None."""
+    try:
+        widths = [len(t.string) for t in tokenize.generate_tokens(io.StringIO(_nobom(text)).readline)
+                  if t.type == tokenize.INDENT and "\t" not in t.string]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    step = min(widths, default=4)
+    return step if step % 4 and all(w % step == 0 for w in widths) else None
+
+
 def _e111(text: str) -> list[tuple[str, str]]:
     out = []
     try:
@@ -193,7 +204,11 @@ def _introduced(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
                 rest.remove(f)
             else:
                 intro.append(f)
-        # CORE2-03: a changed line of a file indented its own way is no new finding; one more of them is
+        # CORE2-03: a changed line of a file indented its own way is no new finding; one more of them is, unless the whole file
+        # keeps to the indentation it had (V-SDD-06)
+        step = _indent_step(old)
+        if step and _indent_step(new) == step:
+            return [f for f in intro if f[0] != "E111"]
         rise = sum(c == "E111" for c, _ in ln) - sum(c == "E111" for c, _ in lo or [])
         return [f for f in intro if f[0] != "E111" or rise > 0]
     if parses(path, old, lang) is True and parses(path, new, lang) is False:
