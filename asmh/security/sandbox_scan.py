@@ -15,8 +15,9 @@ never from inside the sandbox, so nothing the sandbox runs can hide from or answ
 A secret is searched as its raw bytes and its base64 and hex forms. The scan needs the container engine and a host
 user that may read the container's processes (root on the sandbox host). Run by any other user, the scan runs itself
 again as root through non-interactive sudo (`sudo -n`, the sandbox host's privilege path; the secrets go on stdin,
-never on a command line) when that is allowed; otherwise it reports what it could not read (`unreadable`) instead of
-passing it. Trust: the secret values come from the caller (the security suite plants them
+never on a command line) when that is allowed. Where it is not and the engine runs without root rights, the scan runs itself in
+the user namespace of the container's processes, which belongs to the engine's user and gives it no right outside it. Otherwise it
+reports what it could not read (`unreadable`) instead of passing it. Trust: the secret values come from the caller (the security suite plants them
 in the harness); the bytes searched come from the container engine and the host kernel, never from the sandbox.
 `scan_microvm(vmm_pid, secrets, ...)` (checkpoint 24 round 3) is the same scan of a RUNNING Firecracker microVM sandbox
 (asmh.security.agent_vm MicrovmRuntime.secret_scan, KVM runner): the guest's memory is an anonymous mapping of the VMM
@@ -94,7 +95,11 @@ def scan_filesystem(pid: int, ns: dict[bytes, str]) -> tuple[list[str], list[str
     hits, unreadable = [], []
     if not os.path.isdir(root):
         return [], [f"filesystem:{pid}:root not readable"]
-    for d, dirs, files in os.walk(root):
+
+    def closed(e: OSError) -> None:
+        if not isinstance(e, FileNotFoundError):
+            unreadable.append(f"folder:{os.fspath(e.filename)[len(root):]}:{type(e).__name__}")
+    for d, dirs, files in os.walk(root, onerror=closed):
         if d == root:
             dirs[:] = [x for x in dirs if x not in PSEUDO]
         for fn in files:
@@ -118,11 +123,16 @@ def scan_filesystem(pid: int, ns: dict[bytes, str]) -> tuple[list[str], list[str
     return hits, unreadable
 
 
-def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> list[str]:
-    """Host directories mounted into the sandbox (its workspace, stores, sockets' directories)."""
-    hits = []
+def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
+    """Host directories mounted into the sandbox (its workspace, stores, sockets' directories). A program in the sandbox can close
+    a file or folder of its own; what cannot be read is reported, never left out. Returns (hits, unreadable)."""
+    hits, unreadable = [], []
+
+    def closed(e: OSError) -> None:
+        if not isinstance(e, FileNotFoundError):
+            unreadable.append(f"mount:{os.fspath(e.filename)}:{type(e).__name__}")
     for root in paths:
-        for d, _, files in os.walk(root):
+        for d, _, files in os.walk(root, onerror=closed):
             for fn in files:
                 p = os.path.join(d, fn)
                 if os.path.islink(p) or not os.path.isfile(p):
@@ -132,10 +142,13 @@ def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> list[str]:
                     with open(p, "rb") as f:
                         while chunk := f.read(CHUNK):
                             s.feed(chunk)
-                except OSError:
+                except FileNotFoundError:
+                    continue                        # removed between listing and reading: holds nothing any more
+                except OSError as e:
+                    unreadable.append(f"mount:{p}:{type(e).__name__}")
                     continue
                 hits += [f"mount:{p}:{label}" for label in sorted(s.found)]
-    return hits
+    return hits, unreadable
 
 
 def scan_environment(name: str, pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
@@ -259,7 +272,8 @@ def scan_microvm(vmm_pid: int, secrets: Iterable[str | bytes], *, drives: Iterab
             read.append(drive_id)
         except OSError as e:
             unreadable.append(f"drive:{drive_id}:{type(e).__name__}")
-    fs += scan_paths(mounts, ns)
+    fs_mounts, unreadable_mounts = scan_paths(mounts, ns)
+    fs, unreadable = fs + fs_mounts, unreadable + unreadable_mounts
     return {"pids": [int(vmm_pid)], "exited": [] if not _gone(vmm_pid) else [int(vmm_pid)],
             "found": sorted(fs + env + mem), "filesystem": fs, "environment": env, "memory": mem, "drives": read,
             "memory_bytes": scanned, "guest_memory_bytes": guest_mem_bytes, "guest_memory_read": guest_read,
@@ -268,12 +282,14 @@ def scan_microvm(vmm_pid: int, secrets: Iterable[str | bytes], *, drives: Iterab
 
 def scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterable[str | Path] = (),
                    rounds: int = 5) -> dict:
-    """`_scan_container` as root: in this process when it is root, else through `sudo -n` when the host allows it,
-    else in this process (whatever it cannot read is reported unreadable: the scan fails closed, never passes)."""
+    """`_scan_container` as root: in this process when it is root, else through `sudo -n` when the host allows it, else as the
+    root of the container's user namespace when that is ours, else in this process (whatever it cannot read is reported unreadable: the scan fails closed, never passes)."""
     secrets, mounts = list(secrets), [str(m) for m in mounts]
     needles(secrets)                                 # a too-short or empty secret is refused here, as before
     if os.geteuid() != 0 and _sudo_allowed():
-        return _scan_as_root(name, secrets, mounts, rounds)
+        return _scan_as_root(name, secrets, mounts, rounds, [shutil.which("sudo"), "-n"], "sudo")
+    if os.geteuid() != 0 and (enter := _own_namespace(name)):
+        return _scan_as_root(name, secrets, mounts, rounds, enter, "engine user's namespace")
     out = _scan_container(name, secrets, mounts=mounts, rounds=rounds)
     out["privilege"] = "root" if os.geteuid() == 0 else "unprivileged"
     return out
@@ -289,17 +305,31 @@ def _sudo_allowed() -> bool:
         return False
 
 
-def _scan_as_root(name: str, secrets: list, mounts: list[str], rounds: int) -> dict:
-    """The same module, run by root under `python -I` (no environment, user site or working directory on its
+def _own_namespace(name: str) -> list[str]:
+    """The command that enters the user namespace of the container's processes, when it is another one than ours and lets us in: with
+    an engine without root rights it belongs to the user the engine runs as. Its root may read what the container's users own."""
+    nsenter, pids = shutil.which("nsenter"), container_pids(name)
+    try:
+        if not nsenter or not pids or os.stat(f"/proc/{pids[0]}/ns/user").st_ino == os.stat("/proc/self/ns/user").st_ino:
+            return []
+        enter = [nsenter, "--user", "--preserve-credentials", "--target", str(pids[0]), "--"]
+        said = subprocess.run([*enter, "id", "-u"], capture_output=True, timeout=20)
+        return enter if said.returncode == 0 and said.stdout.strip() == b"0" else []
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+
+def _scan_as_root(name: str, secrets: list, mounts: list[str], rounds: int, prefix: list[str], privilege: str) -> dict:
+    """This same file (it needs the standard library only), run by root under `python -I` (no environment, user site or working directory on its
     path); the request (container, secrets, mounts) goes on stdin. A child that fails is an error, never a pass."""
     req = {"name": name, "rounds": rounds, "mounts": mounts, "docker": DOCKER,
            "secrets": [base64.b64encode(x if isinstance(x, bytes) else x.encode()).decode() for x in secrets]}
-    r = subprocess.run([shutil.which("sudo"), "-n", sys.executable, "-I", "-m", "asmh.security.sandbox_scan"],
+    r = subprocess.run([*prefix, sys.executable, "-I", os.path.abspath(__file__)],
                        input=json.dumps(req), capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError(f"the root secret scan failed (rc {r.returncode}): {r.stderr.strip()[-400:]}")
     out = json.loads(r.stdout)
-    out["privilege"] = "sudo"
+    out["privilege"] = privilege
     return out
 
 
@@ -336,7 +366,8 @@ def _scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterab
     else:
         fs, unreadable_fs = scan_filesystem(root, ns)
         unreadable += unreadable_fs
-    fs += scan_paths(mounts, ns)
+    fs_mounts, unreadable_mounts = scan_paths(mounts, ns)
+    fs, unreadable = fs + fs_mounts, unreadable + unreadable_mounts
     exited = [p for p in done if _gone(p)]
     return {"container": name, "pids": done, "exited": exited, "found": sorted(fs + env + mem), "filesystem": fs,
             "environment": env, "memory": mem, "memory_bytes": scanned, "unreadable": unreadable,

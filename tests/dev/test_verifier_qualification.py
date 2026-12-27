@@ -118,9 +118,11 @@ def test_suite_digest_covers_every_file_and_malformed_suites_are_refused(tmp_pat
 
 @needs_grader
 def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
-    """CI runs as a non-root uid: what the sandbox uid (10001) writes into a bind-mounted work tree (e.g. a build's
+    """CI runs as a non-root uid: what the sandbox uid (10001) writes into a bind-mounted folder (e.g. a build's
     __pycache__) must be handed back before removal, never ignored (PR 48 CI, run 49142015108)."""
     import os
+    import subprocess
+    from asmh.core.handback import RUNNER_IMAGE
     ex = Q.DockerExecutor()
     ws = tmp_path / "work" / "build"
     (ws / "pkg").mkdir(parents=True)
@@ -132,12 +134,19 @@ def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
     before = sorted(p.relative_to(ws) for p in ws.rglob("*"))
     r = ex.build(ws, ["python", "-m", "compileall", "-q", "."], 60, out=out)
     assert r.exit_code == 0, r.log_tail
-    made = [p for p in out.rglob("*") if p.stat().st_uid == 10001]
-    assert made, "the build wrote nothing as the sandbox uid"
+    assert list(out.rglob("*.pyc")), "the build wrote nothing"
+    assert all(p.stat().st_uid == os.geteuid() for p in out.rglob("*"))      # V-YDD-01: the build hands its output back itself
     assert sorted(p.relative_to(ws) for p in ws.rglob("*")) == before        # nothing written into the tree
+    left = tmp_path / "work" / "left"                                        # and what another sandbox run leaves there
+    left.mkdir()
+    os.chmod(left, 0o777)
+    subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "10001:10001", "-v", f"{left}:/w", RUNNER_IMAGE,
+                    "sh", "-c", "mkdir /w/d && echo x > /w/d/f && chmod 700 /w/d"], check=True, capture_output=True, timeout=60)
+    made = [left / "d", left / "d" / "f"]
+    assert made[0].stat().st_uid == 10001
     os.chmod(tmp_path / "work", 0o700)
     ex.release(tmp_path / "work")
-    assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them
+    assert all(p.stat().st_uid == os.geteuid() for p in made)     # the controller's uid can now remove them
     Q.remove_tree(tmp_path / "work", ex)
     assert not (tmp_path / "work").exists()
 

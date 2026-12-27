@@ -161,7 +161,7 @@ def test_at_nfr_se_03_an_unprivileged_scan_runs_as_root_through_sudo_or_fails_cl
             scan = sandbox_scan.scan_container(name, [secret])
             assert scan["privilege"] == "sudo" and not scan["unreadable"], scan
             assert any(h.startswith("memory:") and h.endswith("secret#0") for h in scan["memory"]), scan
-            root_cmd = [c for c, _ in seen if "asmh.security.sandbox_scan" in c]
+            root_cmd = [c for c, _ in seen if sandbox_scan.__file__ in c]
             assert root_cmd and secret not in " ".join(root_cmd[0]) and "-I" in root_cmd[0]   # never on argv
         monkeypatch.setattr(sandbox_scan, "_sudo_allowed", lambda: False)
         scan = sandbox_scan.scan_container(name, [secret])
@@ -170,3 +170,71 @@ def test_at_nfr_se_03_an_unprivileged_scan_runs_as_root_through_sudo_or_fails_cl
             assert scan["unreadable"], scan                                   # not readable: reported, not passed
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def _closed_folder(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "shut").mkdir(parents=True)
+    (ws / "shut" / "a.txt").write_text("x")
+    (ws / "b.txt").write_text("y")
+    return ws
+
+
+def test_at_nfr_se_03_what_a_sandbox_closed_is_unreadable_never_left_out(tmp_path, monkeypatch):
+    """A program in the sandbox can close its own file or folder. A scan by an ordinary user that cannot look inside says so;
+    before, a closed folder was left out in silence and the scan passed."""
+    from asmh.security import sandbox_scan
+    ws = _closed_folder(tmp_path)
+    ns = sandbox_scan.needles(["a-secret-of-ours"])
+    assert sandbox_scan.scan_paths([ws], ns) == ([], [])
+    real_scandir, real_open = os.scandir, open
+
+    def scandir(path="."):
+        if os.fspath(path).endswith("/shut"):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    def opened(path, *a, **kw):
+        if str(path).endswith("/b.txt"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *a, **kw)
+    monkeypatch.setattr(sandbox_scan.os, "scandir", scandir)
+    monkeypatch.setattr(sandbox_scan, "open", opened, raising=False)
+    hits, unreadable = sandbox_scan.scan_paths([ws], ns)
+    assert hits == [] and sorted(unreadable) == [f"mount:{ws}/b.txt:PermissionError", f"mount:{ws}/shut:PermissionError"]
+
+
+def test_at_nfr_se_03_without_sudo_the_scan_enters_the_user_namespace_of_a_rootless_engine(tmp_path, monkeypatch):
+    """The account that runs trials may have neither root nor sudo (choice B). With an engine without root rights the container's
+    processes live in a user namespace of that account: the scan enters it, with the secrets on stdin only."""
+    from asmh.security import sandbox_scan
+    secret = "asmh-own-namespace-" + _secrets.token_hex(12)
+    monkeypatch.setattr(sandbox_scan.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(sandbox_scan, "_sudo_allowed", lambda: False)
+    monkeypatch.setattr(sandbox_scan, "container_pids", lambda name: [4242])
+    monkeypatch.setattr(sandbox_scan.shutil, "which", lambda p: f"/usr/bin/{p}")
+    real_stat = os.stat
+
+    def stat_(path, *a, **kw):
+        if path in ("/proc/4242/ns/user", "/proc/self/ns/user"):
+            return type("S", (), {"st_ino": 7 if "4242" in path else 1})()
+        return real_stat(path, *a, **kw)
+    monkeypatch.setattr(sandbox_scan.os, "stat", stat_)
+    seen, uid = [], [b"0\n"]
+
+    def run(cmd, **kw):
+        seen.append((cmd, kw))
+        if cmd[-2:] == ["id", "-u"]:
+            return subprocess.CompletedProcess(cmd, 0 if uid[0] else 1, uid[0], b"")
+        return subprocess.CompletedProcess(cmd, 0, '{"ok": true, "found": [], "unreadable": []}', "")
+    monkeypatch.setattr(sandbox_scan.subprocess, "run", run)
+    scan = sandbox_scan.scan_container("c", [secret])
+    assert scan["ok"] and scan["privilege"] == "engine user's namespace"
+    cmd, kw = seen[-1]
+    assert cmd[:6] == ["/usr/bin/nsenter", "--user", "--preserve-credentials", "--target", "4242", "--"]
+    assert cmd[-2:] == ["-I", sandbox_scan.__file__] and secret not in " ".join(cmd) and kw["input"]
+    # the namespace is not ours (the engine runs with root rights): the scan runs here and says what it cannot read
+    uid[0] = b""
+    monkeypatch.setattr(sandbox_scan, "_scan_container", lambda *a, **kw: {"ok": False, "unreadable": ["memory:4242:PermissionError"]})
+    scan = sandbox_scan.scan_container("c", [secret])
+    assert scan["privilege"] == "unprivileged" and not scan["ok"] and scan["unreadable"]
