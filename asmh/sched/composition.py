@@ -1771,8 +1771,8 @@ class ControlPlane:
         if holds:
             raise PolicyDenied(f"project {project_id} is under legal hold ({', '.join(h['scope'] for h in holds)}): "
                                f"held records are retained (NFR-PR-03); release the holds first")
-        if dp.kms.project_status(project_id) == "SHREDDED":
-            raise PolicyDenied(f"project {project_id} is already shredded")
+        if dp.kms.project_status(project_id) == "SHREDDED" and self._recorded_shred_status(project_id) != "SHRED_PENDING":
+            raise PolicyDenied(f"project {project_id} is already shredded")     # V-YBB-03: one that did not end may get a new order
         # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
         # status and verification time it was checked against) so its completion re-verifies the owner, not the row
         intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,

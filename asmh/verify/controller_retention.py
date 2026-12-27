@@ -6,8 +6,9 @@ scopes, no content) and asks for a scope to end (:func:`end_scope`). The service
 
 * by its own clock, and not at all while the kernel does not vouch for that clock. What it wrote while the kernel did not counts from the first
   look with a right clock (V-ZB-03);
-* never before the period of the class is over: the deployment's (`controller.retention_days` in zones.json, root's file), else the default.
-  A longer period of the project counts, a shorter one is refused by name.
+* never before the period of the class is over. Where the deployment names one (`controller.retention_days` in zones.json, root's file), the
+  longer of it and the project's counts, and :func:`holdings` says it, so the job does not ask before. Where it names none, a project's period
+  that is shorter than the default is refused by name: nobody has decided that. What the ledger says has ended was over then.
 
 It destroys the scope's key, deletes the tests, writes both to its ledger and returns a receipt, which the plane keeps with its proof of deletion.
 A crash in between is finished at the next question or session. What stays: ids, digests, the ledger, and log lines that nothing opens.
@@ -95,11 +96,13 @@ def _project(session: Any, project: Any) -> str:
 
 def holdings(session: Any, *, project: str) -> dict[str, Any]:
     """What is kept of the project, without content: {"items": [store, class, scope, time, id], "keys": the scopes whose key is here,
-    "undated": scope -> from when its period counts}."""
+    "undated": scope -> from when its period counts, "periods": scope -> the days that the deployment names for its class}."""
     service, project = session.service, _project(session, project)
     service.entries(project)                                         # refuses when a file of the project is gone: "nothing kept" would be wrong
+    keys = sorted(service.kms.scopes(project))
+    named = {s: service.retention_days[s.split("/")[0]] for s in keys if s.split("/")[0] in service.retention_days}
     return {"items": [[x.store, x.data_class, x.scope, x.at, x.ident] for x in _items(service, project)],
-            "keys": sorted(service.kms.scopes(project)), "undated": _undated(service, project)}
+            "keys": keys, "undated": _undated(service, project), "periods": named}
 
 
 def _undated(service: Any, project: str) -> dict[str, float | None]:
@@ -113,16 +116,21 @@ def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str,
         raise ValidationError("a retention period is a whole number of days")
     try:
         cls, at = S.scope_class(scope), S.scope_due(scope, None, days)
-        floor = service.retention_days.get(cls, S.DEFAULT_RETENTION_DAYS[cls])
+        default = S.DEFAULT_RETENTION_DAYS[cls]
     except (KeyError, ValueError, IndexError, AttributeError, TypeError):
         raise ValidationError("not a scope of this service (a data class and a day)") from None
     if at is None:
         raise ValidationError("this service keeps nothing for as long as a project goes on")
-    if days < floor:
-        raise PolicyDenied(f"OWNER: {cls} is kept for {floor} days here, not {days}: set controller.retention_days in the deployment file "
-                           f"(tools/setup_zones.md)")
     with _alone(session, project):
         old = _records(service, project).get(scope)
+        if old is not None:
+            days = old["days"]
+        elif cls not in service.retention_days and days < default:
+            raise PolicyDenied(f"OWNER: {cls} is kept for {default} days here, not {days}: set controller.retention_days in the deployment file "
+                               f"(tools/setup_zones.md)")
+        else:
+            days = max(days, service.retention_days.get(cls, days))
+        at = S.scope_due(scope, None, days)
         if old is None or old["kind"] == INTENT or service.kms.scope_copies(project, scope):
             why = service.clock_check()
             if why is not None:
@@ -131,7 +139,8 @@ def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str,
             if scope in undated:
                 at = S.undated_due(scope, undated[scope], None, service.clock(), days)
             if at is None or at > service.clock():
-                raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the verification controller's service")
+                raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the verification controller's service: "
+                                   f"it is kept for {days} days")
             if old is None:
                 items = [x for x in _items(service, project) if x.scope == scope]
                 lists: dict[str, dict[str, str]] = {log: {} for log in LOGS}

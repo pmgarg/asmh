@@ -53,7 +53,8 @@ class VerificationService:
             raise ExecutorUnavailable(f"the verification service lost this job: {e.detail}") from None
 
     def holdings(self) -> dict[str, Any]:
-        """What the service keeps of the project: {"items": [store, data class, scope, time, id], "keys": [scope]}; no content."""
+        """What the service keeps of the project: the items, the scopes whose key is there, which of them are undated, and the days that
+        the deployment file names for them (controller_retention.holdings); no content."""
         return self.ask("holdings", project=self.project)
 
     def end_scope(self, scope: str, days: int) -> dict[str, Any]:

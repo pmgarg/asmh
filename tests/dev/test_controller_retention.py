@@ -92,7 +92,7 @@ def test_the_plane_sees_what_is_kept_and_nothing_of_its_content(svc):
     assert {(store, cls) for store, cls, *_ in got["items"]} == {("verification controller: protected tests", "TEST_DATA"),
                                                                   ("verification controller: logs", "EVIDENCE_AUDIT")}
     assert len(got["items"]) == 4 and other not in json.dumps(got) and "secret" not in json.dumps(got) and len(got["keys"]) == 2
-    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}}
+    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}}
     s = Session(svc.now, prj).real
     with pytest.raises(PolicyDenied, match="own project"):
         R.holdings(s, project=other)
@@ -234,6 +234,29 @@ def test_the_owners_file_may_name_a_shorter_period(svc, days, ok):
             svc.look(prj).end_scope(_scope(svc.look(prj)), 90)
 
 
+def test_the_longer_of_the_deployments_period_and_the_projects_counts(svc):
+    """V-YBB-02: the refusal of 365 days told the owner to write what was already in the file, and nothing ever ended."""
+    svc.now.retention_days = {"TEST_DATA": 730}
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    c = svc.look(prj)
+    scope = _scope(c)
+    assert c.holdings()["periods"] == {scope: 730}
+    for svc.days in (366, 728):
+        with pytest.raises(PolicyDenied, match="not over by the clock.*730 days"):
+            c.end_scope(scope, 365)
+    svc.days = 731
+    with pytest.raises(PolicyDenied, match="not over by the clock.*800 days"):
+        c.end_scope(scope, 800)
+    shutil.copytree(svc.root / "c/kms", svc.root / "copy")
+    receipt = c.end_scope(scope, 365)
+    assert receipt["days"] == 730 and scope not in c.holdings()["keys"] and c.holdings()["periods"] == {}
+    svc.now.retention_days = {"TEST_DATA": 3000}                                    # what has ended stays ended: the same receipt
+    assert c.end_scope(scope, 365) == receipt
+    shutil.copyfile(svc.root / "copy/kms.sqlite", svc.root / "c/kms/kms.sqlite")      # OLDER COPY of the keys: ended again, by the period of then
+    assert scope in c.holdings()["keys"] and c.end_scope(scope, 800)["days"] == 730 and scope not in c.holdings()["keys"]
+
+
 # ------------------------------------------------------------------------------------------------ the key on the custody volume
 def test_a_copy_of_the_data_volume_opens_nothing_without_the_key_file(svc, tmp_path):
     from asmh.security.api import Kms, KeyUnavailable
@@ -333,6 +356,38 @@ def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, open
     said = t.on(3701)
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == set(), said
     assert ended() >= {"PROMPT_TRACE", "SPEC", "SPEC/state-1", "TEST_DATA"}, ended()
+
+
+def test_the_daily_job_waits_for_the_longer_period_of_the_owners_file(trial, svc, opened):  # noqa: F811
+    """V-YBB-02: it was red from day 365, and the tests were never deleted."""
+    t = trial
+    svc.now.retention_days = {"TEST_DATA": 730}
+    t.on(100)
+    before = _events(t)
+    for n in (366, 700):
+        said = t.on(n)
+        assert "data_lifecycle" not in said and SM.problems({"t": said}) == [] and t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}, said
+        cp = opened(t)
+        cp.data_protection.expiry.service, cp.data_protection.cipher.today = svc.look(t.trial), svc.now.clock
+        assert cp.overdue_records() == [] and _events(t) == before
+    said = t.on(731)
+    assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == {"EVIDENCE_AUDIT"}, said
+    (r,) = [r["verification_controller"] for r in opened(t).data_protection.expiry.records().values() if "verification_controller" in r]
+    assert r["days"] == 730
+
+
+def test_a_shorter_period_of_the_project_that_nobody_decided_there_is_said(trial, svc, opened):  # noqa: F811
+    """The other direction: without a period in the owner's file the job fails and names what the owner writes; with it, it ends."""
+    t = trial
+    svc.days = 95
+    e = opened(t).data_protection.expiry
+    e.dp.store.retention[(t.trial, "TEST_DATA")] = 90
+    e.service, e.dp.cipher.today = svc.look(t.trial), svc.now.clock
+    with pytest.raises(Exception, match="OWNER: TEST_DATA is kept for 365 days here, not 90"):
+        e.run()
+    svc.now.retention_days = {"TEST_DATA": 90}
+    e.run()
+    assert t.there() == {"EVIDENCE_AUDIT"}
 
 
 def test_a_legal_hold_on_a_protected_test_keeps_it_there(trial):

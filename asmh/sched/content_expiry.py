@@ -70,7 +70,7 @@ class ContentExpiry:
                 return self.service.holdings()
             except Unavailable as e:
                 self.silent = str(e) or type(e).__name__
-        return {"keys": (), "items": (), "undated": {}}
+        return {"keys": (), "items": (), "undated": {}, "periods": {}}
 
     def _unheard(self, project: str, scope: str) -> bool:
         """Whether the silent service may keep a part of the scope, or know that the project was in use later than is known here."""
@@ -141,9 +141,11 @@ class ContentExpiry:
                 out[project] = max(out[project] if out[project] <= now else 0.0, now if since is None else since)
         return out
 
-    def due_at(self, project: str, scope: str, used: float | None, undated: Mapping[tuple[str, str], float | None]) -> float | None:
-        """From when the job ends a scope, or None: not to be said yet."""
-        days = self.dp.store._days(project, scope_class(scope))
+    def due_at(self, project: str, scope: str, used: float | None, undated: Mapping[tuple[str, str], float | None],
+               named: Mapping[tuple[str, str], int] | None = None) -> float | None:
+        """From when the job ends a scope, or None: not to be said yet. `named`: :meth:`_named`; a scope ends as a whole, with one
+        proof of deletion, so all of it is kept for the longer period."""
+        days = max(self.dp.store._days(project, scope_class(scope)), (named or {}).get((project, scope), 0))
         if (project, scope) not in undated:
             return scope_due(scope, used, days)
         return undated_due(scope, undated[(project, scope)], used, self.dp.cipher.today(), days)
@@ -156,12 +158,17 @@ class ContentExpiry:
             out[key] = None if since is None or out.get(key, 0.0) is None else max(since, out.get(key, 0.0))
         return out
 
+    def _named(self) -> dict[tuple[str, str], int]:
+        """V-YBB-02: the days that the deployment file names for what the verification controller's service keeps."""
+        return {} if self.service is None else {(self.service.project, s): days for s, days in self._holdings()["periods"].items()}
+
     def not_yet(self, project: str, scope: str | None, used: float | None) -> bool:
-        """Whether the scope is undated and its period still runs, whatever day its name says."""
-        undated = self._undated()
-        if scope is None or (project, scope) not in undated:
+        """Whether the period of a scope still runs although the day in its name and the project's period say that it is over: it is
+        undated, or the deployment file names a longer period for what the verification controller's service keeps of it."""
+        undated, named = self._undated(), self._named()
+        if scope is None or (project, scope) not in {*undated, *named}:
             return False
-        at = self.due_at(project, scope, used, undated)
+        at = self.due_at(project, scope, used, undated, named)
         return at is None or at > self.dp.cipher.today()
 
     def undated(self) -> list[tuple[str, str]]:
@@ -252,13 +259,13 @@ class ContentExpiry:
         done = {k for k, r in self.records().items() if r["status"] == DONE}
         gone = {r["subject_project"] for r in self.cp._key_status_records() if r["status"] in ("SHREDDED", "SHRED_PENDING")}
         found = self.items()
-        last, now, undated = self.last(found), self.dp.cipher.today(), self._undated()
+        last, now, undated, named = self.last(found), self.dp.cipher.today(), self._undated(), self._named()
         used = in_use(found, last)
         there = {(x.project, x.scope) for x in found if x.scope is not None}
         there |= {(p, s) for p in last for s in self.dp.kms.scopes(p)} | {k for k in self._keys_there() if k[0] in last}
         out = []
         for project, scope in sorted(there - done):
-            at = self.due_at(project, scope, used(project, scope_class(scope), scope), undated)
+            at = self.due_at(project, scope, used(project, scope_class(scope), scope), undated, named)
             if project not in gone and at is not None and at <= now and not self._unheard(project, scope):
                 out.append((project, scope))
         return out
