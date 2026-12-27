@@ -123,6 +123,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     if service is not None:
         if executor is not None:
             raise ValidationError("verification plane: with the verification controller's service, candidates run in the service's sandboxes only")
+        if dependencies is not None:
+            raise ValidationError("verification plane: the verification controller's service installs no product dependencies yet (fail closed)")
         if getattr(cp, "verification_service", None) is not service or service.project != project_id:
             raise ValidationError("verification plane: the control plane's protected tests are not this service's (fail closed)")
         executor = service.executor
