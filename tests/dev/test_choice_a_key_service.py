@@ -25,6 +25,7 @@ from asmh.evals import key_recovery as KR
 from asmh.evals import standing_maintenance as SM
 from asmh.security.api import Kms, KmsCustody, ProjectCipher, RemoteWrappingKeys, WrappingKeys, wrapping_service, wrapping_summary
 from asmh.security.privacy import KeyUnavailable
+from tests.dev.as_root import needs_root
 from tests.dev.key_recovery_fixture import key_service
 from tests.dev.test_at_production_root import NOT_HERE, ROOT, _project, lifecycle_signer  # noqa: F401
 from tests.dev.test_sec09_key_recovery import LATER, PASS, _attest, _away, _copy, _demo, _plane, _problems, dep  # noqa: F401
@@ -195,7 +196,7 @@ def test_protection_does_not_hold_while_the_runner_reads_the_keys(dep, lifecycle
     cp.store.close()
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs files of another user")
+@needs_root
 def test_what_another_user_can_read_or_replace():
     cases = {"theirs": (0o1771, 0o600, 0), "open": (0o1771, 0o604, 0), "own": (0o1771, 0o600, 65534), "folder without sticky": (0o777, 0o600, 0),
              "closed folder": (0o755, 0o600, 0), "own folder": (0o1755, 0o600, 0), "gone": (0o1777, None, 0)}
@@ -226,10 +227,9 @@ def test_what_another_user_can_read_or_replace():
     assert got == {"theirs": False, "open": True, "own": True, "folder without sticky": True, "closed folder": False, "own folder": True, "gone": True}
 
 
+@needs_root
 def test_the_files_may_belong_to_another_user_only_where_they_are_not_read(dep):
     from asmh.evals import deployment as D
-    if os.geteuid() != 0:
-        pytest.skip("needs files of another user")
     for key in (dep.key, dep.wrapping_key):
         os.chown(key, 12345, 12345)
     assert len(D.data_protection_config_problems(dep.config, checkout=ROOT)[1]) == 2

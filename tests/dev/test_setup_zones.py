@@ -19,6 +19,7 @@ import pytest
 
 from asmh.security import zones
 from asmh.security.gateway import Price, price_table_digest
+from tests.dev.as_root import needs_root
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "setup_zones.py"
@@ -169,7 +170,7 @@ def test_the_wrapping_keys_become_the_signers_after_they_were_brought_up_to_date
     assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], wrapping=True)["signer"]["key_files"] == said
 
 
-@pytest.mark.skipif(ME.pw_uid != 0, reason="another user's files")
+@needs_root
 def test_the_keys_of_a_recovery_are_given_to_the_signer_again(custody):
     """`recover-keys` with sudo leaves root's files; one was handed over before the step was cut off."""
     first, second = S.WRAPPING_KEYS.values()
@@ -182,7 +183,7 @@ def test_the_keys_of_a_recovery_are_given_to_the_signer_again(custody):
     assert do.ran == [] and S.signer_holds_the_keys(custody.dir) is True
 
 
-@pytest.mark.parametrize("how", ["absent", "a link", "a second name", "short", "somebody else's", "a folder"])
+@pytest.mark.parametrize("how", ["absent", "a link", "a second name", "short", pytest.param("somebody else's", marks=needs_root), "a folder"])
 def test_only_the_key_files_themselves_are_given_away(custody, how):
     """The runner's user can write beside them: a name that leads elsewhere gives nothing away, and neither key changes hands."""
     f, other = custody.dir / "kms-custodian.key", custody.root / "other"
@@ -191,8 +192,6 @@ def test_only_the_key_files_themselves_are_given_away(custody, how):
     if how == "short":
         f.write_bytes(b"x")
     elif how == "somebody else's":
-        if ME.pw_uid != 0:
-            pytest.skip("another user's files")
         os.chown(f, 1, 1)
     else:
         f.unlink()

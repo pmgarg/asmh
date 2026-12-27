@@ -207,9 +207,18 @@ def test_a_start_command_of_the_candidates_own_program(argv):
     ["awk", "-W", "x", "server.py"], ["flock", "/ws/server.py", "python3", "-I", "-c", "1"], ["find", "/ws/server.py", "-exec", "python3", "-c", "1", ";"],
     ["env", "-u", "X", "python", "-c", "1", "server.py"], ["nice", "server.py"], ["setsid", "server.py"], ["xargs", "-I", "server.py", "python"],
     ["awk", "server.py"], ["install", "-S", "server.py", "x"], ["timeout", "server.py", "python", "-c", "1"], ["node", "--require", "server.py", "x"],
-    ["script", "server.py", "-qc", "x"], ["npx", "x"], ["env", "A=1", "flock", "server.py", "python", "-c", "1"], ["python", "-i", "server.py"], ["node", "--require=/x.js", "server.py"], ["python", "/ws/../etc/server.py"]])
+    ["script", "server.py", "-qc", "x"], ["npx", "x"], ["env", "A=1", "flock", "server.py", "python", "-c", "1"], ["python", "-i", "server.py"], ["node", "--require=/x.js", "server.py"], ["python", "/ws/../etc/server.py"],
+    ["python", "-I", "-m", "app.main"], ["python", "-P", "-m", "pkg"], ["python", "-uI", "-m", "pkg"], ["env", "PYTHONSAFEPATH=1", "python", "-m", "pkg"], ["start.sh"]])
 def test_a_start_command_that_brings_another_program_is_refused(argv):
     assert start_command_problem(argv, FILES).endswith(FORMS)
+
+
+@pytest.mark.parametrize("name", ["python3", "sh", "env", "npm", "serve"])
+def test_a_file_with_the_name_of_an_installed_program_is_not_that_program(name):
+    """V-SBX-02: a word without a slash is looked up in PATH, whatever lies in the candidate."""
+    files = FILES | {name}
+    assert start_command_problem([name, "-I", "-c", "print(1)"], files).endswith(FORMS)
+    assert [start_command_problem([p, "-I", "-c", "1"], files) for p in (f"./{name}", f"/ws/{name}")] == ["", ""]      # the candidate's own file
 
 
 def test_what_a_start_command_reads_from_the_candidates_tree():

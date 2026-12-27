@@ -10,6 +10,7 @@ from asmh.core.api import TreeRefused, tree_archive, workdirs
 from asmh.evals import validity as V
 from asmh.evals.interface import public_interface
 from asmh.verify.microvm import collect_build
+from tests.dev.as_root import needs_root
 from tests.dev.test_grader_isolation import ROOT, needs_grader
 from tests.dev.test_ir2_p0a_lost_runs import _drive, be, needs_ext4
 from tests.dev.test_ir2_p0ev01_forged_results import _case, _names
@@ -64,7 +65,7 @@ def test_what_cannot_be_removed_is_said_and_the_rest_goes(tmp_path, monkeypatch)
     assert workdirs.remove_tree(at) is False and os.listdir(at) == ["stays"]
 
 
-@pytest.mark.skipif(os.getuid() != 0, reason="starts the check as another user")
+@needs_root
 def test_a_folder_its_owner_closed_is_removed_by_him(tmp_path):
     at = tmp_path / "of65534"
     (at / "x/shut/in").mkdir(parents=True)

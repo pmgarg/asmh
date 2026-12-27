@@ -12,6 +12,7 @@ import pytest
 from asmh.core.api import PolicyDenied, new_id
 from asmh.security.api import Kms, KmsCustody, ProjectCipher
 from asmh.security.privacy import KeyUnavailable
+from tests.dev.as_root import needs_root
 from tests.dev.test_at_production_root import Deployment, _project, compose, lifecycle_signer  # noqa: F401
 
 M, C = os.urandom(32), os.urandom(32)
@@ -175,7 +176,7 @@ def test_a_key_is_not_kept_where_it_is_copied_with_what_it_protects(tmp_path, wh
     assert problems == [f"{name} lies inside {where}: it must not be copied with what it protects"]
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs a file of another user")
+@needs_root
 def test_a_key_file_of_another_user_is_refused(tmp_path):
     from asmh.evals import deployment as D
     dep = Deployment(tmp_path)
