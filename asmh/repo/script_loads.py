@@ -33,6 +33,11 @@ _GLOBAL = frozenset(("window", "self", "globalThis", "global"))
 _WORDS = re.compile(rb"\b(?:import|export|require|define|importScripts|Worker|SharedWorker|Deno|Bun|createElement|createElementNS|createObjectURL|src|href|setAttribute|"
                     rb"register|addModule|getBuiltinModule|binding|_linkedBinding|dlopen|write|writeln|getScript|assign)\b|\\u|\b(?:window|self|globalThis|global)\s*\[")
 MAX_WORK = 60_000_000                                                   # bytes looked at in one text: about 40 MB of an ordinary library
+_NAMES = frozenset(("identifier", "shorthand_property_identifier_pattern"))
+# above a name: it gets a value there that this file does not state
+_GIVES = frozenset(("formal_parameters", "required_parameter", "optional_parameter", "rest_pattern", "array_pattern", "update_expression", "catch_clause",
+                    "import_specifier", "import_clause", "namespace_import"))
+_DECLARES = frozenset(("function_declaration", "generator_function_declaration", "function_expression", "class_declaration", "class", "enum_declaration"))
 _HOLE = "__asmh_value__"
 _HOLES = {"{{": "}}", "{%": "%}", "{#": "#}", "<%": "%>"}
 _OPENS = re.compile(r"\{[{%#]|<%")
@@ -94,8 +99,11 @@ class _Reader:
                 if name is not None and value is not None and value.type == "call_expression":
                     if self.makes_script(value):
                         self.elements.add(self.text(name))
-                    elif self.makes_blob(value):
+                    elif self.makes_blob(value) and name.type == "identifier":
                         self.blobs.add(self.text(name))
+        if self.blobs:                                               # one such assignment says nothing of the name's other values
+            held = sorted(m.start() for m in re.finditer("|".join(rf"(?<![\w$]){re.escape(b)}(?![\w$])" for b in sorted(self.blobs)).encode(), self.src))
+            self.blobs -= {self.text(n) for n, up in self.walk(root, held) if n.type in _NAMES and up and self.gives_another(n, up[0])}
         for n in root.children:                                      # at the top of the file, where a name holds for all of it
             self.declares(n.child_by_field_name("declaration") or n if n.type == "export_statement" else n)
         if self.elements:                                            # what is set on them, by whatever member's name
@@ -127,6 +135,17 @@ class _Reader:
                 value = d.child_by_field_name("value") if d.type == "variable_declarator" else None
                 if value is not None and value.type in ("arrow_function", "function_expression", "class", "object", "array"):
                     self.own.add(self.text(d.child_by_field_name("name")))
+
+    def gives_another(self, n: Any, up: Any) -> bool:
+        """Whether the name `n` stands where it gets a value (`up`: the node above it) that is not the address of a text made here."""
+        if up.type in ("variable_declarator", "assignment_expression"):
+            to, value = up.child_by_field_name("name") or up.child_by_field_name("left"), up.child_by_field_name("value") or up.child_by_field_name("right")
+            return to == n and value is not None and not self.makes_blob(value)
+        if up.type in ("assignment_pattern", "object_assignment_pattern", "for_in_statement", "augmented_assignment_expression"):
+            return up.child_by_field_name("left") == n
+        return up.type in _GIVES or n.type == "shorthand_property_identifier_pattern" or up.type == "pair_pattern" and up.child_by_field_name("value") == n \
+            or up.type == "arrow_function" and up.child_by_field_name("parameter") == n \
+            or up.type in _DECLARES and up.child_by_field_name("name") == n
 
     def makes_blob(self, n: Any) -> bool:
         return n.type == "call_expression" and self.text(n.child_by_field_name("function")).endswith("URL.createObjectURL")

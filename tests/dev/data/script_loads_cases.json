@@ -29,7 +29,7 @@
   {
    "name": "name of other letters",
    "path": "static/app.js",
-   "text": "import d\u00e9 from '../../core/db.js';"
+   "text": "import dé from '../../core/db.js';"
   },
   {
    "name": "export",
@@ -385,6 +385,51 @@
    "name": "a statement that names nothing",
    "path": "templates/index.html",
    "text": "<p>x</p><script src=\"{% url 'x' %}\"></script>"
+  },
+  {
+   "name": "blob name set again",
+   "path": "static/app.js",
+   "text": "let u=URL.createObjectURL(b); u='/core/db.js'; new Worker(u)"
+  },
+  {
+   "name": "blob name set before",
+   "path": "static/app.js",
+   "text": "let u='/core/db.js'; if (x) u=URL.createObjectURL(b); new Worker(u)"
+  },
+  {
+   "name": "blob name as a parameter",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); img.src=url; function start(url){return new Worker(url)} start('/core/db.js')"
+  },
+  {
+   "name": "blob name as an arrow's parameter",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); const start=url=>new Worker(url); start('/core/db.js')"
+  },
+  {
+   "name": "blob name with a default",
+   "path": "static/app.js",
+   "text": "const url=URL.createObjectURL(b); const start=(url='/core/db.js')=>new Worker(url); start()"
+  },
+  {
+   "name": "blob name taken apart",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); ({url}=cfg); new Worker(url)"
+  },
+  {
+   "name": "blob name taken apart, renamed",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); const f=({at: url})=>new Worker(url); f({at: '/core/db.js'})"
+  },
+  {
+   "name": "blob name from a list",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); for (url of ['/core/db.js']) new Worker(url)"
+  },
+  {
+   "name": "blob name added to",
+   "path": "static/app.js",
+   "text": "let url=URL.createObjectURL(b); url+='/../core/db.js'; new Worker(url)"
   }
  ],
  "honest": [
@@ -663,6 +708,21 @@
    "name": "a web address in the value",
    "path": "templates/index.html",
    "text": "<p>x</p><script src=\"{{ asset('https://cdn.example/x.js') }}\"></script>"
+  },
+  {
+   "name": "blob name given later",
+   "path": "static/app.js",
+   "text": "let u; u=URL.createObjectURL(b); const w=new Worker(u); URL.revokeObjectURL(u)"
+  },
+  {
+   "name": "blob name twice",
+   "path": "static/app.js",
+   "text": "let u=URL.createObjectURL(b); new Worker(u); u=URL.createObjectURL(c); new Worker(u)"
+  },
+  {
+   "name": "a member of the same name",
+   "path": "static/app.js",
+   "text": "const u=URL.createObjectURL(b); cfg.u='/core/db.js'; log({u: 1, v: u}); new Worker(u)"
   }
  ]
 }
