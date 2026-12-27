@@ -174,3 +174,27 @@ def test_files_that_an_answer_lists_are_not_the_files_on_disk():
     body = "def test_c():\n    s, b = _call('GET', '/fib?n=3')\n    assert s == 200\n"
     assert "['2']" in checks(crit, "GET /fib", body, record=disk)["values"]
     assert checks({**crit, "then": "the response status is 200 and the product created 2 files"}, "GET /fib", body, record=disk) == {}
+
+
+# ---- the value a request sends, beside the field it belongs to (V-TB-03 refused every body with a negative number; V-UA-06)
+ENTRY = {"given": "the service is running", "when": 'a client sends POST /entries with the JSON body {"amount": -5, "note": "x"}', "then": "the response is HTTP 422"}
+SENT = {
+    "written out": "def test_c():\n    assert _call('POST', '/entries', {'amount': -5, 'note': 'x'})[0] == 422\n",
+    "a valid body with one bad field": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    assert _call('POST', '/entries', {**VALID, 'amount': -5})[0] == 422\n",
+    "a copy": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    bad = dict(VALID)\n    bad['amount'] = -5\n    assert _call('POST', '/entries', bad)[0] == 422\n",
+    "a keyword": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    assert _call('POST', '/entries', dict(VALID, amount=-5))[0] == 422\n",
+    "a parameter": "@pytest.mark.parametrize('n', [-5, -1])\ndef test_c(n):\n    assert _call('POST', '/entries', {'amount': n, 'note': 'x'})[0] == 422\n",
+    "a data class": "from dataclasses import dataclass, asdict\n@dataclass\nclass Entry:\n    amount: int\n    note: str = 'x'\ndef test_c():\n"
+                    "    assert _call('POST', '/entries', asdict(Entry(-5)))[0] == 422\n",
+    "JSON text": "def test_c():\n    assert _call('POST', '/entries', json.loads('{\"amount\": -5, \"note\": \"x\"}'))[0] == 422\n"}
+NOT_SENT = {
+    "another value": "def test_c():\n    assert _call('POST', '/entries', {'amount': 5, 'note': 'x'})[0] == 422\n",
+    "under another name": "def test_c():\n    assert _call('POST', '/entries', {'amount': 5, 'note': 'x', 'rank': -5})[0] == 422\n",
+    "replaced before it is sent": "def test_c():\n    body = {'amount': -5, 'note': 'x'}\n    body['amount'] = 5\n    assert _call('POST', '/entries', body)[0] == 422\n",
+    "a data class with another default": SENT["a data class"].replace("= 'x'", "= 'y'")}
+
+
+@pytest.mark.parametrize("how", [*SENT, *NOT_SENT])
+def test_a_request_carries_each_value_in_its_own_field(how):
+    refused = checks(ENTRY, "POST /entries", {**SENT, **NOT_SENT}[how])
+    assert [*refused] == ([] if how in SENT else ["request"]), refused

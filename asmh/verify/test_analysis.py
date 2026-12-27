@@ -542,7 +542,8 @@ def _paired(tree: ast.Module, field: str) -> list | None:
 
 def _unsent(when: str, tree: ast.Module, flow: Flow, extra: str) -> list[str]:
     """The explicit values of the When that the test does not send. V-SAA-03: when the test asserts the answer of the When's
-    own operation, that call has to carry them; a value in another call, another field or a message is not sent. When it
+    own operation, that call has to carry them; a value in another call, another field or a message is not sent (V-UA-06: nor one under
+    another name when the file writes only other values for this field). When it
     asserts something else (POST a note, then assert what GET shows), any call of the file may carry them. Of several requests
     of one When ("sends A and then B"), the asserted call carries one and the others may stand anywhere."""
     from urllib.parse import unquote_plus
@@ -565,14 +566,12 @@ def _unsent(when: str, tree: ast.Module, flow: Flow, extra: str) -> list[str]:
     requests = _requests(when)
     fields = {n for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for b in c.body for n in (
         [call_name(b.target)] if isinstance(b, ast.AnnAssign) else [a.arg for a in b.args.args] if isinstance(b, ast.FunctionDef) and b.name == "__init__" else ())}
-    defaults = {b.value.value for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for b in c.body
-                if isinstance(b, ast.AnnAssign) and isinstance(b.value, ast.Constant)}     # Entry(-5): note = "x" of the class goes with it
     anywhere = _constants(tree) | flow.sent | flow.observed
     asked = re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/[^\s?\"',;]*", when)
     missing = [v for r in requests for v in lacks(r, anywhere, anywhere | fields)]
     if not missing and asked and value_present(asked.group(0).rstrip(".)"), flow):
         sent = flow.sent | flow.observed            # observed: the file cannot always tell an argument from what is compared
-        by_request = [lacks(r, sent | defaults, sent | anywhere | fields) for r in requests]
+        by_request = [lacks(r, sent, sent | anywhere | fields) for r in requests]
         if by_request and all(by_request):
             missing = min(by_request, key=len)
     return list(dict.fromkeys(missing))
@@ -600,7 +599,7 @@ _REQUEST = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[`\"']?(/[^
 def explicit_requests(when: str) -> list[tuple[str, str, Any]]:
     """The requests a When writes out, each once: (method, path with its query, JSON body or None). A further path without a method
     ("GET /fib?n=x, /fib?n= and /fib") has the method before it when it is about the same resource. LIMIT: a request that prose
-    describes ("with an empty n"), or that has a placeholder, is none: the reviewer of the test decides."""
+    describes ("GET /fib with an empty n", "GET /convert with c set to -300"), or that has a placeholder, is none: the reviewer of the test decides."""
     import json
     found = list(_REQUEST.finditer(when))
     out: list[tuple[str, str, Any]] = []
@@ -619,6 +618,8 @@ def explicit_requests(when: str) -> list[tuple[str, str, Any]]:
                 body = json.JSONDecoder().raw_decode(when, m.end() + at.start())[0]
             except ValueError:
                 pass
+        if body is None and "?" not in target and re.search(r"\b(?:with|without|where|whose|using|carrying|set to)\b|\w=", rest):
+            continue
         if (method, target, body) not in out:
             out.append((method, target, body))
     return out
@@ -638,8 +639,11 @@ class _Written:
         self.no_fields = any(isinstance(x, ast.Dict) and not x.keys or isinstance(x, ast.Call) and call_name(x.func) == "dict" and not x.args and not x.keywords
                              for x in nodes)
         self.no_items = any(isinstance(x, ast.List) and not x.elts for x in nodes)
-        for x in ast.walk(tree):
-            if not isinstance(x, ast.Constant) or isinstance(up := parent.get(id(x)), (ast.Expr, ast.Compare, ast.BoolOp, ast.arguments)) \
+        minus = {id(x.operand): x for x in nodes if isinstance(x, ast.UnaryOp) and isinstance(constant_of(x, {}), (int, float))}      # -5 is one value
+        self.values |= {v for x in minus.values() if kept(v := constant_of(x, {}))}
+        self.values |= {k.arg for x in nodes if isinstance(x, ast.Call) for k in x.keywords if k.arg and kept(k.arg)}       # get("/fib", n=5)
+        for x in nodes:
+            if not isinstance(x, ast.Constant) or id(x) in minus or isinstance(up := parent.get(id(x)), (ast.Expr, ast.Compare, ast.BoolOp, ast.arguments)) \
                     or x.value is None and (isinstance(up, (ast.IfExp, ast.Return)) or isinstance(parent.get(id(up)), ast.Return)) or isinstance(up, ast.Assert) and up.msg is x:
                 continue
             v = x.value.decode("utf-8", "replace") if isinstance(x.value, bytes) else x.value
@@ -674,13 +678,14 @@ class _Written:
         path, _q, query = target.partition("?")
         if target == "/":                                                                    # urlopen(os.environ["ASMH_TARGET"])
             return True
-        pairs = sorted(parse_qsl(query, keep_blank_values=True))
+        said = lambda q: sorted((k, f"{float(v):g}" if re.fullmatch(r"-?\d+\.\d+", v) else v) for k, v in parse_qsl(q, keep_blank_values=True))   # -300.0 is -300    # noqa: E731
+        pairs = said(query)
         ends = lambda v, t: v == t or v.endswith(t) and "?" not in v[:-len(t)] and re.fullmatch(r"(?:https?://[^/]*)?", v[:-len(t)]) is not None      # noqa: E731
         added = lambda vs: vs | {path + v for v in vs if v.startswith("?") and self.has(path)}             # self.base + "?n=x"    # noqa: E731
         whole, parts = added(self.whole), added(self.parts)
         for v in whole:
             p, _s, q = v.strip().partition("?")
-            if ends(p, path) and sorted(parse_qsl(q, keep_blank_values=True)) == pairs and (pairs or not q):
+            if ends(p, path) and said(q) == pairs and (pairs or not q):
                 return True
             if v.strip() == path.lstrip("/") and not pairs and self._joins:                   # urljoin(BASE, "fib")
                 return True
@@ -731,6 +736,7 @@ def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> li
     if re.search(r"\b(?:every|each|all|both)\b", then, re.I):
         kept &= flow.sent | flow.observed
     w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept)
+    w.values |= {v for v in flow.sent if isinstance(v, (int, float)) and not isinstance(v, bool)}          # -3 * 100
     return [f"{m} {t}" + ("" if b is None else f" with the body {json.dumps(b)}") for m, t, b in asked if not w.sends(m, t, b)]
 
 

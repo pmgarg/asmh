@@ -1056,8 +1056,8 @@
    "test": "from collections import namedtuple\nE = namedtuple('E', 'amount note')\ndef test_x():\n    assert _call('POST', '/entries', E(-5, 'x')._asdict())[0] == 422\n"
   },
   {
-   "what": "form text",
-   "accept": true,
+   "what": "form text where the criterion states a JSON body",
+   "accept": false,
    "criterion": {
     "given": "the service is running",
     "when": "a client sends POST /entries with the JSON body {\"amount\": -5, \"note\": \"x\"}",
