@@ -232,6 +232,11 @@ def profile_checks(verifier: Any, repo: Path, candidate: str, plan: Any, accepte
     return out
 
 
+def no_result(why: str) -> dict[str, dict]:
+    """Every check of the profile without a result."""
+    return {c: _result("FAIL", "NO_RESULT", why) for c in CHECKS}
+
+
 def environments(native: Any) -> dict[str, bool]:
     """{the profile's environment: whether the pinned image is there now}."""
     from asmh.verify.service import ExecutorUnavailable
@@ -244,5 +249,5 @@ def environments(native: Any) -> dict[str, bool]:
     return {ENVIRONMENT: True}
 
 
-__all__ = ["CHECKS", "CHECK_ENV", "CHECK_ITEMS", "ENVIRONMENT", "NOT_YET_DEFINED", "PROFILE", "environments", "profile_checks",
+__all__ = ["CHECKS", "CHECK_ENV", "CHECK_ITEMS", "ENVIRONMENT", "NOT_YET_DEFINED", "PROFILE", "environments", "no_result", "profile_checks",
            "run_check"]

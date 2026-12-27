@@ -22,8 +22,10 @@ from asmh.security import zones
 from asmh.security.toolchain import cache_dir
 from asmh.thread.api import EvidenceRejected
 from asmh.security.api import Price
+from asmh.verify.api import CONTROLLER
 from tests.dev import kvm_real_model_trial as K
 from tests.dev import protected_composition as PC
+from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
@@ -35,15 +37,17 @@ PRJ, OPS = new_id("prj"), new_id("prj")
 
 @pytest.fixture
 def services(monkeypatch):
-    """Signer and broker services of this test's own user (tests/dev/zone_services.py), found where a deployment's are."""
+    """Signer and verification controller services of this test's own user (tests/dev/zone_services.py), found where a deployment's are."""
     ensure_tools()
     d = Path(tempfile.mkdtemp(prefix="pc-"))                 # short: the services' socket paths
     path = Z.deployment(d)
-    signer = Z.start_signer(path)
+    signer, controller = Z.start_signer(path), Z.start_controller(path)
     monkeypatch.setattr(zones, "DEPLOYMENT", path)
     monkeypatch.setattr(PC, "operations_project", lambda: OPS)
-    yield SimpleNamespace(path=path, signer=signer, log=d / "s" / "signature-log.jsonl")
-    signer.close()
+    running = SimpleNamespace(path=path, signer=signer, controller=controller, log=d / "s" / "signature-log.jsonl")
+    yield running
+    running.controller.close()
+    running.signer.close()
     shutil.rmtree(d, ignore_errors=True)
 
 
@@ -65,47 +69,98 @@ def acceptance(tmp_path):
 
 
 def _signed(rep: dict) -> tuple:
-    return tuple(rep["signatures"][k] for k in ("made", "in_own_sessions", "not_by_this_trial"))
+    return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial"))
 
 
-def test_the_zone_signs_for_its_project_only_and_counts(services, producer, tmp_path):  # noqa: F811
+def _both(project=PRJ, **kw):
+    zone = PC.SignerZone(project=project, operations=OPS, **kw)
+    try:
+        return zone, PC.ControllerZone(project=project, signer=zone, **kw)
+    except BaseException:
+        zone.close()
+        raise
+
+
+def _again(**kw):
+    """A next session; the service notices the end of the last one a moment later."""
+    for _ in range(100):
+        try:
+            return _both(**kw)
+        except PolicyDenied:
+            time.sleep(0.05)
+    return _both(**kw)
+
+
+def _close(*zoned):
+    for z in reversed(zoned):
+        z.close()
+
+
+@pytest.fixture
+def made(services, monkeypatch):
+    """One record signed for a run that the service holds as its own; the run itself is tests/dev/test_controller_service.py's."""
+    from asmh.verify import controller_service as CS
+    signs = {}
+    monkeypatch.setattr(CS.EvidencePublisher, "signed", lambda self, run, **kw: [("TO-1", self.producer.produce(signs["record"]))])
+
+    def make(controller, rec=None):
+        signs["record"] = rec or record(project_id=PRJ)
+        store = controller.service.store()
+        if not store.inventory(CONTROLLER, purpose="test"):
+            store.admit(CONTROLLER, {**TVS.ptest(TVS.C1, TVS.PROT1, "TO-ADD"), "project_id": PRJ}, TVS.PROT1, critical=False,
+                        approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
+        (session,) = [s for s in services.controller._live.values() if getattr(s, "project", None) == PRJ]
+        number = new_id("art")
+        session._runs[number] = {"run": SimpleNamespace(candidate=SimpleNamespace(commit="c" * 40)), "suite": session.store.suite_digest(),
+                                 "published": False}
+        ((_, envelope),) = controller.service.ask("publish", number=number, requirement_versions={}, attempt_id=new_id("art"),
+                                                  suite={"suite_id": "asmh-protected", "digest": session.store.suite_digest()},
+                                                  policy_bundle={"version": "1", "digest": "sha256:" + "1" * 64}, created_at="2026-12-27T00:00:00.000Z")
+        return envelope
+    return make
+
+
+def test_the_controller_signs_for_its_project_only_and_counts(services, made, producer, tmp_path):  # noqa: F811
     mine_only = {"sessions": tmp_path / "state" / PC.SESSIONS}
-    zone = PC.SignerZone(project=PRJ, operations=OPS, **mine_only)
+    zone, controller = _both(**mine_only)
     mine = record(project_id=PRJ)
-    env = zone.producer.produce(mine)
+    env = made(controller, mine)
     assert zone.verifier.verify_evidence(env).record == mine
-    assert zone.report()["mode"] == PC.DEPLOYED and _signed(zone.report()) == (1, 1, 0)
-    assert {(k["identity"], k["project_id"]) for k in zone.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS), (PC.LIFECYCLE, PRJ)}
-    assert zone.producer.signer.clients[PC.LIFECYCLE].project_id is None      # a proof of deletion is signed for the project it names
+    assert controller.report()["mode"] == PC.DEPLOYED and _signed(controller.report()) == (1, 1, 0)
+    assert {(k["identity"], k["project_id"]) for k in controller.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS), (PC.LIFECYCLE, PRJ)}
+    assert set(zone.signer.clients) == {PC.LIFECYCLE} and zone.signer.clients[PC.LIFECYCLE].project_id is None    # for the project a proof names
     with pytest.raises(PolicyDenied):                                     # a record of another project
-        zone.producer.produce(record(project_id=OPS))
-    with pytest.raises(PolicyDenied, match="holds no signer client"):
-        zone.producer.signer.sign("asmh-build-service", b"{}", "application/vnd.in-toto+json")
+        made(controller, record(project_id=OPS))
+    for who in ("asmh-build-service", PC.CONTROLLER):
+        with pytest.raises(PolicyDenied, match="holds no signer client"):
+            zone.signer.sign(who, b"{}", "application/vnd.in-toto+json")
     with pytest.raises(EvidenceRejected):                                 # a fixture key's evidence of the same project
         zone.verifier.verify_evidence(producer.produce(mine))
     with pytest.raises(PolicyDenied, match="another session"):            # a second program beside the trial
         PC.SignerZone(project=PRJ, operations=OPS)
-    zone.close()
+    with pytest.raises(PolicyDenied, match="another session"):
+        PC.ControllerZone(project=PRJ, signer=zone)
+    _close(zone, controller)
     with pytest.raises(AsmhError):
-        zone.producer.produce(mine)
-    again = _again(**mine_only)                                           # the next generation
-    assert _signed(again.report()) == (0, 1, 0) and again.verifier.verify_evidence(env).record == mine
-    again.close()
+        controller.service.store().suite_digest()
+    zone, controller = _again(**mine_only)                                # the next generation
+    assert _signed(controller.report()) == (1, 1, 0) and zone.verifier.verify_evidence(env).record == mine
+    _close(zone, controller)
     other = _again()                                                      # another program, between two generations
-    other.producer.produce(record(project_id=PRJ))
-    other.close()
+    made(other[1])
+    _close(*other)
     for _ in range(2):                                                    # V-XA-03: it never goes away again
         later = _again(**mine_only)
-        assert _signed(later.report()) == (0, 1, 1)
-        later.close()
+        assert _signed(later[1].report()) == (2, 1, 1)
+        _close(*later)
 
 
-def test_a_signer_that_starts_again_and_a_lost_answer_change_nothing(services, tmp_path, monkeypatch):
+def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothing(services, made, tmp_path, monkeypatch):
     """V-XA-02: both made a correct trial's count differ, so its evidence was refused."""
     from asmh.security import signer_server
     mine_only = {"sessions": tmp_path / PC.SESSIONS}
-    zone = PC.SignerZone(project=PRJ, operations=OPS, **mine_only)
-    zone.producer.produce(record(project_id=PRJ))
+    zone, controller = _both(**mine_only)
+    made(controller)
     real, lost = signer_server.sign_via_mtls, []
 
     def loses(*a, **kw):
@@ -115,17 +170,24 @@ def test_a_signer_that_starts_again_and_a_lost_answer_change_nothing(services, t
             raise TimeoutError("the answer did not arrive")
         return got
     monkeypatch.setattr(signer_server, "sign_via_mtls", loses)
-    env = zone.producer.produce(record(project_id=PRJ))                   # signed twice, received once
-    assert lost and zone.verifier.verify_evidence(env) and _signed(zone.report()) == (2, 3, 0)
-    services.signer.close()
-    started = threading.Timer(1.0, lambda: setattr(services, "signer", Z.start_signer(services.path)))
-    started.start()
-    env = zone.producer.produce(record(project_id=PRJ))                   # waits for the service and opens a session of its own again
-    assert zone.verifier.verify_evidence(env) and _signed(zone.report()) == (3, 4, 0) and len(zone.mine.ids) == 2
-    zone.close()
+    env = made(controller)                                                # signed twice, received once
+    assert lost and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (3, 2, 0)
+
+    def start_again(name, start):
+        getattr(services, name).close()
+        threading.Timer(1.0, lambda: setattr(services, name, start(services.path))).start()
+    start_again("signer", Z.start_signer)
+    env = made(controller)                                                # the service waits for the signer and opens a session of its own again
+    assert zone.renewed(zone.session) and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (4, 3, 0)
+    start_again("controller", Z.start_controller)
+    assert controller.service.store().suite_digest() and len(controller.mine.ids) == 2      # the trial waits for the controller
+    made(controller)
+    got = controller.report()
+    assert _signed(got) == (5, 4, 0) and got["signatures"]["not_by_this_service"] == 0
+    _close(zone, controller)
     later = _again(**mine_only)
-    assert _signed(later.report()) == (0, 4, 0)
-    later.close()
+    assert _signed(later[1].report()) == (5, 4, 0)
+    _close(*later)
 
 
 def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(services, tmp_path):
@@ -175,17 +237,6 @@ def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(s
         service.close()
 
 
-def _again(project=PRJ, **kw):
-    until = time.monotonic() + 10                                         # the service sees the end of a session a moment later
-    while True:
-        try:
-            return PC.SignerZone(project=project, operations=OPS, **kw)
-        except PolicyDenied:
-            if time.monotonic() > until:
-                raise
-            time.sleep(0.05)
-
-
 @pytest.mark.parametrize("in_force", [True, False])
 def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualification(tmp_path, services, producer, verifier,  # noqa: F811
                                                                                       monkeypatch, policy, qualified, in_force):  # noqa: F811
@@ -194,8 +245,10 @@ def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualific
                                     acceptance=acceptance(tmp_path))
     signing = report["evidence_signing"]
     assert signing["mode"] == PC.DEPLOYED and signing["project_id"] == rec["project_id"]          # the zone's key is the trial's
-    assert _signed(signing)[2] == 0 and json.loads((tmp_path / "s" / PC.SESSIONS).read_text())["signer"] == signing["signatures"]["own_sessions"]
-    _again(project=rec["project_id"]).close()                                                     # the trial's session ended with it
+    assert _signed(signing)[2] == 0
+    kept = json.loads((tmp_path / "s" / PC.SESSIONS).read_text())
+    assert kept["controller"] == signing["signatures"]["own_sessions"] and kept["signer"]
+    _close(*_again(project=rec["project_id"]))                                                    # the trial's session ended with it
     if in_force:
         assert isinstance(exc, ProbeReached), exc
         return
@@ -234,7 +287,6 @@ def test_only_passing_demonstrations_count(tmp_path, monkeypatch, body, holds):
 def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qualified):
     """The driver itself: unqualified, or limits that do not hold: refused before drive_trial, for the acceptance trial only."""
     from asmh.evals import replay_gate as RG
-    from asmh.verify import api as V
     from tests.dev import owner_policy, owner_protocol
     key = tmp_path / "key"
     key.write_text("none")
@@ -244,7 +296,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
     monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)
     monkeypatch.setattr(owner_policy, "owner_signed_policy", lambda: (None, None, {}))
     monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda run: None)      # tests/dev/test_owner_protocol.py
-    monkeypatch.setattr(V, "verification_executor", lambda **kw: object())
+    monkeypatch.setattr(PC, "ServiceExecutor", lambda: object())
     for name in ("_governance_register", "require_protected_runner", "require_product_vm"):
         monkeypatch.setattr(K, name, lambda *a: None)
 
@@ -273,7 +325,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
 def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     good = {"evidence_signing": {"mode": PC.DEPLOYED, "project_id": PRJ,
                                  "keys": [{"identity": PC.CONTROLLER, "project_id": PRJ, "keyid": "k", "status": "ACTIVE"}],
-                                 "signatures": {"made": 3, "in_own_sessions": 3, "not_by_this_trial": 0}},
+                                 "signatures": {"by_signer": 3, "in_own_sessions": 3, "not_by_this_service": 0, "not_by_this_trial": 0}},
             "commit": "c1", "separation": {"problems": []}, "sandbox_proof": {"commit": "c1", "conclusion": "success"},
             "broker": {"agrees": True, "calls": 3},
             "security_boundaries": {"verdict": "PASS"}, "verifier_qualification": {"in_force": True}, "model_calls": 3,
@@ -285,11 +337,13 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     other["evidence_signing"]["project_id"] = OPS
     foreign = json.loads(json.dumps(good))
     foreign["evidence_signing"]["signatures"].update(not_by_this_trial=1)
-    unlogged = json.loads(json.dumps(good))
-    unlogged["evidence_signing"]["signatures"].update(made=4)
+    unlogged = json.loads(json.dumps(good))                          # evidence that the signer did not sign
+    unlogged["evidence_signing"]["signatures"].update(by_signer=2)
+    elsewhere = json.loads(json.dumps(good))
+    elsewhere["evidence_signing"]["signatures"].update(not_by_this_service=1)
     uncounted = json.loads(json.dumps(good))
     del uncounted["evidence_signing"]["signatures"]
-    for bad in (foreign, unlogged, uncounted, {**good, "separation": {"problems": ["sudo"]}}, {**good, "separation": None}, {**good, "sandbox_proof": {}},
+    for bad in (foreign, unlogged, elsewhere, uncounted, {**good, "separation": {"problems": ["sudo"]}}, {**good, "separation": None}, {**good, "sandbox_proof": {}},
                 {**good, "sandbox_proof": {"commit": "c2", "conclusion": "success"}}, {**good, "broker": {"agrees": False}},
                 {k: v for k, v in good.items() if k != "broker"},
                 {**good, "evidence_signing": {**good["evidence_signing"], "mode": PC.TEST_KEYS}}, other, {**good, "security_boundaries": {}},
@@ -301,22 +355,22 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
-def test_a_whole_trial_is_signed_by_the_zone(tmp_path, services, base_registry):
-    """Every signature of a finished trial (verification, whole product, integration) comes from the zone, with the key of its project."""
+def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services, base_registry):
+    """Every signature of a finished trial (verification, whole product, integration) is one of the verification controller's service."""
     from asmh.core.api import InMemoryStateStore
     from tests.dev import test_integration_flow as F
-    zone = PC.SignerZone(project=PRJ, operations=OPS)
-    evidence = F.Evidence(zone.producer, zone.verifier, tmp_path)
+    zone, controller = _both()
+    evidence = F.Evidence(controller.producer, zone.verifier, tmp_path)
     try:
         p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
-                                 policy_registry=base_registry, project_id=PRJ)
+                                 policy_registry=base_registry, project_id=PRJ, verification_service=controller.service)
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
-        assert _signed(zone.report()) == (len(log), len(log), 0)
+        assert _signed(controller.report()) == (len(log), len(log), 0)
     finally:
         evidence.close()
-        zone.close()
+        _close(zone, controller)
 
 
 def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
@@ -367,6 +421,12 @@ def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(ser
         PC.require_zones(**ask)
     broker = Z.start_broker(services.path, lambda *a: None)
     try:
+        with pytest.raises(PolicyDenied, match="the controller service opens .*(register of QA signers|runs candidates as)"):
+            PC.require_zones(**ask)
+        monkeypatch.setattr(services.controller.executor, "identity", lambda: {"isolation": "MICROVM"}, raising=False)
+        with pytest.raises(PolicyDenied, match="knows no register of QA signers"):
+            PC.require_zones(**ask)
+        services.controller.qa_signers = tmp_path / "qa-signers.json"
         with pytest.raises(PolicyDenied, match="a stand-in answers"):
             PC.require_zones(**ask)
         broker.upstream = "api.anthropic.com:443"
@@ -382,7 +442,9 @@ def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(ser
         with monkeypatch.context() as m:                                                     # V-XA-01: sessions open, the service itself is gone
             m.setattr(broker, "_where", lambda real=broker._where: {**real(), "address": ["127.0.0.1", 9]})
             m.setattr(services.signer.tls, "address", ("127.0.0.1", 9))
-            with pytest.raises(PolicyDenied, match="the signer service opens a session but does not serve it.*the broker service opens"):
+            m.setattr(services.controller.calls, "where", lambda real=services.controller.calls.where: {**real(), "address": ["127.0.0.1", 9]})
+            with pytest.raises(PolicyDenied, match="the signer service opens a session but does not serve it.*the controller service opens.*the "
+                                                   "broker service opens"):
                 PC.require_zones(**ask)
         (tmp_path / ".config/asmh").mkdir(parents=True)
         (tmp_path / ".config/asmh/anthropic-api-key").touch()

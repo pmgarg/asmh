@@ -1,4 +1,4 @@
-"""Signer and broker for tests, with keys and a provider stand-in made here: the services' own code under the test's own user, so
+"""Signer, broker and verification controller for tests, with keys and a provider stand-in made here: the services' own code under the test's own user, so
 nothing here shows the separation of users (tests/dev/test_zones_users.py does)."""
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from typing import Any
 
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerService
-from asmh.security.signer_deploy import SignerSessions
+from asmh.security.signer_deploy import SignerSessions, deployed_keys
+from asmh.verify.controller_service import ControllerService
 from tests.dev.owner_signing import owner_key
 from tests.dev.protected_composition import TRUST_FILE
 
@@ -31,7 +32,7 @@ def signed_for(*reservations: str, usd: float = 100.0, model: str = MODEL, **kw:
 def deployment(root: Path, **broker: Any) -> Path:
     """`root` must be short: it holds the services' sockets."""
     me = pwd.getpwuid(os.geteuid()).pw_name
-    for d in ("s", "b"):
+    for d in ("s", "b", "c"):
         (root / d).mkdir(mode=0o700, parents=True, exist_ok=True)
     key = root / "b" / "provider-key"
     key.touch(mode=0o600)
@@ -40,16 +41,34 @@ def deployment(root: Path, **broker: Any) -> Path:
     path.write_text(json.dumps({
         "format": zones.FORMAT, "runner_uid": os.geteuid(), "code": str(zones.SOURCE), "python": "/usr/bin/python3",
         "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
+        "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
+                       "qa_signers": None},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
                    "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
     return path
 
 
+def with_key_files(path: Path, doc: dict) -> Path:
+    """The deployment `path`, whose signer also holds the two wrapping keys of the data-protection file `doc`."""
+    from asmh.evals.key_recovery import KEY_FILES
+    zoned = zones.deployment(path)
+    zoned["signer"]["key_files"] = {n: str(doc[n]) for n in KEY_FILES}
+    path.write_text(json.dumps(zoned))
+    return path
+
+
 def start_signer(path: Path) -> SignerSessions:
     mine = zones.deployment(path)["signer"]
-    return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), socket_path=Path(mine["socket"]),
-                          register=Path(mine["register"]))
+    return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), controller_uid=os.geteuid(),
+                          socket_path=Path(mine["socket"]), register=Path(mine["register"]), keys=deployed_keys(mine))
 
 
 def start_broker(path: Path, provider: Any) -> BrokerService:
     return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), transport=provider)
+
+
+def start_controller(path: Path, executor: Any = None) -> ControllerService:
+    from asmh.verify.api import DockerExecutor
+    doc = zones.deployment(path)
+    return ControllerService(doc["controller"], uid=os.geteuid(), executor=executor or DockerExecutor(),
+                             open_signer=lambda project: zones.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))

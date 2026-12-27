@@ -69,7 +69,8 @@ class ShimConfig:
     request_timeout_s: float = 5.0
     retries: int = 3
     files_root: Path | None = None   # where the harness's own files (.asmh/) go when the workspace is read-only
-    files_prefix: str = ""           # how the model names that place
+    files_prefix: str = ""           # how the model's file tools name that place
+    files_shell: str = ""            # how its shell names it, where that is another name (a read-only run's outputs)
 
 
 @dataclass(frozen=True)
@@ -324,8 +325,11 @@ class Shim:
         path = (self.cfg.files_root or self.cfg.workspace) / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        preview, rel = text[:PREVIEW_CHARS], self.cfg.files_prefix + rel
-        return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {rel}]", rel)
+        preview, name = text[:PREVIEW_CHARS], self.cfg.files_prefix + rel
+        shell = self.cfg.files_shell + rel if self.cfg.files_shell else ""       # V-YA-02: each tool by the name it can open
+        where = name if not shell else f"{name} (the shell reads it, the file tools do not)" if shell == name else \
+            f"{name} (that name is for the file tools; in the shell it is {shell})"
+        return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {where}]", name)
 
     # ------------------------------------------------------------------------------------------------ result
     def upload_output(self, name: str, data: bytes, *, max_bytes: int = 1 << 20) -> dict[str, Any]:

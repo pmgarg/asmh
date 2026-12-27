@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.repo.api import discover, run_order, validate
-from asmh.sched.phase2_repo import ExecutorCommandRunner, toolchain_of
+from asmh.verify.api import ExecutorCommandRunner, toolchain_of
 from asmh.verify.native_verify import NATIVE_IMAGE
 from asmh.verify.service import DockerExecutor, ExecResult
 from tests.dev.discovery_world import eval_repository, index_and_run, python_image

@@ -191,7 +191,8 @@ class Runtime:
                                     lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
                                     output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
-                                    files_root=self.files[0], files_prefix=self.files[1]),
+                                    files_root=self.files[0], files_prefix=self.files[1],
+                                    files_shell=f"{OUTPUTS}/" if self.files[0] is OUTPUTS else ""),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)

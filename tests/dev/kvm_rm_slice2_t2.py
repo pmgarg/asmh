@@ -46,6 +46,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     from asmh.evals.replay_gate import require_gate_pass
     from asmh.evals.reviewers import ReviewerTrust
     from asmh.security.api import MicrovmRuntime
+    from tests.dev import protected_composition as PC
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
@@ -60,7 +61,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
     protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
-    K.require_protected_runner()
+    PC.with_deployed_keys(K.require_protected_runner)
     build_images()
     K.require_product_vm(artefacts, rootfs)
     P.source()

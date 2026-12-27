@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
@@ -44,6 +44,7 @@ from asmh.security.api import VIEW_RECORD
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
+BODY_AT = "body_at"                      # on the runner's computer; the person reads it there: sudo cat FILE
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,)}     # required role -> key roles
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
          "expires_at", "required_acknowledgements")
@@ -185,6 +186,14 @@ def verify_decision(decision: Any, packet: Mapping[str, Any], trust: ReviewerTru
     return body
 
 
+def _body_for_the_person(store: Any, handle: str, purpose: str) -> dict[str, str]:
+    """The body of the test, or where it lies when the bodies are the verification controller's (owner decision I): its service writes it
+    where root alone reads it, and the packet, which this account keeps, binds it by ``body_digest``."""
+    write = getattr(store, "review_body", None)
+    return {"body": store.read_body(CONTROLLER, handle, purpose=purpose).decode("utf-8", "replace")} if write is None \
+        else {BODY_AT: write(handle=handle)}
+
+
 def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, approval: Mapping[str, Any]) -> tuple[dict, dict]:
     """(what is under review, as committed: every record of the subject's id and a protected test's body with the controller's
     analysis of it; what else names this approval: the consultation or wait an escalation belongs to)."""
@@ -209,7 +218,7 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             out[f"protected_test/{subj['id']}"] = {
                 **{k: facts.get(k) for k in ("obligation_id", "criterion", "mode", "requirement", "body_digest", "analysis",
                                              "vacuity", "authored_by")},
-                "body": s.read_body(CONTROLLER, subj["id"], purpose=purpose).decode("utf-8", "replace")}
+                **_body_for_the_person(s, subj["id"], purpose)}
             with store.read() as u:
                 q = u.projections.get("requirement", str((facts.get("requirement") or {}).get("id")))
             for c in (thaw(q.data).get("acceptance_criteria") or ()) if q is not None else ():
@@ -430,5 +439,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
            "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

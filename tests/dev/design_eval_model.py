@@ -109,11 +109,12 @@ def evaluate(complete: Any, out: Path, work: Path, registry: Any, cases: str = "
 def test_the_set_with_the_configured_model(tmp_path, base_registry):
     from asmh.evals.reviewers import ReviewerTrust
     from tests.dev import kvm_real_model_trial as K
+    from tests.dev import protected_composition as PC
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     run = paid_run(os.environ)
     # EV2-09, CR-0098: signed for exactly this run, or nothing is opened
     protocol = owner_signed_protocol(PaidRun(K.base_reservation(run["reservation"]), run["budget_usd"], "tests/dev/design_eval_model.py", K.MODEL_ID))
-    K.require_protected_runner()
+    PC.with_deployed_keys(K.require_protected_runner)
     kept = os.environ.get("ASMH_KVM_REPORT")
     out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or (Path(kept).parent / "design-eval" if kept else tmp_path / "out"))
     try:

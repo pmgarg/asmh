@@ -8,8 +8,11 @@ nothing, and the plane verifies every signed answer against the governance regis
         on the owner's own machine: asks for the check code the RUNNER printed, then shows each item; the person decides
         and types the confirmation phrase for each one. An item left out stays open. The QA person's manifest and verdict
         (asmh.evals.qa_review) are signed with their separate QA key; the manifest also needs the independent acceptance suite
+        --qa-answers FILE: with the answers of the QA person whose manifest you approve, when the request shows its checks by digest
   owner_round.py deliver --bundle BUNDLE.json --answers ANSWERS.json --reviews DIR --state DIR --runner NAME --register PATH
-        on the runner, no key: put each signed answer where the waiting trial reads it
+        on the runner, no key: put each signed answer where the waiting trial reads it. Where the verification controller has its own
+        account (tools/setup_zones.md), a signed runtime manifest goes to that account with sudo, which asks for your password, and
+        its private checks are taken out of ANSWERS.json
 
 The bundle holds packets, requests and the source under review; the answers hold signed decisions. Neither holds a key."""
 from __future__ import annotations
@@ -21,6 +24,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -32,7 +36,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reviewer_cli as CLI  # noqa: E402
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
-from asmh.evals.approval_review import nobody_signs, verdicts_of  # noqa: E402
+from asmh.evals.approval_review import BODY_AT, nobody_signs, verdicts_of  # noqa: E402
 from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
@@ -44,6 +48,12 @@ CHARGE = "unclear-charge"               # a model call whose cost is not known (
 ADMISSION = "data-admission"            # the data the project may use (CR-0029), before the run's first model call
 BUDGET = "task-budget"                  # a task its own budget stopped (CR-0082): goes on with the new amounts of one signed owner operation
 TICKET = "defect-ticket"                # a defect that did not come back (VER-04): closed with one signed owner operation
+
+
+def _zones() -> dict | None:
+    """The deployment of the services on this computer, None where there is none. One that cannot be read is an error, never none."""
+    from asmh.security.api import DEPLOYMENT, deployment
+    return deployment(DEPLOYMENT) if os.path.lexists(DEPLOYMENT) else None
 
 
 def _read(p: Path | str) -> dict:
@@ -93,14 +103,36 @@ def _research(state: Path) -> dict[str, dict]:
 def _qa(state: Path) -> dict[str, dict]:
     """What the QA person still signs (asmh.evals.qa_review): the runtime manifest while the run waits for it, what a signed one
     replaces (another QA person approves that, CR-0091), and after the run the verdict on its evidence packet."""
-    from asmh.evals.qa_review import APPROVAL_FILE, APPROVAL_REFUSAL_FILE, DECISION_FILE, PACKET_FILE, QA_DIR, REPLACEMENT_FILE, VERDICT_FILE, VERDICT_PACKET_FILE
+    from asmh.evals.qa_review import APPROVAL_FILE, APPROVAL_REFUSAL_FILE, DECISION_FILE, GIVEN_FILE, PACKET_FILE, QA_DIR, REPLACEMENT_FILE, VERDICT_FILE, VERDICT_PACKET_FILE
     out = {}
     for d in sorted((state / "requirement-review").glob(f"prj_*/{QA_DIR}")):
         for kind, packet, answer in (("qa-manifest", PACKET_FILE, DECISION_FILE), ("qa-replacement", REPLACEMENT_FILE, APPROVAL_FILE), ("qa-verdict", VERDICT_PACKET_FILE, VERDICT_FILE)):
-            if (d / packet).is_file() and not (d / answer).exists():
+            if (d / packet).is_file() and not (d / answer).exists() and not (kind == "qa-manifest" and _given(d / packet, d / GIVEN_FILE)):
                 out[f"{kind}/{d.parent.name}"] = {"kind": kind, "dir": d, "packet": d / packet, "answer": d / answer,
                                                        **({"refusal": APPROVAL_REFUSAL_FILE} if kind == "qa-replacement" else {})}
     return out
+
+
+def _given(packet: Path, marker: Path) -> bool:
+    """The answer to exactly this packet went to the verification controller's account and the run has not read it yet."""
+    return marker.is_file() and _read(marker).get("packet") == hashlib.sha256(packet.read_bytes()).hexdigest()
+
+
+def _give(signed: dict, project: str, d: Path, zones: dict, run) -> str:
+    """The signed manifest with its private checks to the controller's own account ('' = given), never into a folder of this account."""
+    from asmh.evals.qa_review import GIVEN_FILE, PACKET_FILE
+    if ((signed.get("signed") or {}).get("body") or {}).get("project_id") != project:
+        return "the signed manifest names another project"
+    write_json_atomic(d / GIVEN_FILE, {"packet": hashlib.sha256((d / PACKET_FILE).read_bytes()).hexdigest()})      # first: the run may refuse at once
+    with tempfile.TemporaryDirectory(prefix="asmh-owner-round-") as t:                                             # this account's alone
+        f = Path(t) / "answer.json"
+        f.write_text(json.dumps(signed), encoding="utf-8")
+        # -I: root loads the services' installed code and nothing from the folder this command was started in
+        rc = run(["sudo", str(zones["python"]), "-I", "-B", "-m", "asmh.verify.controller_acceptance", str(f)]).returncode
+    if rc != 0:
+        (d / GIVEN_FILE).unlink(missing_ok=True)
+        return f"the verification controller's account did not take it (exit {rc})"
+    return ""
 
 
 def _questions(state: Path) -> dict[str, dict]:
@@ -155,6 +187,22 @@ def no_signer(reviews: Path) -> list[str]:
     return [why for d in sorted((reviews / "approvals").glob("*")) if _open(d) and (why := nobody_signs(_read(d / "packet.json")))]
 
 
+def by_hand(reviews: Path, zones: dict | None) -> list[str]:
+    """What a person answers outside this round: the qualification test review (CR-0024). Its packet holds protected tests, so this command
+    never copies it into a file of the runner's account."""
+    from asmh.evals.test_review_packet import DECISION_FILE, PACKET_FILE
+    out = []
+    for p in sorted(reviews.glob("prj_*")) if reviews.is_dir() else ():
+        gens = [g for g in p.glob("gen-*") if g.name[4:].isdecimal() and (g / PACKET_FILE).is_file()]
+        d = max(gens, key=lambda g: int(g.name[4:]), default=None)
+        if d is None or (d / DECISION_FILE).exists() or any(d.glob(f"{DECISION_FILE}.applied-*")):
+            continue
+        at = d / PACKET_FILE if zones is None else Path(zones["controller"]["state"]) / "review" / p.name / PACKET_FILE
+        out.append(f"the tests of {p.name} wait for your review: take {at} {'' if zones is None else '(read it with sudo) '}to your own machine, "
+                   f"not through a folder of this account, sign it there with tools/reviewer_cli.py test-review and put {DECISION_FILE} into {d}")
+    return out
+
+
 def _export(kind: str, packet: str, runner: str) -> dict:
     """A fresh digest-bound request each time (an earlier round that was never answered leaves nothing in the way)."""
     with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()) as said:
@@ -165,8 +213,8 @@ def _export(kind: str, packet: str, runner: str) -> dict:
 
 
 def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float = 0.0, settle_s: float = SETTLE_S,
-            sleep=time.sleep, clock=time.monotonic) -> dict:
-    t0, told = clock(), False
+            sleep=time.sleep, clock=time.monotonic, zones: dict | None = None) -> dict:
+    t0, told = clock(), set()
     while True:
         now = pending(state, reviews)
         if now:
@@ -175,18 +223,25 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
                 break
             continue
         if clock() - t0 >= wait_s:
-            raise ValidationError("; ".join(["the trial needs no signature now", *no_signer(reviews)]))
+            raise ValidationError("; ".join(["the trial needs no signature now", *no_signer(reviews), *by_hand(reviews, zones)]))
         if not told:
             print("Waiting until the run needs a signature. Leave this window open.", flush=True)
-            told = True
+        for w in by_hand(reviews, zones):
+            if w not in told:
+                print(f"NOTE: {w}", flush=True)
+                told.add(w)
+        told.add("")
         sleep(5.0)
-    items = []
+    items, notes = [], [*no_signer(reviews), *by_hand(reviews, zones)]
     for name, p in now.items():
         item = {"id": name, "kind": p["kind"]}
         if p["kind"] in OWNER_KINDS:
             item.update(_export(p["kind"], p["step"]["packet"], runner))
         else:
             item["packet"] = p.get("question") or _read(p.get("packet") or p["dir"] / "packet.json")
+            if p["kind"] == "approval-review":
+                notes += [f"{name} is about a protected test. Read it on this computer before you sign: sudo cat {c[BODY_AT]}"
+                          for c in (item["packet"].get("content") or {}).values() if isinstance(c, dict) and c.get(BODY_AT)]
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
@@ -198,7 +253,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
         items.append(item)
     write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
     os.chmod(out, 0o600)                          # it may hold a protected test body
-    return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes()), "no_signer": no_signer(reviews)}
+    return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes()), "notes": notes}
 
 
 # ---------------------------------------------------------------------------------------------- the person's own machine
@@ -393,6 +448,18 @@ def _unpack(tar: Path, to: Path) -> None:
                 dest.write_bytes(t.extractfile(m).read())
 
 
+def _manifests(files) -> list[dict]:
+    """The manifests in the QA author's own files: the answers of a signing round or one signed answer (asmh.evals.qa_review answer)."""
+    out = []
+    for f in files:
+        doc = _read(Path(f).expanduser())
+        found = [a["manifest"] for a in (doc, *(doc.get("answers") or {}).values()) if isinstance(a, dict) and isinstance(a.get("manifest"), dict)]
+        if not found:
+            raise ValidationError(f"{f} holds no signed QA manifest")
+        out += found
+    return out
+
+
 def _sign_qa(item: dict, qa: dict, ask) -> dict:
     """The QA person's own answers (asmh.evals.qa_review), signed with their QA key and never with the owner's approval key."""
     from asmh.evals import qa_review as Q
@@ -401,7 +468,7 @@ def _sign_qa(item: dict, qa: dict, ask) -> dict:
     key = Path(qa["key"]).expanduser()
     who = {"identity": qa["identity"], "key_id": Q.key_id_of(key), "use": qa["use"], "ask": ask, "sign": lambda b: Q.signed_with(b, key)}
     if item["kind"] == "qa-replacement":
-        return Q.approve(item["packet"], **who)
+        return Q.approve(Q.filled_in(item["packet"], _manifests(qa.get("answers") or ())), **who)
     return Q.answer(item["packet"], Q.load_suite(Path(qa["suite"]).expanduser()), **who) if item["kind"] == "qa-manifest" \
         else Q.decide(item["packet"], **who)
 
@@ -476,13 +543,14 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
 
 
 # ---------------------------------------------------------------------------------------------- back on the runner
-def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str, register: Path) -> dict:
+def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str, register: Path, *, zones: dict | None = None,
+            run=subprocess.run) -> dict:
     from asmh.evals.requirement_review import LEDGER_DIR
     raw, a = bundle.read_bytes(), _read(answers)
     if a.get("format") != ANSWERS or a.get("code") != code_of(raw):
         raise PolicyDenied("these answers belong to another bundle: nothing was delivered")
     items, steps = {i["id"]: i for i in json.loads(raw)["items"]}, _steps(state)
-    now, done, failed = pending(state, reviews), [], {}
+    now, done, failed, private = pending(state, reviews), [], {}, []
     for name, signed in a["answers"].items():
         item = items.get(name)
         if item is None or name not in now:
@@ -499,9 +567,18 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
                 done.append(name)
             else:
                 failed[name] = f"import-decision refused it (exit {rc})"
+        elif item["kind"] == "qa-manifest" and zones is not None:
+            why = _give(signed, name.partition("/")[2], now[name]["dir"], zones, run)
+            if why:
+                failed[name] = why
+            else:
+                done.append(name)
+                private.append(name)
         else:
             write_json_atomic(now[name].get("answer") or now[name]["dir"] / "decision.json", signed)      # the trial verifies it before it counts
             done.append(name)
+    if private:                                       # this account keeps no private check (owner decision I)
+        write_json_atomic(answers, {**a, "answers": {k: v for k, v in a["answers"].items() if k not in private}})
     return {"delivered": done, "not_delivered": failed}
 
 
@@ -520,6 +597,7 @@ def main(argv=None) -> int:
     s.add_argument("--credential-file", required=True)
     s.add_argument("--qa-key")
     s.add_argument("--suite")
+    s.add_argument("--qa-answers", nargs="*", default=())
     s.add_argument("--qa-identity", default="prateek-qa")
     s.add_argument("--qa-use", default="QUALIFIED")
     d.add_argument("--answers", required=True)
@@ -527,18 +605,18 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "collect":
-            got = collect(Path(a.state), Path(a.reviews), a.runner, Path(a.out), wait_s=a.wait_minutes * 60)
+            got = collect(Path(a.state), Path(a.reviews), a.runner, Path(a.out), wait_s=a.wait_minutes * 60, zones=_zones())
             print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}"
-                  + "".join(f"\nNOTE: {w}" for w in got["no_signer"]))
+                  + "".join(f"\nNOTE: {w}" for w in got["notes"]))
             return 0
         if a.cmd == "sign":
             got = sign(Path(a.bundle), a.credential_file, Path(a.out),
-                       qa={"key": a.qa_key, "suite": a.suite, "identity": a.qa_identity, "use": a.qa_use})
+                       qa={"key": a.qa_key, "suite": a.suite, "identity": a.qa_identity, "use": a.qa_use, "answers": a.qa_answers})
             print(f"signed: {len(got['signed'])}, left open: {got['left_open'] or 'none'}\nSend back this file: {a.out}")
             if any(k.startswith("qa-manifest/") for k in got["signed"]):
-                print("It holds the private acceptance checks: copy it straight to the runner. Never upload it to a chat or to GitHub.")
+                print("It holds the private acceptance checks: copy it straight to the runner's computer. Never upload it to a chat or to GitHub.")
             return 0 if not got["left_open"] else 2
-        got = deliver(Path(a.bundle), Path(a.answers), Path(a.state), Path(a.reviews), a.runner, Path(a.register))
+        got = deliver(Path(a.bundle), Path(a.answers), Path(a.state), Path(a.reviews), a.runner, Path(a.register), zones=_zones())
         print(f"delivered: {len(got['delivered'])}" + "".join(f"\nNOT delivered {k}: {v}" for k, v in got["not_delivered"].items()))
         return 0 if not got["not_delivered"] else 2
     except (AsmhError, OSError, ValueError) as exc:

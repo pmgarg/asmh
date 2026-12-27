@@ -1736,6 +1736,10 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         raise PolicyDenied("run archive refused: the store is under per-project encryption (data protection composed) "
                            "and an archive would copy its opened content outside that boundary (development runs "
                            "on synthetic data only)")
+    if protected is not None and not hasattr(protected, "read_body"):
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("run archive refused: the protected tests lie with the verification controller's service (owner decision I) "
+                           "and no body leaves it")
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")

@@ -144,7 +144,7 @@ COMPARATORS = {
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
     # phase 2 (S2.8.1, S2.8.3, S2.7.4)
-    "verify.phase2_product:Phase2Product.verdict": "PASS",
+    "verify.phase2_product:session_verdict": "PASS",
     "verify.regression_scenarios:replay_native": "NOT_RECURRED",
     "verify.abi_analyzer:classify_abidiff": "COMPATIBLE",
     "verify.integration:merge_tree_passes": True,

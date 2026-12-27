@@ -20,11 +20,11 @@ import re
 import shutil
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag"]
+__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended"]
 
 PREFIX = "asmh-"
 _OWNER = re.compile(r"-p([0-9a-f]+)s([0-9a-f]+)-")     # hex: socket paths below stay short
@@ -63,13 +63,20 @@ def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False
     return d
 
 
+def _remove(path: str | os.PathLike) -> None:
+    for d, _dirs, _files in os.walk(path):                            # a frozen candidate in it is read-only, its directories too
+        with suppress(OSError):                                       # a container that ran as root left it: as much as this user can
+            os.chmod(d, 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def release(path: str | os.PathLike) -> None:
     """Remove a working directory this process made (idempotent)."""
     p = os.fspath(path)
     with _LOCK:
         mine = _MINE.pop(p, None) == os.getpid()
     if mine:
-        shutil.rmtree(p, ignore_errors=True)
+        _remove(p)
 
 
 @contextmanager
@@ -95,10 +102,18 @@ def _alive_owner(entry: Path) -> bool:
             m = _OWNER.fullmatch((entry / OWNER_FILE).read_text())
         except (OSError, UnicodeDecodeError):
             m = None
-    if m is None:
-        return False
+    return m is not None and _runs(m)
+
+
+def _runs(m: re.Match) -> bool:
     pid, start = int(m.group(1), 16), int(m.group(2), 16)
     return start != 0 and _start_time(pid) == start
+
+
+def owner_ended(tag: str) -> bool:
+    """``tag`` is an :func:`owner_tag` whose process has ended; False for anything that is not one."""
+    m = _OWNER.fullmatch(f"-{tag}-")
+    return m is not None and not _runs(m)
 
 
 def leftovers(root: str | os.PathLike) -> list[str]:
@@ -118,7 +133,7 @@ def sweep(root: str | os.PathLike) -> list[str]:
         if p.is_symlink() or not p.is_dir():
             p.unlink(missing_ok=True)
         else:
-            shutil.rmtree(p, ignore_errors=True)
+            _remove(p)
         if not os.path.lexists(p):
             gone.append(n)
     return gone
@@ -130,4 +145,4 @@ def _remove_mine() -> None:
         mine = [p for p, pid in _MINE.items() if pid == os.getpid()]
         _MINE.clear()
     for p in mine:
-        shutil.rmtree(p, ignore_errors=True)
+        _remove(p)

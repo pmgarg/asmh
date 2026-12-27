@@ -3,9 +3,9 @@
 :class:`Phase2Product` is what :class:`asmh.verify.product_loop.ProductValidation` composes when the deployed phase is 2 or later
 (``phase=``); with phase 1 nothing here is reached. It adds to every session of :class:`ProductValidationService`:
 
-* **the runtime of the product's category** (:meth:`runner_for`): a CLI_TOOL whose manifest starts it by command name runs in the
+* **the runtime of the product's category** (:func:`native_runner`): a CLI_TOOL whose manifest starts it by command name runs in the
   CLI sandbox, a LIBRARY behind the TEST_HOST adapter in the test-host sandbox; every other product keeps the web sandbox;
-* **the exploratory validation job** (:meth:`extend`): after the session's own journeys, checks and phase 1 exploration, the
+* **the exploratory validation job** (:meth:`Phase2Session.extend`): after the session's own journeys, checks and phase 1 exploration, the
   ``product_explorer`` job runs through the same recorded ``act()`` (browser and API adapters), or the native exploration for a
   CLI or library product. Deterministic policy only: no model is called. The action budget is bounded; an exhausted one is
   INCOMPLETE, so the session is UNVERIFIABLE. Its confirmed findings join the session's findings, so each becomes a defect ticket
@@ -15,7 +15,7 @@
   protected body is not the scenario the suite holds, makes the session UNVERIFIABLE; for a ticket whose scenario no human admitted
   yet, a replay that could not run leaves the phase 1 class-and-place re-check to decide (LLD C13.23, RV14-APV-b).
 
-A session without this record (an injected runner that did not run the job) is UNVERIFIABLE, never PASS: :meth:`verdict`.
+A session without this record (an injected runner that did not run the job) is UNVERIFIABLE, never PASS: :func:`session_verdict`.
 Trusted: the controller's recordings and the committed scenario records (:class:`RegressionSuite` refuses altered, older or foreign
 copies); the manifest is untrusted data."""
 from __future__ import annotations
@@ -23,12 +23,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, canonical_json
+from asmh.core.api import AsmhError, NotFound, ValidationError, canonical_json
 from asmh.verify.cli_runtime import CXX_IMAGE, cli_runner
 from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob,
                                       job_inputs)
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
-                                         native_inputs)
+                                         native_inputs, with_design)
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
 from asmh.verify.testhost_runtime import testhost_runner
@@ -36,6 +36,8 @@ from asmh.verify.testhost_runtime import testhost_runner
 PHASE = 2                       # the phase whose deployment activates this module
 MAX_REPLAYS = 200               # replayed scenarios of one session; more is INCOMPLETE, never silently dropped
 EXPLORATION_FORMAT = "asmh-phase2-exploration/1"
+# what journeys.derive_product_verdict says of an exploration that did not finish, without its cause
+UNFINISHED = ("exploration: MISSING", "exploration: NOT_RUN to completion (action budget exhausted)")
 
 
 def native_adapter(manifest: Mapping) -> str | None:
@@ -77,94 +79,28 @@ class Phase2Product:
     def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
         budget, in another native toolchain image or before a regression test was withdrawn is not current."""
-        native = native_adapter(manifest) if manifest is not None else None
-        return {"exploration": EXPLORATION_FORMAT, "explore_budget": self.explore_budget, "native_budget": self.native_budget,
-                "adapter": native, "native_image": CXX_IMAGE if native else None,
-                **({"withdrawn": sorted(withdrawn)} if withdrawn else {})}
+        return session_identity(manifest, {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "withdrawn": withdrawn})
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
 
-    def runner_for(self, manifest: Mapping, *, judge=None, extend=None, engine=None) -> Callable | None:
-        a = native_adapter(manifest)
-        return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine) if a else None
+    def plan(self, project_id: str, open_tests: Iterable[str]) -> dict:
+        """What one session explores and replays, as data: the verification controller's service runs it from this alone."""
+        wanted, suite = set(open_tests), self.suite(project_id).entries
+        return {"explore_budget": self.explore_budget, "native_budget": self.native_budget,
+                "withdrawn": sorted(i for i, e in suite.items() if e.status == "WITHDRAWN"),
+                "replays": [{"id": sid, "scenario": e.scenario, "handle": e.handle, "admitted": e.status == "ADMITTED"}
+                            for sid, e in sorted(suite.items()) if e.scenario.get("form") != "SESSION_CHECK"
+                            and (e.status == "ADMITTED" or e.status not in ("REJECTED", "WITHDRAWN") and sid in wanted)]}
 
-    # ------------------------------------------------------------------ inside one session
+    def session(self, project_id: str, plan: Mapping) -> "Phase2Session":
+        return Phase2Session(project_id, plan, self.protected_store_of(project_id))
+
     def extend(self, project_id: str, open_tests: Iterable[str], obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
-        """Run the exploratory job and the regression replays on the started product; ``obs`` is updated in place."""
-        if (obs.get("phases") or {}).get("START") != "PASS" or not isinstance(obs.get("exploration"), dict):
-            return                               # the lifecycle already failed: there is no running product to explore
-        native = native_adapter(manifest)
-        _fresh(act)
-        if native:
-            job = NativeExploration(act, native_inputs(manifest), budget=self.native_budget)
-        else:
-            job = ExplorationJob(act, job_inputs(manifest), budget=self.explore_budget)
-        rec = job.run()
-        ex = obs["exploration"]
-        known = {(f.get("class"), _base(f.get("where"))) for f in ex.get("findings") or []}
-        new = [dict(f) for f in rec["findings"] if (f["class"], _base(f.get("where"))) not in known]
-        ex["findings"] = list(ex.get("findings") or []) + new
-        ex["trajectory"] = list(ex.get("trajectory") or []) + [{"action": e["action"], "observation": e["observation"]}
-                                                               for e in job.recorder.entries]
-        ex["incomplete"] = bool(ex.get("incomplete")) or bool(rec["incomplete"])
-        ex["completed"] = not ex["incomplete"] or bool(ex["findings"])
-        ex["budget"] = int(ex.get("budget") or 0) + (self.native_budget if native else self.explore_budget
-                                                     or rec["sweep_actions"] + rec["adaptive_budget"])
-        ex["job"] = {k: rec.get(k) for k in ("profile", "inputs_digest", "complete", "incomplete", "actions", "refused_actions",
-                                             "trajectory_digest", "unconfirmed", "model_usage")}
-        ex["job"]["format"] = EXPLORATION_FORMAT
-        if gone := self.withdrawn(project_id):
-            ex["job"]["withdrawn_regressions"] = gone           # each session names what it no longer replays (CR-0068)
-        obs["replays"] = self._replays(project_id, set(open_tests), act, manifest)
-        known |= {(f["class"], _base(f.get("where"))) for f in new}
-        for r in obs["replays"].values():
-            if r["outcome"] == "RECURRED" and (r["class"], _base(r["where"])) not in known:
-                known.add((r["class"], _base(r["where"])))
-                ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
-                                       "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
-                ex["completed"] = True
+        self.session(project_id, self.plan(project_id, open_tests)).extend(obs, act, manifest)
 
-    def _replays(self, project_id: str, open_tests: set, act, manifest: Mapping) -> dict:
-        out: dict[str, dict] = {}
-        store = self.protected_store_of(project_id)
-        todo = []
-        for sid, e in sorted(self.suite(project_id).entries.items()):
-            admitted = e.status == "ADMITTED"
-            if e.scenario.get("form") == "SESSION_CHECK" or e.status in ("REJECTED", "WITHDRAWN") or not (admitted or sid in open_tests):
-                continue
-            todo.append((sid, e, admitted))
-        for n, (sid, e, admitted) in enumerate(todo):
-            sc, problem = e.scenario, None
-            if admitted:
-                problem, admitted = _admission(store, e)
-            if n >= MAX_REPLAYS:
-                r, problem = {"outcome": "NOT_CHECKED"}, "the session's replay budget is spent"
-            else:
-                _fresh(act)
-                r = replay_native(sc, act) if sc.get("form") == "NATIVE_REPLAY" else replay(sc, act, job_inputs(manifest))
-            if admitted and r["outcome"] == "NOT_CHECKED" and problem is None:
-                problem = (f"the admitted regression test of {sc['class']} at {str(sc.get('where'))[:80]!r} could not be exercised on this "
-                           "build: its page, control, operation or field is missing or did not answer. A person must act: have the build "
-                           "offer it again under the recorded name, or withdraw the test when it no longer applies: "
-                           f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
-            out[sid] = {**r, "scenario": sid, "class": sc["class"], "where": sc.get("where"), "reproduction": sc["steps"],
-                        "admitted": admitted, "problem": problem}
-        return out
-
-    def verdict(self, obs: Mapping, v: Mapping) -> dict:
-        """The session verdict with this phase's own fail-closed reasons (a definite FAIL stays FAIL)."""
-        why = []
-        if (obs.get("phases") or {}).get("START") == "PASS":
-            if ((obs.get("exploration") or {}).get("job") or {}).get("format") != EXPLORATION_FORMAT:
-                why.append("exploratory validation job: NOT_RUN (phase 2, FR-VR-34)")
-            bad = sorted(f"{sid}: {r['problem']}" for sid, r in (obs.get("replays") or {}).items() if r.get("problem"))
-            if bad:
-                why.append(f"regression replay: NOT_RUN for {bad[:5]}")
-        if not why:
-            return dict(v)
-        return {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "reasons": list(v["reasons"]) + why,
-                "only_replays_missing": v["verdict"] == "PASS" and len(why) == 1 and why[0].startswith("regression replay")}
+    def _replays(self, project_id: str, open_tests: Iterable[str], act: Callable[[dict], dict], manifest: Mapping) -> dict:
+        return self.session(project_id, self.plan(project_id, open_tests)).replays(act, manifest)
 
     def regressions(self, regs: Mapping[str, str], obs: Mapping) -> dict:
         """The session's per-ticket regression answers with the replay's: a recurrence always counts, a replay that ran is
@@ -184,6 +120,112 @@ class Phase2Product:
         return out
 
 
+def session_identity(manifest: Mapping | None, plan: Mapping) -> dict:
+    """:meth:`Phase2Product.identity` of a session with this ``plan``."""
+    native = native_adapter(manifest) if manifest is not None else None
+    return {"exploration": EXPLORATION_FORMAT, "explore_budget": plan.get("explore_budget"), "native_budget": plan.get("native_budget"),
+            "adapter": native, "native_image": CXX_IMAGE if native else None,
+            **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {})}
+
+
+def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None) -> Callable | None:
+    a = native_adapter(manifest)
+    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine) if a else None
+
+
+@dataclass(frozen=True)
+class Phase2Session:
+    """The phase 2 part of one product session. ``plan``: :meth:`Phase2Product.plan`, with ``design`` the approved interfaces the exploration
+    reads its rules from, or {"refused": why}; ``store``: the protected store that holds the admitted scenarios."""
+    project_id: str
+    plan: Mapping
+    store: Any
+
+    def extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
+        """Run the exploratory job and the regression replays on the started product; ``obs`` is updated in place."""
+        if (obs.get("phases") or {}).get("START") != "PASS" or not isinstance(obs.get("exploration"), dict):
+            return                               # the lifecycle already failed: there is no running product to explore
+        try:
+            if why := self.plan.get("refused"):
+                raise ValidationError(why)
+            self._extend(obs, act, with_design(manifest, self.plan.get("design")))
+        except ValidationError as e:          # its input was refused: a session that says why, never an exception of the caller's turn
+            obs["phase2_refused"] = str(e)[:500]
+
+    def _extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
+        native, budget = native_adapter(manifest), self.plan["explore_budget"]
+        _fresh(act)
+        if native:
+            budget = self.plan["native_budget"]
+            job = NativeExploration(act, native_inputs(manifest), budget=budget)
+        else:
+            job = ExplorationJob(act, job_inputs(manifest), budget=budget)
+        rec = job.run()
+        ex = obs["exploration"]
+        known = {(f.get("class"), _base(f.get("where"))) for f in ex.get("findings") or []}
+        new = [dict(f) for f in rec["findings"] if (f["class"], _base(f.get("where"))) not in known]
+        ex["findings"] = list(ex.get("findings") or []) + new
+        ex["trajectory"] = list(ex.get("trajectory") or []) + [{"action": e["action"], "observation": e["observation"]}
+                                                               for e in job.recorder.entries]
+        ex["incomplete"] = bool(ex.get("incomplete")) or bool(rec["incomplete"])
+        ex["completed"] = not ex["incomplete"] or bool(ex["findings"])
+        ex["budget"] = int(ex.get("budget") or 0) + (budget or rec["sweep_actions"] + rec["adaptive_budget"])
+        ex["job"] = {k: rec.get(k) for k in ("profile", "inputs_digest", "complete", "incomplete", "actions", "refused_actions",
+                                             "trajectory_digest", "unconfirmed", "model_usage")}
+        ex["job"]["format"] = EXPLORATION_FORMAT
+        if self.plan["withdrawn"]:
+            ex["job"]["withdrawn_regressions"] = list(self.plan["withdrawn"])           # each session names what it no longer replays (CR-0068)
+        obs["replays"] = self.replays(act, manifest)
+        known |= {(f["class"], _base(f.get("where"))) for f in new}
+        for r in obs["replays"].values():
+            if r["outcome"] == "RECURRED" and (r["class"], _base(r["where"])) not in known:
+                known.add((r["class"], _base(r["where"])))
+                ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
+                                       "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
+                ex["completed"] = True
+
+    def replays(self, act: Callable[[dict], dict], manifest: Mapping) -> dict:
+        out: dict[str, dict] = {}
+        for n, e in enumerate(self.plan["replays"]):
+            sid, sc, admitted, problem = e["id"], e["scenario"], e["admitted"], None
+            if admitted:
+                problem, admitted = _admission(self.store, e["handle"], sc)
+            if n >= MAX_REPLAYS:
+                r, problem = {"outcome": "NOT_CHECKED"}, "the session's replay budget is spent"
+            else:
+                _fresh(act)
+                r = replay_native(sc, act) if sc.get("form") == "NATIVE_REPLAY" else replay(sc, act, job_inputs(manifest))
+            if admitted and r["outcome"] == "NOT_CHECKED" and problem is None:
+                problem = (f"the admitted regression test of {sc['class']} at {str(sc.get('where'))[:80]!r} could not be exercised on this "
+                           "build: its page, control, operation or field is missing or did not answer. A person must act: have the build "
+                           "offer it again under the recorded name, or withdraw the test when it no longer applies: "
+                           f"`asmh regressions withdraw {self.project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
+            out[sid] = {**r, "scenario": sid, "class": sc["class"], "where": sc.get("where"), "reproduction": sc["steps"],
+                        "admitted": admitted, "problem": problem}
+        return out
+
+
+def session_verdict(obs: Mapping, v: Mapping) -> dict:
+    """The session verdict with this phase's own fail-closed reasons (a definite FAIL stays FAIL): the job or a replay that did not run, which
+    budget an unfinished exploration spent, a refused input."""
+    why = []
+    if (obs.get("phases") or {}).get("START") == "PASS":
+        if ((obs.get("exploration") or {}).get("job") or {}).get("format") != EXPLORATION_FORMAT:
+            why.append("exploratory validation job: NOT_RUN (phase 2, FR-VR-34)")
+        bad = sorted(f"{sid}: {r['problem']}" for sid, r in (obs.get("replays") or {}).items() if r.get("problem"))
+        if bad:
+            why.append(f"regression replay: NOT_RUN for {bad[:5]}")
+    if why:
+        v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "reasons": list(v["reasons"]) + why,
+             "only_replays_missing": v["verdict"] == "PASS" and len(why) == 1 and why[0].startswith("regression replay")}
+    if spent := ((obs.get("exploration") or {}).get("job") or {}).get("incomplete"):
+        v = {**v, "reasons": [f"exploration: NOT_RUN to completion ({spent})" if r in UNFINISHED else r for r in v["reasons"]]}
+    if refused := obs.get("phase2_refused"):
+        v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "only_replays_missing": False,
+             "reasons": [*v["reasons"], f"phase 2 validation: NOT_RUN ({refused})"]}
+    return dict(v)
+
+
 def _base(where) -> str:
     return str(where or "").replace(" (invalid input)", "")
 
@@ -195,19 +237,19 @@ def _fresh(act: Callable[[dict], dict]) -> None:
         act({"op": "start"})
 
 
-def _admission(store: Any, e) -> tuple[str | None, bool]:
+def _admission(store: Any, handle: str, scenario: Mapping) -> tuple[str | None, bool]:
     """(problem, still admitted) of an ADMITTED scenario from the protected store itself: STALE or disputed there means it needs
     a new review (it then counts like an unadmitted one); a missing or different body is a problem."""
     if store is None:
         return "no protected test store is composed", True
     try:
-        if not store.usable_for_pass(e.handle):
+        if not store.usable_for_pass(handle):
             return None, False
-        body = store.read_body(CONTROLLER, e.handle, purpose="regression replay (FR-VR-38)")
+        body = store.read_body(CONTROLLER, handle, purpose="regression replay (FR-VR-38)")
     except (NotFound, AsmhError) as x:
         return f"the protected test store does not serve it: {type(x).__name__}", True
-    return (None if body == canonical_json(e.scenario) else "the protected body is not this scenario"), True
+    return (None if body == canonical_json(scenario) else "the protected body is not this scenario"), True
 
 
 __all__ = ["ADAPTIVE_ACTIONS_PER_SURFACE", "ADAPTIVE_MAX_ACTIONS", "EXPLORATION_FORMAT", "NATIVE_PROFILE", "PHASE", "PROFILE",
-           "Phase2Product", "REPEATS", "native_adapter"]
+           "Phase2Product", "Phase2Session", "REPEATS", "native_adapter", "native_runner", "session_identity", "session_verdict"]

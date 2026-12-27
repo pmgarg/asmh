@@ -639,7 +639,7 @@ def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
     from tests.dev import kvm_explorer_model_run as E
     from tests.dev import research_level1_run as L
     text = inspect.getsource(DM.test_the_set_with_the_configured_model)
-    order = [text.index(x) for x in ("owner_signed_protocol(PaidRun(K.", "require_protected_runner()", "owner_admits(", "evaluate(")]
+    order = [text.index(x) for x in ("owner_signed_protocol(PaidRun(K.", "PC.with_deployed_keys(K.require_protected_runner)", "owner_admits(", "evaluate(")]
     assert order == sorted(order)
     for mod in (E, L):
         assert f"owner_signed_run(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"], budget_usd=" in inspect.getsource(mod)

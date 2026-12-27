@@ -3,8 +3,9 @@ come from. Used by the E07 trial (kvm_real_e07_body.py) and the free protected r
 
 * **Which suite.** ``governance/acceptance-suites.json`` on the PROTECTED governance ref names, per suite, the SHA-256 of the owner's
   file and the ledger reservations it is for. The owner merges it; the dispatched checkout's copy is never read.
-* **The file.** ``~/asmh-private/<file>`` on the runner, put there by the owner. It is read once its hash matches, its task becomes the
-  request, and its checks reach only the plane's product validation and the QA person. Never uploaded, printed or committed.
+* **The file.** Where the verification controller runs as a service (every protected trial), the owner gives it the file and the QA person's answer
+  (asmh/verify/controller_acceptance.py); this account gets the task, digests and an outline, and is refused while it still has the file. Elsewhere
+  (tests, a local rehearsal) ``~/asmh-private/<file>``, read once its hash matches. Never uploaded, printed or committed.
 * **Who signs.** The QA signer register of the same protected ref (governance/reviewers/qa-signers.json).
 * **What leaves the runner.** The workflow prints its report into a public log. A run whose suite the builder must not see is
   executed by :func:`run_private` in a process of its own whose whole output goes to a file only the owner can read; the workflow gets
@@ -21,7 +22,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, Unavailable
 from tests.dev import protected_ref
@@ -89,11 +90,12 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
     """What a protected trial needs, or AcceptanceRefused before anything is opened or spent. ``suites``, ``signers`` and
     ``require_use`` exist for tests and a local rehearsal; a dispatched run passes none."""
     from asmh.evals.qa_review import load_suite
-    from asmh.verify.api import QaSignerRegister
     row = recorded_suite(reservation, protected_file(SUITES_PATH) if suites is None else suites)
     if row is None:
         raise AcceptanceRefused("no independent acceptance suite is recorded for this reservation on the protected governance ref")
     path = private_dir() / row["file"]
+    if held_by_service():
+        return _from_service(row, path, signers, require_use)
     if path.resolve().is_relative_to(ROOT):
         raise AcceptanceRefused("the acceptance suite lies inside the checkout; the owner keeps it outside")
     try:
@@ -104,18 +106,45 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
         raise AcceptanceRefused(str(exc)) from None
     if loaded["task"] is None:
         raise AcceptanceRefused("the acceptance suite holds no task")
-    if signers is None:
-        def signers():                                    # read again at every use: a key revoked during the run stops counting
-            raw = protected_file(QA_SIGNERS_PATH, patient=False)     # inside a turn of the trial
-            try:
-                return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
-            except (AsmhError, ValueError, KeyError, TypeError) as exc:
-                raise ProtectedRefUnavailable(f"{QA_SIGNERS_PATH} on {GOVERNANCE_REF} is not a valid register "
-                                              f"({type(exc).__name__}): the trial waits until the owner corrects it") from None
+    return _usable(row, loaded, signers, require_use)
+
+
+def _usable(row: Mapping, loaded: Mapping, signers: Any, require_use: str) -> dict:
     # without such a key nobody could ever sign the manifest: the run would spend and then wait for good
-    if not any(e["status"] == "ACTIVE" and e["use"] == require_use for e in getattr(signers(), "entries", ())):
+    if not any(e["status"] == "ACTIVE" and e["use"] == require_use for e in getattr((signers or qa_signers_now)(), "entries", ())):
         raise AcceptanceRefused(f"no ACTIVE {require_use} QA key is registered in {QA_SIGNERS_PATH}, so nobody could sign the manifest")
-    return {"name": row["name"], "loaded": loaded, "signers": signers, "require_use": require_use}
+    return {"name": row["name"], "loaded": loaded, "signers": signers or qa_signers_now, "require_use": require_use}
+
+
+def held_by_service() -> bool:
+    """Where the verification controller runs as a service of its own, it holds the suites and the signed manifests."""
+    from tests.dev.protected_composition import zones_deployed
+    return zones_deployed()
+
+
+def _from_service(row: Mapping, path: Path, signers: Any, require_use: str) -> dict:
+    from tests.dev.protected_composition import look
+    if os.path.lexists(path):
+        raise AcceptanceRefused(f"OWNER: the acceptance suite {row['file']} still lies with the runner's account, which must not read it: give it to "
+                                "the verification service and delete it here (tools/setup_zones.md)")
+    try:
+        loaded = look("acceptance", sha256=row["sha256"])
+    except AsmhError as exc:
+        raise AcceptanceRefused(str(exc)) from None
+    if loaded["task"] is None:
+        raise AcceptanceRefused("the acceptance suite holds no task")
+    return _usable(row, loaded, signers, require_use)
+
+
+def qa_signers_now():
+    """The QA signer register, read again at every use: a key revoked during the run stops counting."""
+    from asmh.verify.api import QaSignerRegister
+    raw = protected_file(QA_SIGNERS_PATH, patient=False)                 # inside a turn of the trial
+    try:
+        return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+    except (AsmhError, ValueError, KeyError, TypeError) as exc:
+        raise ProtectedRefUnavailable(f"{QA_SIGNERS_PATH} on {GOVERNANCE_REF} is not a valid register "
+                                      f"({type(exc).__name__}): the trial waits until the owner corrects it") from None
 
 
 HELDOUT_RESULT = "heldout-result.json"                          # the owner's signed aggregate, beside the acceptance suites
@@ -136,15 +165,18 @@ def verifier_qualification(executor: Any, *, approvals: bytes | None = None, tru
     return HA.qualification_report(private_dir() / HELDOUT_RESULT, approvals, executor, trust)
 
 
-def channel_of(acceptance: Mapping, review_dir: Path):
+def channel_of(acceptance: Mapping, review_dir: Path, service: Any = None):
+    """``service()``: the verification controller's session (asmh.verify.api.VerificationService) where it holds suite and answers."""
     from asmh.evals.qa_review import QaManifestChannel
-    return QaManifestChannel(review_dir, acceptance["signers"], acceptance["loaded"], require_use=acceptance["require_use"])
+    loaded = acceptance["loaded"]
+    answers = None if "suite" in loaded else lambda packet: service().ask("qa_answer", packet=packet, sha256=loaded["file_sha256"])
+    return QaManifestChannel(review_dir, acceptance["signers"], loaded, require_use=acceptance["require_use"], answers=answers)
 
 
 def identity_of(acceptance: Mapping) -> dict:
     """What a trial's identity record and report state about its acceptance: a resume with another suite is another trial."""
     return {"suite": acceptance["name"], "digest": acceptance["loaded"]["digest"], "file_sha256": acceptance["loaded"]["file_sha256"],
-            "checks": len(acceptance["loaded"]["suite"]["checks"]), "qa": acceptance["require_use"]}
+            "checks": acceptance["loaded"]["checks"], "qa": acceptance["require_use"]}
 
 
 def qa_report(p: Any, acceptance: Mapping, channel: Any, isolation: Mapping[str, str]) -> dict:

@@ -1,0 +1,291 @@
+"""What the control plane holds of the verification controller's service (asmh/verify/controller_service.py): stand-ins at the seams that
+the verification plane has (asmh/sched/integration/plane.py). They ask; the service decides, runs and signs. None of them holds a protected
+test's body, a sandbox or a signing certificate of the controller."""
+from __future__ import annotations
+
+import subprocess
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, TreeRefused, Unavailable, ValidationError, agent_repository, record_digest
+from asmh.security.api import call_raised
+from asmh.verify import wire
+from asmh.verify.controller_bodies import BODY_CALLS
+from asmh.verify.controller_service import STORE
+from asmh.verify.cxx_profile import no_result
+from asmh.verify.product_runtime import BROWSER_IMAGE
+from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, VerificationRun, VerificationStopped
+from asmh.verify.signed_evidence import EvidencePublisher
+
+FILES = frozenset({"install", "source_archive"})
+ENDS = {"ExecutorUnavailable": ExecutorUnavailable, "VerificationStopped": VerificationStopped}
+
+
+class VerificationService:
+    """One open session: `call(name, body) -> body` is its connection (asmh.security.api.CallClient)."""
+
+    def __init__(self, call: Callable[[str, bytes], bytes], project: str):
+        self._call, self.project = call, project
+        self.executor = RemoteExecutor(self)
+
+    def ask(self, name: str, **what: Any) -> Any:
+        return wire.decode(self._call(name, wire.encode(what)))
+
+    def candidate(self, pack: bytes) -> str:
+        return wire.decode(self._call("candidate", pack))
+
+    def job(self, kind: str, args: Mapping[str, Any], *, stop: Callable[[], bool] = lambda: False,
+            answer: Callable[[Mapping[str, Any]], Any] | None = None) -> Any:
+        """The result of one job. A service that is gone or was started again meanwhile lost it: an outage, never a result."""
+        def ask(name: str, **what: Any) -> Any:
+            try:
+                return self.ask(name, **what)
+            except (Unavailable, NotFound) as e:
+                raise ExecutorUnavailable(f"the verification service lost this job: {e.detail}") from None
+        number, said = ask("start", kind=kind, args=dict(args)), None
+        while True:
+            got = ask("poll", job=number, stop=bool(stop()), answer=said)
+            said = None
+            if got["state"] == "done":
+                return got["value"]
+            if got["state"] == "error":
+                end = ENDS[got["error"]](got["detail"]) if got["error"] in ENDS else call_raised(got)
+                raise ExecutorUnavailable(f"the verification service lost this job: {end.detail}") if isinstance(end, (Unavailable, NotFound)) else end
+            if got["state"] == "ask":
+                if answer is None:
+                    raise PolicyDenied(f"the verification service asks a question that this job has no answer to ({got.get('kind')})")
+                try:
+                    said = {"number": got["number"], "value": answer(got)}
+                except BaseException:
+                    with suppress(AsmhError, ExecutorUnavailable):           # nobody will answer it: the job ends now
+                        ask("poll", job=number, stop=True, answer=None)
+                    raise
+
+    def store(self, *, operator: Callable[[str], bool] | None = None) -> "RemoteStore":
+        return RemoteStore(self, operator)
+
+
+class RemoteExecutor:
+    """Where the service runs candidates: its identity only. Nothing is run through it from here."""
+
+    def __init__(self, service: VerificationService):
+        self._service = service
+
+    def identity(self) -> dict[str, Any]:
+        try:
+            return self._service.ask("identity")
+        except AsmhError as e:
+            raise ExecutorUnavailable(e.detail) from None
+
+
+class _VacuityJob:
+    """asmh.sched.turns.vacuity_run's job: run in the service, in the service's own sandboxes, whatever executor is named here."""
+
+    def __init__(self, service: VerificationService, principal: Mapping, handle: str):
+        self._service, self._principal, self.handle, self.number = service, dict(principal), handle, None
+
+    def run(self, _executor: Any, *, port: int = 8080, timeout_s: int = 60, launch_env: Mapping[str, str] | None = None,
+            pythonpath: Iterable[str] = (".",)) -> dict[str, Any]:
+        got = self._service.job("vacuity", {"principal": self._principal, "handle": self.handle, "port": port, "timeout_s": timeout_s,
+                                            "launch_env": launch_env, "pythonpath": list(pythonpath)})
+        self.number = got["number"]
+        return got["result"]
+
+
+class RemoteStore:
+    """The project's protected test store by its calls without a body (controller_service.STORE). Everything else is not there."""
+
+    def __init__(self, service: VerificationService, operator: Callable[[str], bool] | None):
+        self._service, self.project_id = service, service.project
+        self.operator_allowed = operator or (lambda _project: False)
+
+    def _ask(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        return self._service.ask("store", method=method, args=list(args), kwargs=kwargs, operator=self.operator_allowed(self.project_id) is True)
+
+    def vacuity_job(self, principal: Mapping, handle: str, purpose: str = "") -> _VacuityJob:
+        return _VacuityJob(self._service, principal, handle)
+
+    def record_vacuity(self, principal: Mapping, run: _VacuityJob, purpose: str = "") -> dict[str, Any]:
+        if run.number is None:
+            raise PolicyDenied("record_vacuity takes a vacuity job that has run")
+        return self._service.ask("record_vacuity", number=run.number)
+
+    def record_qualification_evidence(self, principal: Mapping, handle: str, evidence_ids: Iterable[str], *, candidate: str,
+                                      evidence_problems: Callable[[list[str], str], list[str]], **kw: Any) -> list[str]:
+        ids = list(evidence_ids)
+        bad = list(evidence_problems(ids, candidate) or [])                  # against the evidence store, which is here
+        if bad:
+            raise PolicyDenied("the packet's evidence is not current evidence of this test for this candidate: " + "; ".join(map(str, bad))[:600])
+        return self._ask("record_qualification_evidence", principal, handle, ids, candidate=candidate, **kw)
+
+
+def _analyse_test(self: RemoteStore, *a: Any, timing: Any = None, **kw: Any) -> Any:
+    """``timing``: the routers' port (asmh.verify.performance_calibration.TimingPort); its signed records cross, never the port."""
+    return self._ask("analyse_test", *a, timing=None if timing is None else timing.calibrations.handed(), **kw)
+
+
+def _asked(name: str) -> Callable[..., Any]:
+    def call(self: RemoteStore, *a: Any, **kw: Any) -> Any:
+        return self._ask(name, *a, **kw)
+    call.__name__ = name
+    return call
+
+
+for _name in sorted(STORE - {"record_qualification_evidence", "analyse_test"}):
+    setattr(RemoteStore, _name, _asked(_name))
+setattr(RemoteStore, "analyse_test", _analyse_test)
+
+
+def _called(name: str) -> Callable[..., Any]:
+    def call(self: RemoteStore, **arguments: Any) -> Any:
+        return self._service.ask(name, **arguments)
+    call.__name__ = name
+    return call
+
+
+for _name in sorted(BODY_CALLS):                                     # what a store with bodies here has no need of: its readers look for these
+    setattr(RemoteStore, _name, _called(_name))
+
+
+@dataclass
+class RemoteVerifier:
+    """VerifierService's `verify`, done by the service. `identity_of`: the environment pinned for the project; a run of any other is refused."""
+    service: VerificationService
+    store: Any
+    identity_of: Callable[[], Mapping[str, Any]]
+    semantic_review: Any = None
+    deployed: Any = None                                                     # asmh.verify.controller_phase2_client.Deployed; None: phase 1
+
+    @property
+    def executor(self) -> RemoteExecutor:
+        return self.service.executor
+
+    def verify(self, *, repo: Path, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
+               impact_report: Mapping | None = None, test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
+               stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
+        pinned = record_digest(dict(self.identity_of()))
+        repository, refused = None, None
+        try:
+            repository = self.service.candidate(commit_pack(repo, commit, plan.start_commit))
+        except TreeRefused as e:
+            refused = e.detail
+        except Unavailable as e:
+            raise ExecutorUnavailable(e.detail) from None
+
+        def answer(question: Mapping[str, Any]) -> Any:
+            if question["kind"] in FILES:
+                return None if self.deployed is None else self.deployed.answer(question)
+            if question["kind"] != "semantic_review" or self.semantic_review is None or question["project"] != plan.project_id:
+                return None                                                  # no person to ask: UNVERIFIABLE, never a pass
+            return self.semantic_review.bind(question["project"], question["candidate"])(question["check"], [])
+        got = self.service.job("verify", {
+            "repository": repository, "commit": commit, "plan": plan, "builder": builder, "candidate_run": candidate_run, "verifying_run": verifying_run,
+            "impact_report": impact_report, "test_components": test_components, "protected_handles": sorted(protected_handles),
+            "release_scope": release_scope, "refused": refused, "deployed": self._deployed()}, stop=stop or (lambda: False), answer=answer)
+        run = got["run"]
+        if run.candidate.commit != commit or record_digest(dict(run.executor)) != pinned:
+            raise Unavailable("the verification service answered for another candidate or environment than the one asked for")
+        object.__setattr__(run, "number", got["number"])
+        return run
+
+    def _deployed(self) -> dict[str, Any]:
+        return {"phase": 1, "installs": False} if self.deployed is None else self.deployed.named()
+
+    def profile_checks(self, repo: Path, commit: str, plan: Any, accepted: str | None) -> dict[str, dict]:
+        """asmh.verify.cxx_profile.profile_checks, done by the service."""
+        try:
+            return self.service.job("profile_checks", {"repository": packed(self.service, repo, commit, accepted), "commit": commit, "plan": plan,
+                                                       "accepted": accepted, "deployed": self._deployed()}, answer=self.deployed.answer)
+        except ExecutorUnavailable as e:
+            return no_result(f"{type(e).__name__}: {e}")
+
+
+class RemotePublisher(EvidencePublisher):
+    """Evidence of a run of the service, signed there; stored here as every envelope is, after the store has verified it."""
+
+    def __init__(self, service: VerificationService, store: Any, project_id: str, clock: Callable[[], str], policy_bundle: Any, verifier_version: str,
+                 *, repo: Path | str | None = None):
+        super().__init__(None, store, project_id, clock, policy_bundle, verifier_version)
+        self.service, self.repo = service, repo                              # `repo`: where the commits of the product evidence lie
+
+    def signed(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str], attempt_id: str | None = None) -> list:
+        number = getattr(run, "number", None)
+        if number is None:
+            raise PolicyDenied("the verification service signs evidence for its own runs only")
+        return self.service.ask("publish", number=number, requirement_versions=dict(requirement_versions), suite=dict(suite), attempt_id=attempt_id,
+                                policy_bundle=self.bundle_in_force(), created_at=self.clock())
+
+
+    def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,
+                        obligation_id: str, logs_digest: str, details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:
+        """The service states what its own runs showed; the caller's ``details`` and ``logs_digest`` are not in the record."""
+        if manifest is None or merged is None or self.repo is None:
+            raise PolicyDenied("the verification service signs product evidence for a registered manifest, a merge tree and a known repository only")
+        ask = dict(record=manifest.record, signed=manifest.signed, requirement=dict(requirement), candidate=candidate, candidate_digest=candidate_digest,
+                   merged=merged, suite=dict(suite), environment_digest=environment_digest, obligation_id=obligation_id, attempt_id=attempt_id,
+                   policy_bundle=self.bundle_in_force(), created_at=self.clock())
+        try:
+            envelope = self.service.ask("publish_journey", **ask)
+        except NotFound:                                                     # the commit was never shown to this service
+            self.service.ask("commit", repository=self.service.candidate(commit_pack(self.repo, candidate, None)), commit=candidate)
+            envelope = self.service.ask("publish_journey", **ask)
+        return self.store.append_evidence(envelope)
+
+
+class RemoteProduct:
+    """Where and how the service runs a whole product; stands at ProductValidation's `remote`."""
+
+    def __init__(self, service: VerificationService):
+        self.service = service
+
+    def _environment(self, browser: bool) -> dict[str, Any]:
+        try:
+            return self.service.ask("product_environment", browser=browser)
+        except AsmhError as e:
+            raise ExecutorUnavailable(e.detail) from None
+
+    def identity(self) -> dict[str, Any]:
+        env = self._environment(False)
+        return {**env["sandbox"], "isolation": env["isolation"]}
+
+    def image_id(self, tag: str) -> str:
+        env = self._environment(tag == BROWSER_IMAGE)
+        return {env["image"] or RUNNER_IMAGE: env["image_id"], env["browser_image"]: env["browser_image_id"]}[tag]
+
+    def run(self, repo: Path | str, commit: str, record: Mapping, signed: Mapping | None, *, packaged: bool, replay: bool,
+            judge: Callable[[Mapping, list], Any] | None, browser: bool, phase2: Mapping | None = None,
+            dependencies: Callable[..., Any] | None = None) -> tuple:
+        """``phase2``: asmh.verify.phase2_product.Phase2Product.plan of the session; ``dependencies``: what installs its admitted dependencies."""
+        def answer(question: Mapping[str, Any]) -> Any:
+            if question["kind"] == "install" and dependencies is not None:
+                from asmh.verify.controller_phase2_client import handed_over
+                return handed_over(dependencies, question)
+            return judge(question["check"], question["observations"]) if question["kind"] == "judged" and judge is not None else None
+        return self.service.job("product", {
+            "repository": packed(self.service, repo, commit), "commit": commit, "record": record, "signed": signed, "packaged": packaged, "replay": replay,
+            "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None}, answer=answer)
+
+
+def packed(service: VerificationService, repo: Path | str, commit: str, start: str | None = None) -> str:
+    """The name under which the service holds the commit (and ``start``) from now on."""
+    try:
+        return service.candidate(commit_pack(repo, commit, start))
+    except Unavailable as e:
+        raise ExecutorUnavailable(e.detail) from None
+
+
+def commit_pack(repo: Path | str, commit: str, start: str | None) -> bytes:
+    """The commit and all it stands on, as git's own pack; :class:`TreeRefused` when the repository is none that can be used."""
+    with agent_repository(repo) as own:
+        env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+        names = "\n".join(c for c in (commit, start) if c) + "\n"
+        r = subprocess.run(["git", "-C", str(own.dir), "pack-objects", "--revs", "--stdout", "-q"], input=names.encode(), capture_output=True,
+                           env=env, timeout=600)
+    if r.returncode:
+        raise ValidationError(f"the candidate's commit cannot be read from its repository: {r.stderr.decode(errors='replace')[:300]}")
+    return r.stdout
+
+
+__all__ = ["RemoteExecutor", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService", "commit_pack", "packed"]

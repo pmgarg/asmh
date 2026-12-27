@@ -200,14 +200,17 @@ def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualific
     monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": True, "problems": []})
     from tests.dev import protected_composition as PC       # the deployed signer has its own tests (test_ir_protected_composition)
     monkeypatch.setattr(PC, "operations_project", lambda: "ops")
-    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
-                                                                             close=lambda: None))
+    executor = SimpleNamespace(identity=dict)
+    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(verifier=verifier, keys=None, close=lambda: None))
+    monkeypatch.setattr(PC, "ControllerZone", lambda **kw: SimpleNamespace(
+        producer=producer, service=SimpleNamespace(project=kw["project"], executor=executor, store=lambda **kw: SimpleNamespace(
+            suite_digest=lambda: "sha256:" + "0" * 64)), report=dict, close=lambda: None))
     exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
                                      policy=policy, at_probe=planes.append,
                                      acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
     assert isinstance(exc, ProbeReached), exc
     assert report["verifier_qualification"] == {"in_force": True, "problems": []}          # stated before the first call
-    assert len(asked) == 1 and callable(asked[0].identity)
+    assert asked == [executor]
     (plane,) = planes
     ops = plane.cp.owner_operations
     assert isinstance(ops, OwnerOperations) and ops.trust_of is K.owner_trust and ops.dir == tmp_path / "s" / "owner-operations"
@@ -399,11 +402,11 @@ def test_no_driver_probes_before_protection():
     from tests.dev import kvm_real_protected_e05 as E
     assert not hasattr(K, "probed_real_model")
     src = inspect.getsource(K._drive) + inspect.getsource(E)
-    assert "protocol_probe(" not in src and "require_protected_runner()" in inspect.getsource(K._drive)
+    assert "protocol_probe(" not in src and "PC.with_deployed_keys(require_protected_runner)" in inspect.getsource(K._drive)
     for of in (K._drive, E):                     # the finished product's microVM is tried before the trial opens
         text = inspect.getsource(of)
-        assert text.index("require_protected_runner()") < text.index("require_product_vm(") < text.index("drive_trial(ledger_run"), of
-    assert "require_protected_runner()" in inspect.getsource(E) and "data_protection_required=True" in inspect.getsource(E)
+        assert text.index("with_deployed_keys(") < text.index("require_product_vm(") < text.index("drive_trial(ledger_run"), of
+    assert "with_deployed_keys(K.require_protected_runner)" in inspect.getsource(E) and "data_protection_required=True" in inspect.getsource(E)
 
 
 def test_a_product_that_would_not_run_in_a_microvm_stops_the_trial_before_it_opens(monkeypatch, tmp_path):
