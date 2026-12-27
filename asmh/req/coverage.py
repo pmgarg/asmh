@@ -962,7 +962,7 @@ _EXIT_0 = re.compile(r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:i
 _REQUEST = re.compile(r"\b(?:GET|HEAD|POST|PUT|PATCH|DELETE)\b\s*(?:`|\"|')?/", re.IGNORECASE)
 # ... and of one that was not, or that may not have been: a message about it, a state that stays as it was
 _NOT_SAID = re.compile(r"\b(?:message|error|warning|hint|notice|dialog|alert|explanation|reason|help|problem|invalid|wrong|unsupported|unknown|stay|stays|remains?|"
-                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous|log|logs|protocol|audit\w*|history|quarantine\w*)\b", re.IGNORECASE)
+                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous|log|logs|protocol|audit\w*|history|quarantine\w*|refused|rejected|not (?:supported|accepted|allowed|taken|read|imported|possible|valid))\b", re.IGNORECASE)
 _BEFORE = re.compile(r"\b(?:old|older|former|previous|backup|legacy|migrat\w*)\b", re.IGNORECASE)
 _FETCHES = re.compile(r"\b(?:GET|HEAD|DELETE)\b\s*(?:`|\"|')?/|\baccept\s*:", re.IGNORECASE)
 _ANYTHING = {_stem(w) for w in ("api", "service", "app", "application", "system", "client", "user", "tool", "server", "accept", "only", "run", "send", "with", "post", "put")}
@@ -970,10 +970,13 @@ _ANYTHING = {_stem(w) for w in ("api", "service", "app", "application", "system"
 
 def _was_taken(then: str, about: str, brought: str) -> bool:
     """Whether a Then certainly says that the input was taken: the request of the When (``brought``) is answered with a 2xx status or exit
-    code 0, or something is said to be stored, or the very thing it brought to be accepted or created; and nothing beside it speaks of an error, a message or a state that stays."""
+    code 0, or something is said to be stored, or the very thing it brought to be accepted or created; and nothing beside it speaks of an error, a message or a state that stays, denies
+    anything but such a word ("no error is shown"), or quotes a text."""
     from asmh.req.constraints import named_statuses
+    then = re.sub(r"\bwithout (?:an?y? )?(?:errors?|warnings?|problems?|messages?)\b", "", then, flags=re.IGNORECASE)
     clauses = _clauses(_mask(then))
-    if any(_NOT_SAID.search(t) and not negated for t, negated in clauses):
+    # V-XAA-05: "HTTP 200 with a body that says that the format is not supported", 'exit code 0 and the line "skipped: a.xlsx"'
+    if any(bool(_NOT_SAID.search(t)) is not negated for t, negated in clauses if negated or _NOT_SAID.search(t)) or _QUOTE.search(then):
         return False
     if statuses := named_statuses(then, about):
         return all(n[0] == "2" for n in statuses) and not _REQUEST.search(then)      # a later "GET /notes answers HTTP 200" is another request

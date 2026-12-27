@@ -93,9 +93,10 @@ class VacuityRun:
     job the store did not issue, a job used twice, and a test whose record or body changed since the job; the store
     writes the result's binding itself."""
 
-    __slots__ = ("handle", "_record", "_body", "_binding", "_ticket", "_ran")
+    __slots__ = ("handle", "_record", "_body", "_binding", "_ticket", "_ran", "_capacities")
 
-    def __init__(self, handle: str, record: Mapping, body: bytes, ticket: str) -> None:
+    def __init__(self, handle: str, record: Mapping, body: bytes, ticket: str, capacities: Iterable[Mapping] = ()) -> None:
+        self._capacities = tuple(capacities)              # the bounds of the criterion, from the recorded analysis of this body
         self.handle, self._record, self._body, self._ticket, self._ran = handle, record, body, ticket, None
         self._binding = vacuity_binding(record, body)
 
@@ -111,7 +112,7 @@ class VacuityRun:
             pythonpath: Iterable[str] = (".",)) -> dict:
         from asmh.verify.test_analysis import null_candidate_runs
         res = dict(null_candidate_runs(executor, self._record, self._body, port=port, timeout_s=timeout_s,
-                                       launch_env=launch_env, pythonpath=pythonpath),
+                                       launch_env=launch_env, pythonpath=pythonpath, capacities=self._capacities),
                    body_digest=bytes_digest(self._body))
         self._ran = {"result": res, "ran_with": {"port": int(port), "launch_env": dict(launch_env or {}),
                                                  "pythonpath": list(pythonpath), "timeout_s": int(timeout_s),
@@ -135,6 +136,16 @@ class _Entry:
     # CR-0024: {"semantic_review": "HUMAN" | "AUTOMATED_RULE" (of the bound TEST_REVIEW), "analysis": {...},
     # "vacuity": {...}} (the controller's deterministic checks; results only)
     notes: dict = field(default_factory=dict)
+
+
+def _analysis(e: _Entry) -> Mapping:
+    """The recorded analysis of the body as it is now, or {}."""
+    a = e.notes.get("analysis") or {}
+    return a if a.get("body_digest") == bytes_digest(e.body) else {}
+
+
+def _capacities(e: _Entry) -> list[dict]:
+    return copy.deepcopy(list(_analysis(e).get("capacities") or ()))
 
 
 @dataclass(frozen=True)
@@ -355,7 +366,8 @@ class ProtectedTestStore:
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
         v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
-                                     launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
+                                     launch_env=launch_env, pythonpath=pythonpath, capacities=_capacities(e)),
+                 body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
 
@@ -369,7 +381,7 @@ class ProtectedTestStore:
         the test still has the body that ran. Results only, as ``vacuity_check``."""
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
-        job = VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body), secrets.token_hex(16))
+        job = VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body), secrets.token_hex(16), _capacities(e))
         self._vacuity_tickets[job._ticket] = (handle, job.binding)
         return job
 
@@ -681,7 +693,7 @@ class ProtectedTestStore:
             raise ValidationError("a qualification review needs at least one candidate evidence id")
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValidationError("the candidate the evidence is for is required")
-        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body, analysis=_analysis(e))
         if not ok:
             raise PolicyDenied(f"no qualification packet for a test whose vacuity is not verified (CP19-02): {why}")
         if not callable(evidence_problems):
@@ -703,7 +715,7 @@ class ProtectedTestStore:
         """CP19-02: test_analysis.vacuity_verdict over this test's recorded vacuity result (NOT_RUN when none)."""
         from asmh.verify.test_analysis import vacuity_verdict
         e = self._entry(handle)
-        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body, analysis=_analysis(e))
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,

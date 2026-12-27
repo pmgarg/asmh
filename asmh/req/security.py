@@ -88,6 +88,10 @@ _NONE_OF_IT = re.compile(
 _TURNED_AWAY = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|cannot|can['’]?t|can not|(?:may|must|is|are) not|blocked|forbidden|errors?|only|unless|until)\b", re.IGNORECASE)
 
 
+_A_STATUS = r"(?:an?\s+|the\s+)?(?:HTTP\s+)?(?:status\s+(?:code\s+)?)?[1-5]\d\d\b"
+_DENIED = re.compile(rf"\b(?:not|never|neither|no|instead of|rather than|without)\s+(?:with\s+)?{_A_STATUS}(?:\s*(?:,\s*(?:or|and|nor)?|/|or|and|nor)\s*{_A_STATUS})*", re.IGNORECASE)
+
+
 def spoken(text: Any) -> str:
     return " ".join(re.sub(r"[_/`\"“”]+", " ", str(text or "")).split())
 
@@ -124,9 +128,10 @@ def certain(rid: str, data: Mapping[str, Any], parent: Mapping[str, Any] | None 
         return f"requirement {rid} has data class {data['data_class']}"
     for c in data.get("acceptance_criteria") or ():
         if isinstance(c, Mapping) and (wanted is None or c.get("id") in wanted):
-            names = named_statuses(c.get("then"), f"{c.get('given')} {c.get('when')} {c.get('then')}")
-            shown = [n for n in names if n in ("401", "403", "407") and not re.search(rf"\bnot\s+(?:an?\s+)?(?:HTTP\s+)?{n}\b", str(c["then"]))]
-            if shown and not any(n[0] == "2" for n in names):            # "200, not 401 or 403" shows a success
+            # V-XAA-03: "200 for the owner and 403 for anybody else" shows the refusal too; only a status that is denied is left out
+            then = _DENIED.sub(" ", str(c.get("then") or ""))
+            shown = [n for n in named_statuses(then, f"{c.get('given')} {c.get('when')} {then}") if n in ("401", "403", "407")]
+            if shown:
                 return f"criterion {c['id']} shows HTTP {shown[0]} (authentication or authorization)"
     return None
 

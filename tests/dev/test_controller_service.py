@@ -187,7 +187,9 @@ FILES = {"server.py", "app/main.py", "pkg/__main__.py", "start.sh", "dist/x.jar"
     ["npm", "start"], ["npm", "run", "serve:web"], ["npm", "start", "--", "--port", "80"], ["env", "PORT=8080", "python", "server.py"],
     ["/usr/bin/env", "python3", "server.py"], ["env", "APP_MODE=x y", "npm", "start"], ["python", "-W", "error", "server.py"],
     ["python", "-X", "utf8", "-u", "server.py"], ["bash", "-e", "start.sh"], ["bash", "-euo", "pipefail", "start.sh"],
-    ["node", "--enable-source-maps", "index.js"], ["python", "pkg"], ["ruby", "server.py"], ["python3.12", "/ws/pkg"]])
+    ["node", "--enable-source-maps", "index.js"], ["python", "pkg"], ["env", "NODE_ENV=production", "node", "index.js"],
+    ["env", "NODE_ENV=production", "npm", "start"], ["env", "DATABASE_PATH=/ws/x", "STATIC_PATH=s", "PYTHONUNBUFFERED=1", "ENV=prod", "python", "server.py"],
+    ["python", "-Wd", "-Xutf8", "server.py"], ["npm", "run", "env:start"], ["ruby", "server.py"], ["python3.12", "/ws/pkg"]])
 def test_a_start_command_of_the_candidates_own_program(argv):
     assert start_command_problem(argv, FILES) == ""
 
@@ -196,7 +198,8 @@ def test_a_start_command_of_the_candidates_own_program(argv):
     [], ["python", "-I", "-c", "print(1)"], ["python", "-c", "print(1)", "server.py"], ["python", "-Ic", "print(1)", "server.py"],
     ["python", "-m", "http.server"], ["python", "/protected/x.py"], ["python", "../server.py"], ["python"], ["sh", "-c", "python server.py"],
     ["/tmp/evil", "server.py"], ["awk", "BEGIN{}", "server.py"], ["node", "-e", "1", "server.py"], ["env", "-S", "python -c 1", "server.py"],
-    ["npm", "install"], ["npm", "exec", "x"], ["npm", "start", "--node-options=--import=data:text/javascript,1"], ["npm", "run"],
+    ["npm", "run", "env", "--", "node", "-e", "1"], ["npm", "run", "env"], ["env", "npm_config_script_shell=/x", "npm", "start"],
+    ["env", "PS4=$(x)", "bash", "-x", "start.sh"], ["python", "-c1", "server.py"], ["npm", "install"], ["npm", "exec", "x"], ["npm", "start", "--node-options=--import=data:text/javascript,1"], ["npm", "run"],
     ["npm", "--prefix", "/x", "start"], ["env", "PORT=1"], ["env", "-i", "python", "server.py"], ["env", "PORT=1", "python", "-c", "1"],
     ["env", "NODE_OPTIONS=--import data:text/javascript,1", "node", "index.js"], ["env", "BASH_ENV=$(x)", "bash", "start.sh"],
     ["env", "PYTHONPATH=/x", "python", "server.py"], ["env", "PATH=/x", "python", "server.py"], ["env", "LD_PRELOAD=/x", "python", "server.py"],
