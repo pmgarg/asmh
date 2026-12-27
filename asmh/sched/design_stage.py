@@ -578,7 +578,8 @@ class DesignStagePredicates:
 
     def interface_reviews_resolved(self, ctx: GuardContext):
         pid = _project_of(ctx)
-        comp, _ = compilation_of(current_design_record(ctx.view, pid))
+        design = current_design_record(ctx.view, pid)
+        comp, _ = compilation_of(design)
         current = {i["id"]: i for i in (comp or {}).get("interfaces", [])}
         now = self.clock()
         bad = []
@@ -587,6 +588,8 @@ class DesignStagePredicates:
             old = current.get(iface.get("id"))
             if old is None or record_digest(old) == record_digest(iface):
                 continue                                     # a new interface, or no change
+            if design is not None and c.last_seq < design.last_seq:
+                continue        # FR-02-6: the design was written after it and is the only source of its interfaces
             if granted_on(ctx.view, pid, "REVIEW", c.entity_id, content_digest(c.data), now) is None:
                 bad.append(c.entity_id)
         return not bad, f"interface changes awaiting REVIEW: {bad}"
@@ -885,14 +888,12 @@ def unsaid_too_often(view, project_id: str, refusal_id: str, unsaid: list[dict[s
 
 
 def say_it_again(view, project_id: str, refusal_id: str) -> str:
-    """What to do for an author who cannot say an effect or event for certain. An agent's call is named by its content
-    (proposal_tool.envelope_ids): the same call again gets the stored refusal and is never counted, so each one needs its own rationale."""
+    """What to do for an author who cannot say an effect or event for certain."""
     base = _design_base(view, project_id)
     rows = [p.entity_id for p in _refusals(view, project_id) if p.data.get("base") == base and p.data.get("unsaid")]
     n = 1 + (rows.index(refusal_id) if refusal_id in rows else len(rows))                  # a repeat after a stop is told the same
     return (f"if neither the request nor a criterion tells what an effect or event named below is, submit the design again as it is, with a "
-            f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked. The same call without a new "
-            "rationale only gets this answer again")
+            f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked")
 
 
 def record_design_refusal(engine, project_id: str, refusal_id: str, compilation: Any, why: list[str], *, unsaid: list[dict[str, str]], run_id: str,

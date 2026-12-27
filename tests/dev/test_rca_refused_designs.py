@@ -503,20 +503,23 @@ def test_the_refusals_are_counted_for_each_wording(wd):  # noqa: F811
 
 
 def test_an_agent_that_does_as_it_is_told_gets_its_question_to_the_owner(wd):  # noqa: F811
-    """An agent's call is named by its content (envelope_ids): BEFORE, the same design again got the stored refusal and never counted."""
+    """An agent's call is named by its content and by how often that was refused (envelope_ids, as the runtime counts it): BEFORE, the
+    same design again got the stored refusal and never counted."""
     import re
+    from collections import Counter
 
     from asmh.adapters.proposal_tool import envelope_ids
     run, p = live_run(wd), pipeline(wd)
-    kind, body = "design_compilation.submit", {"compilation": contract(design(wd), **_effect(OPEN))}
+    kind, body, refused = "design_compilation.submit", {"compilation": contract(design(wd), **_effect(OPEN))}, Counter()
 
-    def call(rationale):
-        pid, key = envelope_ids(run.run_id, kind, {"entity": "artifact"}, body, rationale)
+    def call(rationale, again=False):
+        pid, key = envelope_ids(run.run_id, kind, {"entity": "artifact"}, body, rationale, refused[rationale] - again)
+        refused[rationale] += not again
         return p.accept(run, proposal(run, kind, body, proposal_id=pid, idempotency_key=key, **({"rationale": rationale} if rationale else {})))
     said = None
     for n in range(1, DS.MAX_UNSAID_REFUSALS + 1):
         why = errors(call(said))
-        assert errors(call(said)) == why                                 # the same call: the same answer, and it does not count
+        assert errors(call(said, again=True)) == why                     # one call delivered twice: one answer, counted once
         said = re.search("begins with `(not known, refused [0-9]+ times)`", why).group(1)
         assert str(n) in said
     assert call(said)["status"] == "ACCEPTED" and _gaps(wd)

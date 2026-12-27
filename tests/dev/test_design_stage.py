@@ -459,6 +459,24 @@ def test_only_the_latest_contract_of_an_interface_is_in_force():
     assert not g(w.ctx())[0]
 
 
+def test_a_design_written_after_a_contract_replaces_it():
+    """FR-02-6: the revised design is the only source of its interfaces; the contract sent with the design before it asks for no
+    REVIEW (nobody was asked for one: the project stopped at P07 for good)."""
+    w = World()
+    g = preds().interface_reviews_resolved
+    first = w.compilation()
+    rid, rec = w.design(first)
+    contract = dict(copy.deepcopy(example("artifacts", "interface-contract")), project_id=w.prj, interface=first["interfaces"][0])
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, contract, project_id=w.prj, actor=EXPERT, idempotency_key="a")
+    revised = copy.deepcopy(first)
+    revised["interfaces"][0]["signature"] = {"key0": "z"}
+    w.design(revised, rid, rec.version)
+    assert g(w.ctx())[0]
+    c = DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, contract, project_id=w.prj, actor=EXPERT, idempotency_key="b")
+    ok, why = g(w.ctx())                                      # the same words sent after the revision are a change of it
+    assert not ok and c.entity_id in why
+
+
 def comparison(w, alternatives, selected=None):
     cmp_ = copy.deepcopy(example("artifacts", "architecture-comparison"))
     cmp_.update(project_id=w.prj, alternatives=alternatives)

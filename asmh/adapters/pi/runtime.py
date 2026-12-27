@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -201,6 +202,7 @@ class Runtime:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
         self.outputs: dict[str, dict[str, Any]] = {}
+        self.refused: Counter[str] = Counter()       # proposal (its first idempotency key) -> how often it was REJECTED in this run
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
         # the harness's own files (.asmh/: long outputs): in the outputs of a run whose workspace is read-only
@@ -466,10 +468,12 @@ class Runtime:
                 tgt = dict(target) if target is not None else PT.default_target(kind)
                 rationale = args.get("rationale") if isinstance(args.get("rationale"), str) else None
                 rationale = rationale[:4000] if rationale else None
-                pid, key = PT.envelope_ids(self.cfg["run_id"], kind, tgt, body, rationale)
+                first = PT.envelope_ids(self.cfg["run_id"], kind, tgt, body, rationale)[1]
+                pid, key = PT.envelope_ids(self.cfg["run_id"], kind, tgt, body, rationale, self.refused[first])
                 try:
                     ack = self.shim.propose(kind, tgt, body, rationale=rationale,
                                             proposal_id=pid, idempotency_key=key)
+                    self.refused[first] += ack.get("status") == "REJECTED"
                     shown = dict(ack)
                     if ack.get("status") == "REJECTED" and schema is not None and any(
                             isinstance(e, Mapping) and str(e.get("message", "")).startswith("schema:")

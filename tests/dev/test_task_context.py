@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import types
 import re
 from pathlib import Path
 
@@ -291,6 +292,37 @@ def test_a_builder_context_carries_no_protected_test_reference_criterion_or_grad
                                  {"project_id": p.prj, "content": {"interfaces": [], "requirements": [rid]}},
                                  project_id=p.prj, actor=SVC, idempotency_key=new_id("evt"),
                                  expected_version=rec.version)
+
+
+def test_a_contract_older_than_the_design_in_force_is_shown_only_when_it_says_the_same(p):
+    """FR-02-6: the design was revised and only one of its two contracts still says what it says."""
+    from asmh.sched import design_stage as DS
+    from tests.dev.test_integration_flow import DESIGNER, ROOT, compilation
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    p.tick()
+    first = compilation(p, ("IF-APPROVE", "IF-REJECT"))
+    did = manual_design(p, first)
+    sample = json.loads((ROOT / "asmh/schemas/examples/artifacts/interface-contract/valid-min.json").read_text())
+
+    builder = types.SimpleNamespace(entity_id=p.task_of("DESIGN").entity_id, data=_builder_task(p, p.task_of("DESIGN"), rid))
+
+    def send(iface):
+        return DS.put_artifact(p.eng, DS.INTERFACE_CONTRACT, dict(sample, project_id=p.prj, interface=iface), project_id=p.prj,
+                               actor=DESIGNER, idempotency_key=new_id("evt")).entity_id
+    kept, changed = (send(i) for i in first["interfaces"])
+    revised = json.loads(json.dumps(first))
+    revised["interfaces"][1]["signature"] = {"key0": "another"}
+    manual_design(p, revised, rid=did, version=p.proj("record:design_compilation", did).version)
+    shown = " ".join(contents(p, builder)["contents"])
+    assert kept in shown and changed not in shown
+    again = send(revised["interfaces"][1])
+    shown = " ".join(contents(p, builder)["contents"])
+    assert again in shown and kept in shown and changed not in shown
 
 
 def test_protected_leaks_matches_whole_texts_and_distinctive_lines_but_not_public_ones():
