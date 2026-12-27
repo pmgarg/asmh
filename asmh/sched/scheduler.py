@@ -361,8 +361,9 @@ class Scheduler:
                  rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
                  on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
                  call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-                 hold: Callable[[], Any] | None = None):
+                 hold: Callable[[], Any] | None = None, run_stands: Callable[[str], bool | None] | None = None):
         self.engine, self.project_id = engine, project_id
+        self.run_stands = run_stands           # phase 2 (S2.7.2): may what the task's runs did stand; None: a person decides first
         self.max_live, self.call_reservation, self.hold = max_live, call_reservation, hold
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self._rng = rng or random.SystemRandom()
@@ -491,11 +492,13 @@ class Scheduler:
             pass                                           # another pass recorded it first; the next tick re-checks
 
     def _ends(self, t, moved: dict[str, list[str]]) -> bool:
-        """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it."""
+        """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it. What T12 would
+        have asked about the lost run is asked first: while a person decides it neither ends nor runs, after their no it runs again."""
         with self.engine.store.read() as u:
             why = accepted_work(ReadView(u), t)
-        if why is None:
-            return False
+        stands = why is not None and (self.run_stands is None or self.run_stands(t.entity_id))
+        if stands is not True:
+            return stands is None
         try:
             t = self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": why}, expected_version=t.version,
                                         project_id=self.project_id, actor=SCHEDULER, note=f"no further run: {why}")
