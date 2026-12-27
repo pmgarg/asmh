@@ -867,5 +867,60 @@
   },
   "operation": "POST /add",
   "body": "def test_c():\n    body = {'a': -4, 'b': 2}\n    s, b = _call('POST', '/add', body)\n    rest = dict(body)\n    rest.pop('a')\n    _call('POST', '/add', rest)\n    assert s == 200\n    assert b['sum'] == -2\n"
+ },
+ {
+  "what": "V-WA-04 two requests, only the second asserted",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=2 and then GET /add?a=2&b=-4",
+   "then": "the second response is HTTP 200 with JSON body {\"sum\": -2}"
+  },
+  "operation": "GET /add",
+  "body": "def add(a, b):\n    return _call('GET', f'/add?a={a}&b={b}')\ndef test_c():\n    add(-4, 2)\n    s, b = add(2, -4)\n    assert s == 200\n    assert b['sum'] == -2\n"
+ },
+ {
+  "what": "V-WA-04 two requests, the first kept in a name",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=2 and then GET /add?a=2&b=-4",
+   "then": "the second response is HTTP 200 with JSON body {\"sum\": -2}"
+  },
+  "operation": "GET /add",
+  "body": "def add(a, b):\n    return _call('GET', f'/add?a={a}&b={b}')\ndef test_c():\n    first = add(-4, 2)\n    s, b = add(2, -4)\n    assert s == 200\n    assert b['sum'] == -2\n"
+ },
+ {
+  "what": "V-WA-04 two requests, the same one twice",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends GET /add?a=-4&b=2 and then GET /add?a=2&b=-4",
+   "then": "the second response is HTTP 200 with JSON body {\"sum\": -2}"
+  },
+  "operation": "GET /add",
+  "body": "def add(a, b):\n    return _call('GET', f'/add?a={a}&b={b}')\ndef test_c():\n    add(2, -4)\n    s, b = add(2, -4)\n    assert s == 200\n    assert b['sum'] == -2\n"
+ },
+ {
+  "what": "V-WA-04 two bodies, only the second asserted",
+  "taken": true,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /add with the JSON body {\"a\": -4, \"b\": 2} and then POST /add with the JSON body {\"a\": 2, \"b\": -4}",
+   "then": "the second response is HTTP 200 with JSON body {\"sum\": -2}"
+  },
+  "operation": "POST /add",
+  "body": "def add(a, b):\n    return _call('POST', '/add', {'a': a, 'b': b})\ndef test_c():\n    add(-4, 2)\n    s, b = add(2, -4)\n    assert s == 200\n    assert b['sum'] == -2\n"
+ },
+ {
+  "what": "V-WA-04 two bodies, the same one twice",
+  "taken": false,
+  "criterion": {
+   "given": "the service is running",
+   "when": "a client sends POST /add with the JSON body {\"a\": -4, \"b\": 2} and then POST /add with the JSON body {\"a\": 2, \"b\": -4}",
+   "then": "the second response is HTTP 200 with JSON body {\"sum\": -2}"
+  },
+  "operation": "POST /add",
+  "body": "def add(a, b):\n    return _call('POST', '/add', {'a': a, 'b': b})\ndef test_c():\n    add(2, -4)\n    s, b = add(2, -4)\n    assert s == 200\n    assert b['sum'] == -2\n"
  }
 ]

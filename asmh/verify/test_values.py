@@ -472,6 +472,7 @@ class Flow:
         self.somewhere: list[Credit] = []                                  # found somewhere in the answer, where the criterion states an order
         self.loose: list[str] = []                                          # comparisons that would let a wrong value pass
         self.bodies: list[dict | frozenset] = []                            # what goes into requests: whole, or only the names of its fields
+        self.requests: set = set()                                          # what goes into calls, whether or not their answer is asserted
         for x in ast.walk(tree):
             if isinstance(x, ast.Import):
                 self.imports.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in x.names})
@@ -880,6 +881,8 @@ class Flow:
             return NOTHING, "loop"
         ends = isinstance(st, (ast.Return, ast.Raise)) or _fails(st) or isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) \
             and call_name(st.value.func) in ("skip", "skipTest", "xfail", "exit", "_exit", "importorskip")
+        if isinstance(st, (ast.Expr, ast.Assign)) and isinstance(st.value, ast.Call):
+            self._sends(st.value, sc)
         out = [self._called([st], sc, seen)]
         if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
             out.append(self._unittest(st.value, sc))
@@ -1591,6 +1594,14 @@ class Flow:
             self.answers.append(out)
         self.answered, self.got, self.seen = held
         return out
+
+    def _sends(self, call: ast.Call, sc: Scope) -> None:
+        """What a statement sends whose answer nothing may ever look at: the first of two requests of a When."""
+        held = self.answered, self.got, self.seen
+        self.answered, self.got, self.seen = False, {"": set(), "sent": set()}, set()
+        self._follow(call, sc, (), "")
+        self.requests |= self.got["sent"]
+        self.answered, self.got, self.seen = held
 
     # ---- the flow of one expression
     def _root(self, f: ast.AST) -> str:
