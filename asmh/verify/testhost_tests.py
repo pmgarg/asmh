@@ -369,11 +369,14 @@ def null_library_runs(body: bytes) -> dict:
         return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
     what = "commands" if "command" in spec else "libraries"
     runs = {n: judge(spec, act, _fast_enough)[0] for n, act in (null_commands(spec) if "command" in spec else NULL_LIBRARIES).items()}
-    runs["always_one_answer"] = "PASS" if any(judge(spec, act, _fast_enough)[0] == "PASS" for act in _always_one_answer(spec)) else "FAIL"
+    one = [judge(spec, act, _fast_enough)[0] for act in _always_one_answer(spec)]
+    runs["always_one_answer"] = next((v for v in ("PASS", "FAIL") if v in one), "UNVERIFIABLE")
     passed = [n for n, v in runs.items() if v == "PASS"]
-    return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
-            "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour"
-            if passed else ""}
+    # an answer that an oracle cannot read (no number where one is compared) shows no failure; a test that fails nowhere has shown none
+    status = "VACUOUS" if passed else "OK" if "FAIL" in runs.values() else "UNAVAILABLE"
+    return {"version": ANALYSIS_VERSION, "status": status, "passed_on": passed, "runs": runs,
+            "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour" if passed else
+            f"the test fails against none of the null {what}: its checks cannot read their answers" if status == "UNAVAILABLE" else ""}
 
 
 def _leaves(v: Any) -> Iterable[Any]:
