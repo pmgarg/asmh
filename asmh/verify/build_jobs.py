@@ -273,6 +273,20 @@ def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | 
     return relevance(reqs, criteria or (), comp=comp, models=_models_in_force(view, project_id), interfaces=interfaces, parents=parents)
 
 
+def start_commit(engine: Any, task_id: str, project_id: str, candidate: str) -> str | None:
+    """The commit a task's work began with: its recorded checkout of the verified baseline; in a project that never integrated (one
+    shared development clone), the commit the project's first run was given. None: neither is recorded."""
+    from asmh.adapters.api import increment_record
+    rec = increment_record(engine, task_id)
+    if rec is not None:
+        return str(rec["workspace_commit"])
+    with engine.store.read() as u:
+        runs = [(p.last_seq, p.data["commit"]) for p in ReadView(u).projections("record:run_result")
+                if p.data.get("project_id") == project_id and p.data.get("commit")]
+    first = min(runs)[1] if runs else None
+    return first if first != candidate else None
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result
@@ -374,7 +388,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
             obligations=tuple(sorted(mine | regression)),
             security_relevant=security[0], security_reason=security[1],             # level 3 (VER-06)
-            project_id=pid)                                                         # level 4 review binding
+            project_id=pid,                                                         # level 4 review binding
+            start_commit=start_commit(engine, tid, pid, str(result["commit"])))     # CR-0088
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),

@@ -25,10 +25,10 @@ def _repo(tmp_path, *versions):
     git("init", "-q")
     for files in versions:
         for name, text in files.items():
-            (tmp_path / name).write_text(text)
+            (tmp_path / name).unlink() if text is None else (tmp_path / name).write_text(text)
         git("add", "-A")
         git("commit", "-qm", "v", "--allow-empty")
-    return tmp_path, git("rev-parse", "HEAD")
+    return tmp_path, git("rev-parse", "HEAD~1" if len(versions) < 3 else "HEAD~2"), git("rev-parse", "HEAD")
 
 
 # ------------------------------------------------------------------------------------------------ the agent's file tools
@@ -69,10 +69,10 @@ def test_a_file_that_has_such_a_text_already_can_be_edited(tmp_path):
     (f"K = '{KEY}'\n", "K = '[REDACTED_SECRET]'  # key\n", "[REDACTED_SECRET]"),
     (f"K = '{KEY}'\n", f"K = '{RUNTIME_MARK}'\n", RUNTIME_MARK)])
 def test_a_mark_in_the_place_of_a_value_is_found_in_the_commits(tmp_path, before, after, mark):
-    repo, sha = _repo(tmp_path, {"pay.py": before}, {"pay.py": after}, {"other.py": "x = 1\n"})
-    assert marks_for_values(repo, sha) == [("pay.py", mark)]
+    repo, base, sha = _repo(tmp_path, {"pay.py": before}, {"pay.py": after}, {"other.py": "x = 1\n"})
+    assert marks_for_values(repo, base, sha) == [("pay.py", mark)]
     with pytest.raises(TreeRefused, match="pay.py: .*only hidden from you"):
-        require_no_mark_for_a_value(repo, sha)
+        require_no_mark_for_a_value(repo, base, sha)
 
 
 @pytest.mark.parametrize("versions", [
@@ -82,9 +82,51 @@ def test_a_mark_in_the_place_of_a_value_is_found_in_the_commits(tmp_path, before
     [{"a.py": SOURCE}, {"a.py": "CARD = '[REDACTED_CARD]'\n"}, {"a.py": SOURCE}],               # restored again
     [{"a b\u00e9.py": "M = '[REDACTED_EMAIL]'\n"}, {"a b\u00e9.py": "M = '[REDACTED_EMAIL]'\nX = 1\n"}]])
 def test_nothing_else_is_refused(tmp_path, versions):
-    repo, sha = _repo(tmp_path, *versions)
-    assert marks_for_values(repo, sha) == []
-    require_no_mark_for_a_value(repo, sha)
+    repo, base, sha = _repo(tmp_path, *versions)
+    assert marks_for_values(repo, base, sha) == []
+    require_no_mark_for_a_value(repo, base, sha)
+
+
+MAIL, MASK = "jane.doe@acme.io", "[REDACTED_EMAIL]"
+MASKED = "CARD = '[REDACTED_CARD]'\n"
+
+
+@pytest.mark.parametrize("before,after", [
+    ({"a.py": SOURCE}, [{"a.py": "RATE = 1\n" + MASKED}]),                                        # bad4: the line moved by one
+    ({"a.py": SOURCE}, [{"a.py": None, "b.py": MASKED + "RATE = 1\n"}]),                          # bad1: the file was renamed
+    ({"a.py": SOURCE}, [{"a.py": None, "b.py": MASKED + "\n".join(f"x{i} = {i}" for i in range(40))}]),     # and mostly rewritten
+    ({"a.py": SOURCE}, [{"a.py": "RATE = 1\n"}, {"a.py": MASKED + "RATE = 1\n"}]),               # bad2: in two commits
+    ({"a.py": SOURCE}, [{"a.py": 'NUMBER = "[REDACTED_CARD]"\nRATE = 1\n'}]),                     # the line rewritten in its place
+    ({"a.py": SOURCE + f"B = '{CARD}'\n"}, [{"a.py": SOURCE + "B = '[REDACTED_CARD]'\n"}]),       # one of two places
+    ({"a.py": f"if user == '{MAIL}':\n    x = 1\n"}, [{"a.py": f"if user == '{MASK}':\n    x = 1\n"}]),    # no assertion
+    ({"t.py": f"assert login('{MAIL}')\n"}, [{"t.py": f"assert login('{MASK}')\n"}]),              # an input, not the expected value
+    ({"t.py": f"assert f('{MAIL}') == '{MAIL}'\n"}, [{"t.py": f"assert f('{MASK}') == '{MASK}'\n"}])])
+def test_a_mark_is_found_wherever_the_line_went(tmp_path, before, after):
+    repo, _b, sha = _repo(tmp_path, before, *after)
+    assert [m for _n, m in marks_for_values(repo, f"HEAD~{len(after)}", sha)]
+
+
+@pytest.mark.parametrize("earlier,before,after", [
+    ([{"a.py": f"A = '{MAIL}'\n"}], {"a.py": f"A = '{MASK}'\n"}, [{"a.py": f"A = '{MASK}'\nB = 1\n"}]),     # ok1: scrubbed by a person before
+    ([], {"a.py": f"# contact {MAIL}\ndef clean(s):\n    return s\n"},                            # ok2: the masking function
+     [{"a.py": f"def clean(s):\n    return re.sub(r'\\S+@\\S+', '{MASK}', s)\n"}]),
+    ([], {"t.py": f"assert clean('x') == '{MAIL}'\n"}, [{"t.py": f"assert clean('x') == '{MASK}'\n"}]),     # ok3
+    ([], {"t.py": f"    self.assertEqual(clean(x), '{MAIL}')\n"}, [{"t.py": f"    self.assertEqual(clean(x), '{MASK}')\n"}]),
+    ([], {"t.js": f"expect(clean(x)).toBe('{MAIL}');\n"}, [{"t.js": f"expect(clean(x)).toBe('{MASK}');\n"}]),
+    ([], {"a.py": SOURCE}, [{"a.py": MASKED + "RATE = 1\n"}, {"a.py": SOURCE + "MASK = '[REDACTED_CARD]'\n"}]),      # ok4: restored
+    ([], {"a.py": SOURCE}, [{"a.py": None, "b.py": SOURCE}, {"c.py": MASKED}]),                          # moved; the mark elsewhere
+    ([], {"a.py": f"mail = '{MAIL}'\n"}, [{"a.py": "mail = '[REDACTED_' + 'EMAIL]'\n"}])])               # meant: written in two parts
+def test_correct_work_is_not_refused(tmp_path, earlier, before, after):
+    repo, _b, sha = _repo(tmp_path, *earlier, before, *after)
+    assert marks_for_values(repo, f"HEAD~{len(after)}", sha) == []
+
+
+def test_every_value_is_aligned_with_its_mark():
+    from asmh.verify.redaction_marks import _values
+    text = f"a = '{MAIL}'; b = '{CARD}'\nx\nK = '{KEY}'\nend {MAIL}"
+    got = {(v.mark, v.value) for v in _values(text)}
+    assert {(MASK, MAIL), ("[REDACTED_CARD]", CARD), ("[REDACTED_SECRET]", KEY), (RUNTIME_MARK, KEY)} <= got, got
+    assert all(v in (MAIL, CARD, KEY) for _m, v in got)
 
 
 # ------------------------------------------------------------------------------------------------ copies and records

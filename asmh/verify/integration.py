@@ -79,7 +79,7 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
         return IntegrationVerification(rec, None)
     prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
                                    f"{target_branch} at {head[:12]} (integration verification)\n")
-    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
+    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION", "start_commit": head})
     attest = None not in (engine, publisher, clock, requirement_versions, suite)
     aid = None
     if attest:

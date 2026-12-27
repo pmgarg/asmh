@@ -138,18 +138,19 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
 
 def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
     """The file's optional `retention_days` (NFR-PR-02 "configured per data class and project"; SEC-01):
-    {"*" or a project id: {data class: whole days}} as ((project, class) -> days, problems)."""
+    {"*" or a project id: {data class: whole days}} as ((project, class) -> days, problems). At least two: the content of a day ends when all of it is at most that old
+    (scope_due), so a period of one day would end while the day runs."""
     from asmh.security.api import DEFAULT_RETENTION_DAYS
     if doc is None:
         return {}, []
-    want = f"{RETENTION} is {{\"*\" or a project id: {{data class: whole days, at least 1}}}}"
+    want = f"{RETENTION} is {{\"*\" or a project id: {{data class: whole days, at least 2}}}}"
     if not isinstance(doc, dict) or not all(isinstance(v, dict) for v in doc.values()):
         return {}, [want]
     out, bad = {}, []
     for project, classes in doc.items():
         for tag, days in classes.items():
             if (project != "*" and not project.startswith("prj_")) or tag not in DEFAULT_RETENTION_DAYS \
-                    or type(days) is not int or days < 1:
+                    or type(days) is not int or days < 2:
                 bad.append(f"{want}; not {project!r}: {tag!r}: {days!r}")
             else:
                 out[(project, tag)] = days
