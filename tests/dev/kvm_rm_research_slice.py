@@ -10,6 +10,11 @@ workstream A or EXIT, reserved_usd at least the dispatch budget) carries the sta
 dispatch budget, so a slice costs at most twice that. A continuation `<ledger_run>-resume-<N>` uses the same baseline
 reservation: the baseline runs once, after the full run has ended for good.
 
+A job that ended after the full run and before the baseline (cancelled, killed, or with too little of its 180 minutes left) is completed by a
+dispatch on `<ledger_run>-baseline` itself with the full run's budget: the baseline and the archive, nothing else. A baseline whose process
+ended in the middle counts as wholly spent; the next is `<ledger_run>-baseline-2`. The workflow's gate asks that the reservation dispatched
+names real-model-trial.yml in its purpose, beside "benchmark".
+
 The owner's signatures before anything is spent: the evaluation protocol for BOTH reservations in one review (tools/reviewer_cli.py
 protocol-review --scope <ledger_run> --scope <ledger_run>-baseline), merged to the governance ref; then, while the run waits, the data
 admission of the baseline's project and that of the full run's (tools/owner_round.py brings both).
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -39,9 +45,18 @@ from tests.dev.test_pi_composed import pi_image  # noqa: F401
 PROGRAM = "tests/dev/kvm_rm_research_slice.py"            # what the owner signs as the program; the attended file names itself
 
 
-def baseline_run(ledger_run: str) -> str:
-    """The baseline's own reservation: one per trial, whichever generation finishes it."""
-    return f"{K.TR.continuation_of(ledger_run)[0]}-baseline"
+STARTED, JOB_S = time.monotonic(), (180 - 15) * 60.0       # the job's limit in the workflow, less what comes before and after this process
+
+
+def time_left() -> float:
+    return JOB_S - (time.monotonic() - STARTED)
+
+
+def signed_runs(run: str, budget: float, program: str) -> tuple:
+    """What the owner signed the protocol for: both arms, or the baseline that is run alone (tests/dev/research_slice.pair)."""
+    from tests.dev.owner_protocol import PaidRun
+    paid = PaidRun(S.trial_of(run), budget, program, K.MODEL_ID)
+    return tuple(replace(paid, reservation=r) for r in dict.fromkeys((run if run == S.baseline_run(run) else paid.reservation, S.baseline_run(run))))
 
 
 def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runtime, image: str, protocol=None):
@@ -54,7 +69,7 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runti
     from asmh.security.api import IsolationRecorder, RunRequirements
 
     def controls(root: Path, cp) -> dict:
-        real = K._real_model(budget, baseline_run(ledger_run), key, [], protocol=protocol, later=True)
+        real = K._real_model(budget, S.baseline_run(ledger_run), key, [], protocol=protocol, later=True)
         roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
                                                                for p in protected_roots.PURPOSES]}
         for r in roots["roots"]:
@@ -84,24 +99,24 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
-    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    from tests.dev.owner_protocol import owner_signed_protocol
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
-    refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
+    refuse_recorded_suite(S.trial_of(run))                 # its QA is the development stand-in
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key = provider_key()                                           # None: the broker service has it
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
-    protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
+    paid, *also = signed_runs(run, budget, PROGRAM)
+    protocol = owner_signed_protocol(paid, also=tuple(also))               # EV2-09, CR-0098: signed for both arms
     PC.with_deployed_keys(K.require_protected_runner)
     K.require_product_vm(artefacts, rootfs)
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
-        ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
-        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
+        ledger_run=run, budget=budget, state=K.run_state(S.trial_of(run)), time_left=time_left, provenance="PROVIDER", research=S.settings(),
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(S.trial_of(run)).parent / "slices"),
         baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image, protocol=protocol,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         baseline_python="python3",
@@ -112,7 +127,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
-    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"),
+    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"), "baseline_left": rep.get("baseline_left"),
            "open": S.SA.slice_problems(archive) if archive else None}
     print(json.dumps(out, indent=1, default=str))
     if os.environ.get("ASMH_KVM_REPORT"):

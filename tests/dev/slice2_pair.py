@@ -20,9 +20,7 @@ from typing import Any
 
 import yaml
 
-from asmh.evals import slice_archive as SA
 from asmh.verify.native_verify import NATIVE_IMAGE
-from tests.dev import kvm_real_model_trial as K
 from tests.dev import research_slice as S
 from tests.dev import slice_grader as G
 from tests.dev import slice2_dry_run as DRY
@@ -203,37 +201,11 @@ def compose(monkeypatch, task_id: str) -> None:
     monkeypatch.setattr(F, "_product_repo", product_repo)
 
 
-def drive(task_id: str, *, ledger_run: str, budget: float, state: Path, archive_root: Path, baseline_controls, baseline_python: str,
-          policy_bundle, monkeypatch, baseline_owner: S.BaselineOwner | None = None, **drive_kw: Any) -> tuple[Path | None, dict]:
-    """The pair: as research_slice.drive (baseline checked first, run once after the full run ended for good), archived."""
-    base = S.Baseline(state.parent / f"{state.name}-baseline-{S.TRN(ledger_run)}", policy_bundle, baseline_controls, baseline_python,
-                      case(task_id), owner=baseline_owner)
-    try:
-        kept = K.TR.read_record(state) if K.is_resume(ledger_run) else None
-        refused = base.problems(float(kept["budget_usd"]) if kept else budget, archive_root)
-        if refused:
-            raise RuntimeError("the paired baseline cannot run, so the full run is not started: " + "; ".join(refused))
-        base.admit()
-        planes = S.keep_planes(monkeypatch)
-        compose(monkeypatch, task_id)
-        rep = K.drive_trial(ledger_run=ledger_run, budget=budget, state=state, report_path=state.parent / f"report-{ledger_run}.json",
-                            policy_bundle=policy_bundle, monkeypatch=monkeypatch, **drive_kw)
-        if rep.get("resumable") is True:
-            return None, rep
-        arm = base.run(float(rep["trial_budget_usd"]))
-        records, events = S.full_record(state, planes[-1])
-        commit, repo = S._merged(json.loads(records)), state / "w" / "product.git"
-        facts = {"story": "S2.7.4", "task": task_id, "task_status": "DRAFT_AWAITING_OWNER", "evidence": "development only, never slice evidence",
-                 "subject": {"repository": UPSTREAM, "commit": COMMIT}, "request": request(task_id), "outcome": rep["outcome"],
-                 "model": rep["model"], "budget_usd": rep["trial_budget_usd"], "not_run": ["upstream's full suite (unadmitted test data)",
-                                                                                           "hidden criteria and seeded variants (not written)"],
-                 "cost_usd": {"full": rep.get("charged_usd_cumulative"), "baseline": arm["spend"]["model_usd"]},
-                 "grading": {"full": grade(repo, commit), "baseline": arm["grading"] or grade(base.candidates, None)}}
-        parts = {"slice.json": json.dumps(facts, indent=1, sort_keys=True, default=str).encode(),
-                 "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(), "grader.py": (G.PRELUDE + GRADER).encode(),
-                 "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": S._bundle(repo, commit),
-                 "baseline/events.jsonl": SA.events_of(base.store, base.prj), "baseline/records.json": SA.records_of(base.store, base.prj),
-                 "baseline/product.bundle": S._bundle(base.candidates, arm["candidate"])}
-        return SA.write(archive_root, S.archive_name(ledger_run), parts), {**rep, "slice": facts, "baseline": arm}
-    finally:
-        base.close()
+def drive(task_id: str, *, monkeypatch, **kw: Any) -> tuple[Path | None, dict]:
+    """The pair, as research_slice.pair runs it."""
+    def facts(rep: dict, _arm: dict) -> dict:
+        return {"story": "S2.7.4", "task": task_id, "task_status": "DRAFT_AWAITING_OWNER", "evidence": "development only, never slice evidence",
+                "subject": {"repository": UPSTREAM, "commit": COMMIT}, "request": request(task_id), "model": rep["model"],
+                "not_run": ["upstream's full suite (unadmitted test data)", "hidden criteria and seeded variants (not written)"]}
+    return S.pair(case=case(task_id), monkeypatch=monkeypatch, compose=lambda: compose(monkeypatch, task_id), facts=facts,
+                  suite={"grader.py": (G.PRELUDE + GRADER).encode()}, **kw)

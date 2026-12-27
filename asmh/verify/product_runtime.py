@@ -457,7 +457,9 @@ class ProductSandbox:
             self._run_on.collect(bout)
         except CandidateOutputTooLarge as e:
             return {"status": "FAIL", "exit": r.returncode, "error": f"the build output cannot be kept: {e}"}
-        closed = "" if bout.is_symlink() else hand_back(bout)      # a link is refused below; a build under `umask 077` closed its own output to this user (V-YDD-01)
+        # a build under `umask 077` closed its own output to this user (V-YDD-01); a folder that became a link is refused too, and not the
+        # candidate's fault: it is the controller's own, no build can replace it
+        closed = hand_back(bout)
         if closed:
             raise ExecutorUnavailable(f"the build output could not be read: {closed}")
         art = bout / out

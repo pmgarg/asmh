@@ -4,7 +4,7 @@ What it is not: slice evidence (tests/dev/slice2_pair.py says why; the task is a
 
 Money: as kvm_rm_research_slice.py, two OPEN reservations: the dispatch's own (real-model-trial.yml) for the full run and
 `<ledger_run>-baseline` (purpose "benchmark") for the baseline, each at least the dispatch budget. At most twice the budget is spent.
-The owner's signatures (protocol for both reservations, one data admission per arm) and the archive's place are that file's too.
+A pair that was cut off after the full run goes on as that file says. The owner's signatures (protocol for both reservations, one data admission per arm) and the archive's place are that file's too.
 
 Isolation: the agents of both arms run in Firecracker microVMs on the same image. The C++ build and tests of the verifier, and the
 development grader, run in containers (asmh.verify.native_verify has no microVM path), so the trial's evidence class stays below
@@ -19,13 +19,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
 from asmh.core.api import workdirs
 from tests.dev import slice2_pair as P
-from tests.dev.kvm_rm_research_slice import baseline_controls, baseline_owner, baseline_run
+from tests.dev.kvm_rm_research_slice import baseline_controls, baseline_owner, signed_runs, time_left
 from tests.dev.paid_gateway import provider_key
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
@@ -49,26 +48,26 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     from tests.dev import protected_composition as PC
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
-    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    from tests.dev.owner_protocol import owner_signed_protocol
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
-    refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
+    refuse_recorded_suite(P.S.trial_of(run))                 # its QA is the development stand-in
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key = provider_key()                                           # None: the broker service has it
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
-    protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
+    paid, *also = signed_runs(run, budget, PROGRAM)
+    protocol = owner_signed_protocol(paid, also=tuple(also))               # EV2-09, CR-0098: signed for both arms
     PC.with_deployed_keys(K.require_protected_runner)
     build_images()
     K.require_product_vm(artefacts, rootfs)
     P.source()
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = P.drive(
-        TASK, ledger_run=run, budget=budget, state=K.run_state(run), baseline_python="python3",
-        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
+        TASK, ledger_run=run, budget=budget, state=K.run_state(P.S.trial_of(run)), time_left=time_left, baseline_python="python3",
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(P.S.trial_of(run)).parent / "slices"),
         baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=P.AGENT_IMAGE, protocol=protocol,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         plane=lambda allowance, trial_budget, gateways: {
@@ -79,7 +78,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
-    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice")}
+    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"), "baseline_left": rep.get("baseline_left")}
     print(json.dumps(out, indent=1, default=str))
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
