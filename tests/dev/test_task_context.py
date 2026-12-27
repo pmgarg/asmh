@@ -1098,6 +1098,25 @@ def test_a_build_task_retried_after_failed_verification_sees_its_delivered_defec
     assert "report 1 (attempt 1)" in text and "report 2 (attempt 2)" in text and "LOCAL_DEFECT" in text
     assert f"criterion {crit['id']} of requirement {rid}" in text and "HTTP_500" in text
     assert f"- {crit['id']}: given {crit['given']}, when {crit['when']}, then {crit['then']}" in text
+
+    # the words of the person who failed the source review of that criterion go with it; an answered or passed one's do not
+    def judged(check, state, criterion, at):
+        aid = new_id("apr")
+        with p.store.transaction() as u:
+            u.projections.put(dataclasses.replace(next(iter(u.projections.list("approval"))), entity_id=aid, state=state, version=1, data={
+                "project_id": p.prj, "kind": "REVIEW", "created_at": at, "approver": {"kind": "human", "id": "rita"},
+                "decision_notes": f"words on {check} at {at}"}))
+        p.eng.put_record("judged_review", new_id("art"), {"check": check, "status": "DECIDED", "criteria": [criterion], "approval": aid},
+                         project_id=p.prj, actor=dict(CONTROLLER), idempotency_key=aid)
+
+    def words():
+        c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))
+        return " ".join(v for k, v in c["contents"].items() if k.endswith("/approver-words"))
+    judged("L4", "DENIED", crit["id"], "2026-12-15T17:00:00Z")
+    judged("other", "DENIED", "crt-other", "2026-12-15T17:00:00Z")
+    assert "rita" in words() and "words on L4 at 2026-12-15T17:00:00Z" in words() and "words on other" not in words()
+    judged("L4", "GRANTED", crit["id"], "2026-12-15T18:00:00Z")
+    assert words() == ""
     assert "protected acceptance tests that found these defects are not visible" in text
     p.ctx.delivered_reports = None
     assert defects(t) == {}                                   # no reader composed: nothing shown

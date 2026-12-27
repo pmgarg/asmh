@@ -391,6 +391,11 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
              "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
 
 
+# V-SDD-04: said where the words are written (asmh.context.task_context words_reveal checks them)
+NOTES_HELP = ("why, in your own words. After a denial an agent reads them to correct its work, so name no protected test and no "
+              "value only a test holds: such notes are withheld from the agent as a whole")
+
+
 def _ask_verdict(item: str) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict ITEM=VERDICT for every item, or run on an interactive terminal")
@@ -795,7 +800,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--registry", "--task", "--review-author", "--review-ref", "--signer", "--key-id", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", required=True, choices=VERDICTS)
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("sign")
     p.add_argument("--credential-file")
     p.add_argument("--record", required=True)
@@ -845,7 +850,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out")
     p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("test-review-verify")
     p.add_argument("--packet", required=True)
     p.add_argument("--decision", required=True)
@@ -855,13 +860,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("requirement-review")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
@@ -926,7 +931,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--request", "--expect-digest", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):

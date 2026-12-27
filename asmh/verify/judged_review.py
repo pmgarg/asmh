@@ -158,7 +158,7 @@ class HumanJudgedReview:
         if all(got[c] == "PASS" for c in crit):
             self.approvals.grant(apr, who, rec["binds_digest"])
         else:
-            self.approvals.deny(apr, who)
+            self.approvals.deny(apr, who, notes=str(self._record(record_id, project_id).data.get("notes") or ""))
         return {"review": record_id, "approval": apr, "items": got}
 
     def reopen_undecidable(self, project_id: str | None, record_id: str) -> bool:

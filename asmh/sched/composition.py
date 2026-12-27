@@ -264,9 +264,9 @@ class ApprovalsPort:
         """B's A01 by `approver` (its guards decide: authorised human, separation of duties, binds current)."""
         return self.service.grant(approval_id, dict(approver), binds_digest)
 
-    def deny(self, approval_id, approver):
-        """B's A02 by `approver` (its guards decide)."""
-        return self.service.deny(approval_id, dict(approver))
+    def deny(self, approval_id, approver, *, notes: str = ""):
+        """B's A02 by `approver` (its guards decide), with the person's own words why."""
+        return self.service.deny(approval_id, dict(approver), notes=notes)
 
 
 LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)

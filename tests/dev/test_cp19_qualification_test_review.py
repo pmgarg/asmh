@@ -40,9 +40,9 @@ def owner(tmp_path):
     return load_credential(cred), ReviewerTrust(ReviewerRegister([entry]))
 
 
-def _sign(cred, packet, items=None):
+def _sign(cred, packet, items=None, notes=""):
     body = decision_body(packet, items or {t["handle"]: "APPROVE" for t in packet["tests"]}, identity=cred.identity,
-                         role=cred.role, key_id=cred.key_id)
+                         role=cred.role, key_id=cred.key_id, notes=notes)
     return sign_decision(body, cred, lambda summary: confirmation_phrase(body))
 
 
@@ -149,11 +149,12 @@ def test_a_denied_or_superseded_qualification_review_never_qualifies(store, evid
     packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     first, rest = packet["tests"][0]["handle"], [t["handle"] for t in packet["tests"][1:]]
     (_gen(p, port) / DECISION_FILE).write_text(
-        json.dumps(_sign(cred, packet, {first: "DENY", **{h: "APPROVE" for h in rest}})))
+        json.dumps(_sign(cred, packet, {first: "DENY", **{h: "APPROVE" for h in rest}}, notes="It never checks the total.")))
     end = _resume(p)
     # a DENY is the person's answer: the trial does not become DONE on it and the gate names the test
     assert end.outcome != "DONE" and any(first in x for x in port.problems(p.prj)), (end.outcome, end.completion)
-    assert [a.state for a in _qualification_approvals(p) if a.data["subject"]["id"] == first] == ["DENIED"]
+    (no,) = [a for a in _qualification_approvals(p) if a.data["subject"]["id"] == first]
+    assert no.state == "DENIED" and no.data["decision_notes"] == "It never checks the total."
     # stale: a newer packet records other evidence for an approved test; the earlier grant binds a superseded set
     if rest:
         store_ = p.cp.protected_store_of(p.prj)
