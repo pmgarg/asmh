@@ -41,8 +41,8 @@ def key_counts(entry: Mapping[str, Any], now: datetime | None = None) -> bool:
 
 
 def one_person(identity: Any) -> str:
-    """The identity as it is compared between roles: "Olivia " and "olivia" are one person."""
-    return " ".join(unicodedata.normalize("NFKC", str(identity)).casefold().split())
+    """The identity as it is compared between roles: "Olivia ", "olivia" and "OLI VIA" are one person."""
+    return "".join(unicodedata.normalize("NFKC", str(identity)).casefold().split())
 
 
 __all__ = ["check_expiry", "expired", "key_counts", "one_person", "utc_of"]

@@ -310,3 +310,11 @@ def test_one_key_registered_for_two_principals_is_refused(policy_keys):
             for p, r in (("alice", "policy_author"), ("sam", "security_approver"))]
     with pytest.raises(ValidationError, match="already registered for alice"):
         PolicyTrust.from_records(recs)
+
+
+def test_a_name_that_differs_by_a_space_or_its_case_is_the_same_principal(tmp_path):
+    """V-YB-03: the two-person ceremony compares people, not spellings."""
+    from asmh.policy.bundle import author_sign
+    for other in ("Alice", "alice ", "al ice"):
+        with pytest.raises(BundleRefused, match="same principal"):
+            author_sign(copy_base(tmp_path / other), author="alice", reviewer=other, decision_ref="x", signer=None)

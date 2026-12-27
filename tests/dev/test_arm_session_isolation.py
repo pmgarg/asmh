@@ -9,20 +9,23 @@ run says so and can neither spend money nor qualify a result; its records are wr
 plane's engine, never by the session."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.adapters.container import compat
+from asmh.evals import arm_isolation
 from asmh.evals.arm_guest import IsolationRefused
 from asmh.evals.arm_isolation import MicrovmSessionIsolation
 from asmh.evals.arm_mechanisms import SequentialRefinement, StandaloneAgent
-from asmh.evals.arm_runner import MICROVM_SESSION_GAP, IsolationUnavailable, SessionEnded
+from asmh.evals.arm_runner import MICROVM_SESSION_GAP, ArmRunner, IsolationUnavailable, SessionEnded
 from asmh.security.api import MicrovmRuntime
 from tests.dev.cp21_arms_world import BAD, GOOD, World, from_steps, tool, write
 
@@ -164,6 +167,53 @@ def test_a_command_that_ends_the_tool_program_ends_the_session_and_its_product_i
     assert (ident["status"], ident["outcome"]) == ("CLOSED", "ENDED_BY_ITS_OWN_COMMAND")
 
 
+@pytest.mark.parametrize("command", ["kill -STOP $PPID; sleep 1", PKILL % "STOP"])
+def test_a_command_that_stops_the_tool_program_ends_the_session_too(world, command, monkeypatch):
+    """V-YB-05: a stopped tool program never answers again; the launcher says that it was stopped, in there only a command can do that."""
+    monkeypatch.setattr(arm_isolation, "GRACE_S", 3.0)
+    monkeypatch.setitem(ArmRunner.__init__.__kwdefaults__, "command_timeout_s", 6.0)
+    w = world(from_steps([write("calc.py", GOOD), tool("shell", command=command), {"text": "never asked"}]),
+              Containers(lambda n, i, a, f: compat.start_detached(n, i, a, [*f, "--init"])))
+    r = w.run("A", StandaloneAgent())
+    assert r["sessions"][0]["outcome"] == "ENDED_BY_ITS_OWN_COMMAND" and r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}, r
+
+
+def test_what_no_tool_can_read_is_an_error_of_the_tool_and_the_session_goes_on(world):
+    """V-YB-05: a file of 200 GB on paper, and a path that is no text."""
+    w = world(from_steps([write("calc.py", GOOD), tool("shell", command="truncate -s 200G big"), tool("read_file", path="big"),
+                          tool("read_file", path="\ud800"), tool("shell", command="rm big"), tool("list_dir", path="."), {"text": "done"}]))
+    r = w.run("A", StandaloneAgent())
+    assert r["sessions"][0]["outcome"] == "COMPLETED", r
+    out = outputs(w)
+    assert "larger than" in out[2] and "cannot be read" in out[3] and "calc.py" in out[5], out
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}, r
+
+
+@pytest.mark.parametrize("name", ["big", "calc.py"])
+def test_files_that_no_drive_can_hold_are_no_product_and_no_failure_of_the_harness(world, name):
+    """Beside V-YB-05: every copy of such a file would write its holes out and fill the host's disk. The trial fails and is not run again."""
+    w = world(from_steps([write("calc.py", GOOD), tool("shell", command=f"truncate -s 200G {name}"), {"text": "done"}, {"text": "done"}, {"text": "done"}]))
+    r = w.run("D", SequentialRefinement(max_rounds=1))
+    assert r["error"] is None and r["candidate"] is None and set(r["grading"]["criteria"].values()) == {"FAIL"}, r
+    assert "not taken over" in str(w.provider.bodies[-1]) and "files larger than" in r["notes"][-1]["reason"], r
+
+
+def test_a_later_session_whose_work_is_kept_is_the_product(world):
+    first = tool("shell", command="truncate -s 200G big")
+    w = world(lambda key, role, turn, req: {"text": "done"} if turn else first if ".s1." in key else write("calc.py", GOOD))
+    r = w.run("D", SequentialRefinement(max_rounds=1))
+    assert r["error"] is None and r["candidate"], r
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}, r
+
+
+@pytest.mark.parametrize("does, code", [("kill -STOP $$", -19), ("kill -9 $$", -9), ("exit 3", 3), ("exit 0", 0)])
+def test_the_first_process_of_the_vm_ends_a_command_that_was_stopped(does, code):
+    spec = importlib.util.spec_from_file_location("agent_init_under_test", Path(__file__).resolve().parents[2] / "asmh/security/guest/agent_init.py")
+    init = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(init)
+    assert init.ended(subprocess.Popen(["sh", "-c", does])) == code
+
+
 def test_a_sandbox_the_host_ends_during_a_command_is_still_a_harness_failure(world):
     rt = Containers()
     remove = threading.Timer(4.0, lambda: compat.remove(rt.started[0]))
@@ -242,9 +292,9 @@ def test_only_a_signal_in_a_vm_that_ended_by_itself_is_the_commands_doing(tmp_pa
     s = MicrovmSessionIsolation(rt, IMAGE, tmp_path / "iso").open("k", _tree(tmp_path), masked=())
     s.state, s.name, s.run_id = "RUNNING", "n", "r"
 
-    def gone(*_a, **_k):
-        raise IsolationUnavailable("the peer closed the session channel")
-    s._ask = gone
+    def gone(_req):
+        raise ConnectionError("the peer closed the session channel")
+    s._exchange, s.conn = gone, SimpleNamespace(settimeout=lambda _s: None, close=lambda: None)
     with pytest.raises(IsolationUnavailable if ends is None else SessionEnded):
         s.run(["pkill", "python"], 5)
     if ends:

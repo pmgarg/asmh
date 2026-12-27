@@ -114,7 +114,7 @@ from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, workdirs
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
-from asmh.evals.arm_guest import _DIR_OPEN, _LEAF, IsolationRefused, WorkspaceFiles
+from asmh.evals.arm_guest import _DIR_OPEN, _LEAF, MAX_KEPT, MAX_READ, IsolationRefused, WorkspaceFiles
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS, require_separated_grader
 from asmh.core.api import bounded
@@ -275,8 +275,10 @@ class Sandbox(Protocol):
     """One session's sandbox. `workspace` is its host directory, `root` where the session sees it. `start` is called once
     the session's identity is OPEN and before any tool; `finish` before it is closed: nothing runs in the sandbox after it
     and `workspace` holds what the session left; `abort` ends a sandbox whose session failed. A sandbox never started only
-    runs commands (the harness's own visible tests)."""
+    runs commands (the harness's own visible tests). `not_kept`, after `finish`: why the session's files could not be taken over
+    (they claim more than a drive holds); that is the session's own doing, and `workspace` does not hold its work then."""
     workspace: Path
+    not_kept: str | None
     root: Path
 
     def start(self, run_id: str) -> None: ...
@@ -332,6 +334,21 @@ def _special(src: str, names: list[str]) -> set[str]:
     return out
 
 
+def drop_holes(workspace: Path) -> str | None:
+    """Why the files a session left in ``workspace`` cannot be taken over, None: they can. A microVM's drive has a size, and files that
+    claim more stay on it (asmh.security.drive_tree); here the workspace is the host's own folder, so what claims the space is emptied:
+    a copy of a file made of holes would fill the disk."""
+    found = [(st.st_size, p) for at, _dirs, files in os.walk(workspace) for n in files
+             if stat.S_ISREG((st := os.lstat(p := os.path.join(at, n))).st_mode)]
+    if sum(n for n, _p in found) <= MAX_KEPT:
+        return None
+    for size, p in found:
+        if size > MAX_READ:
+            os.chmod(p, 0o600)
+            os.truncate(p, 0)
+    return f"it holds files larger than {MAX_KEPT >> 20} MB together"
+
+
 class NamespaceIsolation:
     """Development session isolation: a per-session copy of the workspace; file tools confined to it WITHOUT a
     check-then-use window (every path is opened component by component relative to a file descriptor of the
@@ -378,12 +395,14 @@ class NamespaceSandbox(WorkspaceFiles):
         super().__init__(workspace)
         self.iso, self.masked = iso, masked
         self.root = workspace                    # commands see the workspace at its own path
+        self.not_kept: str | None = None
 
     def start(self, run_id: str) -> None:
         """Nothing to boot: every command has fresh namespaces."""
 
     def finish(self) -> None:
         """Nothing runs between commands and the workspace is the host's own directory."""
+        self.not_kept = drop_holes(self.workspace)
 
     def abort(self) -> None:
         pass
@@ -643,6 +662,7 @@ class _Trial:
         self.spent = 0.0
         self.refusals: list[dict[str, Any]] = []
         self.workspaces: dict[str, Path] = {}
+        self.not_kept: dict[Path, str] = {}       # workspaces whose last session left files no drive can hold: they are no candidate
         self.versions: dict[str, int] = {}
         self.mechanism_digest = ""                # the arm's mechanism identity every session is opened with
         self.harness_errors: list[dict[str, Any]] = []   # P1-6: any entry makes the trial an INFRASTRUCTURE_FAILURE
@@ -947,8 +967,8 @@ def _copy_product(src: Path, dst: Path, rel: str, ignored: list[str]) -> None:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 ignored.append(rel)
                 return
-            data = f.read()
-        dst.write_bytes(data)
+            with open(dst, "wb") as out:
+                shutil.copyfileobj(f, out)
     elif stat.S_ISDIR(st.st_mode):
         if os.path.basename(rel) == "__pycache__":
             return
@@ -1105,6 +1125,9 @@ class ArmRunner:
                 end.append("the mechanism's identity changed during the trial")
             if not end and error is None:
                 cand_ws = getattr(outcome, "candidate", None)
+                if cand_ws is not None and (why := t.not_kept.get(Path(cand_ws).resolve())):
+                    t.notes.append({"candidate": "none", "reason": why})
+                    cand_ws = None                      # graded as a trial without a product: it fails, and is not run again
                 commit = self.c.candidates.publish(f"{spec.trial_id}", cand_ws) if cand_ws is not None else None
                 # condition 6: the frozen grader runs once, after the mechanism has returned (selection included)
                 grading = self._grade(spec, commit)
@@ -1371,6 +1394,10 @@ class ArmRunner:
                 outcome = "ENDED_BY_ITS_OWN_COMMAND"    # no tool answers any more; its product is graded as it stands
                 break
         sandbox.finish()                                # the session's own processes are gone before its product is read
+        t.not_kept.pop(sandbox.workspace, None)
+        if sandbox.not_kept:                            # no failure of the harness: this session has no product (V-YB-05)
+            t.not_kept[sandbox.workspace] = rec["workspace_not_kept"] = sandbox.not_kept
+            return final, outcome, VisibleFeedback(False, None, f"your files were not taken over: {sandbox.not_kept}", "ALLOW") if feedback else None
         visible = self._visible(t, rec, run, sandbox) if feedback else None
         return final, outcome, visible
 
@@ -1415,6 +1442,12 @@ class ArmRunner:
             params = {"input": params}
         if name == "run_tests":                        # the harness defines what run_tests runs; policy decides it
             params = {"argv": list(t.spec.task.visible_tests)}
+        try:
+            record_digest(thaw(params))
+        except (ValidationError, ValueError, TypeError, RecursionError) as e:      # half a character, a number no record can hold: nothing to decide about
+            rec["tool_calls"].append({"n": len(rec["tool_calls"]) + 1, "by": "agent", "tool": name, "params_digest": None, "executed": False,
+                                      "decision": None, "reasons": [f"parameters that cannot be recorded: {_error_text(e)}"[:500]], "decision_id": None})
+            return f"error: the parameters of {name} cannot be read: {type(e).__name__}", True
         d, entry = self._decide(t, rec, run, name, params, "agent")
         if d.get("decision") == "MODIFY":
             params = thaw((d.get("modified_action") or {}).get("params") or {})

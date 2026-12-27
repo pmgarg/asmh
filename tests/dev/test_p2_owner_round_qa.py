@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
+from unittest import mock
 
 import pytest
 
 from asmh.evals import qa_review as Q
 from tests.dev import test_cp33_independent_qa as I
 from tests.dev import test_integration_flow as IF
+from tests.dev.test_cr0091_independent_replacement import c  # noqa: F401 (fixture)
 from tests.dev.test_cp33_independent_qa import loaded, w  # noqa: F401 (fixtures)
 from tests.dev.test_p2_real_trial_people import ROOT
 
@@ -67,6 +69,30 @@ def test_a_manifest_for_another_suite_is_refused_by_the_run_and_asked_again_with
     O.collect(tmp_path / "state", tmp_path / "reviews", "runner", tmp_path / "again.json", settle_s=0.0)
     (item,) = json.loads((tmp_path / "again.json").read_text())["items"]
     assert "another acceptance suite" in item["refused_before"]
+
+
+def test_what_a_signed_manifest_replaces_is_approved_in_the_round_by_another_person(c, tmp_path):
+    """CR-0091: its author cannot, their answer comes back with the reason, and with the other person's the run goes on."""
+    state, reviews, name = tmp_path / "r", tmp_path / "reviews", f"qa-replacement/{c.prj}"
+    c.ch.dir = state / "requirement-review"
+    c.d = c.ch.folder(c.prj)
+    c.ch.step(c.pv, c.prj)
+    c.deliver(c.answer)
+
+    def turn(who, *typed):
+        got = O.collect(state, reviews, "runner", tmp_path / "b.json", settle_s=0.0)
+        assert got["items"] == [name]
+        with mock.patch.object(Q, "key_id_of", lambda _k: who["key_id"]), mock.patch.object(Q, "signed_with", lambda b, _k: who["sign"](b)):
+            signed = O.sign(tmp_path / "b.json", "/no/owner/key", tmp_path / "a.json", ask=I.typed(got["code"], *typed),
+                            qa={"key": tmp_path / "k", "identity": who["identity"], "use": who["use"]})
+        O.deliver(tmp_path / "b.json", tmp_path / "a.json", state, reviews, "runner", tmp_path / "register.json")
+        return signed
+    assert turn(I.signer(), "fine") == {"signed": [], "left_open": [name]}
+    c.give(c.approve(I.signer()))
+    O.collect(state, reviews, "runner", tmp_path / "again.json", settle_s=0.0)
+    assert "wrote the replacement" in json.loads((tmp_path / "again.json").read_text())["items"][0]["refused_before"]
+    assert turn(I.approver(), "the new check shows the refusal")["signed"] == [name]
+    assert "registered" in c.ch.step(c.pv, c.prj)[0] and c.versions() == [1, 2] and not O.pending(state, reviews)
 
 
 def test_the_verdict_on_the_finished_run_is_signed_for_exactly_its_packet(tmp_path):

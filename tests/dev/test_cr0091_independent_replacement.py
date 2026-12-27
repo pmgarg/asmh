@@ -99,6 +99,7 @@ def test_the_author_never_approves_their_own_replacement(c):
 
 @pytest.mark.parametrize("people, why", [
     ({"second": {"person": " quinn  ONE"}}, "are the same person"),                  # their second key under another name
+    ({"second": {"person": "QuinnOne"}}, "are the same person"),                     # V-YB-03: names that differ by a space only
     ({"second": {"person": None}}, "do not say which person holds the key of rhea"),
     ({"author": {"person": None}}, "do not say which person holds the key of quinn"),
     ({"second": {"status": "REVOKED"}}, "not an ACTIVE QA key"),

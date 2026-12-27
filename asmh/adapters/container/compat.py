@@ -121,6 +121,13 @@ def status(name: str) -> dict | None:
     return {"state": state, "exit_code": int(code) if state == "exited" else None, "error": None} if r.returncode == 0 else None
 
 
+def suspended(name: str, program: str) -> bool:
+    """Whether a process of the container that runs ``program`` was stopped by a signal (state T) and waits to go on."""
+    r = _run(["top", name, "-eo", "pid,stat,args"], timeout=20)
+    rows = [x.split(None, 2) for x in r.stdout.splitlines()[1:]] if r.returncode == 0 else []
+    return any(len(x) == 3 and x[1].startswith("T") and program in x[2] for x in rows)
+
+
 def exists(name: str) -> bool:
     return _run(["inspect", "-f", "{{.Id}}", name], timeout=20).returncode == 0
 

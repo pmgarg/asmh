@@ -31,7 +31,7 @@ OWNER = F.OWNER["id"]
 
 # ---------------------------------------------------------------------------------------------- every kind has a route
 # a person's work that is no approval (review_needs, human_needs, needs, waits.denied): how it is answered in the round
-NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest",
+NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest", "QA_REPLACEMENT": "qa-replacement",
          "OWNER_DENIED_ESCALATION": "approval-review",       # as DENIED_ESCALATION, a question of Statements.questions
          "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
          "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",

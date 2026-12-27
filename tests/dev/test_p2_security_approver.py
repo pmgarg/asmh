@@ -175,7 +175,7 @@ def test_the_register_keeps_the_duties_apart(tmp_path):
         with pytest.raises(ValidationError, match="security approver"):
             ReviewerRegister([sam, entry(same, OWNER_APPROVER)])
     ReviewerRegister([entry("ada", SECURITY_APPROVER), entry("ada", INDEPENDENT_VERIFIER), _owner(tmp_path / "o")[0]])
-    for who in ("claude", "asmh-eval-operator", "asmh-evaluation-service"):
+    for who in ("claude", "claude ", "asmh-eval-operator", "ASMH-Eval-Operator ", "asmh-evaluation-service"):
         with pytest.raises(PolicyDenied):
             key(tmp_path / "no", who, SECURITY_APPROVER)
 
