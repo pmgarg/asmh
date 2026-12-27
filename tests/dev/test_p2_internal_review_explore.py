@@ -163,7 +163,7 @@ class Faulty:
     def manifest_ready(self, pid):
         return True, ""
 
-    def validate_merge_tree(self, pid, host, *, tree, target_revision, candidate):
+    def validate_merge_tree(self, pid, host, *, tree, target_revision, candidate, again=False):
         self.asked.append(candidate)
         if candidate == self.bad:
             raise self.error

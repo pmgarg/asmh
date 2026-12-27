@@ -234,7 +234,7 @@ def test_a_corrected_operation_leaves_its_tickets_to_a_persons_decision():
     next(o for o in bad["interfaces"]["api"] if o["kind"] == "create")["kind"] = "delete"
     s = service(manifest=bad)
     assert session(s, "T").verdict == "FAIL" and s.closable_tickets() == []
-    m = manifest()
+    m = manifest(replacements=[{"obligation": "operation:create_expense", "by": [manifest()["journeys"][0]["id"]], "reason": "it creates"}])
     s.registry.attest_obligations(m["journeys"], QA)
     s.registry.register(m, REQV, produced_by=AGENT, open_defect_obligations=s.open_defect_obligations(), decided_by=QB, reason="r")
     again = session(s, "T")
