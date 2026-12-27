@@ -12,8 +12,10 @@ no to it must not stop the project. A run that the plane stopped for what it did
 when they reopen the task, it ends the same way. "Done" is the stage's own completion condition, the one that would have let the run end COMPLETED
 (asmh.adapters.stages), and, for the two results that a stop between the commit and its receipt could hide, the committed result itself.
 
-Not here: the build, repair and assurance tasks. Their result is judged on the task (T12, T13), so it has to come back to VERIFYING; the
-second build of a product that stands is kept out by the plan. A run that ended COMPLETED and whose verification sent it back runs
+Not here: the build, repair and assurance tasks, and the research tasks of phase 2 (the controller gave them a depth, or they run an
+experiment). Their result is judged on the task (T12, T13; the claim check, the outcome, the experiments), so it has to come back to
+VERIFYING; the second build of a product that stands is kept out by the plan, and a further research run goes on from the task's plan and
+ledger, of which the first accepted proposal is only the beginning. A run that ended COMPLETED and whose verification sent it back runs
 again, except a discovery whose report the owner has approved: no other report is wanted, and past DISCOVERY it could never run."""
 from __future__ import annotations
 
@@ -32,6 +34,8 @@ def accepted_work(view: Any, task: Any) -> str | None:
     """Why ``task``, which no run holds, needs no further run (None: it does)."""
     d = task.data
     if d.get("kind") not in STAGES or task.state not in NOT_RUNNING:
+        return None
+    if d["kind"] == "RESEARCH" and (d.get("research_level") is not None or d.get("research_of")):
         return None
     if d["kind"] == "DISCOVERY" and _report_approved(view, d):
         return "its discovery report is approved"
