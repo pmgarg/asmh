@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reviewer_cli as CLI  # noqa: E402
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
+from asmh.core.screen import json_shown, marked, on_screen, quoted, safe_screen  # noqa: E402
 from asmh.evals.approval_review import BODY_AT, nobody_signs, signer_roles, verdicts_of  # noqa: E402
 from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
@@ -232,7 +233,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
             print("Waiting until the run needs a signature. Leave this window open.", flush=True)
         for w in by_hand(reviews, zones):
             if w not in told:
-                print(f"NOTE: {w}", flush=True)
+                print(f"NOTE: {quoted(w)}", flush=True)
                 told.add(w)
         told.add("")
         sleep(5.0)
@@ -288,12 +289,12 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
         groups.setdefault(i.split(":", 1)[0], []).append(i)
     out = []
     for g, items in groups.items():
-        r, names = reqs.get(g), ", ".join(i.split(":", 1)[-1] for i in items)
+        r, names = reqs.get(g), quoted(", ".join(i.split(":", 1)[-1] for i in items))
         if r:
             ask_text = "\n" + "\n".join(CLI._requirement_lines(r)) + "\n" + (
                 "  (you check what it must not do in the source review)\n" if r.get("prohibitions") else "")
         else:
-            ask_text = f"\nThe whole set of {len(reqs)} requirements ({g})\n"
+            ask_text = f"\nThe whole set of {len(reqs)} requirements ({quoted(g)})\n"
         note = ""
         while True:
             a = ask(f"{note}{ask_text}Checks: {names}\nAll of them pass? Type PASS and what you checked on the same line, "
@@ -306,7 +307,7 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
                 for i in items:
                     note = ""
                     while True:
-                        a = ask(f"{note}  {i}: PASS, FAIL or UNVERIFIABLE, then what you checked on the same line ")
+                        a = ask(f"{note}  {quoted(i)}: PASS, FAIL or UNVERIFIABLE, then what you checked on the same line ")
                         v, _, why = a.partition(" ")
                         if v.upper() in ("PASS", "FAIL", "UNVERIFIABLE") and why.strip() and "=" not in why:
                             out.append(f"{i}={v.upper()}:{why.strip()}")
@@ -325,7 +326,7 @@ def _security_answers(packet: dict, ask) -> list[str]:
     titles = {r["id"]: r.get("title") or "" for r in packet.get("requirements") or ()}
     while shown:
         now = corrected(shown, given)
-        rows = "".join(f"  {'YES' if x['relevant'] else 'NO '} {r} {titles.get(r, '')}: {x['why']}{' (your answer)' if r in given else ''}\n"
+        rows = "".join(f"  {'YES' if x['relevant'] else 'NO '} {r} {quoted(titles.get(r, ''))}: {quoted(x['why'])}{' (your answer)' if r in given else ''}\n"
                        for r, x in now.items())
         a = ask(f"{note}\nIs each requirement security-relevant? YES gives its tasks the hardest tests. The answers come from a list of English "
                 f"words that misses some, so read the NOs:\n{rows}All right? Type OK, or correct one: its id, YES or NO, and why, on one line ").strip()
@@ -345,7 +346,7 @@ def _security_answers(packet: dict, ask) -> list[str]:
 
 def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
     """PASS or FAIL for one claim check, after its claims and the passages quoted for and against them were shown."""
-    (row,) = [c for c in packet["claim_checks"] if str(c["job_id"]) == job]
+    (row,) = marked([c for c in packet["claim_checks"] if str(c["job_id"]) == job])
     text = "\nDo the quoted passages say what each claim states?\n" + "".join(
         f"\nClaim {c['id']}: {c.get('statement')}\n" + "".join(
             f"  - {p.get('side', '').lower()}, from {p.get('url')}:\n    \"{p.get('quote')}\"\n" for p in c.get("passages") or ())
@@ -362,7 +363,7 @@ def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
 def _question_argv(q: dict, ask) -> list[str]:
     """The owner operation that answers one question: the owner picks one of the options the agent offered."""
     options = [str(o) for o in q["options"]]
-    text = f"\nAn agent of the run asks you:\n  {q['question']}\n" + "".join(f"  {n}. {o}\n" for n, o in enumerate(options, 1))
+    text = f"\nAn agent of the run asks you:\n  {quoted(q['question'])}\n" + "".join(f"  {n}. {quoted(o)}\n" for n, o in enumerate(options, 1))
     note = ""
     while not ((a := ask(f"{note}{text}Type the number of your answer ").strip()).isascii() and a.isdigit() and 1 <= int(a) <= len(options)):
         note = f"\n>>> Not taken: type a number from 1 to {len(options)}.\n" if a else ""
@@ -378,6 +379,7 @@ _ORIGINAL = {"PASS": "it passes on the new build too.",
 
 def _ticket_argv(t: dict, ask) -> list[str]:
     """The owner operation that closes one defect ticket, with the owner's reason. Not closing it: Ctrl-D leaves it open."""
+    t, signed = marked(t), t                                 # shown and signed: two copies
     r = t.get("replacement")
     text = ("\nA check of the product failed earlier and did not fail again in the later passing session of the same version:\n" if r is None else
             "\nA check of the product failed earlier. QA replaced this check, and the replacement passes on a later build:\n")
@@ -395,8 +397,8 @@ def _ticket_argv(t: dict, ask) -> list[str]:
     note = ""
     while (a := ask(f"{note}{text}Type CLOSE and why, on the same line ")).partition(" ")[0].upper() != "CLOSE" or not a.partition(" ")[2].strip():
         note = _not_taken(a, ("CLOSE",))
-    return ["owner-operation", "--capability", "DEFECT_TICKET", "--operation", "close", "--project", t["project"], "--target", f"ticket={t['ticket']}",
-            "--target", f"session={t['session']}", "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, defect ticket"]
+    return ["owner-operation", "--capability", "DEFECT_TICKET", "--operation", "close", "--project", signed["project"], "--target", f"ticket={signed['ticket']}",
+            "--target", f"session={signed['session']}", "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, defect ticket"]
 
 
 _AMOUNTS = {"cost_usd": "USD", "tokens": "tokens", "wall_seconds": "seconds"}
@@ -411,7 +413,7 @@ def _budget_argv(b: dict, ask) -> list[str]:
             return None
         return v if v == v and abs(v) != float("inf") else None
     ask_for = {k: (v, b["project_has_left"].get(k)) for k, v in b["at_least"].items()}
-    print(f"\nA task stopped because its own budget is used up:\n  task: {b['task']}\n"
+    print(f"\nA task stopped because its own budget is used up:\n  task: {quoted(b['task'])}\n"
           + "".join(f"  {_AMOUNTS.get(k, k)}: {b['budget'].get(k)} now, at least {low} to go on, the project has {left} left\n" for k, (low, left) in ask_for.items())
           + "The project's budget does not change. To leave the task stopped press Ctrl-D.", file=sys.stderr)
     target = []
@@ -431,8 +433,8 @@ def _charge_argv(c: dict, ask) -> list[str]:
     """The owner operation that accepts one charge whose real amount is not known, or that is above what was reserved. It changes no amount."""
     over = c.get("over_reservation") is True
     text = (("\nThis call cost more than was reserved: booked USD {charged_usd}, reserved USD {reserved_usd}\n  the usage the provider reported: {problem}\n"
-             if over else "\nThe cost of one model call is not known: {problem}\n").format(**c)
-            + f"  call: {c['call']} of run {c['run']}\n  record: {c['usage_record']}\n"
+             if over else "\nThe cost of one model call is not known: {problem}\n").format(**marked(c))
+            + f"  call: {quoted(c['call'])} of run {quoted(c['run'])}\n  record: {quoted(c['usage_record'])}\n"
             + ("" if over else f"  booked: USD {c['charged_usd']} (the highest this call could cost: USD {c['reserved_usd']})\n")
             + f"Accepting it keeps the amount {'as booked' if over else 'booked at its maximum'}. It only lets the run go on. To leave it open press Ctrl-D.\n")
     note = ""
@@ -470,7 +472,7 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
     can, content = verdicts_of(packet), packet["content"]
     if list(can.values()) == [("environments",)]:
         return next(iter(can)), {"environments": _environments(ask)}
-    print(json.dumps({"what it does": packet.get("effect"), **content}, indent=1, sort_keys=True).replace("\\n", "\n"), file=sys.stderr)
+    print(json_shown({"what it does": packet.get("effect"), **content}), file=sys.stderr)
     note = ""
     while True:
         word, _, why = ask(f"{note}\nType {' or '.join(can)}" + (" and why, on the same line " if "reason" in next(iter(can.values())) else " ")).partition(" ")
@@ -485,17 +487,17 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
             raise ValidationError("no criterion of the current design can take this scenario: answer REJECT, SPEC_GAP or NOT_A_DEFECT")
         while len(said) == 1:
             a = ask(note + "\nWhich criterion and obligation does it protect?\n" + "".join(
-                f"  {n}. {b['criterion']} by {b['obligation_id']}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
+                f"  {n}. {quoted(b['criterion'])} by {quoted(b['obligation_id'])}\n" for n, b in enumerate(ways, 1)) + "Type its number ")
             if a.isdigit() and 1 <= int(a) <= len(ways):
                 said.update(ways[int(a) - 1])
             note = "\n>>> Not taken: type one of the numbers.\n"
     if "basis" in can[v]:
         n, note = content.get("no_defect") or {}, ""
         if not n.get("possible"):
-            raise ValidationError(f"this cannot be called no defect: {n.get('why_not')}")
+            raise ValidationError(f"this cannot be called no defect: {quoted(n.get('why_not'))}")
         while len(said) == 1:
             a = ask(note + "\nUnder which criterion or interface is the product right?\n" + "".join(
-                f"  {i}. {b['kind']} {b['ref']}\n" for i, b in enumerate(n["bases"], 1)) + "Type its number ")
+                f"  {i}. {quoted(b['kind'])} {quoted(b['ref'])}\n" for i, b in enumerate(n["bases"], 1)) + "Type its number ")
             if a.isdigit() and 1 <= int(a) <= len(n["bases"]):
                 said["basis"] = n["bases"][int(a) - 1]["ref"]
             note = "\n>>> Not taken: type one of the numbers.\n"
@@ -540,7 +542,7 @@ def _sign_qa(item: dict, qa: dict, ask) -> dict:
 def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None = None) -> dict | None:
     out, kind = work / "signed.json", item["kind"]
     if item.get("refused_before"):
-        print(f"Your earlier answer was refused: {item['refused_before']}", file=sys.stderr)
+        print(f"Your earlier answer was refused: {quoted(item['refused_before'])}", file=sys.stderr)
     if kind in QA_KINDS:
         return _sign_qa(item, qa or {}, ask)
     if kind == QUESTION:
@@ -593,16 +595,17 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
         raise ValidationError(f"{bundle}: not a signing bundle")
     if ask("Type the check code shown on the paid computer ").lower() != code_of(raw):
         raise PolicyDenied("the check code does not match: this is not the file the paid computer wrote. Nothing was signed")
-    answers, left = {}, []
+    answers, left, ask_as_is, confirm_as_is = {}, [], ask, confirm
+    ask, confirm = (lambda text: ask_as_is(on_screen(text))), (lambda text: confirm_as_is(on_screen(text)))
     with tempfile.TemporaryDirectory(prefix="asmh-owner-round-") as t:
         for n, item in enumerate(b["items"], 1):
-            print(f"\n===== {n} of {len(b['items'])}: {item['kind']} =====", file=sys.stderr, flush=True)
+            print(f"\n===== {n} of {len(b['items'])}: {quoted(item['kind'])} =====", file=sys.stderr, flush=True)
             work = Path(t) / str(n)
             work.mkdir()
             try:
                 got = _sign_one(item, cred, work, ask, confirm, qa)
             except (AsmhError, KeyError, ValueError, EOFError) as exc:
-                print(f"not signed: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"not signed: {type(exc).__name__}: {quoted(exc)}", file=sys.stderr)
                 got = None
             if got is None:
                 left.append(item["id"])
@@ -654,6 +657,11 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
 
 
 def main(argv=None) -> int:
+    with safe_screen():
+        return _main(argv)
+
+
+def _main(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c, s, d = sub.add_parser("collect"), sub.add_parser("sign"), sub.add_parser("deliver")
@@ -677,21 +685,21 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "collect":
             got = collect(Path(a.state), Path(a.reviews), a.runner, Path(a.out), wait_s=a.wait_minutes * 60, zones=_zones())
-            print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}"
-                  + "".join(f"\nNOTE: {w}" for w in got["notes"]))
+            print(f"{len(got['items'])} thing(s) to sign: {quoted(', '.join(got['items']))}\nFile: {a.out}\nCHECK CODE: {got['code']}"
+                  + "".join(f"\nNOTE: {quoted(w)}" for w in got["notes"]))
             return 0
         if a.cmd == "sign":
             got = sign(Path(a.bundle), a.credential_file, Path(a.out),
                        qa={"key": a.qa_key, "suite": a.suite, "identity": a.qa_identity, "use": a.qa_use, "answers": a.qa_answers})
-            print(f"signed: {len(got['signed'])}, left open: {got['left_open'] or 'none'}\nSend back this file: {a.out}")
+            print(f"signed: {len(got['signed'])}, left open: {quoted(', '.join(got['left_open'])) or 'none'}\nSend back this file: {a.out}")
             if any(k.startswith("qa-manifest/") for k in got["signed"]):
                 print("It holds the private acceptance checks: copy it straight to the runner's computer. Never upload it to a chat or to GitHub.")
             return 0 if not got["left_open"] else 2
         got = deliver(Path(a.bundle), Path(a.answers), Path(a.state), Path(a.reviews), a.runner, Path(a.register), zones=_zones())
-        print(f"delivered: {len(got['delivered'])}" + "".join(f"\nNOT delivered {k}: {v}" for k, v in got["not_delivered"].items()))
+        print(f"delivered: {len(got['delivered'])}" + "".join(f"\nNOT delivered {quoted(k)}: {quoted(v)}" for k, v in got["not_delivered"].items()))
         return 0 if not got["not_delivered"] else 2
     except (AsmhError, OSError, ValueError) as exc:
-        print(f"REFUSED: {exc}", file=sys.stderr)
+        print(f"REFUSED: {quoted(exc)}", file=sys.stderr)
         return 2
 
 

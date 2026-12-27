@@ -265,7 +265,11 @@ class _Index:
     def showed(self) -> ShownSoFar:
         """What every view showed until the end of the log, and whether the record had been changed by then."""
         out = ShownSoFar(self.api.values(), self.approved)
+        taken: set[str | None] = set()
+        refused: set[str | None] = set()
         for e in self.log:
+            if self.write_entity(e)[0]:
+                (taken if 200 <= _code(e["observation"]) < 300 else refused).add(self.operation(e))
             if (rid := self.changed(e)) is not None:
                 out.change(self.write_entity(e)[0], rid, e["action"].get("body"), self.operation(e))
             if (made := self.made(e)) is not None:
@@ -276,6 +280,7 @@ class _Index:
             one, rid = self.api.get(e["action"].get("name")) or {}, str((e["action"].get("body") or {}).get("id"))
             if e["action"].get("op") == "api" and one.get("entity") and self.holds(e, one["entity"], rid):
                 out.hold(one["entity"], one["name"], [rid])
+        out.refused = {str(n) for n in refused - taken}
         return out
 
     def undeclared(self) -> str:

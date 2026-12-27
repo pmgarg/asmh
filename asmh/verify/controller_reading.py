@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest
+from asmh.core.screen import on_screen
 from asmh.security import api as S
 from asmh.verify.controller_bodies import PACKET_FILE
 
@@ -51,7 +52,7 @@ def waiting(entry: Mapping[str, Any]) -> Iterator[tuple[str, str, Path]]:
 
 def shown(raw: bytes) -> str:
     """The text for a terminal: every control character but the line end and the tab as its code, so a test cannot draw over what is shown."""
-    return "".join(c if c in "\n\t" or c.isprintable() else f"\\x{ord(c):02x}" for c in raw.decode("utf-8", "backslashreplace"))
+    return on_screen(raw.decode("utf-8", "backslashreplace"))
 
 
 def main(argv: Sequence[str] | None = None, out: Any = None) -> int:

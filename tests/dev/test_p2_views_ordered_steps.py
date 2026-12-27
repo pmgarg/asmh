@@ -61,6 +61,7 @@ def test_a_step_no_record_allows_is_undecided_and_says_what_would_decide_it(sq, 
     s, found = judged(sq, monkeypatch, APPROVED, {n: [] for n in APPROVED}, allowed={"pay_expense": lambda _done: False})
     (why,) = s.record["reasons"]
     assert s.verdict == "UNVERIFIABLE" and "the product refused ['pay_expense'] on every record" in why and "a mandatory journey" in why, why
+    assert "a journey with \"mandatory\": false" in why
     assert found == []
 
 
@@ -75,3 +76,31 @@ def test_the_search_ends_and_takes_nothing_from_the_rest_of_the_exploration(sq, 
     ops = {f"s{i}_expense": NONE for i in range(9)}
     s, found = judged(sq, monkeypatch, ops, {n: [] for n in ops}, allowed={n: lambda _done: False for n in list(ops)[::2]})
     assert s.verdict == "UNVERIFIABLE" and found == [] and not [r for r in s.record["reasons"] if "budget exhausted" in r], s.record["reasons"]
+
+
+STATES = ("PAID", "SENT", "DONE")
+
+
+def _stepwise(sq, monkeypatch, effect, journeys, **kw):  # noqa: F811
+    """One operation takes the expense from state to state, each only after the one before (V-RBB-02); DONE is declared to leave the lists."""
+    says = {"set_status": [{"view": v, "when": {"status": ["DONE"]}} for v in BOTH]}
+    example = [{"id": "J-EX", "mandatory": False, "steps": [
+        {"do": "api", "op": "set_status", "body": {"id": "nobody knows it", "status": v}} for v in journeys]}] if journeys else []
+    return judged(sq, monkeypatch, {"set_status": (["status"], lambda b: effect.get(b["status"], "none"))}, says, chain={"status": STATES}, journeys=example, **kw)
+
+
+def test_an_operation_that_sets_one_state_after_the_other_passes_with_its_values_as_examples(sq, monkeypatch):  # noqa: F811
+    s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, ["PAID", "SENT"])
+    assert s.verdict == "PASS" and found == [], s.record["reasons"]
+
+
+@pytest.mark.parametrize("loses", STATES)
+def test_the_state_that_loses_the_record_is_found_whichever_it_is(sq, monkeypatch, loses):  # noqa: F811
+    s, found = _stepwise(sq, monkeypatch, {"DONE": "out", loses: "lost"}, ["PAID", "SENT"])
+    assert s.verdict == "FAIL" and "set_status" in {f["where"] for f in found if f["mandatory"]}, (s.verdict, s.record["reasons"])
+
+
+def test_without_its_values_the_message_says_what_is_enough(sq, monkeypatch):  # noqa: F811
+    s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, [])
+    (why,) = s.record["reasons"]
+    assert s.verdict == "UNVERIFIABLE" and found == [] and "uses the operation with each of them is enough" in why, why

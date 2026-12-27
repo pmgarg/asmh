@@ -203,6 +203,10 @@ def test_what_explains_a_record_that_is_left_out():
         s.make("e", r)
     s.show("e", "v", ["old", "a"])
     assert not s.explains("e", "v", "b", False) and not s.explains("e", "v", "older", False)
+    s.refused = {"close_e"}                                                                # nobody could see what it does: a record of before may have had it
+    assert s.explains("e", "v", "older", False) and not s.explains("e", "v", "b", False) and not s.explains("e", "w", "older", False)
+    s.refused = {"other_e"}
+    assert not s.explains("e", "v", "older", False)
     s.change("e", "a", {"id": "a"}, "close_e")
     s.show("e", "v", ["old"])
     assert s.explains("e", "v", "a", True) and s.explains("e", "v", "older", False)       # it drops what is changed

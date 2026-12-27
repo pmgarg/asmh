@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, named_in, record_digest, thaw
+from asmh.core.screen import marked, quoted, safe_screen
 from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic, write_text_atomic
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
                              ReplacementApprovalNeeded, filled_in, load_suite, obligation_content, parse_public_key, project_attestation_body,
@@ -388,7 +389,7 @@ def _left_out(manifest: Mapping) -> str:
     """In plain words what the manifest says its lists and pages show and may leave out. Nobody signs it unread."""
     said = [s for o in declared_obligations(manifest) if o["id"].startswith("view:")
             for s in (f"{o['id'].removeprefix('view:')} shows the records of {o['shows']}", *o["leaves_out"])]
-    return "The manifest says what its lists and pages show and what they may leave out:\n" + "".join(f"  {s}\n" for s in said) if said else ""
+    return "The manifest says what its lists and pages show and what they may leave out:\n" + "".join(f"  {quoted(s)}\n" for s in said) if said else ""
 
 
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
@@ -396,15 +397,15 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
     """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest. ``replaced``: the
     QA person's own list for a manifest that corrects an earlier one (:func:`replacements` derives the rest)."""
     checks = suite["suite"]["checks"]
-    listing = "\nThe independent checks:\n" + "".join(f"  {n}. {c.get('behaviour') or c['id']}\n" for n, c in enumerate(checks, 1))
+    listing = "\nThe independent checks:\n" + "".join(f"  {n}. {quoted(c.get('behaviour') or c['id'])}\n" for n, c in enumerate(checks, 1))
     cli, mapping, by_source = set(packet["cli_only_criteria"]), {}, []
     ask(listing + "\nFor each criterion you will be asked which of these checks show it. Press Enter to start ")
     todo = [c for c in sorted(packet["criteria"]) if c not in cli]
     for n, c in enumerate(todo, 1):
         t, note = packet["criteria"][c], ""
         while True:
-            a = ask(f"{note}\nCriterion {n} of {len(todo)}\n  Given {t.get('given')}\n  when {t.get('when')}\n"
-                    f"  then {t.get('then')}\n"
+            a = ask(f"{note}\nCriterion {n} of {len(todo)}\n  Given {quoted(t.get('given'))}\n  when {quoted(t.get('when'))}\n"
+                    f"  then {quoted(t.get('then'))}\n"
                     "Which checks show it? Type their numbers with commas, ALL, LIST to see the checks again, or SOURCE if only "
                     "reading the source can show it ").strip()
             nums = [x.strip() for x in a.split(",") if x.strip()]
@@ -477,7 +478,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
         why = [f"{identity} wrote the replacement: its author never approves it"]
     if why:
         raise PolicyDenied("not to be approved: " + "; ".join(why))
-    text = "".join(f"\n{r['obligation']} is replaced by {', '.join(r['by'])}\n  the author's reason: {r['reason']}\n"
+    text = "".join(f"\n{quoted(r['obligation'])} is replaced by {quoted(', '.join(r['by']))}\n  the author's reason: {quoted(r['reason'])}\n"
                    + "".join(f"  as it was (v{b['version']}): {json.dumps(b['obligation'], ensure_ascii=False, sort_keys=True)}\n" for b in r["before"])
                    + "".join(f"  now: {json.dumps(o, ensure_ascii=False, sort_keys=True)}\n" for o in r["after"]) for r in request["replaced"])
     note = ""
@@ -495,6 +496,7 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
            ask: Callable[[str], str] = _tty) -> dict:
     """The QA person's signed verdict on the evidence packet of a finished run."""
     why = readiness_problems(packet)
+    packet, signed = marked(packet), packet                  # shown and signed: two copies
     s = packet.get("session") or {}
     checked = s.get("checks") or {}
     text = (f"\nDelivered commit {(packet.get('delivered') or {}).get('commit')}\n"
@@ -507,7 +509,7 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
                       if j.get("state", "SUCCEEDED") != "SUCCEEDED")
             + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
                       for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
-            + "".join(f"PROBLEM: {w}\n" for w in why))
+            + "".join(f"PROBLEM: {quoted(w)}\n" for w in why))
     note = ""
     while True:
         v, _, notes = ask(f"{note}{text}Your verdict: PASS or FAIL, then what you checked on the same line ").partition(" ")
@@ -515,7 +517,7 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
             break
         note = "\n>>> Not taken: " + ("this packet has problems, so only FAIL can be signed.\n" if why and v.upper() == "PASS"
                                       else "start with PASS or FAIL and add what you checked.\n")
-    body = verdict_body(packet, verdict=v.upper(), notes=notes.strip(), qa_identity=identity, key_id=key_id, decided_at=_now(),
+    body = verdict_body(signed, verdict=v.upper(), notes=notes.strip(), qa_identity=identity, key_id=key_id, decided_at=_now(),
                         use=use)
     _confirm(body, ask, f"You sign {v.upper()} for this evidence packet.")
     return dict(sign(body))
@@ -531,6 +533,11 @@ def signed_with(body: Mapping, key: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    with safe_screen():
+        return _main(argv)
+
+
+def _main(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(prog="python -m asmh.evals.qa_review", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

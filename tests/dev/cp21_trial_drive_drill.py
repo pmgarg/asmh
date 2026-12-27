@@ -235,7 +235,7 @@ def _generation(**kw) -> dict:
     del kw["report_path"]
     if kw["protocol"] is not None:              # as the paid driver: the owner's register, admission and data protection for the baseline too
         kw["baseline_owner"] = S.BaselineOwner(kw["protocol"], ReviewerTrust(K._governance_register()),
-                                               protect=lambda p: K._data_protection({}, p, kw["producer"]))
+                                               protect=lambda p, _project, _ends: K._data_protection({}, p, kw["producer"]))
     archive, rep = S.drive(**kw, archive_root=STATE.parent / "slices", provenance="SCRIPTED", baseline_controls=controls,
                            baseline_python="python3", script=TS.SCRIPT,
                            research=S.settings(transport=TS.DictTransport({S.DOC: TS.PAGE}),

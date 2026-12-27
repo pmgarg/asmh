@@ -46,6 +46,7 @@ DEFECT_ROUTES = {
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
 MAX_MORE = 12                         # bodies tried to get one more record (more_bodies)
+MAX_VALUES = 8                         # bodies one operation on a stored record is tried with
 MAX_SEARCH = 200                      # actions spent on finding the record one refused operation is allowed on (Explorer._search)
 MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
@@ -430,7 +431,8 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 ok, why = False, f"unknown step {d}"
                 break
         out.append({"id": j["id"], "mandatory": j.get("mandatory", True), "criteria": list(j.get("criteria", [])),
-                    "verdict": "PASS" if ok else ("UNVERIFIABLE" if unv else "FAIL"), "reason": why, "trace": trace})
+                    "verdict": "PASS" if ok else ("UNVERIFIABLE" if unv else "FAIL"), "reason": why, "trace": trace,
+                    **({} if j.get("mandatory", True) else {"mandatory": False})})
     return out
 
 
@@ -528,12 +530,13 @@ class Explorer:
         """Bodies (without the id) an operation on a stored record is tried with: made up values, the values its declaration names, the examples."""
         base = {f: synth_alt(f) for f in fields if f != "id"}
         said = [*self.M.shown.declared.get(name, ()), *self.M.shown.returns.get(name, ())]
-        more = [{**base, **{f: v[0] for f, v in w.items()}} for _view, w in said if w] + [dict(b) for b in examples.get(name) or () if isinstance(b, dict)]
+        more = [{**base, **{f: v[min(n, len(v) - 1)] for f, v in w.items()}} for _view, w in said if w for n in range(max(map(len, w.values())))]
+        more += [dict(b) for b in examples.get(name) or () if isinstance(b, dict)]
         out: list = []
         for b in [base, *more]:
             if b not in out:
                 out.append(b)
-        return out[:4]
+        return out[:MAX_VALUES]
 
     def _try(self, action, name, ent, fields, examples):
         """One operation on a stored record, on the first record the product allows it on (V-XDD-01): the one it is seen best on
@@ -546,6 +549,37 @@ class Explorer:
             if not refused(self._sent(o)):
                 return o, body
         return (self._search(action, name, ent, values, first, examples) if first is not None and ent else None) or (o, body)
+
+    def _further(self, action, name, ent, fields, examples, body):
+        """One operation may take a record through several states ({"state": "paid"}, then "sent", then "done"; V-RBB-02): after the value the
+        product accepted, each other one is tried on the same record, again after every one it accepts, and each accepted one is compared.
+        An operation that took the made up value takes any, and one that took an unknown record has none to go on with: no states there."""
+        values, start = self._values(name, fields, examples), self.used
+        left = [v for v in values if {**v, "id": body.get("id")} != body]
+        if len(left) == len(values) or left and left[0] is not values[0]:
+            return True
+        try:
+            while left:
+                for v in left:
+                    said = {**v, "id": body.get("id")}
+                    o = self._sent(self._do({**action, "body": said}))
+                    if o.get("status") == "DOWN" or (o.get("code") or 500) >= 500:
+                        self._find("SERVER_ERROR", name, self.trajectory[-1:])
+                        if o.get("status") == "DOWN":
+                            self._do({"op": "start"})
+                        return False
+                    if (o.get("code") or 500) < 300:
+                        break
+                else:
+                    return True
+                left.remove(v)
+                self._applied(action, name, ent, said, o)
+                if not self._check(ent, name):
+                    return False
+            return True
+        finally:
+            if self._own_budget:
+                self.budget = min(self.budget + self.used - start, EXPLORE_MAX_ACTIONS)
 
     def _search(self, action, name, ent, values, first, examples):
         """A step may be allowed only after another one (pay after approve, reopen after close): the operation is tried on the records earlier
@@ -794,7 +828,8 @@ class Explorer:
                     wrote_by[ent] = name
                     if eff in ("create", "upsert"):
                         self._makers.setdefault(ent, ({"op": "api", "name": name}, name, copy.deepcopy(body)))
-                    if self._check(ent, name):
+                    if self._check(ent, name) and (eff != "merge" or not on_record or
+                                                   self._further({"op": "api", "name": name}, name, ent, req, ex_bodies, body)):
                         self.verified_writes.add(name)
             if eff != "read" and not bad and not again:
                 e = self._do({"op": "api", "name": name, "body": {}})
@@ -806,6 +841,7 @@ class Explorer:
                     if self.M.apply(name, {}, e) not in (None, "NO_ID"):
                         self._check(ent, name)
         self.refused = sorted(waiting)
+        self.M.shown.refused = set(waiting)
         if self.stateful and self._wents:
             self._restart_check(wrote_by)
         for page in served + declared_only:
@@ -946,8 +982,10 @@ def derive_product_verdict(obs, manifest) -> dict:
     if (obs or {}).get("unverified_writes"):
         reasons.append(f"write verification: NOT_RUN for operation(s) {obs['unverified_writes']} (effect unclassified, or neither the "
                        "explorer nor a journey restart-checked them)"
-                       + (f"; the product refused {obs['refused_writes']} on every record and after every step the exploration tried: a mandatory journey "
-                          "that brings a record there, uses the operation, restarts and expects the record listed verifies it"
+                       + (f"; the product refused {obs['refused_writes']} on every record and after every step the exploration tried. When it takes "
+                          "only certain values, a journey with \"mandatory\": false that uses the operation with each of them is enough, whatever id it "
+                          "names: the exploration takes these bodies as examples for its own records. Else a mandatory journey verifies it that brings "
+                          "a record there, uses the operation, restarts and expects the record listed; that one needs an id it can know"
                           if obs.get("refused_writes") else ""))
     if (obs or {}).get("unverified_views"):
         reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
@@ -983,7 +1021,8 @@ def defects_from(obs) -> list[dict]:
         out.append({"class": "DEPENDENCY_UNREACHABLE", "where": "dependencies", "reproduction": [{"op": "probe", "what": "dependency"}]})
     for j in obs.get("journeys") or []:
         if j["verdict"] != "PASS":
-            out.append({"class": "JOURNEY_FAILED", "where": j["id"], "reproduction": j["trace"], "criteria": j.get("criteria", [])})
+            out.append({"class": "JOURNEY_FAILED", "where": j["id"], "reproduction": j["trace"], "criteria": j.get("criteria", []),
+                        "mandatory": j.get("mandatory", True)})
     for c in obs.get("checks") or []:
         if c["verdict"] == "FAIL":
             out.append({"class": "CHECK_FAILED", "where": c["id"], "reproduction": c["trace"], "criteria": c.get("criteria", []),

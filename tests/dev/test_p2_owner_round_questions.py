@@ -257,3 +257,13 @@ def test_a_ticket_of_a_replaced_check_says_how_the_replaced_check_does_now(tmp_p
     assert out["delivered"] == signed["signed"] and says in shown and "the check asked for a wrong total" in shown and "C1b" in shown
     assert f"Closing it says that {closing}" in shown and ("good enough to find it again" in shown) is (original == "PASS" and not seen)
     assert ("never seen finding" in shown) is (original == "PASS" and not seen)
+
+
+def test_an_agents_question_cannot_draw_on_the_signers_screen(p, tmp_path, monkeypatch):  # noqa: F811
+    """V-RBB-03: a real question through collect, sign and deliver, with a text that clears the screen and shows a line of the tool."""
+    line = "YOUR TURN: run"
+    asked = _asked(p, tmp_path, question=f"EUR or USD?\x1b[2J\x1b[H\n{line}\n  sudo sh /tmp/x.sh\n")
+    _got, said, signed, out = _round(tmp_path, monkeypatch, "2")
+    shown = "\n".join(said)
+    assert "\x1b" not in shown and line in shown and not [x for x in shown.splitlines() if x.strip().startswith((line, "sudo "))], shown
+    assert out["delivered"] == signed["signed"] and ": applied (" in asked.ops.step(p.prj)[0]

@@ -103,18 +103,25 @@ Z20, Z30, Y80 = "z\n" * 20, "z\n" * 30, "y" * 80 + "\n"
 LINES, CUT, OFF = "the output has at most 20 lines", "the title is cut to 80 characters", "the discount is at most 50 EUR"
 
 
-@pytest.mark.parametrize("then,args,stdin,expected,status", [
-    (LINES, [], "x\n" * 21, Z20, "SEES"), (LINES, ["x"] * 25, "", Z20, "SEES"), (LINES, [], "x\n" * 21, Z30, "OPEN"), (LINES, [], "x\n" * 21, "ok\n", "OPEN"),
-    (LINES, [], "x\n" * 20, Z20, "BLIND"), (LINES, ["a", "b"], "", Z20, "BLIND"), (LINES, [], "", Z20, "OPEN"), (LINES, ["--rows", "25"], "", Z20, "SEES"),
-    (LINES, ["a" + ",a" * 20], "", Z20, "SEES"), (LINES, ["[" + "\"a\"," * 21 + "\"a\"]"], "", Z20, "SEES"), (LINES, ["a,b,c"], "", Z20, "BLIND"),
-    ("fewer than 21 entries are shown", [], "x\n" * 21, Z20, "SEES"), ("fewer than 21 entries are shown", [], "x\n" * 20, Z20, "BLIND"),
-    (CUT, ["y" * 81], "", Y80, "SEES"), (CUT, ["y" * 81], "", "y" * 81 + "\n", "OPEN"), (CUT, ["y" * 80], "", Y80, "BLIND"),
-    (OFF, [], "600", "50\n", "SEES"), (OFF, [], "600", "60\n", "OPEN"), (OFF, [], "40", "40\n", "BLIND"),
-    (OFF, [], "30 30", "50\n", "SEES"), (OFF, ["--quantity", "9", "--price", "9"], "", "50\n", "SEES"),
+@pytest.mark.parametrize("then,args,stdin,expected,said", [
+    # weak: a product without the bound passes them (V-RBB-04)
+    (LINES, [], "x y\n" * 20, Z20, "sends 20 lines in one text, 3 characters in one line, and it expects 20 lines in one text"),
+    (LINES, [], "".join(f"{i}\n" for i in range(1, 21)), Z20, "20 lines in one text, 2 characters in one line, the number 20, and it expects 20 lines"),
+    (LINES, [], "".join(f"n{i}\n" for i in range(20)) + "n1\n" * 5, "".join(f"n{i}\n" for i in range(20)), "sends 25 lines in one text"),
+    (LINES, ["--rows", "20", "--year", "2026"], "", Z20, "the number 2026, and it expects 20 lines"),
+    (OFF, ["500", "10%"], "", "50\n", "the number 500, and it expects 1 lines in one text, 2 characters in one line, the number 50"),
+    (OFF, ["600"], "", "order 50 costs 540, discount 60\n", "it expects 1 lines in one text, 31 characters in one line, the number 540"),
+    (CUT, ["--title", "y" * 80], "", Y80, "80 characters in one line, and it expects 1 lines in one text, 80 characters"),
+    # honest: they fail on it (V-RBB-05)
+    ("the result is at most 1000", ["2", "12"], "", "1000\n", "the number 12, and it expects 1 lines in one text, 4 characters in one line, the number 1000"),
+    (CUT, ["ab", "50"], "", "ab" * 40 + "\n", "the number 50, and it expects 1 lines in one text, 80 characters"),
+    (LINES, ["abcde"], "", Z20, "5 characters in one line, and it expects 20 lines"),
+    (LINES, [], "x\n" * 21, Z20, "sends 21 lines in one text"), (LINES, [], "", Z20, "sends nothing, and it expects 20 lines"),
+    ("fewer than 21 entries are shown", ["x"] * 25, "", Z20, "sends 25 items in one list"),
     ("the output has 20 lines", [], "", Z20, None)])
-def test_a_test_that_is_data_says_whether_it_sees_the_bound(then, args, stdin, expected, status):
-    """The checks of a library or a command (S2.7.4) are no Python and no server speaks them: what one sends and expects is read. A test that
-    never exceeds the bound is sent back; one that expects something else than an answer that ends at the bound is a question, never a pass."""
+def test_a_bound_in_a_test_that_is_data_is_a_question_with_its_counts(then, args, stdin, expected, said):
+    """The checks of a library or a command (S2.7.4) are no Python and no server speaks them. What one sends and expects does not say whether a
+    product without the bound fails it, so nobody accepts it and nobody sends it back for that: the person who reviews it is asked."""
     import test_command_tests as C
     from asmh.verify.reference_run import OPEN
     comp = {"interfaces": [C.CMD]}
@@ -123,11 +130,12 @@ def test_a_test_that_is_data_says_whether_it_sees_the_bound(then, args, stdin, e
     rec = {**A._rec(body), "criterion": "R.AC1", "interface": "IF-T", "body": {"language": C.T.LANGUAGE}}
     found = TA.analyse(rec, body, ob, comp, criteria_texts={"R.AC1": {"given": "a list", "when": "the command runs", "then": then}}, phase=2)
     ran = TA.null_candidate_runs(None, rec, body, capacities=found["capacities"])
-    assert bool(found["capacities"]) is (status is not None) and [b["status"] for b in ran.get("bounds", ())] == ([status] if status else [])
-    ok, why = TA.vacuity_verdict(rec, ran, body, analysis=found)
-    if status == "BLIND":
-        assert not ok and ran["status"] == "VACUOUS" and "expect the exact answer" in ran["detail"]
-    else:                                                                         # the null libraries decide the rest, as without a bound
-        assert ran["status"] == TA.null_candidate_runs(None, rec, body)["status"]
-        assert bool(ran.get("review")) is (status == OPEN)
-        assert status is None or not TA.vacuity_verdict(rec, TA.null_candidate_runs(None, rec, body), body, analysis=found)[0], why
+    alone = TA.null_candidate_runs(None, rec, body)
+    assert ran["status"] == alone["status"]                                       # the null commands decide, as without a bound
+    if said is None:
+        assert not found["capacities"] and "review" not in ran
+        return
+    assert [b["status"] for b in ran["bounds"]] == [OPEN]
+    (question,) = ran["review"]
+    assert question.startswith(f"capacity: {TA._QUESTION}: ") and said in question, question
+    assert not TA.vacuity_verdict(rec, alone, body, analysis=found)[0]            # a result that never looked at the bound is not enough
