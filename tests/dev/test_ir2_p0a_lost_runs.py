@@ -198,6 +198,10 @@ def test_a_hanging_sample_hides_none_of_the_others(tmp_path, monkeypatch, real_p
     assert trials["best_of_n", 1]["score"] == 1.0 and trials["best_of_n", 1]["metrics"]["selected_sample"] == 2
     assert set(trials["best_of_n", 2]["outcomes"].values()) == {"timeout"} and trials["best_of_n", 2]["score"] == 0.0
     assert trials["best_of_n", 3]["score"] == 0.0 and trials["best_of_n", 3]["metrics"]["selected_sample"] == 1    # best by what is visible
+    # V-P0-03: the real task has no visible test of its own, and only the arm that chooses is named for it
+    assert trials["best_of_n", 1]["metrics"]["choice"] == {"samples": 2, "visible_tests": 0} and "choice" not in trials["plain_agent", 1]["metrics"]
+    assert {c["id"]: c.get("no_choice") for c in rep["configurations"] if c["id"] in ("plain_agent", "best_of_n")} == {
+        "plain_agent": None, "best_of_n": sorted(rep["tasks"])}
 
 
 @needs_ext4

@@ -28,6 +28,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from asmh.core.api import workdirs
 from asmh.verify.microvm import FirecrackerExecutor, sha256_file
@@ -199,6 +200,43 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
     return cells
 
 
+BOUNDED = """import json, os, urllib.request
+BASE = os.environ["ASMH_TARGET"]
+
+
+def call(method, path, body=None):
+    r = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body else None, method=method, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=10) as a:
+        return a.status, json.loads(a.read())
+
+
+def test_the_list_is_bounded():
+    for i in range(21):
+        assert call("POST", "/notes", {"text": f"note {i}"})[0] == 201
+    status, rows = call("GET", "/notes")
+    assert status == 200 and CLAIM
+"""
+
+
+def bound_cells(ex: Any, work: Path) -> dict:
+    """CR-0024 amendment 1, clause 2: whether a test sees a bound is found by runs against the controller's reference servers, whose words
+    come back in the run's log only. In this executor they must arrive: a test that sees the bound is told from one that does not."""
+    from asmh.verify.test_analysis import null_candidate_runs
+    cells: dict[str, dict] = {}
+    for name, claim, want in (("bound_seen", "len(rows) == 20", ("OK", ["SEES"])), ("bound_missed", "len(rows) >= 20", ("VACUOUS", ["BLIND"]))):
+        t0 = time.monotonic()
+        (d := work / name).mkdir(parents=True)
+        try:
+            v = null_candidate_runs(ex, {"mode": "BLACK_BOX"}, BOUNDED.replace("CLAIM", claim).encode(), port=8000, workdir=d,
+                                    capacities=[{"text": "at most 20 notes", "limit": 20, "strict": False, "kind": "THINGS"}])
+            got = (v["status"], [b["status"] for b in v.get("bounds", ())])
+            cells[name] = {"ok": got == want, "detail": {k: v.get(k) for k in ("status", "bounds", "runs", "reference_runs")}}
+        except Exception as e:
+            cells[name] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:600]}
+        cells[name]["seconds"] = round(time.monotonic() - t0, 1)
+    return cells
+
+
 def tamper_cells(artefacts: Path, rootfs: Path, work: Path) -> dict:
     import os
     import shutil
@@ -258,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
         ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
         ident = ex.identity()
         cells = run(ex, Path(td) / "trees")
+        cells.update(bound_cells(ex, Path(td) / "bounds"))
         booted = {"rootfs_booted": sha256_file(ex._rootfs)}
         cells["identity_is_booted_rootfs"] = {"ok": booted["rootfs_booted"] == ident["rootfs"], "detail": booted}
         cells.update(tamper_cells(Path(a.artefacts), Path(a.rootfs), Path(td) / "tamper"))
