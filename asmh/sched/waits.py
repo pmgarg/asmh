@@ -237,7 +237,7 @@ class WaitBounds:
             d = thaw(apr.data)
             if (d.get("kind") != "ESCALATION" or d.get("project_id") != data.get("project_id")
                     or (d.get("subject") or {}) != {"type": WAIT_SUBJECT, "id": record_id}
-                    or (d.get("scope") or {}).get("target") != f"{WAIT_RECORD}/{record_id}"
+                    or str((d.get("scope") or {}).get("target")).split(": ", 1)[0] != f"{WAIT_RECORD}/{record_id}"
                     or (d.get("binds") or {}).get("artifact_digests") != [esc.get("digest")]):
                 apr = None
         return apr
@@ -571,8 +571,10 @@ class WaitBounds:
                            {**thaw(prj.data), **self._hold_of(data)},
                            prj.version)
         esc = data["escalation"]
+        # V-TCA-02: whoever answers from the list of open approvals (K4) reads what is asked, not only a digest; the K5 approval has no other
+        # field for words. They are for reading: what the answer binds is the digest of the escalation
         escalation_in_transaction(ctx, esc["approval"], subject=(WAIT_SUBJECT, rid),
-                                  binds={"artifact_digests": [esc["digest"]]}, target=f"{WAIT_RECORD}/{rid}",
+                                  binds={"artifact_digests": [esc["digest"]]}, target=f"{WAIT_RECORD}/{rid}: {esc['reason']}",
                                   requested_by=self.actor, now=now, expires_in_s=ESCALATION_EXPIRES_S)
 
 
