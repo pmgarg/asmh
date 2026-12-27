@@ -87,6 +87,10 @@ You need the copy of the keys and the newest backup from the drive.
    drive's file onto the data volume, for the runner's user.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
 
+The drive's file does not hold the verification controller's store: the protected tests, what they printed, the QA manifests and its record of what it
+signed. After its loss give the suite and the QA answers again (`tools/setup_zones.md`, section 5). Tests that a trial's agents wrote cannot be given
+again, so no trial that had begun can be finished or accepted; new trials can. The state and the evidence of earlier trials stay.
+
 What was written after that backup is gone, so a loss of the disk can cost up to seven days. A loss of one volume costs less than a second.
 
 ## The standing job

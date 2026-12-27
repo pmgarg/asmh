@@ -446,4 +446,11 @@ def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
     for f, raw in kept:
         f.write_bytes(raw)
         f.chmod(0o600)
+    if what != "stores":                                                  # V-YCC-05: and so is a shorter one
+        f, raw = next((f, raw) for f, raw in kept if not f.name.endswith(".count"))
+        for less in (b"", b"".join(raw.splitlines(keepends=True)[:-1])):
+            f.write_bytes(less)
+            with pytest.raises(Unavailable, match="fewer lines|not whole.*lines, but"):
+                Session(svc.now, prj)
+        f.write_bytes(raw)
     assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")) == 2
