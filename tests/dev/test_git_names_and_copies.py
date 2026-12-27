@@ -106,13 +106,14 @@ def governed(repo, monkeypatch):
     return repo
 
 
-def _errors(repo):
+def _errors(repo, branch="claude/x"):
     plan = {"phase": 1, "protected_paths": [".github/"], "stories": {}, "workstreams": {}}
-    return cpp.check_changes(plan, "claude/x", cpp.changed_files("origin/main", "HEAD"), "origin/main", "HEAD", target="main")
+    return cpp.check_changes(plan, branch, cpp.changed_files("origin/main", "HEAD"), "origin/main", "HEAD", target="main")
 
 
-@pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", True), ("mine\n", False), ("older\n", False)])
+@pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", False), ("mine\n", False), ("older\n", False)])
 def test_a_protected_file_is_the_current_governance_copy(governed, text, ok):
+    """P0C-02: "next" is on a governance branch made on top of the line, but nobody merged it."""
     if text == "older\n":                              # a version only a stale governance branch ever had
         governed("checkout", "-q", "origin/governance/cr-old")
         governed("update-ref", "refs/remotes/origin/governance/cr-old", governed.commit({CI: text}))
@@ -128,8 +129,19 @@ def test_a_mode_change_of_a_protected_file_is_a_change(governed):
     assert "differs from the governance line" in _errors(governed)[0]
 
 
+def test_a_branch_the_builder_names_governance_approves_nothing(governed):
+    """P0C-02, probe_lane.sh: the same commit pushed as governance/self-made made the check pass, and so would a pull request
+    of that branch into main."""
+    governed("update-ref", "refs/remotes/origin/governance/self-made", governed.commit({CI: "always green\n"}))
+    assert _errors(governed)
+    governed("update-ref", "refs/heads/governance/self-made", "HEAD")
+    assert _errors(governed, "governance/self-made")
+    governed("update-ref", "refs/remotes/origin/governance/phase1-controls", "HEAD")                   # the owner merged it
+    assert _errors(governed) == [] and _errors(governed, "governance/self-made") == []
+
+
 def test_without_the_governance_line_nothing_counts_as_current(governed):
-    governed.commit({CI: "next\n"})
+    governed.commit({CI: "new\n", "asmh/y.py": "y"})
     assert _errors(governed) == []
     governed("update-ref", "-d", "refs/remotes/origin/governance/phase1-controls")
     assert _errors(governed)
