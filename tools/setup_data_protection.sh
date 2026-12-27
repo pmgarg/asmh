@@ -214,18 +214,33 @@ need_user() {
 
 # ------------------------------------------------------------------------------------------- volumes
 create_volume() {                           # create_volume NAME FILE SIZE
-  local name="$1" file="$2" size="$3"
+  local name="$1" file="$2" size="$3" new="$2.new"
   if [ -e "$file" ]; then
     if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] keep existing $file (must be a LUKS container)"; return; fi
-    cryptsetup isLuks "$file" || die "$file exists but is not a LUKS container: refusing to touch it"
+    if ! cryptsetup isLuks "$file"; then
+      ! cmp -s -n 16777216 "$file" /dev/zero || die "$file is empty: an earlier setup was broken off before its passphrase was set, so it holds nothing.
+  Remove it and run setup again: sudo rm $file"
+      die "$file exists but is not a LUKS container: refusing to touch it"
+    fi
     say "$name: LUKS2 container $file exists (kept)"
     return
   fi
-  say "$name: creating a $size LUKS2 container $file; cryptsetup asks you to type YES, then the passphrase twice"
+  # the container gets its name last, so one with that name always has a file system: nothing ever makes one on it again (FR-17-1)
+  if [ -e "$new" ]; then
+    say "$name: an earlier setup was broken off: its unfinished container $new, never used, is made again"
+    [ ! -e "/dev/mapper/$name" ] || run cryptsetup close "$name"
+    run rm -f "$new"
+  elif [ "$DRY_RUN" = 0 ] && [ -e "/dev/mapper/$name" ]; then
+    die "/dev/mapper/$name is open, but its container $file is not there: nothing done; look what it belongs to (sudo cryptsetup status $name)"
+  fi
+  say "$name: creating a $size LUKS2 container $file; cryptsetup asks you to type YES, then the passphrase twice, then once more to unlock it"
   run install -d -m 0700 -o root -g root "$CONTAINERS"
-  run fallocate -l "$size" "$file"
-  run chmod 0600 "$file"
-  run cryptsetup luksFormat --type luks2 --verify-passphrase "$file"
+  run fallocate -l "$size" "$new"
+  run chmod 0600 "$new"
+  run cryptsetup luksFormat --type luks2 --verify-passphrase "$new" || die "$name: no passphrase was set, so there is no container yet: run setup again"
+  run cryptsetup open --type luks2 "$new" "$name" || die "$name: not unlocked, so the container is not finished: run setup again; it makes a new one"
+  run mkfs.ext4 -q -L "$name" "/dev/mapper/$name"
+  run mv -T "$new" "$file"
 }
 
 open_volume() {                             # open_volume NAME FILE MOUNTPOINT
@@ -236,9 +251,10 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
     say "$name: unlocking (type this volume's passphrase)"
     run cryptsetup open --type luks2 "$file" "$name"
   fi
-  if [ "$DRY_RUN" = 1 ] || ! blkid -s TYPE -o value "/dev/mapper/$name" >/dev/null 2>&1; then
-    if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] mkfs.ext4 -q -L $name /dev/mapper/$name   (only if it has no file system)"
-    else run mkfs.ext4 -q -L "$name" "/dev/mapper/$name"; fi
+  if [ "$DRY_RUN" = 0 ] && ! blkid -s TYPE -o value "/dev/mapper/$name" >/dev/null 2>&1; then
+    die "$name is unlocked, but no file system can be read on /dev/mapper/$name. Nothing was changed, and nothing makes a new one: your data may be there.
+  Copy $file first, then repair it with a backup superblock: sudo e2fsck -b 32768 /dev/mapper/$name
+  If that fails (a volume below 128 MB, such as the custody volume, has no backup superblock): tools/restore.md. Only if an earlier setup was broken off here and the volume was never used: sudo mkfs.ext4 -L $name /dev/mapper/$name"
   fi
   run install -d -m 0755 -o root -g root "$BASE"      # traversable: the mount points below are not listable
   run install -d -m 0700 "$mnt"
@@ -303,11 +319,8 @@ config_json() {                             # config_json OPS_PROJECT -> the fil
   as_runner "$PYTHON" -I -B -c '
 import json, os, sys
 fmt, ops, data, custody, old = sys.argv[1:6]
-try:                                          # what you added yourself stays, e.g. retention_days
-    kept = json.load(open(old, encoding="utf-8"))
-except (OSError, ValueError):
-    kept = {}
-doc = {**(kept if isinstance(kept, dict) else {}), "format": fmt, "operations_project": ops,
+kept = json.load(open(old, encoding="utf-8")) if os.path.lexists(old) else {}          # what you added yourself stays, e.g. retention_days
+doc = {**kept, "format": fmt, "operations_project": ops,
        "data_root": data + "/data", "backups_root": data + "/backups", "drills_root": data + "/drills",
        "evidence_root": data + "/evidence", "artifacts_root": data + "/artifacts", "logs_dir": data + "/logs",
        "temp_dir": data + "/tmp", "kms_custody_root": custody + "/kms",
@@ -317,16 +330,20 @@ print(json.dumps(doc, indent=1, sort_keys=True))
 ' "$FORMAT" "$1" "$m/data" "$m/custody" "$CONFIG"
 }
 
-existing_project() {                        # the operations project of an existing config file, if valid
-  [ -r "$CONFIG" ] || return 0
+existing_project() {                        # the operations project of an existing config file; fails when the file is there and is none
   as_runner "$PYTHON" -I -B -c '
-import json, sys
+import json, os, sys
+at, fmt = sys.argv[1:]
+if not os.path.lexists(at):
+    sys.exit()
 try:
-    v = json.load(open(sys.argv[1], encoding="utf-8")).get("operations_project")
-except Exception:
-    v = None
-print(v if isinstance(v, str) else "")
-' "$CONFIG"
+    doc = json.load(open(at, encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != fmt or not isinstance(doc.get("operations_project"), str):
+        raise ValueError(f"no {fmt} with an operations_project")
+except (OSError, ValueError) as e:
+    sys.exit(f"{at} is there but cannot be used: {e}")
+print(doc["operations_project"])
+' "$CONFIG" "$FORMAT"
 }
 
 new_project() {
@@ -339,8 +356,9 @@ print("prj_" + "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[n >> 5 * i & 31] for i
 
 resolve_project() {
   local have
-  have="$(existing_project || true)"
-  if [ -n "$have" ] && valid_project "$have"; then
+  have="$(existing_project)" || refuse "nothing was changed: correct $CONFIG by hand (it holds the operations project and what you added), or put it back from a copy"
+  if [ -n "$have" ]; then
+    valid_project "$have" || refuse "$CONFIG names no valid operations project ('$have'): nothing was changed; correct it by hand"
     [ -z "$OPS_PROJECT" ] || [ "$OPS_PROJECT" = "$have" ] \
       || refuse "the existing config names operations project $have; --operations-project differs (keep one)"
     OPS_PROJECT="$have"

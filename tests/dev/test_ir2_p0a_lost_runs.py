@@ -8,6 +8,8 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -82,6 +84,21 @@ def test_a_file_on_a_drive_that_cannot_be_read_is_an_error_and_one_that_is_not_t
     (tmp_path / "bad").write_bytes(b"\0" * 5000)
     with pytest.raises(ValidationError, match="could not be read"):
         be._debugfs_cat(tmp_path / "bad", "/said")
+
+
+@needs_ext4
+def test_a_log_that_claims_more_than_any_log_is_a_fault_of_its_trial_and_never_in_memory(tmp_path):
+    """FR-16-2: a file of holes costs the guest nothing on its drive and was read whole."""
+    (tmp_path / "seed").mkdir()
+    with open(tmp_path / "seed/agent.log", "wb") as f:
+        f.truncate(20 << 30)
+    drive = _drive(tmp_path / "w.ext4", tmp_path / "seed", "8M")
+    code = ("import resource, sys; sys.path[:0] = ['.', 'tools']; import bench_env, pipeline_baseline as pb\n"
+            "resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))\n"
+            "try: bench_env._debugfs_cat(sys.argv[1], '/agent.log')\n"
+            "except pb.HOST_FAULTS as e: print('of this trial:', e)")
+    r = subprocess.run([sys.executable, "-c", code, str(drive)], capture_output=True, text=True, timeout=120, cwd=Path(__file__).resolve().parents[2])
+    assert "of this trial: /agent.log of the drive w.ext4 is longer than" in r.stdout, r.stderr[-500:]
 
 
 @needs_ext4

@@ -331,10 +331,15 @@ class SignerSessions:
                 self.tls.renew(*map(str, self.ca.issue("signer-server", server_host=self.host)))
                 if self._keys is not None:
                     self._keys.renew()
-            clients = {}
+            clients, without = {}, []
             for name, projects in scopes.items():
                 for p in projects:
-                    self.keyring.ensure(p, name)                     # refused after a revocation or a retirement (CP17-04)
+                    try:
+                        self.keyring.ensure(p, name)                 # refused after a revocation or a retirement (CP17-04)
+                    except Unavailable:                              # FR-11-6: for the data protection job the others go on; a trial needs all
+                        without.append(f"{name}@{p}")
+                        if project is not None or len(without) == len(projects):
+                            raise
                 clients[name], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=name, projects=projects)
                 prints[mark] = session
             with self._lock:
@@ -350,7 +355,8 @@ class SignerSessions:
                 return {"signed": {s: dict(n) for s, n in (self._signed.get(project) or {}).items()}}
         return {"address": list(self.tls.address), "server_name": self.host, "ca_pem": self.ca.ca_pem.read_text("ascii"), "clients": clients,
                 "keys": self._keys.where()["address"] if self._keys is not None and lifecycle else None,
-                "register": str(self.register), "code": self._code, "session": session, **status()}, status, end
+                "register": str(self.register), "code": self._code, "session": session,
+                "without_active_key": without, **status()}, status, end
 
     def close(self) -> None:
         self.desk.close()
@@ -413,7 +419,7 @@ START_WAIT_S = 120.0
 class LocalZone:
     """The signer zone as a process of its own that this process starts, uses and ends (`--until-stdin-closes`: also when this
     process is killed). `clients`: signing identity -> the projects it signs for; with more than one, each record is signed for
-    the project it names. `command`: how a module of this checkout is
+    the project it names. A retired project has no key: the zone serves the others, and `ready["without_active_key"]` names it. `command`: how a module of this checkout is
     started, as (module, *arguments) -> the command line."""
 
     def __init__(self, state: Path, clients: Mapping[str, Sequence[str]], *, command: Any = None, cwd: Path | None = None):
@@ -436,7 +442,7 @@ class LocalZone:
             self.ready = json.loads(ready.read_text(encoding="utf-8"))
             if self.ready["pid"] != self.proc.pid:
                 raise PolicyDenied("another process answers as this trial's signer zone")
-            if self.ready["without_active_key"]:
+            if len(self.ready["without_active_key"]) == sum(map(len, self.scopes.values())):
                 raise PolicyDenied(f"the signer zone has no active key for {self.ready['without_active_key']}: revoked or retired")
         except BaseException:
             self.close()

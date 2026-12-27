@@ -132,6 +132,7 @@ def _start(a):
     if deployed:
         first.close()
         session = service()
+        _name_keyless(session.answer["without_active_key"])
         try:
             return _session_client(zones, session), session
         except BaseException:
@@ -141,11 +142,18 @@ def _start(a):
     if bad:
         raise ValueError("; ".join(bad))
     zone = LocalZone(Path(a.signer_zone).expanduser(), {LIFECYCLE: sorted(projects)})
+    _name_keyless(zone.ready["without_active_key"])
     try:
         return zone.client(LIFECYCLE), zone
     except BaseException:
         zone.close()
         raise
+
+
+def _name_keyless(who):
+    """FR-11-6: a retired project is no reason to sign for no other. When something of it is due, its store's deletion says that it failed."""
+    if who:
+        print(f"no active signing key (retired or revoked), so no deletion is signed for: {', '.join(who)}", file=sys.stderr)
 
 
 def _keys(session):

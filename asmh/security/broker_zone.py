@@ -280,10 +280,12 @@ class BrokerService:
             credential, session["print"] = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=self.identity)
             room = self.book.open(reservation, budget, session=session_id)
             session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **self.config), transport=self._transport)
-        except BaseException:
+            self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
+        except BaseException as e:                                   # FR-10-6: whatever failed, the next session is not refused for it
             self._session = None
+            if isinstance(e, OSError):                               # the desk would take it for a caller that broke off
+                raise Unavailable(f"the broker cannot open a session: {e}") from e
             raise
-        self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
 
         def status() -> dict:
             return {"calls": session["calls"], "spent_by_session": self.book.sessions(reservation), "sessions": self.book.opened(reservation)}
@@ -328,8 +330,12 @@ class BrokerService:
         rec = own[-1]
         with self._lock:
             session["calls"] += 1
-        self._log(event="call", reservation=session["reservation"], model=rec.model, status=rec.status, charged_usd=rec.charged_usd,
-                  basis=rec.basis, refused=rec.refused)
+        try:
+            self._log(event="call", reservation=session["reservation"], model=rec.model, status=rec.status, charged_usd=rec.charged_usd,
+                      basis=rec.basis, refused=rec.refused)
+        except OSError as e:                                         # FR-10-6: it is paid and in the books; the answer is not lost for a line
+            print(f"the broker could not write {CALL_LOG} ({e}): a call of USD {rec.charged_usd} for {session['reservation']} is not in it",
+                  file=sys.stderr, flush=True)
         if rec.usage_status == G.TRANSPORT_ERROR:
             return status, ctype, b"", LOST, rec.refused
         if rec.refused:

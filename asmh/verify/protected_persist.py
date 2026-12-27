@@ -192,6 +192,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     _persisted_log: int = 0
     _on_disk: dict[str, tuple[str, str | None]] = field(default_factory=dict, repr=False)   # handle -> (content digest, scope)
     _ended: dict[str, dict] = field(default_factory=dict, repr=False)      # handle -> what the seal covers of a deleted test
+    _unread: bool = field(default=False, repr=False)   # the last load failed: what is in memory is no state (FR-07-1)
     _depth: int = field(default=0, repr=False)        # nested public calls flush once, at the outermost
     # A's cp21 drill: one object shared across threads (a worker and a proposal committer) must not interleave public
     # calls, or a reader sees half-applied state and _depth/flush race. Every public call, pure ones included, holds
@@ -337,15 +338,22 @@ class PersistentProtectedTestStore(ProtectedTestStore):
         except (ValueError, TypeError) as x:
             raise PolicyDenied(f"protected store {self.path.name} has malformed rows ({type(x).__name__}); refused") \
                 from None
-        problems = self.verify_log()
+        problems = ProtectedTestStore.verify_log(self)
         if problems or not hmac.compare_digest(self._seal(fmt), str(meta.get("seal"))):
             raise PolicyDenied(f"protected store {self.path.name} was altered, truncated or reordered since it was "
                                f"written (refused, not reset): {problems or ['state seal mismatch']}")
         self._persisted_log = len(self._log)
 
     def _reload(self) -> None:
+        self._unread = True                  # until the load is through: a store that is only half read is neither used nor written
         self._tests, self._req_versions, self._refs, self._log, self._on_disk, self._ended = {}, {}, {}, [], {}, {}
         self._load()
+        self._unread = False
+
+    def _readable(self) -> None:
+        """Before every public call: after a full disk, what the last load could not read is read first, or the call is refused."""
+        if self._unread:
+            self._reload()
 
 
 def _transactional(name: str):
@@ -353,6 +361,7 @@ def _transactional(name: str):
 
     def call(self, *a, **kw):
         with self._lock:
+            self._readable()
             self._depth += 1
             try:
                 out = plain(self, *a, **kw)
@@ -374,6 +383,7 @@ def _locked(name: str):
 
     def call(self, *a, **kw):
         with self._lock:
+            self._readable()
             return plain(self, *a, **kw)
     call.__name__, call.__doc__ = name, plain.__doc__
     return call

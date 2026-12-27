@@ -73,6 +73,7 @@ from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, s
 log = logging.getLogger("asmh.security")
 
 MAGIC = b"ASMHPE1\0"
+_LINE_START = base64.b64encode(MAGIC)[:len(MAGIC) * 8 // 6]             # how every line of a sealed log begins
 SEALED = "asmh_sealed"                    # the marker key of a sealed JSON value
 VERSION = "v1"
 ALG = "A256GCM"
@@ -464,7 +465,7 @@ class SealedLog:
             return []
         except OSError as e:
             raise Unavailable(f"the sealed log {self.path(project).name} is there but cannot be read ({type(e).__name__})") from None
-        return raw[:raw.rfind(b"\n") + 1].splitlines()           # P0A-10: a line cut off by a crash was never written
+        return line_log.written_lines(raw)                       # P0A-10: a line cut off by a crash was never written
 
     def length(self, project: str) -> int:
         """How many lines were written, those past their retention period too."""
@@ -483,7 +484,7 @@ class SealedLog:
                 fcntl.flock(f, fcntl.LOCK_EX)
                 raw = f.read()
                 f.truncate(raw.rfind(b"\n") + 1)                # what a crash left of a line, never acknowledged
-                n = len(raw[:raw.rfind(b"\n") + 1].splitlines())
+                n = len(line_log.written_lines(raw))
                 line_log.append_line(f, self._sealed_line(project, record, n))
             return n
 
@@ -527,8 +528,10 @@ def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = 
                 continue
             if f.endswith(".sealed.log"):
                 try:
-                    ok = all(is_sealed_bytes(base64.b64decode(line, validate=True)[:len(MAGIC)])
-                             for line in p.read_bytes().splitlines())
+                    raw = p.read_bytes()
+                    rest = raw[raw.rfind(b"\n") + 1:]                 # FR-11-7: a line that a crash cut off is the start of a sealed one
+                    ok = _LINE_START.startswith(rest[:len(_LINE_START)]) and re.fullmatch(rb"[A-Za-z0-9+/=]*", rest) is not None and \
+                        all(is_sealed_bytes(base64.b64decode(line, validate=True)[:len(MAGIC)]) for line in line_log.written_lines(raw))
                 except ValueError:
                     ok = False
             else:

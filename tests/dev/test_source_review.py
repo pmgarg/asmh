@@ -142,7 +142,7 @@ def test_the_cli_signs_a_packet_with_the_persons_verdicts(tmp_path, owner_key):
                          hashlib.sha256(data).hexdigest())
     (d / "packet.json").write_text(json.dumps(packet))
     pf = cli.await_packet(tmp_path / "rev", sleep=lambda s: None)
-    assert pf == d / "packet.json" and (d / "source" / "server.py").is_file()
+    assert pf == d / "packet.json" and not (d / "source").exists()
     assert cli.await_packet(tmp_path / "rev", sleep=lambda s: None) == pf      # the unpacked source is not a packet
     cred_file = tmp_path / "owner-test-verifier.json"
     seen = []
