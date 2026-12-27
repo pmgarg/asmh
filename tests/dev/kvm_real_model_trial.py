@@ -194,11 +194,12 @@ def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: li
             "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
 
 
-def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
+def protocol_probe(rm: dict, calls: list, *, transports=None, kept: dict | None = None) -> dict:
     """One tiny real call before anything else of a paid generation: does the provider's CURRENT answer settle MEASURED? Trial run
     51758007523 learned in its first agent run that no answer did, booked USD 2.07 for three calls, and waited 25 minutes for starts
     the accounting refused. Same gateway, reservation and process budget as the runs; a streamed tool call, as they make. An answer
-    that does not settle stops the generation here, with the reason (what the pinned protocol does not know)."""
+    that does not settle stops the generation here, with the reason (what the pinned protocol does not know).
+    `kept` (the report) names the probe's spend also then: it belongs to no run, and every later accounting asks for it (FR-18-1)."""
     from asmh.security.api import RoutedGateway, RunRequirements
     g = RoutedGateway(rm["ledger_run"], RunRequirements(frozenset({"SOURCE_CODE"})), (rm["route"],), rm["ledger"],
                       dict(rm.get("transports") or {} if transports is None else transports),
@@ -221,6 +222,8 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
            "usd": round(sum(r.charged_usd for r in g.records), 6), "protocol": last.usage_protocol}
     if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
         out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
+    if kept is not None:
+        kept["protocol_probe"] = out
     if status != 200 or last.usage_status != "COMPLETE":
         raise RuntimeError(f"PROTOCOL PROBE: the provider gave no answer that settles measured, no agent run is started: {out}")
     return out
@@ -1287,7 +1290,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 if paid(agent_side):
                     PC.require_qualified_verifier(None, report["verifier_qualification"])
             if paid(agent_side):
-                report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
+                protocol_probe(agent_side["real_model"], gateways, kept=report)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / TR.WORK_DIR, merges=True,
                                      policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
@@ -1681,4 +1684,6 @@ def _end_generation(report: dict, *, state: Path, reservation: str, store, p, ag
             report.update(resumable=False, resume_blocked=f"{missing}; {report.get('run_archive', 'no entry was attempted')}")
             print(f"NOT RESUMABLE: {report['resume_blocked']}", flush=True)
     except Exception as exc:         # the kept state never hides the run's own outcome or spend
-        report["resumable"] = f"NOT KEPT: {type(exc).__name__}: {str(exc)[:300]}"
+        # FR-18-2: said in the field `drive_trial` refuses by; the record still says RUNNING, so this is no orderly end
+        report.update(resumable=False, resume_blocked=f"the end of this generation was NOT KEPT: {type(exc).__name__}: {str(exc)[:300]}")
+        print(f"NOT RESUMABLE: {report['resume_blocked']}", flush=True)

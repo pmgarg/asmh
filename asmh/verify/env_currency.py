@@ -313,7 +313,10 @@ class EnvironmentChange:
         _, approval, by = dec
         out = recover_environment(self.currency, {"id": (by or {}).get("id"), "kind": (by or {}).get("kind")},
                                   f"escalation {approval} granted", human_roles=self.human_roles)
-        self.waits.dispose(self.currency.project_id, key, approval=approval)
+        # FR-05-5: a task that was being changed all the time is left for the next turn (`_finish`), so the grant stays; a refusal would
+        # only be repeated
+        if not any(e["busy"] for e in out["errors"]):
+            self.waits.dispose(self.currency.project_id, key, approval=approval)
         return [{"action": "ENVIRONMENT_REPINNED", **out}]
 
 
@@ -333,32 +336,43 @@ def recover_environment(currency: EnvironmentCurrency, principal: Mapping, reaso
     out: dict[str, Any] = {"pin": digest, "reverify": [], "returned": [], "system_request": None, "errors": []}
     with eng.store.read() as u:
         view = ReadView(u)
-        tasks = [(t.entity_id, t.state, t.version, thaw(t.data)) for t in view.projections("task")
+        tasks = [t.entity_id for t in view.projections("task")
                  if t.data.get("project_id") == pid and t.data.get("kind") in BUILD_TASK_KINDS]
         merged = _merged_tasks(view, pid)
         prj = view.projection("project", pid)
         sys_recs = [thaw(p.data) for p in view.projections(f"record:{SYSTEM_RECORD}")
                     if p.data.get("project_id") == pid and p.data.get("by") == CONTROLLER["id"]]
-    for tid, state, version, d in tasks:
+
+    def recover(tid: str) -> None:
+        with eng.store.read() as u:
+            t = u.projections.get("task", tid)
+        state, version, d = t.state, t.version, thaw(t.data)
         job = d.get("verification_job") or {}
         obs = d.get("obligation_set")
         run_id = d.get("current_run_id")
         elsewhere = job.get("by") == CONTROLLER["id"] and job.get("environment_digest") not in (None, digest)
-        try:
-            if (state == "VERIFYING" and elsewhere and isinstance(obs, Mapping) and obs.get("run_id") == run_id
-                    and job.get("run_id") == run_id):
-                prior = [x for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping)]
-                entry = dict(obs, superseded_at=currency.clock(), environment_changed=job.get("environment_digest"))
-                eng.record_data("task", tid, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
-                                expected_version=version, project_id=pid, actor=dict(CONTROLLER),
-                                note="verification controller: environment re-pinned by the owner; verify again")
-                out["reverify"].append(tid)
-            elif state == "SUCCEEDED" and elsewhere and tid not in merged:
-                eng.transition(Command("task", tid, "T20", version, dict(CONTROLLER), f"T20:env:{tid}:{digest}", pid,
-                                       guard_inputs={"changed": [tid], "dependency": ENVIRONMENT_DEP}))
-                out["returned"].append(tid)
-        except AsmhError as e:
-            out["errors"].append({"task": tid, "error": f"{type(e).__name__}: {e}"})
+        if (state == "VERIFYING" and elsewhere and isinstance(obs, Mapping) and obs.get("run_id") == run_id
+                and job.get("run_id") == run_id):
+            prior = [x for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping)]
+            entry = dict(obs, superseded_at=currency.clock(), environment_changed=job.get("environment_digest"))
+            eng.record_data("task", tid, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                            expected_version=version, project_id=pid, actor=dict(CONTROLLER),
+                            note="verification controller: environment re-pinned by the owner; verify again")
+            out["reverify"].append(tid)
+        elif state == "SUCCEEDED" and elsewhere and tid not in merged:
+            eng.transition(Command("task", tid, "T20", version, dict(CONTROLLER), f"T20:env:{tid}:{digest}", pid,
+                                   guard_inputs={"changed": [tid], "dependency": ENVIRONMENT_DEP}))
+            out["returned"].append(tid)
+
+    for tid in tasks:
+        for last in (False, False, True):              # FR-05-5: a task that another writer changed in between is read again
+            try:
+                recover(tid)
+                break
+            except AsmhError as e:
+                if last or not isinstance(e, Conflict):
+                    out["errors"].append({"task": tid, "error": f"{type(e).__name__}: {e}", "busy": isinstance(e, Conflict)})
+                    break
     latest = max(sys_recs, key=lambda r: (r.get("verified_at") or "", r.get("request_id") or ""), default=None)
     if (prj is not None and prj.state == "VERIFICATION" and latest is not None
             and latest.get("environment_digest") != digest):

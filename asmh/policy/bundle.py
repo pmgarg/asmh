@@ -27,6 +27,7 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -387,6 +388,9 @@ def high_water_problem(hw: Mapping[str, Any] | None, serial: int, digest: str, m
     return None
 
 
+RESTART_WAIT_S, RESTART_EVERY_S = 3.0, 5.0       # the longest wait for a server that ended; the time between two failed starts
+
+
 class PolicyBundleRegistry:
     def __init__(self, trust: PolicyTrust, *, query_timeout_s: float = 0.250, workdir: Path | None = None,
                  high_water: EngineBundleHighWater | None = None):
@@ -398,6 +402,7 @@ class PolicyBundleRegistry:
         self._root = Path(workdirs.make("policy", dir=workdir))
         os.chmod(self._root, 0o700)
         self._lock = threading.Lock()
+        self._next_start = 0.0                                   # when a server that ended may be started again
         self._active: tuple[LoadedBundle, OpaServer] | None = None
         self._mandatory: frozenset[str] = frozenset()
         self.history: list[dict[str, Any]] = []
@@ -419,6 +424,46 @@ class PolicyBundleRegistry:
     def active(self) -> tuple[LoadedBundle, OpaServer] | None:
         return self._active
 
+    def revive(self) -> bool:
+        """FR-12-1: start the server of the bundle in force again when its process ended. Asked for after a decision that found no server (it
+        stays a fail-closed DENY) and by a load of the same bundle. True: a server runs. A failed start is tried again after
+        `RESTART_EVERY_S`; the wait for the lock is bounded, because a load that holds it may wait for the caller's transaction."""
+        def settled() -> bool:
+            cur = self._active
+            return cur is None or cur[1].alive() or time.monotonic() < self._next_start
+
+        if not settled() and self._lock.acquire(timeout=RESTART_WAIT_S):
+            try:
+                if not settled():
+                    self._start_again(self._active[0])
+            finally:
+                self._lock.release()
+        cur = self._active
+        return cur is not None and cur[1].alive()
+
+    def _start_again(self, loaded: LoadedBundle) -> None:
+        """Over the kept copy, only while it still is the verified bundle, byte for byte."""
+        try:
+            files = read_bundle_files(loaded.serve_dir.parent / "b")
+            if bundle_digest(files) != loaded.digest:
+                raise BundleRefused("the kept copy is not the bundle in force")
+            shutil.rmtree(loaded.serve_dir, ignore_errors=True)
+            self._active = (loaded, OpaServer(self._serve_dir(loaded.serve_dir.parent), timeout_s=self.query_timeout_s,
+                                              startup_s=RESTART_WAIT_S))
+            self.history.append({"result": "SERVER_RESTARTED", "digest": loaded.digest})
+        except Exception as e:  # noqa: BLE001 - no server: every decision stays a DENY; tried again later
+            self._next_start = time.monotonic() + RESTART_EVERY_S
+            self.history.append({"result": "SERVER_NOT_RESTARTED", "digest": loaded.digest, "reason": repr(e)[:300]})
+
+    @staticmethod
+    def _serve_dir(work: Path) -> Path:
+        """What the server reads: the policy and the data of the verified copy `work`/b, nothing else of the bundle."""
+        serve = work / "serve"
+        serve.mkdir()
+        shutil.copytree(work / "b" / "policy", serve / "policy")
+        shutil.copy2(work / "b" / "data.json", serve / "data.json")
+        return serve
+
     def _mandatory_floor(self, hw: Mapping[str, Any] | None) -> frozenset[str]:
         return self._mandatory | frozenset((hw or {}).get("mandatory") or ())
 
@@ -427,6 +472,8 @@ class PolicyBundleRegistry:
         loaded = self._load_locked(path)
         if before is None or before[0].digest != loaded.digest:
             self._notify(loaded)
+        self._next_start = 0.0
+        self.revive()                                            # the same bundle again also brings back a server that ended
         return loaded
 
     def _load_locked(self, path: Path) -> LoadedBundle:
@@ -505,10 +552,7 @@ class PolicyBundleRegistry:
         failed = [t.get("name") for t in results if t.get("fail") or t.get("error")]
         if failed or not results:
             raise BundleRefused(f"embedded policy tests failed or absent: {failed}")
-        serve = work / "serve"
-        serve.mkdir()
-        shutil.copytree(copy / "policy", serve / "policy")
-        shutil.copy2(copy / "data.json", serve / "data.json")
+        serve = self._serve_dir(work)
         server = OpaServer(serve, timeout_s=self.query_timeout_s)
         try:
             n_examples = self._run_examples(files, server)

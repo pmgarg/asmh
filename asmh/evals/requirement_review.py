@@ -162,6 +162,7 @@ class SignedRequirementReview:
                 f = self.propose_map(project_id, proposed_stakeholder_map(report, owner=prj.data.get("owner")))
                 self.log(f"STAKEHOLDER MAP NEEDED: {f} (tools/reviewer_cli.py stakeholder-map --packet {f})")
                 out.append(f"stakeholder map packet written {f}")
+        out += self._signed_again(project_id)
         if mf.exists():
             # absent, or only a DEVELOPMENT stand-in's: the owner's map wins; once a signed map is recorded only a
             # duplicate of an applied decision is consumed (CP26-01), anything else is left as it was
@@ -213,6 +214,23 @@ class SignedRequirementReview:
             # store by the next round (here, or the requirement_review job)
             move_aside(df, got[1], "ingested")
         return out + self._settle(project_id, d)
+
+    def _signed_again(self, project_id: str) -> list[str]:
+        """FR-04-8: a recorded map or review signed again with another key (``reviewer_cli.py sign-again``), placed where the first signature
+        was. Any other file is left to the steps that follow."""
+        out, root = [], self.dir / project_id
+        for f in [root / MAP_FILE, *sorted(root.glob(f"*/{DECISION_FILE}"))]:
+            got = self._read(f) if f.exists() else None
+            if got is None or self.cp.requirements.signed_again_for(project_id, got[0]) is None:
+                continue
+            done, note = self._ingest(f, got, lambda signed: self.cp.requirements.record_signed_again(project_id, signed),
+                                      f.with_name(REFUSAL_FILE), "signature given again")
+            if done == "APPLIED":
+                move_aside(f, got[1], "ingested")
+                note = f"{f.name} of {project_id}: signed again, the decision is unchanged"
+            if note is not None:
+                out.append(note)
+        return out
 
     def _settle(self, project_id: str, d: Path | None = None) -> list[str]:
         """CP23-04: settle every recorded-but-unsettled decision of the project from C's store (re-verified there).

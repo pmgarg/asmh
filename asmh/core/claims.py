@@ -247,6 +247,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "dedupe only (checkpoint 23 B2): a REVIEW approval of this requirement review already "
         "REQUESTED, GRANTED or DENIED is returned instead of asking again; SPEC approval is decided by "
         "records.spec_quality_problem, which re-checks the grant, its approver and its binds"),
+    "asmh/req/service.py::signed_again_for": (
+        "NON_AUTHORITY", "FR-04-8: which file is a recorded decision signed again (its ask is still GRANTED, never one that was revoked or is "
+        "open); record_signed_again then verifies the signature and the content in full, and the grant itself is not changed"),
     "asmh/req/service.py::reopen_quality_review": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-03: refuses to re-open while an ask is REQUESTED, GRANTED or "
         "DENIED; it only asks again (a new ask that only a new decision answers); nothing is authorised by it"),

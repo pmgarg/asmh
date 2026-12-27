@@ -308,7 +308,17 @@ class IntegrationWorker:
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
         out: list[dict] = []
         outage: BaseException | None = None
-        for mr_id, mr in sorted(ctl.project_requests().items()):
+        # FR-02-1: a merge whose baseline is not written comes first, and while it is not, nothing else is merged: the next merge's
+        # baseline would be older than this one, and work would start from a tree without it
+        requests = ctl.project_requests()
+        unwritten = {i for i, m in requests.items() if m.status == "MERGED" and ctl.baseline_missing(m)}
+        merging = None
+        for mr_id, mr in sorted(requests.items(), key=lambda x: (x[0] not in unwritten, x[0])):
+            if merging is not None and (m := ctl.project_requests()[merging]).status == "MERGED" and ctl.baseline_missing(m):
+                unwritten.add(merging)                  # merged in this round, and the baseline's write failed
+            merging = mr_id if mr.status == "AUTHORISED" else None
+            if unwritten and mr_id not in unwritten:
+                break
             a = {"merge_request": mr_id, "task": mr.task}
             key = f"merge:{mr_id}"
             if self.waits is not None and mr.status in ("AWAITING_VERIFICATION", "AUTHORISED") \
@@ -321,6 +331,10 @@ class IntegrationWorker:
                     a.update(self._integrate(ctl, project_id, mr_id, mr))
                 elif mr.status == "AUTHORISED":
                     a.update(self._settle(ctl, mr_id, mr))
+                elif mr_id in unwritten:
+                    ctl.record_baseline(mr)
+                    unwritten.discard(mr_id)
+                    a.update(action="MERGED", intent=mr.intent, merge_commit=mr.reconciliation.merge_commit)
                 elif mr.status == "REFUSED" and self._return_unfinished(ctl, project_id, mr_id, mr):
                     # cp22 Fverify-08: a counted return whose T20 a crash interrupted is finished (not counted again)
                     a.update(self._refused(ctl, project_id, mr_id, mr, list(mr.refusal)))

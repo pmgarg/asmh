@@ -2,7 +2,7 @@
 
 A planner never creates tasks. Its run submits a `task_graph.update` proposal; the control plane admits it only if
 every check below passes, then commits all new tasks in one transaction (all or none); removals of unstarted tasks
-are recorded as cancel requests right after (the scheduler cancels them with T18):
+are recorded as cancel requests in the same commit (the scheduler cancels them with T18):
 
 1. authority of the submitter: the proposing task holds a live lease and the fencing token is current (FR-CP-15);
    its (role, task kind) pair is listed for `task_graph.update` in proposal-kinds.yaml; its project is the target;
@@ -270,9 +270,8 @@ class PlannerAdmission:
                                     actor={"id": task_id, "kind": "agent_role"}, idempotency_key=idempotency_key,
                                     scope_id=scope, request_digest=req,
                                     check=lambda uow: self.leases.check_live(
-                                        task_id, uow.projections.get("task", task_id), token))
-        for rid in body.get("remove_task_ids", []):                              # unstarted tasks: cancel request
-            self._request_cancel(rid, task_id)
+                                        task_id, uow.projections.get("task", task_id), token),
+                                    patches=lambda uow: self._cancel_requests(uow, body.get("remove_task_ids", []), task_id))
         return tasks
 
     # ------------------------------------------------------------------------------------------------ checks
@@ -443,16 +442,15 @@ class PlannerAdmission:
             est = {d: max(est[d], MIN_RUN_CALLS * per[d]) for d in BUDGET_DIMENSIONS}
         return est
 
-    def _request_cancel(self, task_id: str, by: str) -> None:
-        for _ in range(3):
-            with self.engine.store.read() as u:
-                t = u.projections.get("task", task_id)
-            if t.state not in UNSTARTED or t.data.get("cancel_requested") is True:     # replay: already asked
-                return
-            try:
-                self.engine.record_data("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"},
-                                        expected_version=t.version, project_id=t.data["project_id"],
-                                        actor={"id": by, "kind": "agent_role"}, note="cancel requested by planner")
-                return
-            except Conflict:
-                continue
+    @staticmethod
+    def _cancel_requests(u: Any, task_ids: list[str], by: str) -> list[tuple[str, str, Mapping[str, Any]]]:
+        """FR-01-7: the cancel requests of the replaced tasks, written with the new tasks. A task that was started since the plan was
+        checked refuses the whole proposal, so the old and the new one never both run."""
+        out = []
+        for task_id in sorted(set(task_ids)):
+            t = u.projections.get("task", task_id)
+            if t is None or t.state not in UNSTARTED:
+                raise Conflict(f"task {task_id} was started while the graph was planned: it cannot be replaced; plan again")
+            if t.data.get("cancel_requested") is not True:
+                out.append(("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"}))
+        return out

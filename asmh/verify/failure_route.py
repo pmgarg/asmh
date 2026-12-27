@@ -37,7 +37,7 @@ import hashlib
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, ReadView, ValidationError,
                            new_id, thaw)
 from asmh.thread.api import obligation_set_problem
-from asmh.verify.enforcement import DEFECTS, DefectReportDesk
+from asmh.verify.enforcement import DEFECTS, REPORT_RECORD, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
@@ -47,7 +47,7 @@ from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
 from asmh.verify.service import LEVEL4_AWAITING_PREFIX, TREE_REFUSED
 
 DELIVER_EFFECT, DELIVER_OWNER = "defect_report.deliver", "C13.sanitizer"
-REPORT_RECORD, DELIVERY_RECORD = "defect_report", "defect_report_delivery"
+DELIVERY_RECORD = "defect_report_delivery"
 REPAIRABLE_CLASSES = ("LOCAL_DEFECT", "REGRESSION")             # K5 recovery classes T13's repairable_class accepts
 INFRA_CLASSES = ("ENVIRONMENT", "INFRASTRUCTURE")
 
@@ -486,17 +486,14 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             except ValidationError as e:
                 # run 31: deterministic, so never a ROUTE_ERROR re-tried every round; the task ends with the reason
                 return _t10(engine, p, "UNRECOVERABLE", f"no defect report can be built for the builder: {e}", clock)
-            report = desk.deliver(task_id, ob, ProtectedMaterial.build(()))
+            desk.deliver(task_id, ob, ProtectedMaterial.build(()), {"failing_criteria": sorted({c for f in failed for c in f["criteria"]}),
+                                                                    **({} if failed else {"own_tests": sorted({f["check"] for f in own})})})
         except CapReached:
             state = _task(engine, task_id).state
             if state != "FAILED_TERMINAL":               # said only when it happened: else the wait is counted
                 return {"task": task_id, "action": "T10_REFUSED", "reason": f"defect report cap reached, task {state}"}
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",
                     "reason": "defect report cap reached (escalated)"}
-        engine.put_record(REPORT_RECORD, report["id"], dict(report, failing_criteria=sorted(
-            {c for f in failed for c in f["criteria"]}), **({} if failed else {"own_tests": sorted(
-                {f["check"] for f in own})})), project_id=d["project_id"], actor=dict(CONTROLLER),
-            idempotency_key=f"defect_report:{report['id']}")
         p = _task(engine, task_id)
     try:
         engine.transition(Command("task", task_id, "T13", p.version, dict(CONTROLLER),
