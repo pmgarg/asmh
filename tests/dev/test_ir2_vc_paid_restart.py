@@ -105,6 +105,7 @@ def test_a_reservation_that_refuses_in_the_middle_stops_the_run_and_grades_nothi
     monkeypatch.setattr(pb, "_refusals", watched)
     with pytest.raises(SystemExit, match="the reservation refuses the model calls of plain_agent/md-table-injection/trial-3"):
         _compare(ex, journal=pb.resumed(tmp_path / "out"))
+    assert list(ex.not_run()) == [("plain_agent", T, 3)]
     assert len((tmp_path / "out/trials.jsonl").read_text().splitlines()) == 1 + 2
 
 
@@ -127,6 +128,7 @@ def test_a_grader_that_is_away_for_a_moment_ends_no_run_and_one_that_stays_away_
     with pytest.raises(GraderUnavailable):
         _compare(ex, journal=pb.resumed(tmp_path / "out2"))
     assert away[0] == 99 - 1 - len(pb.GRADER_PAUSES)                   # the run stopped at its first trial
+    assert list(ex.not_run()) == [("plain_agent", T, 1)]               # and that one is run again (V-ZC-01)
 
 
 def test_continue_run_takes_only_the_folder_of_an_interrupted_run(tmp_path):
@@ -243,13 +245,99 @@ def test_a_provider_that_is_away_stops_the_run_after_three_trials_in_a_row(tmp_p
     assert code == 1 and got is None and calls(tmp_path) == 7 and "3 trials in a row were lost" in said
     kept = [json.loads(x)["result"] for x in (tmp_path / "out/trials.jsonl").read_text().splitlines()[1:]]
     assert [r["status"] for r in kept] == ["OK"] * 4 + ["INFRA_FAILURE"] * 2 and "the provider gave no answer" in kept[-1]["detail"]
-    code, said, got = start(tmp_path, "r:two")
+    code, said, got = start(tmp_path, "r:two")                              # V-ZC-01: two of the three used to keep their 0 for good
     assert code == 0, said
-    assert scores(got) == [("INFRA_FAILURE", 0.0), ("OK", 1.0)] and got["status"] == "COMPLETE"
-    lost = [t for t in got["trials"].values() if t["status"] != "OK"]
-    assert len(lost) == (2 if what == "busy" else 3)                        # a call nobody answered is counted with its maximum: not paid twice
-    held = sum(a["settled_usd"] + sum(a["inflight"].values()) for a in got["held"].values())
-    assert got["money"]["in_trials_usd"] == pytest.approx(held, abs=1e-5)
+    assert scores(got) == [("OK", 1.0)] and got["status"] == "COMPLETE" and len(got["trials"]) == 20 and got["lost"] == {}
+    money, held = got["money"], sum(a["settled_usd"] + sum(a["inflight"].values()) for a in got["held"].values())
+    aside = money["set_aside"]
+    assert [x["trial"] for x in aside] == [f"plain_agent/{T}/trial-5", *(f"best_of_n/{T}/trial-{n}" for n in (1, 2))]
+    assert (sum(x["usd"] for x in aside) > 0) is (what == "network")         # a call nobody answered is counted with its maximum
+    assert money["not_in_a_trial_usd"] == pytest.approx(sum(x["usd"] for x in aside), abs=1e-5)
+    assert money["in_trials_usd"] + money["not_in_a_trial_usd"] == pytest.approx(held, abs=1e-5)
+    code, said, again = start(tmp_path, "r:three")                          # the journal says it all: nothing is taken back a second time
+    assert code == 0 and again["trials"] == got["trials"] and again["money"]["set_aside"] == aside
+
+
+@needs_ext4
+def test_a_run_that_stopped_twice_and_died_in_between_counts_every_dollar_once(tmp_path):
+    """r:one gives up three trials with money; r:two dies in the first of them; r:three gives up again; r:four ends it."""
+    first = f"plain_agent/{T}/trial-5"
+    assert start(tmp_path, "r:one", provider=[5, 99, "network"])[0] == 1
+    assert start(tmp_path, "r:two", die=[first, "during the call"])[0] == 9
+    code, said, _ = start(tmp_path, "r:three", provider=[1, 99, "network"])
+    assert code == 1 and "3 trials in a row" in said
+    code, said, got = start(tmp_path, "r:four")
+    assert code == 0, said
+    lost = {k: t for k, t in got["trials"].items() if t["status"] != "OK"}
+    assert list(lost) == ["plain_agent/5"] and "in flight" in lost["plain_agent/5"]["detail"]      # cut off by a kill: no second try
+    money, held = got["money"], sum(a["settled_usd"] + sum(a["inflight"].values()) for a in got["held"].values())
+    assert money["in_trials_usd"] + sum(x["usd"] for x in money["set_aside"]) == pytest.approx(held, abs=1e-5)
+
+
+@needs_ext4
+def test_trials_lost_while_the_run_goes_on_keep_their_zero_and_stand_beside_the_score(tmp_path):
+    """P08#03 stays: only what ended the run is run again."""
+    code, said, got = start(tmp_path, "r:one", provider=[2, 3, "busy"])
+    assert code == 0, said
+    (config, lost), = got["lost"].items()
+    assert config == "plain_agent" and [x.split(": ")[0] for x in lost] == [f"{T}/trial-2", f"{T}/trial-3"] and all("HTTP 529" in x for x in lost)
+    assert got["money"]["set_aside"] == []
+    code, said, again = start(tmp_path, "r:two")
+    assert code == 0 and again["trials"] == got["trials"] and again["lost"] == got["lost"]
+
+
+def test_only_a_lost_trial_is_taken_back_and_only_once(tmp_path):
+    from asmh.core.api import ValidationError
+    from asmh.evals.runner import TrialResult
+    from asmh.evals.trial_journal import TrialJournal
+    f, lost, good = tmp_path / "trials.jsonl", ("c", "t", 1), ("c", "t", 2)
+    j = TrialJournal(f, {"c": 1})
+    j.add(lost, TrialResult({}, 0.0, "INFRA_FAILURE", "", None))
+    j.add(good, TrialResult({}, 0.0, "OK", "", None))
+    with pytest.raises(ValidationError, match="has a result"):
+        j.reopen(good, "somebody wants another one")
+    size = f.stat().st_size
+    j.reopen(lost, "away")
+    after = f.stat().st_size
+    j.reopen(lost, "away")
+    j.close()
+    assert after > size and f.stat().st_size == after
+    j = TrialJournal(f, {"c": 1})
+    assert list(j.done) == [good]
+    j.add(lost, TrialResult({}, 0.0, "OK", "", None))
+    j.close()
+    assert set(TrialJournal(f, {"c": 1}).done) == {lost, good}
+
+
+def test_what_a_start_gave_up_is_moved_once_and_begins_afresh(tmp_path, monkeypatch):
+    """A start that dies between the line and the move writes the same line again; the trial begun again is no longer given up."""
+    monkeypatch.setattr("baseline_folder.reservation_registry.account", lambda r: {"exposure_usd": 0.02 if r == "r:one" else 0.0})
+    t = "c/t/trial-1"
+
+    def begin(r):
+        f = pb.BaselineFolder(tmp_path, {}, reservation=r, key=lambda: "k")
+        f.begin()
+        return f
+    one = begin("r:one")
+    one.trial(t)
+    log = tmp_path / t / "sample-1/usage.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"charged_usd": 0.02}) + "\n")
+    one.gave_up([t], "away")
+    one.close()
+    two = begin("r:two")
+    monkeypatch.setattr(Path, "rename", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        two.lost(t, 1.0)
+    monkeypatch.undo()
+    monkeypatch.setattr("baseline_folder.reservation_registry.account", lambda r: {"exposure_usd": 0.02 if r == "r:one" else 0.0})
+    two.close()
+    three = begin("r:three")
+    assert list(three.not_run()) == [t] and three.lost(t, 1.0) is None and not (tmp_path / t).exists()
+    three.trial(t)
+    assert three.not_run() == {} and three.account(0.0)["set_aside"] == [{"trial": t, "usd": 0.02, "why": "away"}]
+    three.close()
+    assert begin("r:four")._shares == {}                                    # the money set aside is no call in flight
 
 
 @needs_ext4

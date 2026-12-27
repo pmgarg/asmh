@@ -112,6 +112,8 @@ def test_report_has_n_means_intervals_paired_tests_and_matched_values():
                 for c in rep["configurations"]}) == 1
     md = render_markdown(rep)
     assert "95% interval" in md and "p (Holm)" in md and "| asmh | CANDIDATE | 12 | 60 |" in md
+    assert "1 of 60 trials of asmh were lost by the infrastructure and count 0 in its score" in md and "* task-00/trial-1: " in md
+    assert "trials of plain" not in md
     json.dumps(rep)
     assert run(spec(purpose="ACCEPTANCE"), Table(RATES, infra={("asmh", "task-00", 1)}))["report_digest"] \
         == rep["report_digest"]

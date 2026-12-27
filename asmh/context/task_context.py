@@ -26,6 +26,7 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
+from asmh.context.status_numbers import common_numbers
 from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import RUNTIME_PHASE, thaw
@@ -632,18 +633,7 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
 _TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
 _STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 _COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
-# V-UC-07: the HTTP answers nearly every web test holds ("200 lines" says nothing of a test). A status that states a decision
-# of its own (409, 422, 429) is not among them. V-WC-03, V-XC-05: such a number is common only as a status: wherever the protected text holds
-# it, it is itself compared with one, or handed to a function that names one. `total == 500` is a value like any other, also beside a status.
-_COMMON_NUMBERS = frozenset("200 201 204 301 302 304 400 401 403 404 500 502 503 504".split())
-_STATUS = r"(?<![A-Za-z0-9_])(?:(?:http|response|resp|res)_?)?(?:status(?:_?code)?|(?:http|response)_?code|(?<!_)code)(?![A-Za-z0-9_])"
-_NUMBER = r"""['"]?(?<![\w.])\d{3}(?![\w.])['"]?"""
-_NUMBERS = rf"""(?:[(\[{{]\s*{_NUMBER}(?:\s*,\s*{_NUMBER})*(?:\s*,)?\s*[)\]}}]|{_NUMBER})"""            # one, or a list of nothing else
-_A_STATUS = re.compile(
-    rf"""{_STATUS}['")\]]*\s*(?:(?:[=!<>]=?=?|:|,|-eq|-ne|(?:not\s+)?in\b|is\b(?:\s+not\b)?)\s*|\.to\w+\(\s*){_NUMBERS}"""   # status == 200, in (200, 201)
-    rf"""|(?<![\w.]){_NUMBERS}\s*(?:[=!]==?|,)\s*[^\s,=<>]*{_STATUS}"""                                           # 200 == r.status
-    rf"""|(?<![A-Za-z0-9])(?:\w*status(?:_?codes?)?|abort|HTTP\w*)\(\s*(?:[\w.]+\s*,\s*)?{_NUMBERS}"""         # abort(404), assertStatus(r, 404)
-    r"""|HTTP/\d(?:\.\d)?\s+\d{3}(?!\w)""", re.I)
+# V-UC-07, V-ZC-02: a common HTTP number says nothing of a test that holds it only as a status (asmh/context/status_numbers.py)
 _SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
 WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
@@ -669,9 +659,6 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
     about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
     mine, open_grams = grams(said), grams(tokens(pub))
     said = [*said, *tokens(joined)]
-
-    def common(text: str) -> set[str]:
-        return _COMMON_NUMBERS - set(_TOKEN.findall(_A_STATUS.sub(" ", text)))
     for item in protected:
         text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
         for line in text.splitlines():
@@ -680,10 +667,11 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
         if any(n.lower() in said for n in re.findall(r"\bdef\s+(test_\w+)", text)):
             return True
         bare = _STRING.sub(" ", text)
-        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - common(text):
+        common = common_numbers(text)
+        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - common:
             if n in said and (len(n) >= 3 or about_a_test):
                 return True
-        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - common(text):
+        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - common:
             if not s or s in open_text:
                 continue
             if s in quoted and (len(s) >= 3 or about_a_test):

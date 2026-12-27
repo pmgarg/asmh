@@ -5,14 +5,17 @@
 
 In a scratch clone the new and changed tests of the commit run twice: as committed, where each must pass, and with every file outside
 tests/ put back to the parent commit, where at least one must fail. A test that passes both times is listed for a person to read: it is
-the control with honest input, or it proves nothing. A test file that cannot even be loaded without the fix shows only that a name is
-new; it does not count as failing (a commit of new files only has no earlier state and is told so). --each-file puts back one file at a time and names those whose loss no test notices.
+the control with honest input, or it proves nothing. A test file that cannot even be loaded without the fix, and a test that ends there
+because it imports or uses a name that is not there yet, shows only that a name is new; it does not count as failing (a commit of new
+files only has no earlier state and is told so). --each-file puts back one file at a time and names those whose loss no test notices.
 Exit code 0: shown. 1: not shown, with the reason. The repository itself is not touched."""
 from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -58,6 +61,19 @@ def changed(repo: Path, commit: str) -> tuple[list[tuple[str, str]], list[str]]:
     return product, tests
 
 
+MISSING = "missing"                                              # the test ended because a name of the product is not there
+_NO_NAME = re.compile(r"(?:\w+\.)*(?:(?:ImportError|ModuleNotFoundError)\b|AttributeError: (?:module|type object) |AttributeError: '(\w+)' object has no )")
+
+
+def outcome(case: ET.Element) -> str:
+    for kind in ("error", "failure", "skipped"):
+        if (at := case.find(kind)) is not None:
+            m = _NO_NAME.match((at.get("message") or "").removeprefix("failed on setup with ").lstrip('"'))
+            new = m is not None and not (m.group(1) and (m.group(1) == "NoneType" or hasattr(builtins, m.group(1))))
+            return MISSING if new and kind != "skipped" else kind
+    return "passed"
+
+
 def run(tree: Path, tests: list[str], timeout: float) -> dict[str, set[str]]:
     """{test: outcomes of its cases}; nothing for a test that did not run."""
     out: dict[str, set[str]] = {t: set() for t in tests}
@@ -81,7 +97,7 @@ def run(tree: Path, tests: list[str], timeout: float) -> dict[str, set[str]]:
                 cls = (c.get("classname") or "").removeprefix(module).strip(".").replace(".", "::")
                 key = "::".join(x for x in (name, cls, (c.get("name") or "").split("[")[0]) if x)
                 if key in out:
-                    out[key].add(next((k for k in ("error", "failure", "skipped") if c.find(k) is not None), "passed"))
+                    out[key].add(outcome(c))
     return out
 
 
@@ -109,7 +125,7 @@ def check(repo: Path, commit: str, *, each_file: bool = False, timeout: float = 
         git(repo, "clone", "-q", "--shared", "--no-checkout", str(repo.resolve()), str(tree))
         git(tree, "checkout", "-q", "--detach", commit)
         whole = run(tree, tests, timeout)
-        bad = [t for t, got in whole.items() if got & {"failure", "error"} or not got]
+        bad = [t for t, got in whole.items() if got & {"failure", "error", MISSING} or not got]
         skipped = [t for t, got in whole.items() if got == {"skipped"}]
         put_back(tree, commit, product, f"{commit}^")
         without = run(tree, tests, timeout)
@@ -117,19 +133,19 @@ def check(repo: Path, commit: str, *, each_file: bool = False, timeout: float = 
         for t in tests:
             print("  " + (f"FAILS WITH THE FIX    {t}" if t in bad else f"skipped here          {t}" if t in skipped else
                           f"fails without the fix {t}" if t in fail else
-                          f"NOT LOADED without it {t}" if not without[t] else f"passes both ways      {t}"))
+                          f"NOT LOADED without it {t}" if not without[t] or MISSING in without[t] else f"passes both ways      {t}"))
         unseen = []
         if each_file and not bad and fail:
             put_back(tree, commit, product, commit)
             for f in product:
                 put_back(tree, commit, [f], f"{commit}^")
                 got = run(tree, [t for t in tests if t not in skipped], timeout)
-                if not any(o & {"failure", "error"} or not o for o in got.values()):
+                if not any(o & {"failure", "error", MISSING} or not o for o in got.values()):
                     unseen.append(f[1])
                 put_back(tree, commit, [f], commit)
             for name in unseen:
                 print(f"  NO TEST NOTICES the loss of the change in {name}")
-    if not bad and not fail and all(state == "A" for state, _ in product) and not any(without.values()):
+    if not bad and not fail and all(state == "A" for state, _ in product) and all(o <= {MISSING} for o in without.values()):
         print("  only new files, which the tests need to load: there is no earlier state to compare with")
         return 0
     if bad or not fail or unseen:

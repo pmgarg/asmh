@@ -102,9 +102,9 @@ def main():
     ex = pb.VmExecutor(W, W, W / "out", M, Price(*HOW.get("price", (1.0, 5.0))), "anthropic", W / "cache", reservation=r,
                        ledger_path=W / "gov.json")
     spec, verifier = pb.build_spec([T], M, 1.0, 5, "api.anthropic.com", pb.environment_digest(ENV, ex.grader))
-    rep = pb.run_comparison(spec, ex, verifier, journal=pb.resumed(W / "out"))
+    rep = pb.run_comparison(spec, ex, verifier, journal=pb.resumed(W / "out"), not_run=ex.not_run())
     trials = {f"{c['id']}/{t['trial']}": t for c in rep["configurations"] for t in c["trials"]}
-    print("RESULT " + json.dumps({"status": rep["status"], "trials": trials, "money": ex.folder.account(sum(
+    print("RESULT " + json.dumps({"status": rep["status"], "trials": trials, "lost": {c["id"]: c["lost_trials"] for c in rep["configurations"] if "lost_trials" in c}, "money": ex.folder.account(sum(
         t["spend_usd"] for t in trials.values())), "held": {k: x["account"] for k, x in reservation_registry.claims().items()}}))
 
 

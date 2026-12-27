@@ -20,7 +20,7 @@ RUN = "the service runs"
     ("The API accepts only JSON.", RUN, "a client sends POST /notes with an XML body", "HTTP 201"),
     ("The API accepts JSON bodies.", RUN, "a client sends POST /notes with an XML body", "HTTP 201 and the note is stored"),
     ("The import reads CSV files.", RUN, "the user imports an Excel file", "all rows are imported"),
-    ("Users upload their contacts as CSV.", RUN, "the user uploads a PDF", "the contacts are listed"),
+    ("Users upload their contacts as CSV.", RUN, "the user uploads a PDF", "the contacts are stored"),
     ("The API answers in JSON.", RUN, "a client sends GET /notes/9", "HTTP 404 and the error is given as XML"),
     ("Notes are stored in PostgreSQL.", "the notes are kept in a SQLite file", "a client sends GET /notes", "HTTP 200 and the notes are listed"),
     ("The distance is entered in kilometres.", RUN, "the user enters 5 miles", "HTTP 200 and the route is stored")])

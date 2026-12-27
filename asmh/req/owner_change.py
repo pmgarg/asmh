@@ -9,8 +9,8 @@ and submits it. It approves nothing: the new version takes the same way as every
   another authenticated person has to review it;
 * the SPEC approval of exactly this content by an owner who is not its author either (FR-POL-06).
 
-Two names are no proof of two people: the reviewer register says who holds each owner's key (``person``), and an owner it does not show to
-be another person than the author counts as the author (``same_person``).
+Two names are no proof of two people: the reviewer register says who holds each owner's key (``person``). It is asked anew at the review
+and at the approval, and whom it does not show then to be another person than the author is refused as the author is (V-ZA-02).
 
 Until then the old version stays APPROVED and the work on it goes on. Once the new one is APPROVED the router fires Q04 (the old
 one is SUPERSEDED, and stays readable) and P06, whose fan-out invalidates the tasks, evidence, gates and approvals that rest on it
@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
-from asmh.core.api import AsmhError, Command, NotFound, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import Command, NotFound, ReadView, ValidationError, new_id, thaw
 from asmh.req import records
 from asmh.req.coverage import pending_changes
 
@@ -61,8 +61,7 @@ def _changes(text: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     return new
 
 
-def propose(svc: Any, project_id: str, target: Mapping[str, str], owner: Mapping[str, str], *, authorization: str,
-            same_person: Iterable[str] = ()) -> dict[str, Any]:
+def propose(svc: Any, project_id: str, target: Mapping[str, str], owner: Mapping[str, str], *, authorization: str) -> dict[str, Any]:
     """Create and submit the next version. Safe to repeat for the same ``authorization`` after a crash."""
     old = svc.get("requirement", target["requirement"])
     d = thaw(old.data)
@@ -89,8 +88,6 @@ def propose(svc: Any, project_id: str, target: Mapping[str, str], owner: Mapping
         data = records.new_version(d, old.state, new_id=rid, task={"id": owner["id"], **_AS_ELICITATION}, body=body, created_at=svc.now(),
                                    elicitation_report=report, elicitation_ref=link)
         data["created_by"] = {"id": owner["id"], "kind": "human"}
-        if same_person := sorted(same_person):
-            data["same_person"] = same_person
         svc.engine.create("requirement", rid, project_id=project_id, actor=dict(owner), idempotency_key=f"owner-change:{rid}", data=data)
     if svc.get("requirement", rid).state == "DRAFT":
         try:

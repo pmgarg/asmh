@@ -128,14 +128,14 @@ def _bundle(author, approver):
 
 
 def _replacement(author, approver):
-    from asmh.verify.qa_signers import independence_problem
+    from asmh.verify.qa_signers import persons_problem
     a, b = {"identity": author, "person": "Person A"}, {"identity": approver, "person": "Person B"}
-    return independence_problem(a, b) is not None
+    return persons_problem(a["identity"], [a], b["identity"], [b]) is not None
 
 
 def _one_human_two_keys(author, approver):
-    from asmh.verify.qa_signers import independence_problem
-    return independence_problem({"identity": "key-1", "person": author}, {"identity": "key-2", "person": approver}) is not None
+    from asmh.verify.qa_signers import persons_problem
+    return persons_problem("key-1", [{"person": author}], "key-2", [{"person": approver}]) is not None
 
 
 @pytest.mark.parametrize("apart", [_approval, _protocol, _bundle, _replacement, _one_human_two_keys], ids=lambda f: f.__name__.strip("_"))
