@@ -70,7 +70,10 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     except (AsmhError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         if isinstance(e, (NotFound, Unavailable)):                 # nothing the person did: the answer stays
             raise
-        file.unlink()                                              # the person has their own copy; here it would lie unsealed for good
+        if file.is_dir() and not file.is_symlink():                # no answer lies in it; set aside, so that a right one can be put here
+            os.replace(file, file.with_name(f"refused-{secrets.token_hex(6)}-{file.name}"))
+        else:
+            file.unlink()                                          # the person has their own copy; here it would lie unsealed for good
         # what a parser says may quote the file: only this service's own words go out
         why = e.detail if isinstance(e, AsmhError) else f"it cannot be read ({type(e).__name__})" if isinstance(e, OSError) else "it is damaged"
         raise PolicyDenied(f"the signed QA manifest was refused: {why}"[:2000]) from None
