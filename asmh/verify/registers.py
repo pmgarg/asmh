@@ -172,6 +172,10 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
+                                           "run without a result leaves OPEN, a question, never SEES (tests/dev/test_reference_run.py)",
+    "verify.reference_run:reference_runs.of": "one run of reference_runs: whether its outcome is PASS",
+    "verify.test_analysis:_ran": "names a run without a result UNAVAILABLE; a PASS here is held against the test (VACUOUS), never for it",
     "verify.recovery_qualification:_main": "CLI exit code for the person running a report; the decision is "
                                            "verify.recovery_qualification:accuracy_report (registered)",
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "

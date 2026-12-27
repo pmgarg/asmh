@@ -251,8 +251,8 @@ def server_source(config: Mapping[str, Any]) -> str:
     return REFERENCE_SERVER % {"config": json.dumps(config)}
 
 
-class _Endless(Exception):
-    """The test did not end in its time against a reference."""
+class _NoAnswer(Exception):
+    """A run against a reference says nothing of the test: it had no end in its time, or no result (the server did not start, no report)."""
 
 
 def _hows(caps: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
@@ -291,8 +291,8 @@ def _speaks(created: int) -> str:
 def reference_runs(caps: Iterable[Mapping[str, Any]], tree: ast.Module | None, run: Callable[[str, Mapping[str, Any]], tuple[str, set[str], str]]) \
         -> tuple[list[dict[str, Any]], dict[str, str]]:
     """([{"text", "status": SEES | BLIND | OPEN, "detail"}] per bound of ``caps`` (asmh.req output_capacities), {run: outcome}).
-    ``run(name, config)`` runs the test against the reference of that configuration: (PASS, TIMEOUT or another outcome, what the server
-    told, where the test failed). ``tree`` None: the test cannot be run against a server (it calls functions of the product)."""
+    ``run(name, config)`` runs the test against the reference of that configuration: (PASS, FAIL, TIMEOUT or why there is no result, what
+    the server told, where the test failed). ``tree`` None: the test cannot be run against a server (it calls functions of the product)."""
     caps = [dict(c) for c in caps]
     ways = _hows(caps) if tree is not None else []
     speech, shapes = _shapes(tree) if tree is not None else ({"created": 200}, [])
@@ -308,7 +308,9 @@ def reference_runs(caps: Iterable[Mapping[str, Any]], tree: ast.Module | None, r
         outcome, told, at = run(name, config)
         ran[name] = outcome
         if outcome == "TIMEOUT":                                  # each further run would take as long
-            raise _Endless
+            raise _NoAnswer("it does not end in its time on the controller's reference servers")
+        if without is not None and outcome not in ("PASS", "FAIL"):   # only a test that ran and failed there has seen the bound
+            raise _NoAnswer(f"a run on the controller's reference server without the bound gave no result ({outcome})")
         if outcome != "PASS":
             where = at or where
         return outcome == "PASS", told
@@ -317,9 +319,9 @@ def reference_runs(caps: Iterable[Mapping[str, Any]], tree: ast.Module | None, r
     try:
         speaks = next(((names, how) for names in shapes for how in ways if of(names, how, None, "plain")[0]), None)
         _judge(caps, speaks, tree, ways, of, lambda: where, _speaks(speech["created"]), out)
-    except _Endless:
+    except _NoAnswer as e:
         out += [{"text": str(c.get("text") or c["limit"]), "status": OPEN, "detail": f"whether the test sees the bound \"{c.get('text') or c['limit']}\" is not "
-                 "known: it does not end in its time on the controller's reference servers"} for c in caps[len(out):]]
+                 f"known: {e}"} for c in caps[len(out):]]
     return out, ran
 
 
