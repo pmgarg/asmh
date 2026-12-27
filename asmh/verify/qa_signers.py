@@ -38,7 +38,7 @@ CR-0091 (owner decision F, Dec 27 2026): a manifest that replaces an earlier obl
 person besides its author's signature. A QA reviewer gives it with ``replacement_approval_body``
 (asmh-qa-replacement-approval/1), which binds the digest of the signed manifest body, the replaced obligations and a reason. Two
 keys or two names are no proof of two people, so the owner states in the protected registers who holds a key (``person`` of an
-entry); without it, or with the same person on both, the approval is refused (:func:`independence_problem`).
+entry); without it, or with the same person on both, the approval is refused (:func:`persons_problem`).
 
 CLI for the QA human (their own machine; the private key never leaves it):
   python -m asmh.verify.qa_signers prepare --template T.json --criteria C.json --identity ID --public-key K.pub \\
@@ -140,6 +140,10 @@ class QaSignerRegister:
         return next((e for e in self.entries if e["identity"] == identity and e["key_id"] == key_id
                      and key_counts(e)), None)
 
+    def of(self, identity: str) -> list[Mapping[str, Any]]:
+        """Every entry of the identity, ended ones too: they say who the person is, not that a signature counts."""
+        return [e for e in self.entries if one_person(e["identity"]) == one_person(identity)]
+
 
 def person_of(entry: Mapping | None) -> str:
     """Who holds the key of this register entry (QA signers or reviewers) by the owner's own statement, "" if it states nobody."""
@@ -147,17 +151,16 @@ def person_of(entry: Mapping | None) -> str:
     return one_person(p) if isinstance(p, str) else ""
 
 
-def independence_problem(author: Mapping | None, approver: Mapping | None) -> str | None:
-    """Why ``approver`` is not shown to be another human than ``author`` (register entries, as they are now); None if they are two."""
-    if author is None or approver is None:
-        return "the author's or the approver's key is not ACTIVE in its register now"
-    if one_person(author.get("identity")) == one_person(approver.get("identity")):
-        return f"{approver.get('identity')} wrote the replacement: its author never approves it"
-    a, b = person_of(author), person_of(approver)
+def persons_problem(author: str, wrote: Iterable[Mapping], approver: str, approves: Iterable[Mapping]) -> str | None:
+    """Why ``approver`` is not shown to be another human than ``author``, None if they are two. ``wrote`` and ``approves``: their
+    register entries as they are now; one entry that names the author's person is enough."""
+    if one_person(author) == one_person(approver):
+        return f"{approver} wrote it: the author never approves it"
+    a, b = ({person_of(e) for e in entries} - {""} for entries in (wrote, approves))
     if not a or not b:
-        return (f"the registers do not say which person holds the key of {author.get('identity') if not a else approver.get('identity')}: "
+        return (f"the registers do not say which person holds the key of {author if not a else approver}: "
                 "two names are no proof of two people (the owner adds 'person' to the entry)")
-    return f"{author.get('identity')} and {approver.get('identity')} are the same person: the author never approves it" if a == b else None
+    return f"{author} and {approver} are the same person: the author never approves it" if a & b else None
 
 
 def register_entry(public_key_line: str, identity: str, *, use: str, registered_by: str, now: str | None = None,
@@ -366,6 +369,6 @@ if __name__ == "__main__":
 
 
 __all__ = ["BODY_FORMAT", "NAMESPACE", "PROJECT_FORMAT", "REPLACEMENT_FORMAT", "USES", "VERDICTS", "VERDICT_FORMAT", "QaSignerRegister",
-           "attestation_body", "independence_problem", "person_of", "project_attestation_body", "register_entry",
+           "attestation_body", "person_of", "persons_problem", "project_attestation_body", "register_entry",
            "replacement_approval_body", "sign_attestation", "signature_valid",
            "template_digests", "verdict_body", "verify_attestation"]

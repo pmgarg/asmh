@@ -43,6 +43,7 @@ from collections import deque
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import ArtifactType, build_api
@@ -954,7 +955,7 @@ class ControlPlane:
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context,
-                                              spec_quality=spec_quality_problem)
+                                              spec_quality=partial(spec_quality_problem, other_person=self.other_person))
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
@@ -1084,7 +1085,7 @@ class ControlPlane:
                                                 # are decided only by authenticated humans of the trusted directory
                                                 human_roles=self.directory.human_roles,
                                                 # Fruntime-01: signed decisions verified against the owner's register
-                                                reviewer_trust=self.reviewer_trust,
+                                                reviewer_trust=self.reviewer_trust, other_person=self.other_person,
                                                 # Fcold-03: a lapsed decided review is re-asked, then escalated
                                                 waits=self.waits,
                                                 # RUN-05: an agent's question is asked on the task's current binds
@@ -1642,6 +1643,15 @@ class ControlPlane:
             for pid in sorted(projects | set(latest))},
             "kept_because_in_use": [f"{r['records']} {r['data_class']} records of {r['project_id']} older than {r['days']} days"
                                     for r in self.kept_in_use()]}
+
+    def owner_entries(self, who: str) -> list[Mapping[str, Any]]:
+        """What the owner's register says now about `who`, ended keys too (CR-0091)."""
+        return self.owner_operations.entries_of(who) if self.owner_operations is not None else []
+
+    def other_person(self, who: str, author: str) -> str | None:
+        """Why the owner's register, as it is now, does not show `who` to be another person than `author` (CR-0083)."""
+        ops = self.owner_operations
+        return ops.other_person(who, author) if ops is not None else f"no register says whether {who} is another person than {author}"
 
     def revoke_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                            actor: Mapping[str, str] | None = None) -> str:

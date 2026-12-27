@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, one_person, record_digest, thaw
-from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic
+from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic, write_text_atomic
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
                              ReplacementApprovalNeeded, filled_in, load_suite, manifest_obligations, parse_public_key, project_attestation_body,
                              replaced_obligations, replacement_approval_body, sign_attestation, suite_checks, suite_problems, template_digest,
@@ -179,7 +179,7 @@ class QaManifestChannel:
             return out + self._from_service(pv, project_id, packet, d)
         if got is None:
             return out
-        raw, _ = got
+        (raw, _), approval = got, self._approval(d)
         try:
             a = json.loads(raw.decode("utf-8"))
             if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict):
@@ -191,9 +191,9 @@ class QaManifestChannel:
             if why:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
-                                   require_use=self.require_use, approval=self._approval(d))
+                                   require_use=self.require_use, approval=approval)
         except ReplacementApprovalNeeded as exc:                 # the person's answer is in order: it stays until another one approves
-            return out + self._wait_for_approval(d, exc)
+            return out + self._wait_for_approval(d, exc, approval is not None)
         except Unavailable:                 # an outage is no fault of the person's answer: it stays and is read next round
             raise
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
@@ -210,7 +210,7 @@ class QaManifestChannel:
                 move_aside(d / x, there[0], "answered")
 
     def _from_service(self, pv: Any, project_id: str, packet: Mapping, d: Path) -> list[str]:
-        sent = None
+        sent, approval = None, self._approval(d)
         try:
             a = self.answers(packet)
             if a is None:
@@ -220,9 +220,9 @@ class QaManifestChannel:
                 return []                                            # the service gives its accepted answer as often as it is asked
             if (a["signed"]["body"].get("acceptance") or {}).get("digest") != self.suite["digest"]:
                 raise PolicyDenied("it was signed for another acceptance suite")
-            r = pv.register_signed(project_id, a["manifest"], a["signed"], registrar=CONTROLLER, require_use=self.require_use, approval=self._approval(d))
+            r = pv.register_signed(project_id, a["manifest"], a["signed"], registrar=CONTROLLER, require_use=self.require_use, approval=approval)
         except ReplacementApprovalNeeded as exc:
-            return self._wait_for_approval(d, exc)
+            return self._wait_for_approval(d, exc, approval is not None)
         except (Unavailable, NotFound):
             raise
         except AsmhError as exc:
@@ -244,9 +244,14 @@ class QaManifestChannel:
         except (ValueError, UnicodeDecodeError):
             return None if settling(d / APPROVAL_FILE, *got) else {}
 
-    def _wait_for_approval(self, d: Path, exc: ReplacementApprovalNeeded) -> list[str]:
+    def _wait_for_approval(self, d: Path, exc: ReplacementApprovalNeeded, given: bool) -> list[str]:
         out, rf, af = [], d / REPLACEMENT_FILE, d / APPROVAL_FILE
-        if exc.refused:
+        if exc.refused and not given:                            # an owner operation that counts no more: said once
+            f, why = d / APPROVAL_REFUSAL_FILE, "; ".join(exc.refused)[:2000] + "\n"
+            if not f.is_file() or f.read_text(encoding="utf-8") != why:
+                write_text_atomic(f, why)
+                out.append(f"the owner's approval of the QA replacement does not count; the reason is in {APPROVAL_REFUSAL_FILE}")
+        elif exc.refused:
             refuse_aside(af, af.read_bytes(), "; ".join(exc.refused)[:2000], d / APPROVAL_REFUSAL_FILE)
             out.append(f"the approval of the QA replacement was refused; the reason is in {APPROVAL_REFUSAL_FILE} beside it")
         if not holds(rf, exc.request):

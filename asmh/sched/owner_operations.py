@@ -336,21 +336,33 @@ class OwnerOperations:
 
     def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import propose_owner_change
-        from asmh.verify.api import independence_problem
         _exactly(target, "requirement", "version", "change", "reason")
         owner = self._owner(project_id, grant)
-        trust = self.trust_of()
-        if trust is None:
-            raise Unavailable("the register of the owner's keys cannot be read")
-        me = trust.register.find(owner["id"], "OWNER_APPROVER", grant["keyid"])
-        others = {p: independence_problem(me, trust.active(p, "OWNER_APPROVER")) for p in self.cp.directory.principals
+        others = {p: self.other_person(p, owner["id"]) for p in self.cp.directory.principals
                   if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)}
         if all(others.values()):
             raise ValidationError("you would be the author of the new version, and its review and its approval need another person with the "
                                   "owner role: " + ("; ".join(f"{p}: {why}" for p, why in sorted(others.items()))
                                                     or "none is in this plane's directory"))
-        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"],
-                                    same_person=[p for p, why in others.items() if why])
+        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"])
+
+    def other_person(self, who: str, author: str) -> str | None:
+        """Why ``who`` is not shown to be another person than ``author``, by the owner's register as it is now; None if they are two
+        (CR-0083, V-ZA-02: asked at the proposal, at the review and at the approval). An author whose keys ended is still who they were."""
+        from asmh.core.api import key_counts, one_person
+        from asmh.verify.api import persons_problem
+        wrote, checks = self.entries_of(author), [e for e in self.entries_of(who) if key_counts(e)]
+        if not checks and one_person(who) != one_person(author):
+            return f"{who} has no key in use in the register"
+        return persons_problem(author, wrote, who, checks)
+
+    def entries_of(self, who: str) -> list[Mapping]:
+        """Every entry of the identity in the owner's register as it is now."""
+        from asmh.core.api import one_person
+        trust = self.trust_of()
+        if trust is None:
+            raise Unavailable("the register of the owner's keys cannot be read")
+        return [e for e in trust.register.entries if one_person(e["identity"]) == one_person(who)]
 
     def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import withdraw_owner_change
