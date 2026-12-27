@@ -428,11 +428,13 @@ atexit.register(_w)
 
 @needs_grader
 @pytest.mark.parametrize("how", [None, "the-report-is-rewritten-at-exit", "a-thread-rewrites-the-report"])
-def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how):
+def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how, monkeypatch):
     """REPO_INTEGRATION is what the original tests say from outside; the whole suite beside the candidate only speaks against it.
     V-UC-01: where only a part of the original tests is judged, their success establishes nothing (the regression a forged suite hid was
     in the other part)."""
     from tests.dev.test_pipeline_baseline import pb
+    for kept in ("_NAMES", "_JUDGED"):                        # measured once per task; here one task has two start states
+        monkeypatch.setattr(V, kept, {})
     task, start = _case(tmp_path, "import m\ndef test_new():\n    assert m.g() == 2\n", "def f(): return 1\ndef g(): return 0\n", True)
     judged, beside = "import m\ndef test_f():\n    assert m.f() == 1\n", "def test_type():\n    assert type(m).__name__ == 'module' and m.h() == 1\n"
     (start / "test_repo_probe.py").write_text(judged + beside)
