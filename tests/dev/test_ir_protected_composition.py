@@ -10,6 +10,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ from tests.dev import protected_composition as PC
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
-from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, policy  # noqa: F401 (fixture)
+from tests.dev.test_cp33_paid_preflight import HOLDS, ProbeReached, _drive, _route, candidate, policy  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import producer, record, signer, verifier  # noqa: F401 (fixtures)
 
 PRJ, OPS = new_id("prj"), new_id("prj")
@@ -64,15 +65,16 @@ def acceptance(tmp_path):
 
 
 def _signed(rep: dict) -> tuple:
-    return tuple(rep["signatures"][k] for k in ("before", "made", "total", "not_by_this_trial"))
+    return tuple(rep["signatures"][k] for k in ("made", "in_own_sessions", "not_by_this_trial"))
 
 
-def test_the_zone_signs_for_its_project_only_and_counts(services, producer):  # noqa: F811
-    zone = PC.SignerZone(project=PRJ, operations=OPS)
+def test_the_zone_signs_for_its_project_only_and_counts(services, producer, tmp_path):  # noqa: F811
+    mine_only = {"sessions": tmp_path / "state" / PC.SESSIONS}
+    zone = PC.SignerZone(project=PRJ, operations=OPS, **mine_only)
     mine = record(project_id=PRJ)
     env = zone.producer.produce(mine)
     assert zone.verifier.verify_evidence(env).record == mine
-    assert zone.report()["mode"] == PC.DEPLOYED and _signed(zone.report()) == (0, 1, 1, 0)
+    assert zone.report()["mode"] == PC.DEPLOYED and _signed(zone.report()) == (1, 1, 0)
     assert {(k["identity"], k["project_id"]) for k in zone.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS), (PC.LIFECYCLE, PRJ)}
     assert zone.producer.signer.clients[PC.LIFECYCLE].project_id is None      # a proof of deletion is signed for the project it names
     with pytest.raises(PolicyDenied):                                     # a record of another project
@@ -86,13 +88,91 @@ def test_the_zone_signs_for_its_project_only_and_counts(services, producer):  # 
     zone.close()
     with pytest.raises(AsmhError):
         zone.producer.produce(mine)
-    again = _again(signed_before=1)                                       # the next generation
-    assert _signed(again.report()) == (1, 0, 1, 0) and again.verifier.verify_evidence(env).record == mine
-    again.producer.produce(record(project_id=PRJ))
+    again = _again(**mine_only)                                           # the next generation
+    assert _signed(again.report()) == (0, 1, 0) and again.verifier.verify_evidence(env).record == mine
     again.close()
-    third = _again(signed_before=1)                                       # somebody signed between two generations
-    assert _signed(third.report()) == (1, 0, 2, 1)
-    third.close()
+    other = _again()                                                      # another program, between two generations
+    other.producer.produce(record(project_id=PRJ))
+    other.close()
+    for _ in range(2):                                                    # V-XA-03: it never goes away again
+        later = _again(**mine_only)
+        assert _signed(later.report()) == (0, 1, 1)
+        later.close()
+
+
+def test_a_signer_that_starts_again_and_a_lost_answer_change_nothing(services, tmp_path, monkeypatch):
+    """V-XA-02: both made a correct trial's count differ, so its evidence was refused."""
+    from asmh.security import signer_server
+    mine_only = {"sessions": tmp_path / PC.SESSIONS}
+    zone = PC.SignerZone(project=PRJ, operations=OPS, **mine_only)
+    zone.producer.produce(record(project_id=PRJ))
+    real, lost = signer_server.sign_via_mtls, []
+
+    def loses(*a, **kw):
+        got = real(*a, **kw)
+        if not lost:
+            lost.append(got)
+            raise TimeoutError("the answer did not arrive")
+        return got
+    monkeypatch.setattr(signer_server, "sign_via_mtls", loses)
+    env = zone.producer.produce(record(project_id=PRJ))                   # signed twice, received once
+    assert lost and zone.verifier.verify_evidence(env) and _signed(zone.report()) == (2, 3, 0)
+    services.signer.close()
+    started = threading.Timer(1.0, lambda: setattr(services, "signer", Z.start_signer(services.path)))
+    started.start()
+    env = zone.producer.produce(record(project_id=PRJ))                   # waits for the service and opens a session of its own again
+    assert zone.verifier.verify_evidence(env) and _signed(zone.report()) == (3, 4, 0) and len(zone.mine.ids) == 2
+    zone.close()
+    later = _again(**mine_only)
+    assert _signed(later.report()) == (0, 4, 0)
+    later.close()
+
+
+def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(services, tmp_path):
+    """V-XA-02, 07: over all generations; and what another program spent on the reservation never goes away."""
+    from asmh.security import gateway as G
+    from tests.dev.test_zones import Account, Provider, _answer, _body
+    provider, prices = Provider(), {Z.MODEL: Price(**Z.PRICE)}
+    ask = dict(reservation="reservation:x", budget_usd=2.0, prices=prices, protocol_review=Z.signed_for("reservation:x"))
+    service = Z.start_broker(services.path, provider)
+    b, booked = PC.Broker(**ask, sessions=tmp_path / PC.SESSIONS), {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0}
+
+    def call(timeout=None):
+        if timeout:
+            b.transport.timeout = timeout
+        g, a = G.ModelGateway(G.GatewayConfig("api.anthropic.com", prices, 2.0, lambda: ""), transport=b.transport), Account()
+        status = g.handle("/v1/messages", {}, _body(), authority=a)[0]
+        rec, = g.records
+        booked["calls"] += 1
+        booked["upper_usd"] += rec.charged_usd
+        booked["uncertain_usd"] += rec.charged_usd if rec.usage_status == G.TRANSPORT_ERROR else 0.0
+        return status
+    try:
+        assert call() == 200 and b.report(booked)["agrees"]
+        provider.fn = lambda *a: (time.sleep(1.5), _answer(*a))[1]
+        assert call(timeout=0.5) == 502                                   # the trial books the highest price, the broker what it cost
+        time.sleep(1.5)
+        got = b.report(booked)
+        assert got["agrees"] and got["booked_usd"] > got["spent_usd"] == pytest.approx(0.006), got
+        assert not b.report({**booked, "uncertain_usd": 0.0})["agrees"]
+        provider.fn = _answer
+        service.close()
+        service = Z.start_broker(services.path, provider)
+        assert call(timeout=60) == 200 and len(b.mine.ids) == 2
+        got = b.report(booked)
+        assert got["agrees"] and got["spent_usd"] == pytest.approx(0.009) and got["not_by_this_trial_usd"] == 0, got
+        b.close()
+        mine, before, b = b, dict(booked), PC.Broker(**ask)               # another program, whose sessions the trial does not know
+        assert call() == 200
+        b.close()
+        booked = before
+        b = PC.Broker(**ask, sessions=tmp_path / PC.SESSIONS)
+        got = b.report(booked)
+        assert not got["agrees"] and got["not_by_this_trial_usd"] == pytest.approx(0.003) and got["spent_usd"] == pytest.approx(0.009), got
+        assert b.mine.ids[:2] == mine.mine.ids
+    finally:
+        b.close()
+        service.close()
 
 
 def _again(project=PRJ, **kw):
@@ -114,7 +194,7 @@ def test_a_protected_trial_signs_with_the_zone_and_a_paid_one_needs_the_qualific
                                     acceptance=acceptance(tmp_path))
     signing = report["evidence_signing"]
     assert signing["mode"] == PC.DEPLOYED and signing["project_id"] == rec["project_id"]          # the zone's key is the trial's
-    assert _signed(signing)[3] == 0 and rec["carried"]["signatures"] == _signed(signing)[2]
+    assert _signed(signing)[2] == 0 and json.loads((tmp_path / "s" / PC.SESSIONS).read_text())["signer"] == signing["signatures"]["own_sessions"]
     _again(project=rec["project_id"]).close()                                                     # the trial's session ended with it
     if in_force:
         assert isinstance(exc, ProbeReached), exc
@@ -193,7 +273,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
 def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     good = {"evidence_signing": {"mode": PC.DEPLOYED, "project_id": PRJ,
                                  "keys": [{"identity": PC.CONTROLLER, "project_id": PRJ, "keyid": "k", "status": "ACTIVE"}],
-                                 "signatures": {"before": 0, "made": 3, "total": 3, "not_by_this_trial": 0}},
+                                 "signatures": {"made": 3, "in_own_sessions": 3, "not_by_this_trial": 0}},
             "commit": "c1", "separation": {"problems": []}, "sandbox_proof": {"commit": "c1", "conclusion": "success"},
             "broker": {"agrees": True, "calls": 3},
             "security_boundaries": {"verdict": "PASS"}, "verifier_qualification": {"in_force": True}, "model_calls": 3,
@@ -204,10 +284,12 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     other = json.loads(json.dumps(good))
     other["evidence_signing"]["project_id"] = OPS
     foreign = json.loads(json.dumps(good))
-    foreign["evidence_signing"]["signatures"].update(total=4, not_by_this_trial=1)
+    foreign["evidence_signing"]["signatures"].update(not_by_this_trial=1)
+    unlogged = json.loads(json.dumps(good))
+    unlogged["evidence_signing"]["signatures"].update(made=4)
     uncounted = json.loads(json.dumps(good))
     del uncounted["evidence_signing"]["signatures"]
-    for bad in (foreign, uncounted, {**good, "separation": {"problems": ["sudo"]}}, {**good, "separation": None}, {**good, "sandbox_proof": {}},
+    for bad in (foreign, unlogged, uncounted, {**good, "separation": {"problems": ["sudo"]}}, {**good, "separation": None}, {**good, "sandbox_proof": {}},
                 {**good, "sandbox_proof": {"commit": "c2", "conclusion": "success"}}, {**good, "broker": {"agrees": False}},
                 {k: v for k, v in good.items() if k != "broker"},
                 {**good, "evidence_signing": {**good["evidence_signing"], "mode": PC.TEST_KEYS}}, other, {**good, "security_boundaries": {}},
@@ -231,7 +313,7 @@ def test_a_whole_trial_is_signed_by_the_zone(tmp_path, services, base_registry):
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
-        assert _signed(zone.report()) == (0, len(log), len(log), 0)
+        assert _signed(zone.report()) == (len(log), len(log), 0)
     finally:
         evidence.close()
         zone.close()
@@ -273,7 +355,7 @@ def test_no_answer_from_github_is_no_sandbox_proof():
 
 
 def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(services, tmp_path, monkeypatch):
-    ask = dict(reservation="reservation:x", budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)})
+    ask = dict(reservation="reservation:x", budget_usd=1.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"))
     monkeypatch.setenv("ASMH_TOOL_CACHE", str(cache_dir()))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     for name in ("ASMH_MODEL_KEY_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
@@ -291,6 +373,17 @@ def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(ser
         assert PC.require_zones(**ask)["problems"] == []
         with pytest.raises(PolicyDenied, match="above the owner's limit"):
             PC.require_zones(**{**ask, "budget_usd": 6.0})
+        with pytest.raises(PolicyDenied, match="without the owner's signed review"):
+            PC.require_zones(**{**ask, "protocol_review": None})
+        book, broker.book.total = broker.book.total, 0.5
+        with pytest.raises(PolicyDenied, match="has USD 0.5000 left"):                       # V-XA-06
+            PC.require_zones(**ask)
+        broker.book.total = book
+        with monkeypatch.context() as m:                                                     # V-XA-01: sessions open, the service itself is gone
+            m.setattr(broker, "_where", lambda real=broker._where: {**real(), "address": ["127.0.0.1", 9]})
+            m.setattr(services.signer.tls, "address", ("127.0.0.1", 9))
+            with pytest.raises(PolicyDenied, match="the signer service opens a session but does not serve it.*the broker service opens"):
+                PC.require_zones(**ask)
         (tmp_path / ".config/asmh").mkdir(parents=True)
         (tmp_path / ".config/asmh/anthropic-api-key").touch()
         with pytest.raises(PolicyDenied, match="still holds a provider key"):
@@ -306,12 +399,18 @@ def test_a_real_model_route_has_the_brokers_connection_and_no_key(services, tmp_
     monkeypatch.setattr(K, "model_prices", lambda: {Z.MODEL: Price(**Z.PRICE)})
     monkeypatch.setattr(K, "MODEL_ID", Z.MODEL)
     monkeypatch.setattr(K, "documented_profile", lambda *a: {})
+    monkeypatch.setattr(K, "run_state", lambda run: tmp_path / "state")
+    signed = SimpleNamespace(record=Z.signed_for("reservation:x"))
     broker = Z.start_broker(services.path, lambda *a: None)
     try:
-        rm = K._real_model(1.0, "reservation:x-resume-1", None, [], limits_budget=2.0)
+        with pytest.raises(PolicyDenied, match="without the owner's signed review"):
+            K._real_model(1.0, "reservation:x-resume-1", None, [], limits_budget=2.0)
+        rm = K._real_model(1.0, "reservation:x-resume-1", None, [], limits_budget=2.0, protocol=signed)
         assert rm["transports"] == {"anthropic": rm["broker"].transport} and rm["route"].gateway.secret() == ""
         assert rm["broker"].session.answer["limit_usd"] == 2.0                               # the whole trial's budget, not this generation's
-        assert rm["broker"].report(0.0)["agrees"] and not rm["broker"].report(0.01)["agrees"]
+        nothing = {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0}
+        assert rm["broker"].report(nothing)["agrees"] and not rm["broker"].report({**nothing, "upper_usd": 0.01})["agrees"]
+        assert json.loads((tmp_path / "state" / PC.SESSIONS).read_text()) == {"broker": [rm["broker"].session.answer["session"]]}
         rm["broker"].close()
         assert K._real_model(1.0, "reservation:x", tmp_path / "key", [])["transports"] == {}
     finally:
