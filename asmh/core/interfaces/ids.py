@@ -9,7 +9,7 @@ import time
 PREFIXES = frozenset({"prj", "req", "con", "rse", "adr", "cmp", "tsk", "run", "art", "evd", "apr", "rel", "dep", "inc",
                       "evt", "prp", "int", "pol"})
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_RE = re.compile(r"^([a-z]{3})_([0-9A-HJKMNP-TV-Z]{26})$")
+_RE = re.compile(r"^([a-z]{3})_([0-9A-HJKMNP-TV-Z]{26})\Z")
 
 
 def _ulid(ms: int, rand: bytes) -> str:

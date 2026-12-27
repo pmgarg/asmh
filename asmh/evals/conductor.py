@@ -37,7 +37,7 @@ BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the 
 raise it, CR-0082), INFRASTRUCTURE_FAILURE
 (the launcher raised, a task failed for an infrastructure class, or a run was lost), AWAITING_HUMAN (an open approval of the project
 or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
-and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
+(and, for one process, `process_wait_s`) and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
 items, the trial is resumable by a new conductor on the same project, and the human waiting time is reported), else
 STALLED (the report names the project's state and the failed guards of each transition the router could take).
 It also stops when the project reaches a terminal or exit state, or when the round or wall budget is spent.
@@ -228,7 +228,7 @@ class Conductor:
                  workers: Mapping[str, Callable[[str], list[str]]] | None = None,
                  progress_sources: Mapping[str, Callable[[str], Any]] | None = None,
                  human_dependencies: Mapping[str, Callable[[str], list[dict]]] | None = None,
-                 human_wait_s: float | None = None,
+                 human_wait_s: float | None = None, process_wait_s: float | None = None,
                  provenance: Callable[[str], Mapping[str, str]] | None = None,
                  clock: Callable[[], datetime] | None = None,
                  protected_sources: Mapping[str, Any] | None = None,
@@ -257,6 +257,10 @@ class Conductor:
         # its end and failing only at the qualification gate)
         self.signed_requirement_reviews = bool(signed_requirement_reviews)
         self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
+        # how long THIS process waits for people of the trial's human_wait_s, which counts over all its processes. It then ends
+        # AWAITING_HUMAN with the rest left for the next one. None: all of it. Not a limit of the trial, so not in its record
+        self.process_wait_s = float("inf") if process_wait_s is None else float(process_wait_s)
+        self.process_waited_s = 0.0
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
@@ -489,13 +493,15 @@ class Conductor:
                 continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
-                if rec.human_wait_s < self.human_wait_s:
+                if rec.human_wait_s < self.human_wait_s and self.process_waited_s < self.process_wait_s:
                     t0 = self.monotonic()
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
                     self._save(rec, wait_open_at=self._now_iso())
                     self._waits(rec, lambda: self.wait(self.poll_s), self.poll_s)
-                    rec.human_wait_s += max(self.monotonic() - t0, 0.0)
+                    waited = max(self.monotonic() - t0, 0.0)
+                    rec.human_wait_s += waited
+                    self.process_waited_s += waited
                     self._save(rec, wait_open_at=None)
                     continue
             rec.outcome = why

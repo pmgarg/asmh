@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from asmh.req.constraints import criterion_facets
-from asmh.verify.test_analysis import analyse, request_values
+from asmh.verify.test_analysis import analyse, explicit_requests, request_values
 
 DATA = json.loads((Path(__file__).with_name("data") / "asserted_values_cases.json").read_text())
 CASES = {c["what"]: c for c in DATA["cases"]}
@@ -111,3 +111,84 @@ def test_a_count_of_files_is_the_disk_expectations():
     assert "['0']" in checks(crit, "GET /add", body)["values"]
     assert checks(crit, "GET /add", body, record={"disk": disk}) == {}
     assert "['0']" in checks(crit, "GET /add", body, record={"disk": {**disk, "created": ["a.txt"]}})["values"]
+
+
+# ---- V-TB-03: one When with several requests. tests/dev/data/grouped_requests_cases.json: the ordinary ways to send them all, and bodies that
+# leave some out, keep them in an unused list or a message, or send them without asserting the answer
+GROUPED = json.loads((Path(__file__).with_name("data") / "grouped_requests_cases.json").read_text())
+
+
+@pytest.mark.parametrize("group", GROUPED)
+def test_every_request_of_a_when_is_sent_and_its_answer_asserted(group):
+    g = GROUPED[group]
+    crit = {"given": "the service is running", "when": g["when"], "then": "every response status is 400"}
+    op = "GET /fib" if group == "fib" else "POST /items"
+    assert {k: c for k, b in g["sends_all"].items() if (c := checks(crit, op, b))} == {}
+    assert [k for k, b in g["misses"].items() if [*checks(crit, op, b)] != ["request"]] == []
+
+
+def test_the_requests_that_are_missing_are_named():
+    crit = {"given": "the service is running", "when": GROUPED["fib"]["when"], "then": "every response status is 400"}
+    said = checks(crit, "GET /fib", "def test_c():\n    s, b = _call('GET', '/fib?n=x')\n    assert s == 400\n")["request"]
+    assert "['GET /fib?n=', 'GET /fib']" in said and "send each of them" in said
+
+
+def test_the_explicit_requests_of_a_when():
+    assert explicit_requests("a client sends each of GET /fib?n=x, /fib?n= and /fib.") == [("GET", "/fib?n=x", None), ("GET", "/fib?n=", None), ("GET", "/fib", None)]
+    assert explicit_requests('a client sends POST /items with the body {}; DELETE /items/none; `GET /items?limit=-1`') == \
+        [("POST", "/items", {}), ("DELETE", "/items/none", None), ("GET", "/items?limit=-1", None)]
+    assert explicit_requests("a client sends GET /notes/{id}, DELETE /notes/<id> and GET /notes/:id") == []             # the id the test got
+    assert explicit_requests("a client sends GET /a and the product writes /var/log/a") == [("GET", "/a", None)]
+
+
+@pytest.mark.parametrize("when, sent, taken", [
+    ("a client sends GET /fib?n=", "/fib?n=x", False), ("a client sends GET /fib?n=", "/fib?n=", True), ("a client sends GET /fib", "/fib?n=x", False),
+    ("a client sends GET /fib", "/fib", True), ("a client sends GET /fib?a=1&b=2", "/fib?b=2&a=1", True)])
+def test_a_single_request_is_the_one_the_criterion_writes(when, sent, taken):
+    crit = {"given": "the service is running", "when": when, "then": "the response status is 400"}
+    assert (checks(crit, "GET /fib", f"def test_c():\n    s, b = _call('GET', '{sent}')\n    assert s == 400\n") == {}) is taken
+
+
+# ---- a limit the criterion allows itself must not be refused by the test (a right product that answers 499, or 400, would fail it)
+@pytest.mark.parametrize("then, taken, refused", [
+    ("the status is in the range 400 to 499", ("400 <= s <= 499", "s >= 400 and s < 500", "s > 399 and s < 500", "not (s < 400 or s > 499)"),
+     ("400 < s < 499", "400 < s <= 499", "400 <= s < 499", "s > 400 and s <= 499", "not (s <= 400 or s >= 499)")),
+    ("the status is at most 499 and at least 400", ("400 <= s <= 499",), ("400 < s < 499",)),
+    ("the count is more than 1000", ("b['count'] > 1000",), ()), ("the count is at least 1000", ("b['count'] >= 1000",), ("b['count'] > 1000",))])
+def test_a_limit_that_the_criterion_includes_is_not_excluded(then, taken, refused):
+    crit = {"given": "the service is running", "when": "a client sends GET /fib?n=x", "then": then}
+    body = "def test_c():\n    s, b = _call('GET', '/fib?n=x')\n    assert %s\n"
+    assert {w: c for w in taken if (c := checks(crit, "GET /fib", body % w))} == {}
+    assert [w for w in refused if "values" not in checks(crit, "GET /fib", body % w)] == []
+
+
+def test_files_that_an_answer_lists_are_not_the_files_on_disk():
+    crit = {"given": "the product runs in an empty working directory", "when": "a client sends GET /fib?n=3", "then": "the response status is 200 and the body has 2 files listed"}
+    disk = {"disk": {"start": "empty", "created": ["a", "b"], "changed": [], "removed": []}}
+    body = "def test_c():\n    s, b = _call('GET', '/fib?n=3')\n    assert s == 200\n"
+    assert "['2']" in checks(crit, "GET /fib", body, record=disk)["values"]
+    assert checks({**crit, "then": "the response status is 200 and the product created 2 files"}, "GET /fib", body, record=disk) == {}
+
+
+# ---- the value a request sends, beside the field it belongs to (V-TB-03 refused every body with a negative number; V-UA-06)
+ENTRY = {"given": "the service is running", "when": 'a client sends POST /entries with the JSON body {"amount": -5, "note": "x"}', "then": "the response is HTTP 422"}
+SENT = {
+    "written out": "def test_c():\n    assert _call('POST', '/entries', {'amount': -5, 'note': 'x'})[0] == 422\n",
+    "a valid body with one bad field": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    assert _call('POST', '/entries', {**VALID, 'amount': -5})[0] == 422\n",
+    "a copy": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    bad = dict(VALID)\n    bad['amount'] = -5\n    assert _call('POST', '/entries', bad)[0] == 422\n",
+    "a keyword": "VALID = {'amount': 5, 'note': 'x'}\ndef test_c():\n    assert _call('POST', '/entries', dict(VALID, amount=-5))[0] == 422\n",
+    "a parameter": "@pytest.mark.parametrize('n', [-5, -1])\ndef test_c(n):\n    assert _call('POST', '/entries', {'amount': n, 'note': 'x'})[0] == 422\n",
+    "a data class": "from dataclasses import dataclass, asdict\n@dataclass\nclass Entry:\n    amount: int\n    note: str = 'x'\ndef test_c():\n"
+                    "    assert _call('POST', '/entries', asdict(Entry(-5)))[0] == 422\n",
+    "JSON text": "def test_c():\n    assert _call('POST', '/entries', json.loads('{\"amount\": -5, \"note\": \"x\"}'))[0] == 422\n"}
+NOT_SENT = {
+    "another value": "def test_c():\n    assert _call('POST', '/entries', {'amount': 5, 'note': 'x'})[0] == 422\n",
+    "under another name": "def test_c():\n    assert _call('POST', '/entries', {'amount': 5, 'note': 'x', 'rank': -5})[0] == 422\n",
+    "replaced before it is sent": "def test_c():\n    body = {'amount': -5, 'note': 'x'}\n    body['amount'] = 5\n    assert _call('POST', '/entries', body)[0] == 422\n",
+    "a data class with another default": SENT["a data class"].replace("= 'x'", "= 'y'")}
+
+
+@pytest.mark.parametrize("how", [*SENT, *NOT_SENT])
+def test_a_request_carries_each_value_in_its_own_field(how):
+    refused = checks(ENTRY, "POST /entries", {**SENT, **NOT_SENT}[how])
+    assert [*refused] == ([] if how in SENT else ["request"]), refused

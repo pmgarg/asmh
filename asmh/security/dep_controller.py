@@ -50,7 +50,7 @@ from asmh.security.pep508 import (default_environment, eval_marker, parse_requir
                                   satisfies, version_key)
 
 CONTROLLER_ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
-_SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 # ------------------------------------------------------------------------------------------------ registry

@@ -38,10 +38,11 @@ CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deploym
 def compose_plane(roots, state, custodian_key, identity_keys, tmp):
     """(platform, project, data protection, lifecycle signer, tmp): one composed plane over ``roots`` (the arguments of
     ControlPlane.compose_data_protection), its state store at ``state``. The protected host's drill composes it on the owner's volumes."""
-    from asmh.policy.api import data_protection_authorizer
+    from asmh.policy.api import Directory, data_protection_authorizer
     from tests.dev.test_approvals import owner_trust
     from tests.dev.test_evidence import TRUST
     p = Platform(SqliteStateStore(state), Clock())
+    p.cp.directory = Directory({**p.cp.directory.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})      # P0B-01
     pid = new_id("prj")
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     dp = p.cp.compose_data_protection(**roots, signer=signer, operations_project=pid, kms_custodian_key=custodian_key,
@@ -166,7 +167,7 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
                                      headers={"Authorization": "Bearer t-owner"})
         with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
             body = json.loads(r.read())
-        assert body["id"] == pid and {"id": "olivia", "kind": "human"} in body["owners"], body
+        assert body["id"] == pid and body["owners"] == [{"id": "olivia", "kind": "human"}], body      # K5 project (SEC-08)
         with pytest.raises(urllib.error.HTTPError) as e:          # another project's data: not this owner's
             urllib.request.urlopen(urllib.request.Request(f"https://127.0.0.1:{port}/v1/projects/{other}",
                                                           headers={"Authorization": "Bearer t-owner"}),

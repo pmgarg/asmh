@@ -39,7 +39,7 @@ import jsonschema
 from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
 from asmh.req.api import pending_changes, spec_binding
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 
 STRIDE = ("SPOOFING", "TAMPERING", "REPUDIATION", "INFORMATION_DISCLOSURE", "DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE")
 # the reference kernel's short role names and their K4 equivalents (asmh.policy.approvals: security -> security_approver,
@@ -60,8 +60,7 @@ def threat_model_schema() -> dict:
 @lru_cache(maxsize=1)
 def _validator() -> jsonschema.Draft202012Validator:
     # $refs (../common.schema.json) resolve through the frozen K5 registry
-    return jsonschema.Draft202012Validator(threat_model_schema(), registry=k5().registry,
-                                           format_checker=jsonschema.FormatChecker(formats=("date-time", "uri")))
+    return validator_for(threat_model_schema(), registry=k5().registry)
 
 
 # ASVS 4.0.3 chapters (identifiers only; requirement texts stay in the ASVS) and when each applies

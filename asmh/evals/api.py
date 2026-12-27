@@ -32,3 +32,5 @@ __all__ = ["DataAdmissionChannel", "move_aside", "refuse_aside", "write_text_ato
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
            "execution_body", "isolation_problems", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]
+from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust  # noqa: E402  (whose signature counts)
+__all__ += ["OWNER_APPROVER", "ReviewerRegister", "ReviewerTrust"]

@@ -219,7 +219,7 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
     return out
 
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 MATCHED_SPEND_KINDS = ("BEST_OF_N", "REFINEMENT")   # arms whose spend (not only allocation) is matched (CP15-04)
 QA_MANIFEST_STATES = ("AWAITING_QA_ATTESTATION", "QA_ATTESTED")
 
@@ -442,8 +442,8 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
                          _VERIFIED)
 
 
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 QUALIFICATION_REPORT_FORMAT = "asmh-qualification-report/3"   # CP17-03: binds the preregistered arm configurations
 PRODUCER_REPORT = "PRODUCER_REPORT"          # the only evidence source kind that resolves (CP16-02)
 

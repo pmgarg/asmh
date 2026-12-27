@@ -72,7 +72,7 @@ MANDATORY_CONTROLS = ("policy_floor", "protected_tests", "sandbox", "secret_isol
 REQUIRED_ISOLATION = "MICROVM"
 REQUIRED_MODEL = "PROVIDER"
 USAGE_KEYS = ("model_usd", "recovered_usd", "infra_usd", "optimisation_usd")
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _SEALED = object()
 
 
@@ -487,7 +487,7 @@ def execution_body(*, batch_id: str, trial: Mapping[str, Any], registration: str
             "verification_history": verification_history}
 
 
-_PRODUCT_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_PRODUCT_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
 
 
 def no_product_problem(body: Mapping[str, Any]) -> str | None:

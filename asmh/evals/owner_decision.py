@@ -83,8 +83,8 @@ STAKEHOLDER_MAP, REQUIREMENT_REVIEW = "stakeholder-map", "requirement-review"
 # plane's ControlPlane.data_admission_packet; the delivered decision is the signed statement admit_project_data takes)
 DATA_ADMISSION = "data-admission"
 KINDS = (STAKEHOLDER_MAP, REQUIREMENT_REVIEW, DATA_ADMISSION)
-_ID = re.compile(r"^odr-[0-9a-f]{32}$")
-_RUNNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_ID = re.compile(r"^odr-[0-9a-f]{32}\Z")
+_RUNNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _TS = "%Y-%m-%dT%H:%M:%SZ"
 
 

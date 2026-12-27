@@ -42,9 +42,9 @@ from typing import Any, Iterable, Mapping, Sequence
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.core.api import workdirs
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
-                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$")
+                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?\Z")
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
 REVOCATION_RECORD = "dependency_admission_revocation"

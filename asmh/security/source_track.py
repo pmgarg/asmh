@@ -24,7 +24,7 @@ from asmh.core.api import PolicyDenied, ValidationError, new_id, thaw
 RECORD = "source_provenance"
 INTEGRATION_CONTROLLER = "asmh-integration-controller"
 PREDICATE = "https://slsa.dev/source_provenance/v1"
-_SHA = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
+_SHA = re.compile(r"^[0-9a-f]{40}\Z|^[0-9a-f]{64}\Z")
 
 
 def _sha(x: Any, what: str) -> str:

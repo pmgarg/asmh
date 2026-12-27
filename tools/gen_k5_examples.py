@@ -8,7 +8,8 @@ Positive examples: a minimal instance (required members only) and a full instanc
 built from the schema and then repaired against the real validator until it conforms; generation fails loudly if
 an instance cannot be made valid. Negative examples: generic mutations per schema (missing required member, wrong
 top-level type, undeclared member where additionalProperties is false, out-of-enum value, pattern and format
-violations) plus the baseline's conditional-rule audit counterexamples N01-N30 (validate_contracts.py cases()),
+violations), one value with a final newline per pattern that ends the value and per format (P0C-06: Python's own `$` accepts
+it, ECMA 262 and ajv do not), plus the baseline's conditional-rule audit counterexamples N01-N30 (validate_contracts.py cases()),
 re-expressed as data. Output is deterministic; CI regenerates and fails on any diff.
 """
 from __future__ import annotations
@@ -420,6 +421,39 @@ def generic_negatives(key, base):
     return out
 
 
+def _strings(o, ptr=""):
+    items = o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else ()
+    for k, v in sorted(items, key=lambda kv: str(kv[0])):
+        if isinstance(v, str):
+            yield f"{ptr}/{k}"
+        else:
+            yield from _strings(v, f"{ptr}/{k}")
+
+
+def newline_negatives(key, inst, seen):
+    """The instance with one string ended by a newline, for each pattern or format not in `seen` that this breaks."""
+    out = []
+    for ptr in _strings(inst):
+        bad = _set(copy.deepcopy(inst), ptr, _get(inst, ptr) + "\n")
+        errs = list(S.validator(key).iter_errors(bad))
+        rules = {(e.validator, e.validator_value) for e in errs if e.validator in ("pattern", "format")}
+        if len(errs) == 1 and rules and not rules & seen:
+            seen |= rules
+            out.append((f"newline-{ptr.strip('/').replace('/', '-')}", bad, errs[0].validator))
+    return out
+
+
+def rules_that_end_a_value(sch):
+    """Every pattern ending in `$` and both formats, as the schemas state them."""
+    if isinstance(sch, dict):
+        if isinstance(sch.get("pattern"), str) and sch["pattern"].endswith("$"):
+            yield "pattern", sch["pattern"]
+        if sch.get("format") in ("date-time", "uri"):
+            yield "format", sch["format"]
+    for v in sch.values() if isinstance(sch, dict) else sch if isinstance(sch, list) else ():
+        yield from rules_that_end_a_value(v)
+
+
 def main():
     # V-IA-03: an unknown argument is refused, never a rewrite
     argparse.ArgumentParser(description="Write the K5 examples (the folder is made anew)").parse_args()
@@ -428,6 +462,7 @@ def main():
     manifest = {"generator": "tools/gen_k5_examples.py", "schemas": {}}
     failures = []
     bases = {}
+    ended = set()
     for key in S.keys():
         stem = key[: -len(".schema.json")]
         d = os.path.join(OUT, stem)
@@ -445,6 +480,9 @@ def main():
             json.dump(inst, open(os.path.join(d, name + ".json"), "w"), indent=1, sort_keys=True)
             entry["valid"].append(name + ".json")
         for name, inst, kw in generic_negatives(key, base):
+            json.dump(inst, open(os.path.join(d, f"invalid-{name}.json"), "w"), indent=1, sort_keys=True)
+            entry["invalid"].append({"file": f"invalid-{name}.json", "keyword": kw})
+        for name, inst, kw in newline_negatives(key, full or base, ended):
             json.dump(inst, open(os.path.join(d, f"invalid-{name}.json"), "w"), indent=1, sort_keys=True)
             entry["invalid"].append({"file": f"invalid-{name}.json", "keyword": kw})
         manifest["schemas"][key] = entry
@@ -466,6 +504,8 @@ def main():
             fn = f"cond-{cid}.json"
             json.dump(inst, open(os.path.join(OUT, stem, fn), "w"), indent=1, sort_keys=True)
             manifest["schemas"][key]["conditional"].append({"file": fn, "expect_valid": expect, "rule": rule})
+    without = sorted({r for k in S.keys() for r in rules_that_end_a_value(S.schema(k))} - ended)
+    failures += [f"no newline example for {kind} {value}" for kind, value in without]
     manifest["conditional_rules"] = {"total": rules_total, "uncovered": uncovered}
     print(f"conditional rules {rules_total}, uncovered {len(uncovered)}")
     json.dump(manifest, open(os.path.join(OUT, "manifest.json"), "w"), indent=1, sort_keys=True)

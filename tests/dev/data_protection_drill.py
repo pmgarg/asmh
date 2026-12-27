@@ -72,7 +72,8 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
     file, artifact and stored answer are sealed, held by the backup and opened by the restore drill; the owner's hold, ordered with one
     signed file, keeps them; without it the owner's shred ends all three. Returns the numbers of files the backup held."""
     from asmh.core.api import PolicyDenied
-    from asmh.policy.api import data_protection_authorizer
+    from asmh.evals.requirement_review import register_owners
+    from asmh.policy.api import Directory, data_protection_authorizer
     from asmh.security.api import SignerKeyRegister
     from asmh.sched.api import OwnerOperations
     from asmh.thread.api import EvidenceProducer, EvidenceVerifier
@@ -102,6 +103,7 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
 
         def trust() -> Any:
             return owner_register(owner)
+        cp.directory = Directory({**cp.directory.principals, **register_owners(trust())})
         dp.owner_authorizer = data_protection_authorizer(trust)
         cp.owner_operations = OwnerOperations(cp, work / "owner", trust_of=trust)
         inbox = work / "owner" / ops

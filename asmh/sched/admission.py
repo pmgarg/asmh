@@ -44,7 +44,7 @@ import yaml
 
 from asmh.core.api import (BUDGET_DIMENSIONS, IDEMPOTENCY_SCOPE, Conflict, PolicyDenied, ReadView, TransitionEngine,
                            ValidationError, budget_amounts, budget_headroom, freeze, new_id, record_digest, thaw)
-from asmh.schemas import k5
+from asmh.schemas import k5, validator_for
 from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
 
@@ -88,8 +88,7 @@ def overlay_schema() -> dict:
 
 @lru_cache(maxsize=1)
 def _overlay_validator():
-    from jsonschema import Draft202012Validator
-    return Draft202012Validator(overlay_schema(), registry=k5().registry)
+    return validator_for(overlay_schema(), registry=k5().registry)
 
 
 def body_problems(body: Mapping[str, Any]) -> list[str]:

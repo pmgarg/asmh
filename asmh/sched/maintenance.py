@@ -25,7 +25,7 @@ from asmh.core.api import Conflict, TransitionEngine, ValidationError, new_id, t
 RECORD = "maintenance_job"
 SCHEDULER_SERVICE = {"id": "asmh-scheduler", "kind": "service"}
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}\Z")
 
 
 @dataclass(frozen=True)

@@ -55,7 +55,7 @@ FINAL = (APPLIED, DUPLICATE)
 # status() results
 STORE_ABSENT, STORE_INVALID, INVALID, NONE, CLAIMED = "STORE_ABSENT", "STORE_INVALID", "INVALID", "NONE", "CLAIMED"
 CONSUMED_BY_CHANNEL = OUTCOMES                # an outcome: the channel consumed the decision
-_DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
+_DIGEST = re.compile(r"^sha256:([0-9a-f]{64})\Z")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _LIMIT = 1 << 16
 
