@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -62,7 +63,8 @@ SETTLEMENT_RECORD = "usage_settlement"    # the pre-CR interim's side record (le
 # until resolved by the owner") is held, shown to him and resolved in the same way: one signature for the charge, whatever is wrong with it.
 UNCERTAIN = "settled at the reserved MAXIMUM or unmeasured"
 OVERRUN = "settled above its reservation"
-OWNER_RESOLVES = (UNCERTAIN, OVERRUN)     # the record problems one USAGE_RESOLUTION settles; every other one it does not
+AGGREGATE = "the reservation's aggregate account did not record this settlement"
+OWNER_RESOLVES = (UNCERTAIN, OVERRUN, AGGREGATE)     # the record problems one USAGE_RESOLUTION settles; every other one it does not
 RESOLUTION = "USAGE_RESOLUTION"
 TERMINAL_RUN_STATES = ("REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED")
 _ID = re.compile(r"^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}\Z")
@@ -247,8 +249,9 @@ def _overrun(st: Mapping[str, Any]) -> bool:
 
 
 def _for_the_owner(st: Mapping[str, Any]) -> bool:
-    """A gateway settlement only the owner can accept: not measured, or above what was reserved. A migrated record has no settlement."""
-    return st.get("basis") == "MAXIMUM" or st.get("basis") == "MEASURED" and _overrun(st)
+    """A gateway settlement only the owner can accept: not measured, above what was reserved, or not written to the reservation's account
+    (FR-04-1). A migrated record has no settlement."""
+    return st.get("basis") == "MAXIMUM" or st.get("basis") == "MEASURED" and (_overrun(st) or st.get("aggregate_settlement_recorded") is False)
 
 
 def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str]:
@@ -280,8 +283,7 @@ def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str
         out.append(f"{OVERRUN} (charged {st['charged_usd']} > reserved {st['reserved_usd']} USD): "
                    f"an overrun of the pre-execution cap")
     if not st["aggregate_settlement_recorded"]:
-        out.append("the reservation's aggregate account did not record this settlement: held at its maximum there, "
-                   "unlike the ledger")
+        out.append(f"{AGGREGATE}: held at its maximum there, unlike the ledger")
     return list(dict.fromkeys(out))
 
 
@@ -448,6 +450,62 @@ RUN_COMPONENT = "C11"            # LLD-C11 coding workers and runtime adapters: 
 RESERVATION_RECORD = "budget_reservation"     # A's budget ledger (asmh.core.budget RESERVATION)
 
 
+_WRITING = threading.Lock()                   # one writer of usage records at a time: no second record of a call or a reservation
+
+
+def _named_reservations(view: Any) -> set[str]:
+    return {(p.data.get("settlement") or {}).get("ledger_reservation_ref") for p in view.projections(f"record:{USAGE_RECORD}")}
+
+
+def record_unproven_charges(engine: Any, profiles: Any, project_id: str, *, clock: Any = None) -> list[str]:
+    """FR-04-1 (CR-0074 clauses 3 to 5, CR-0094 clause 5): a model charge the budget ledger booked without a usage record (the process ended
+    during the call, or the record could not be written) gets its record: basis MAXIMUM, usage TRANSPORT_ERROR, the amount the ledger
+    booked, all of it uncertain, no tokens. It is then held, shown to the owner and resolved like any other charge without proof; before, it
+    stopped every later paid run and nobody was asked. Returns the records written.
+
+    Trusted: the ledger's reservation (written by the control plane alone) and the model the runtime adapter recorded before the run's first
+    call. A call that can still report itself is left alone: its reservation is open, or its run is live and was not recovered. A charge
+    whose model or profile is unknown is not recorded: ValidationError names it, and paid runs stay refused."""
+    from asmh.core.api import ReadView, new_id
+    out, unknown = [], []
+    with _WRITING:
+        with engine.store.read() as u:
+            view = ReadView(u)
+            named = _named_reservations(view)
+            todo = [r for r in view.projections(f"record:{RESERVATION_RECORD}") if r.data.get("purpose") == "model"
+                    and r.data.get("project_id") == project_id and r.data.get("state") == "SETTLED" and r.entity_id not in named
+                    and (r.data.get("recovered") or getattr(view.projection("execution_run", str(r.data.get("run_id"))), "state", None)
+                         in TERMINAL_RUN_STATES)]
+            tasks = {r.entity_id: view.projection("task", str(r.data.get("task_id"))) for r in todo}
+            models = {r.entity_id: ((getattr(view.projection("record:run_model", str(r.data.get("run_id"))), "data", None) or {})
+                                    .get("provenance") or {}).get("model_id") for r in todo}
+            last = {run: max([_call_number(p.data.get("call_id"), run) for kind in (USAGE_RECORD, GAP_RECORD, SETTLEMENT_RECORD)
+                              for p in view.projections(f"record:{kind}")], default=0) for run in {str(r.data.get("run_id")) for r in todo}}
+        for r in sorted(todo, key=lambda r: r.entity_id):
+            run, model = str(r.data["run_id"]), models[r.entity_id]
+            found = profiles.for_model(model) if profiles is not None and model else None
+            if found is None or tasks[r.entity_id] is None:
+                unknown.append(f"{r.entity_id} of run {run} (model {model!r})")
+                continue
+            last[run] += 1
+            charged, reserved = (float(r.data[k]["cost_usd"]) for k in ("actual", "maximum"))
+            now = clock.dt() if clock is not None else None
+            rec = usage_record(
+                project_id=project_id, call_id=f"{run}/{last[run]}", component=RUN_COMPONENT, role=tasks[r.entity_id].data.get("role"),
+                purpose="MAIN_TURN", account="PROJECT", principal=USAGE_ACTOR, profile=found[1], tokens={k: 0 for k in TOKEN_KEYS},
+                breakdown=input_breakdown(0), ts=_stamp(now), run_id=run, task_id=tasks[r.entity_id].entity_id,
+                settlement={"basis": "MAXIMUM", "usage_status": "TRANSPORT_ERROR", "usage_protocol": _protocol_version(), "reserved_usd": reserved,
+                            "charged_usd": charged, "uncertain_usd": charged, "over_reservation": charged > reserved + EXACT_USD,
+                            "aggregate_settlement_recorded": True, "ledger_reservation_ref": r.entity_id,
+                            "pricing": {"profile_ref": found[0], "profile_digest": validate_profile(found[1]), "price_table_digest": UNRECORDED}})
+            rid = new_id("art")
+            engine.put_record(USAGE_RECORD, rid, rec, project_id=project_id, actor=USAGE_ACTOR, idempotency_key=f"usage:{rec['call_id']}")
+            out.append(rid)
+    if unknown:
+        raise ValidationError(f"model charge(s) without a usage record, and no pinned model profile to record them with: {'; '.join(unknown[:5])}")
+    return out
+
+
 class RunUsageRecorder:
     """Produces one draft.4 K5 usage record per model call an agent run made through its model gateway, on the
     production path: the runtime adapter hands over the gateway's records of the calls it just forwarded (B's
@@ -474,8 +532,13 @@ class RunUsageRecorder:
         self.gaps: dict[str, list[str]] = {}
 
     def __call__(self, run_id: str, calls: Sequence[Any]) -> list[str]:
-        from asmh.core.api import new_id, thaw
+        with _WRITING:
+            return self._write(run_id, calls)
+
+    def _write(self, run_id: str, calls: Sequence[Any]) -> list[str]:
+        from asmh.core.api import ReadView, new_id, thaw
         with self.engine.store.read() as u:
+            named = _named_reservations(ReadView(u))
             run = u.projections.get("execution_run", run_id)
             task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
             seen = [p for kind in (USAGE_RECORD, GAP_RECORD, SETTLEMENT_RECORD)
@@ -491,6 +554,9 @@ class RunUsageRecorder:
                 self.gaps.setdefault(run_id, []).append(
                     f"{call_id}: status {getattr(c, 'status', None)}, refused before anything was reserved "
                     f"(nothing spent, no usage record)")
+                continue
+            if getattr(c, "ledger_reservation", None) in named:      # its run had ended: the charge was recorded without its proof
+                self.gaps.setdefault(run_id, []).append(f"{call_id}: reservation {c.ledger_reservation} has its usage record already")
                 continue
             try:
                 rec = self._record(c, call_id=call_id, run_id=run_id, project_id=pid, role=td.get("role"),
@@ -585,9 +651,13 @@ class RunUsageRecorder:
                             ts=self._now(), run_id=run_id, task_id=task_id, settlement=settlement)
 
     def _now(self) -> str:
-        from datetime import datetime, timezone
-        now = self.clock() if self.clock is not None else datetime.now(timezone.utc)
-        return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+        return _stamp(self.clock() if self.clock is not None else None)
+
+
+def _stamp(now: Any) -> str:
+    from datetime import datetime, timezone
+    now = now or datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
 
 
 def _call_number(call_id: Any, run_id: str) -> int:
@@ -714,7 +784,7 @@ def _ledger_problems(rec: Mapping[str, Any], res: Any, run_id: str) -> list[str]
     if d.get("state") != "SETTLED":
         return [f"ledger reservation {ref} is {d.get('state')}: nothing was settled for a recorded call"]
     out = []
-    if d.get("recovered"):
+    if d.get("recovered") and st["basis"] != "MAXIMUM":      # a record at the maximum names the charge without proof itself
         out.append(f"ledger reservation {ref} was charged at its maximum on restart recovery, not by the gateway")
     mx, act = (_finite((d.get(k) or {}).get("cost_usd")) for k in ("maximum", "actual"))
     if mx is None or abs(mx - st["reserved_usd"]) > EXACT_USD:
@@ -726,7 +796,7 @@ def _ledger_problems(rec: Mapping[str, Any], res: Any, run_id: str) -> list[str]
     want = sum(t[k] for k in ("input_uncached", "input_cache_read", "input_cache_write", "output")) \
         if st["basis"] == "MEASURED" else (d.get("maximum") or {}).get("tokens")
     got = (d.get("actual") or {}).get("tokens")
-    if got != want:
+    if got != want and st["pricing"]["price_table_digest"] != UNRECORDED:      # that one (record_unproven_charges) claims no tokens
         out.append(f"tokens {want} are not the ledger's settled token count {got}")
     return out
 
@@ -742,7 +812,7 @@ def resolution_problem(view: Any, project_id: str, target: Mapping[str, Any]) ->
     if record_digest(_body(p)) != target["digest"]:
         return f"usage record {p.entity_id} has other content than the one signed for"
     if not _for_the_owner(p.data.get("settlement") or {}):
-        return f"usage record {p.entity_id} is a measured charge within its reservation: there is nothing to resolve"
+        return f"usage record {p.entity_id} is a measured, recorded charge within its reservation: there is nothing to resolve"
     return None
 
 
@@ -770,7 +840,8 @@ def uncertain_charges(view: Any) -> list[dict[str, Any]]:
             out.append({"usage_record": p.entity_id, "digest": record_digest(_body(p)), "project": p.data.get("project_id"),
                         "call": p.data.get("call_id"), "run": p.data.get("run_id"), "reserved_usd": st.get("reserved_usd"),
                         "charged_usd": st.get("charged_usd"),
-                        "problem": st.get("usage_status"), "over_reservation": _overrun(st)})
+                        "problem": st.get("usage_status"), "over_reservation": _overrun(st),
+                        "aggregate_settlement_recorded": st.get("aggregate_settlement_recorded")})
     return out
 
 
@@ -813,7 +884,7 @@ def settlement_problems(view: Any, run_id: str, *, profiles: Any = None, accepte
                        f"{(d.get('maximum') or {}).get('cost_usd')}){' on recovery' if d.get('recovered') else ''} "
                        f"has no usage record")
     for g in view.projections(f"record:{GAP_RECORD}"):
-        if g.data.get("run_id") == run_id:
+        if g.data.get("run_id") == run_id and g.data.get("ledger_reservation") not in refs:
             out.append(f"call {g.data.get('call_id')}: not recorded by the usage producer: "
                        f"{str(g.data.get('reason'))[:300]}")
     return list(dict.fromkeys(out))
@@ -839,7 +910,10 @@ def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
             out.append(f"usage record {p.entity_id} (call {str(p.data.get('call_id'))[:80]}): {x}")
         if isinstance(p.data.get("run_id"), str):
             runs.add(p.data["run_id"])
+    named = _named_reservations(view)
     for g in view.projections(f"record:{GAP_RECORD}"):
+        if g.data.get("ledger_reservation") in named:                    # recorded since at what the ledger booked, for the owner to resolve
+            continue
         out.append(f"call {g.data.get('call_id')}: not recorded by the usage producer: {str(g.data.get('reason'))[:300]}")
         if isinstance(g.data.get("run_id"), str):
             runs.add(g.data["run_id"])

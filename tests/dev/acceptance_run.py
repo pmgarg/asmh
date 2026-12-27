@@ -217,6 +217,19 @@ def _plain(x: Any, hidden: re.Pattern | None = None) -> Any:
     return [_plain(v, hidden) for v in x] if isinstance(x, (list, tuple, set)) else "(withheld)"
 
 
+def open_needs(report: Mapping) -> dict[str, list]:
+    """What a person must still do, by the place of the report that names it (FR-18-3): the only list of these places, for the gates and
+    the published counts. `pending_human` can name a need that another place names too. A need that could not be read is an error of this
+    generation, nothing a person can sign."""
+    from asmh.evals.conductor import UNREADABLE_NEED
+    def of(part: str, key: str) -> list:
+        return list((report.get(part) or {}).get(key) or ())
+    return {"requirement_steps_open": of("requirement_review", "owner_steps"), "source_reviews_open": of("source_review", "waiting"),
+            "acceptance_open": of("acceptance", "waiting"), "approval_reviews_open": of("approval_review", "waiting"),
+            "research_open": list(report.get("research_waiting") or ()),
+            "pending_human": [x for x in report.get("pending_human") or () if x.get("kind") != UNREADABLE_NEED]}
+
+
 def public_summary(report: Mapping) -> dict:
     """The only thing a private run publishes. A field nobody listed here is not published, whatever a later report adds."""
     hidden = _hidden_ids(report)
@@ -236,10 +249,9 @@ def public_summary(report: Mapping) -> dict:
     out["counts"] = {k: len(report.get(k) or ()) for k in ("errors", "blockers", "actions")} | {
         "accounting_problems": len((report.get("accounting") or {}).get("problems") or ()),
         "verdict_packet_problems": len((report.get("acceptance") or {}).get("verdict_packet_problems") or ()),
-        "requirement_steps_open": len((report.get("requirement_review") or {}).get("owner_steps") or ()),
         "source_reviews_decided": len((report.get("source_review") or {}).get("decided") or ()),
-        "source_reviews_refused": len((report.get("source_review") or {}).get("refused") or ()),
-        "source_reviews_open": len((report.get("source_review") or {}).get("waiting") or ())}
+        "source_reviews_refused": len((report.get("source_review") or {}).get("refused") or ())} | {
+        k: len(v) for k, v in open_needs(report).items()}
     if report.get("exception"):                                # the type only: a message may quote the task
         out["exception_type"] = _plain(str(report["exception"]).split(":", 1)[0])
     return out

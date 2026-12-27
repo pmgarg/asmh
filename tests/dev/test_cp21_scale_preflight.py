@@ -134,7 +134,7 @@ def build_project() -> dict[str, Any]:
     from asmh.core.api import ReadView
     from asmh.sched.api import PlannerAdmission
     from asmh.verify.api import CONTROLLER, Observation, ProtectedMaterial
-    from asmh.verify.failure_route import DELIVERY_RECORD, REPORT_RECORD
+    from asmh.verify.failure_route import DELIVERY_RECORD
     from asmh.req.api import request_statements
     from tests.dev.test_runflow import MODEL
 
@@ -257,9 +257,7 @@ def build_project() -> dict[str, Any]:
         rep = p.cp.defects.deliver(impl, Observation(refs[n], crits_of[rids[n]][0], "LOCAL_DEFECT", http_status=500,
                                                      exception_type="KeyError", exception_message="'cost_centre'",
                                                      interface=ifs[n]["signature"]["operation"]),
-                                   ProtectedMaterial.build(()))
-        p.eng.put_record(REPORT_RECORD, rep["id"], dict(rep, failing_criteria=every), project_id=p.prj,
-                         actor=dict(CONTROLLER), idempotency_key=f"defect-{n}")
+                                   ProtectedMaterial.build(()), {"failing_criteria": every})
         p.eng.put_record(DELIVERY_RECORD, new_id("art"), {
             "task_id": impl, "report_id": rep["id"], "report_no": n + 1, "attempt": n + 1,
             "digest": "sha256:" + "0" * 64,

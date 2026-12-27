@@ -201,19 +201,50 @@ def _is_empty_dir(repo: Path, name: str) -> bool:
         return False
 
 
-def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
+def snapshot(repo: Path, ref: str, parent: str | None, message: str, left_out: list[str] | None = None) -> str:
     """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
     index. HEAD, branches, the real index and the work tree are left as they were. What the agent closed against its own user is
-    open while git reads it (V-YDD-02: a closed folder was left out without a word)."""
+    open while git reads it (V-YDD-02: a closed folder was left out without a word). `left_out` receives the paths git cannot take (_add)."""
     was = open_to_owner(repo)
     was += open_to_owner(repo / ".git", write=True)          # V-XCC-06: after `chmod -R a-w .` git could not write its objects
     try:
-        return _snapshot(repo, ref, parent, message)
+        return _snapshot(repo, ref, parent, message, left_out)
     finally:
         close_again(was)
 
 
-def _snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
+def _add(repo: Path, env: Mapping[str, str]) -> list[str]:
+    """`git add -A .`; returns the paths left out. FR-01-4: one path git cannot take (a nested repository without a commit, a file its
+    `.gitattributes` encoding does not fit) refused the whole tree, so the run got no checkpoint at all while it was there. Such a path stays
+    what the last commit says. Any other failure (no space, a file that cannot be read) still refuses the snapshot."""
+    try:
+        _git(repo, "add", "-A", ".", env=env)
+        return []
+    except Conflict:
+        rows = _git_bytes(repo, "ls-files", "-o", "--exclude-standard", "-z", env=env) + _git_bytes(repo, "diff-files", "--name-only", "-z", env=env)
+    out: list[str] = []
+
+    def take(names: list[bytes]) -> None:
+        try:
+            _git(repo, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", env=env, input=b"\0".join(names))
+            return
+        except Conflict:
+            if len(names) > 1:
+                take(names[:len(names) // 2])
+                take(names[len(names) // 2:])
+                return
+            if not names[0].endswith(b"/"):                          # git lists a nested repository, and only that, as a folder
+                _git(repo, "hash-object", "-w", "--no-filters", "--", os.fsdecode(names[0]))       # its bytes can be stored: only the rules cannot
+            elif _head(repo / os.fsdecode(names[0])) is not None:
+                raise
+        out.append(os.fsdecode(names[0]).encode(errors="backslashreplace").decode())
+    names = sorted({n for n in rows.split(b"\0") if n})
+    if names:
+        take(names)
+    return out
+
+
+def _snapshot(repo: Path, ref: str, parent: str | None, message: str, left_out: list[str] | None = None) -> str:
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
         nested = []
@@ -225,7 +256,9 @@ def _snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
         names = [row.partition(b"\t")[2] for row in nested]
         if names:
             _git(repo, "update-index", "-z", "--force-remove", "--stdin", env=env, input=b"\0".join(names) + b"\0")
-        _git(repo, "add", "-A", ".", env=env)
+        out = _add(repo, env)
+        if left_out is not None:
+            left_out += out
         # a submodule that was never fetched is an empty directory: it stays what the last commit says
         kept = [row for row, name in zip(nested, names) if _is_empty_dir(repo, os.fsdecode(name))]
         if kept:
@@ -321,10 +354,11 @@ class Checkpoints:
             repo = workspace or (self.workspace_of({**thaw(run.data), "id": run_id}) if self.workspace_of else None)
             if repo is None:
                 raise Conflict(f"no workspace located for run {run_id}: no checkpoint (fail closed)")
+            left_out: list[str] = []
             commit = snapshot(Path(repo), shadow_ref(run_id, seq), prev and prev.get("workspace_commit"),
-                              f"asmh checkpoint {run_id} #{seq}")
+                              f"asmh checkpoint {run_id} #{seq}", left_out)
             rec.update(workspace_commit=commit, workspace_snapshot_digest=tree_digest(Path(repo), commit),
-                       workspace=str(repo))
+                       workspace=str(repo), **({"left_out": left_out[:50]} if left_out else {}))
             if adapter_resume_token:
                 rec["adapter_resume_token"] = adapter_resume_token
         else:

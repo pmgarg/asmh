@@ -90,6 +90,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
         stakeholder-map.json there
+  reviewer_cli.py sign-again --signed DECISION.json --out FILE --credential-file PATH
+        after your key was revoked: your own signed requirement review or stakeholder map (the plane keeps the file beside its packet as
+        ...json.ingested-*), shown and signed again word for word with your new registered key. Place FILE as decision.json or
+        stakeholder-map.json in that folder; it changes no decision
   reviewer_cli.py requirement-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed requirement review against its packet and the reviewer register
 
@@ -1011,6 +1015,10 @@ def _main(argv, confirm) -> int:
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
+    p = sub.add_parser("sign-again")
+    p.add_argument("--credential-file")
+    p.add_argument("--signed", required=True)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("requirement-review-verify")
     p.add_argument("--packet", required=True)
     p.add_argument("--decision", required=True)
@@ -1151,10 +1159,11 @@ def _main(argv, confirm) -> int:
             _write_new(args.out + ".partial", signed)
             _publish_new(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
-        elif args.cmd in ("requirement-review", "stakeholder-map"):
+        elif args.cmd in ("requirement-review", "stakeholder-map", "sign-again"):
+            from asmh.req.api import sign_again
             cred = load_credential(_cred_path(args))
-            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
-            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
+            packet = json.loads(Path(args.signed if args.cmd == "sign-again" else args.packet).read_text(encoding="utf-8"))
+            signed = (sign_again(packet, cred, confirm) if args.cmd == "sign-again" else requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
                                          withdraw=args.withdraw, security=args.security)
                       if args.cmd == "requirement-review" else stakeholder_map(cred, packet, confirm=confirm))
             if Path(args.out).exists():

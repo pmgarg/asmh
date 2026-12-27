@@ -38,7 +38,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable
 
-from asmh.core.api import Command, Conflict, PreconditionFailed, ReadView, TransitionEngine, thaw
+from asmh.core.api import AsmhError, Command, Conflict, PreconditionFailed, ReadView, TransitionEngine, thaw
 from asmh.sched.task_effects import verification_stop_problem
 
 RUN_CANCEL_RECORD = "run_cancel"     # record:run_cancel, id = run id: the deadline of a run its task no longer holds
@@ -70,16 +70,26 @@ class CancellationController:
         """One pass. Returns task ids per action: T19 (cancelled now), R09 (cancel sent), forced (timeout path),
         waiting (CANCELLING before the deadline), blocked (a revocation port failed; retried next tick); and, only when
         non-empty, run ids of runs left CANCELLING by their task's exit: orphan_forced, orphan_waiting,
-        orphan_blocked."""
+        orphan_blocked. FR-01-8: an error of one task or run leaves the others their turn; the first one is raised at the end, so
+        the job counts as failed."""
         out: dict[str, list[str]] = {"T19": [], "R09": [], "forced": [], "waiting": [], "blocked": []}
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and t.data.get("cancel_requested") and t.state in HOLDS_LEASE]
+        failed: AsmhError | None = None
         for t in tasks:
-            self._one(t.entity_id, out)
+            try:
+                self._one(t.entity_id, out)
+            except AsmhError as e:
+                failed = failed or e
         orphan: dict[str, list[str]] = {"orphan_forced": [], "orphan_waiting": [], "orphan_blocked": []}
         for run_id in self.orphans():                # run ids, listed only when there are any
-            self._orphan(run_id, orphan)
+            try:
+                self._orphan(run_id, orphan)
+            except AsmhError as e:
+                failed = failed or e
+        if failed is not None:
+            raise failed
         return {**out, **{k: v for k, v in orphan.items() if v}}
 
     def orphans(self) -> list[str]:

@@ -4115,6 +4115,10 @@ class ControlPlane:
         # recorded at the next round (the conductor polls every 5 s), within 10 s of the TTL, not up to 30 s later
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
+        if self._paid_models:                   # FR-04-1: a charge booked without a usage record becomes the owner's question
+            from asmh.api.api import record_unproven_charges
+            jobs.register("unproven_charges", HEARTBEAT,
+                          lambda: len(record_unproven_charges(self.engine, self.model_profiles, project_id, clock=self.clock)))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
         jobs.register("granted_reopens", HEARTBEAT,                                                 # V-RD-01
                       lambda: len(self.lapsed_questions.reopen_granted(project_id)))

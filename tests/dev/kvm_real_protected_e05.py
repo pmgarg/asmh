@@ -40,7 +40,7 @@ from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K   # first: its execution identity gate runs at import on the runner
 from tests.dev import protected_run_product
-from tests.dev.acceptance_run import acceptance_for
+from tests.dev.acceptance_run import acceptance_for, open_needs
 from tests.dev.protected_composition import evidence_problems, protected_prechecks, with_deployed_keys
 from asmh.core.api import thaw
 from asmh.evals import trial_resume as TR
@@ -84,13 +84,12 @@ def e05_gate(report: dict) -> str:
     """INTERMEDIATE (the generation waits for what the owner must sign, named in the report) or TERMINAL PASS (DONE, a
     verified increment, the owner's source review decided it); AssertionError for every other end."""
     outcome = report.get("outcome")
-    waiting = list((report.get("requirement_review") or {}).get("owner_steps") or []) + \
-        list((report.get("source_review") or {}).get("waiting") or []) + \
-        list((report.get("acceptance") or {}).get("waiting") or [])
+    assert not report.get("resume_blocked"), ("this generation was not ended in order", report.get("resume_blocked"))      # FR-18-2
+    waiting = {k: len(v) for k, v in open_needs(report).items() if v}
     if outcome == "AWAITING_HUMAN":
         assert waiting, ("a human wait names what the owner must sign", report.get("requirement_review"),
                          report.get("source_review"))
-        return f"INTERMEDIATE: awaiting {len(waiting)} owner-signed review step(s); not an E05 terminal pass"
+        return f"INTERMEDIATE: awaiting a person ({', '.join(f'{k} {n}' for k, n in waiting.items())}); not an E05 terminal pass"
     assert outcome == "DONE", (outcome, report.get("final_state"), report.get("blockers"), report.get("exception"))
     assert (report.get("evidence_classes") or {}).get("FUNCTIONAL_SDLC"), report.get("evidence_classes")
     assert (report.get("source_review") or {}).get("decided"), ("no owner source review decision", report.get("source_review"))

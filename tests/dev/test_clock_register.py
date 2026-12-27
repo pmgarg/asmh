@@ -30,7 +30,7 @@ CLOCKS: dict[str, dict[str, int]] = {
     PLANE_DEFAULT: {
         "asmh/adapters/runflow.py:RuntimeCatalogue.__init__": 1, "asmh/adapters/runflow.py:RequestBuilder.__init__": 1,
         "asmh/adapters/sdk.py:utcnow": 1, "asmh/adapters/trial.py:PiTrial.__init__": 1, "asmh/api/telemetry.py:Collector.__init__": 1,
-        "asmh/api/usage.py:RunUsageRecorder._now": 1, "asmh/core/checkpoints.py:Checkpoints.__init__": 1,
+        "asmh/api/usage.py:_stamp": 1, "asmh/core/checkpoints.py:Checkpoints.__init__": 1,
         "asmh/core/eventlog.py:utc_timestamp": 1, "asmh/core/intents.py:intent_guards": 1, "asmh/core/intents.py:SideEffectExecutor.__init__": 1,
         "asmh/core/intents.py:Reconciler.__init__": 1, "asmh/core/store.py:StateStore.__init__": 1, "asmh/evals/production.py:QualifiedTrialRunner.__init__": 1,
         "asmh/policy/approvals.py:_now": 1, "asmh/policy/engine.py:PolicyEngine.__init__": 1, "asmh/policy/waiver_authority.py:WaiverAuthority.__init__": 1,
