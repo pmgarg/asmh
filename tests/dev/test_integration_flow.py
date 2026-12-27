@@ -518,11 +518,13 @@ def _by_operation(p, comp):
     if set(by) == {None}:                       # no criterion names a request: the one interface of the template
         return comp
     ifs, obs = [], []
+    # phase 2: what the design compiler asks of a command's signature (SR-08); an operation keeps its own from `compilation`
+    asked = {} if p.cp.design_compiler is None else {"command": "install.sh", "arguments": ["ARTIFACT", "TARGET"], "exit_codes": [0]}
     for path, crits in sorted(by.items(), key=lambda x: (x[0] != "/add", x[0] or "~")):
         iid = iface["id"] if path == "/add" else f"IF-{(path or '/scripts')[1:].upper()}"
         op = f"GET {path}" if path else "install.sh ARTIFACT TARGET"
         ifs.append(dict(iface, id=iid, realises=crits, semantics=dict(iface["semantics"], operation=op),
-                        signature={"operation": op} if path else {"argv": op}, **({} if path else {"kind": "CLI_COMMAND"})))
+                        signature={**iface["signature"], "operation": op} if path else {"argv": op, **asked}, **({} if path else {"kind": "CLI_COMMAND"})))
         obs.append(dict(ob, id=f"TO-{iid[3:]}", interfaces=[iid], criteria=crits, tier=2 if path else 1,
                         contract=dict(ob["contract"], trigger={"kind": "CALL" if path else "CLI", "ref": op})))
     return dict(comp, interfaces=ifs, test_obligations=obs,
