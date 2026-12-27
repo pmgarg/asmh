@@ -1270,6 +1270,7 @@ class ControlPlane:
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
         cipher = ProjectCipher(kms)
         cipher.days = lambda project, tag: store._days(project, tag)
+        cipher.ended_elsewhere = expiry.ended_elsewhere
         sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
 
         def lifecycle_log(e: Mapping[str, Any]) -> None:
@@ -1300,11 +1301,13 @@ class ControlPlane:
             opener = ProjectCipher(kms_of_backup(clean, m))
             for project, scope in cipher.expired_scopes():     # SEC-01: what this plane's log records as deleted opens no more
                 opener.expire(project, scope)
+            opener.ended_elsewhere = expiry.ended_elsewhere        # V-ZB-02: what another trial's job deleted on the shared volumes neither
             return opener
 
         def deleted_since(tree: str, file: Any) -> bool:
             """SEC-01: whether a file of an earlier backup was deleted at the end of its retention period: every value in it names a
-            scope that this plane's log records as deleted. The word of the older backup, never a mark in the live store."""
+            scope that this plane's log records as deleted, or that another trial's job ended (V-ZB-02). The word of the older backup,
+            never a mark in the live store."""
             from asmh.verify.api import stored_content
             if tree == "protected_tests" and file.name.endswith(".protected-tests.sqlite"):
                 values = [v for _handle, v in stored_content(file)]
@@ -1313,7 +1316,8 @@ class ControlPlane:
             else:
                 return False
             project = file.name.split(".", 1)[0] if tree == "protected_tests" else file.parents[1].name
-            return bool(values) and all(cipher.expired(project, cipher.scope_of(v)) for v in values)
+            scopes = {cipher.scope_of(v) for v in values}
+            return bool(scopes) and None not in scopes and all(cipher.expired(project, s) or expiry.ended_elsewhere(project, s) for s in scopes)
 
         in_custody: set[str] = set()
 
@@ -1918,13 +1922,15 @@ class ControlPlane:
         shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
         known: dict[tuple[str, str, str | None], bool] = {}
 
+        last = dp.expiry.last()
+
         def kept(project: str, data_class: str, scope: str | None) -> bool:
             key = (project, data_class, scope)
             if key not in known:
-                known[key] = (project in shredded or dp.cipher.expired(project, scope)
+                known[key] = (project in shredded or dp.cipher.expired(project, scope) or dp.expiry.not_yet(project, scope, last.get(project))
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
-        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(), kept=kept)
+        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=last, kept=kept)
 
     def kept_in_use(self) -> list[dict[str, Any]]:
         """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project
@@ -2003,6 +2009,9 @@ class ControlPlane:
         else:
             out += dp.backups.shipping_problems()          # SEC-07: the events only the data volume holds
             out += [f"backup {b}: its manifest does not read, so it can restore nothing (owner action: remove it)" for b in dp.backups.damaged()]
+        why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
+        if why is not None:                                # V-ZB-03: asked before content is written too, not only before it is deleted
+            out.append(why)
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")

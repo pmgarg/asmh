@@ -119,7 +119,8 @@ class Kms:
         self._c = _db(self.path, secure_delete=True)
         if new:
             os.chmod(self.path, 0o600)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._writing = False                                   # this process has the KMS alone (`_alone`)
         self._c.executescript("""
             CREATE TABLE IF NOT EXISTS kek (project TEXT PRIMARY KEY, key BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS dek (record TEXT PRIMARY KEY, project TEXT NOT NULL, wrapped BLOB NOT NULL);
@@ -129,6 +130,7 @@ class Kms:
             CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS undated (project TEXT NOT NULL, what TEXT NOT NULL, since REAL, PRIMARY KEY (project, what));
             CREATE TABLE IF NOT EXISTS master_check (one INTEGER PRIMARY KEY CHECK (one = 1), wrapped BLOB NOT NULL);""")
         self._bind_master()
 
@@ -235,14 +237,38 @@ class Kms:
         if st == "REVOKED":
             raise KeyUnavailable(f"project {project}'s key is revoked: reads and writes are refused", status="REVOKED")
 
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """What is looked up before a key is made or brought back still holds when it is written: the jobs of several trials share the
+        KMS of the operations project (V-ZB-05)."""
+        with self._lock:
+            if self._writing:
+                yield
+                return
+            with self._c.transaction():
+                self._writing = True
+                try:
+                    yield
+                finally:
+                    self._writing = False
+
     def _kek(self, project: str) -> bytes:
         self._usable(project)
         row = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
-        if row:
-            return self._plain(project, row[0])
-        if self._recover(project):
+        if not row:
+            with self._alone():
+                minted = self._new_kek(project)
+            if minted is not None:
+                return minted
             self._usable(project)
-            return self._plain(project, self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()[0])
+            row = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
+        return self._plain(project, row[0])
+
+    def _new_kek(self, project: str) -> bytes | None:
+        """A new project key, or None when there is one now: from the custodian, or another process made it meanwhile."""
+        if self._c.execute("SELECT 1 FROM kek WHERE project=?", (project,)).fetchone() or self._recover(project):
+            return None
+        self._usable(project)
         if self._c.execute("SELECT 1 FROM project_key WHERE project=?", (project,)).fetchone():
             # the KMS keyed this project before and its key is gone (deleted row, partial loss): a new key is minted
             # only so that NEW writes can proceed; the loss is recorded (never silent) and reported by
@@ -260,8 +286,7 @@ class Kms:
         and never a key the custodian recorded SHREDDED (custody purges shredded keys). Recorded in key_recovery."""
         if self.custody is None:
             return False
-        for name in self.custody.readable():
-            body = self.custody._open(name)
+        for name, body in self.custody.bodies():
             status = {e[0]: e for e in body.get("project_key", [])}
             if project in status and status[project][1] == "SHREDDED":
                 return False
@@ -276,9 +301,14 @@ class Kms:
             if project in status and not self._c.execute("SELECT 1 FROM project_key WHERE project=?",
                                                          (project,)).fetchone():
                 self._c.execute("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)", tuple(status[project]))
+            self._recover_undated(body, project)
             self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
             return True
         return False
+
+    def _recover_undated(self, copy: Mapping[str, Any], project: str) -> None:
+        """With a key comes what its copy knows about the dates of the project's content: without it a wrong day would count again."""
+        self._c.executemany("INSERT OR IGNORE INTO undated VALUES (?, ?, ?)", [tuple(r) for r in copy.get("undated", ()) if r[0] == project])
 
     def key_recoveries(self) -> list[tuple[str, str, float]]:
         return [tuple(r) for r in self._c.execute("SELECT project, backup, at FROM key_recovery ORDER BY at")]
@@ -298,6 +328,9 @@ class Kms:
         record = CONTENT_KEY_PREFIX + project
         with self._lock:
             kek = self._kek(project)
+            if self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None and not self._writing:
+                with self._alone():                            # it is made, or brought back: nobody else does so meanwhile
+                    return self._content_key(project, create=create)
             row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
             kid_row = self._c.execute("SELECT content_kid FROM project_key WHERE project=?", (project,)).fetchone()
             recorded = kid_row[0] if kid_row else None
@@ -342,6 +375,9 @@ class Kms:
                 return held[1], held[2]                    # unwrapped before, and neither its rows nor the status changed
             self._scope_keys.pop(record, None)
             kek = self._kek(project)
+            if self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None and not self._writing:
+                with self._alone():
+                    return self.scope_key(project, scope, create=create)
             row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
             if row is None:
                 if self._c.execute("SELECT 1 FROM dek_destroyed WHERE record=?", (record,)).fetchone():
@@ -367,9 +403,10 @@ class Kms:
             return key, kid
 
     def _recover_key(self, project: str, record: str) -> tuple[str, bytes] | None:
-        for name in self.custody.readable() if self.custody is not None else ():
-            got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
+        for name, body in self.custody.bodies() if self.custody is not None else ():
+            got = [w for r, p, w in body["dek"] if r == record and p == project]
             if got:
+                self._recover_undated(body, project)
                 self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
                 self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
                 return project, bytes.fromhex(got[0])
@@ -422,6 +459,8 @@ class Kms:
                 try:
                     if any(r == record for r, _p, _w in self.custody._open(name)["dek"]):
                         out.append(f"custodian copy {name}")
+                except FileNotFoundError:                      # rotated away since it was listed (V-ZB-05)
+                    continue
                 except (PolicyDenied, OSError, ValueError):
                     out.append(f"custodian copy {name} (it does not open)")
         return out
@@ -532,6 +571,23 @@ class Kms:
             self._scrub_journal()
             return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None
 
+    # ---- V-ZB-03: what was written while the machine's time could not be believed
+    def note_undated(self, project: str, what: str) -> None:
+        """`what` (a scope, or a record of the ProtectedStore) is written to now, and nobody can say on which day: its period has not
+        begun. Noted before the content is sealed."""
+        with self._lock:
+            row = self._c.execute("SELECT since FROM undated WHERE project=? AND what=?", (project, what)).fetchone()
+            if row is None or row[0] is not None:
+                self._c.execute("INSERT OR REPLACE INTO undated VALUES (?, ?, NULL)", (project, what))
+
+    def undated(self) -> dict[tuple[str, str], float | None]:
+        """(project, what) -> from when its retention period counts: the first look with a clock that may be believed; None while the
+        clock may not be. It was written before that, so it is never deleted too early."""
+        with self._lock:
+            if self._c.execute("SELECT 1 FROM undated WHERE since IS NULL").fetchone() and (self.clock_check is None or self.clock_check() is None):
+                self._c.execute("UPDATE undated SET since=? WHERE since IS NULL", (self.clock(),))
+            return {(p, w): at for p, w, at in self._c.execute("SELECT project, what, since FROM undated")}
+
     def was_destroyed(self, record: str) -> bool:
         """Whether this KMS destroyed `record`'s data key (crypto-shred of a record; a project shred is its status)."""
         with self._lock:
@@ -590,7 +646,8 @@ class Kms:
                         "SELECT project, status, at, reason, content_kid FROM project_key ORDER BY project")],
                     # SEC-09: which record keys were destroyed, so that a KMS restored from the custodian still knows
                     "dek_destroyed": [list(r) for r in self._c.execute(
-                        "SELECT record, at FROM dek_destroyed ORDER BY record")]}
+                        "SELECT record, at FROM dek_destroyed ORDER BY record")],
+                    "undated": [list(r) for r in self._c.execute("SELECT project, what, since FROM undated ORDER BY project, what")]}
 
     def _from_copy(self, copy: Mapping[str, Any], project: str, key: str) -> bytes:
         """A project key of a key copy as this file stores it. It must be this project's under this wrapping key; one from a copy of
@@ -612,6 +669,7 @@ class Kms:
             self._c.executemany("INSERT INTO dek VALUES (?, ?, ?)",
                                 [(r, p, bytes.fromhex(w)) for r, p, w in state["dek"] if r not in gone])
             self._c.executemany("INSERT INTO dek_destroyed VALUES (?, ?)", destroyed)
+            self._c.executemany("INSERT INTO undated VALUES (?, ?, ?)", [tuple(r) for r in state.get("undated", [])])
             self._c.executemany("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)",
                                 [tuple(r) for r in state.get("project_key", [])])
 
@@ -636,14 +694,16 @@ class KmsCustody:
         self._master = master
         self.root, self._key, self.clock = Path(root), WrappingKeys.of(key, custodian=True), clock
         self._opened: dict[bytes, dict[str, Any]] = {}
+        self._held, self._holding = threading.RLock(), False
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
 
     def export(self, kms: "Kms") -> str:
-        now = self.clock()
-        body = canonical_json({"taken_at": now, **kms.export_state()})
-        name = f"kms-custody-{int(now * 1000):015d}-{new_id('art')[-6:]}.bin"
-        self._write(name, self._key.seal(body))
+        with self._alone():                                    # so no key that another plane is destroying comes back with this copy
+            now = self.clock()
+            body = canonical_json({"taken_at": now, **kms.export_state()})
+            name = f"kms-custody-{int(now * 1000):015d}-{new_id('art')[-6:]}.bin"
+            self._write(name, self._key.seal(body))
         return name
 
     def _write(self, name: str, sealed: bytes) -> None:
@@ -658,15 +718,23 @@ class KmsCustody:
 
     @contextmanager
     def _alone(self) -> Iterator[None]:
-        """The planes of all trials write here, one at a time. What a killed one left half written holds keys too: it goes first."""
-        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            for left in listing.entries(self.root, ".kms-custody-*.tmp"):
-                left.unlink()
-            yield
-        finally:
-            os.close(fd)
+        """The planes of all trials write here, one at a time, and a change of a copy is one step from its reading to its writing (V-ZB-05:
+        else two jobs undo each other's, or write a copy again that was rotated away). What a killed one left half written holds keys
+        too: it goes first."""
+        with self._held:
+            if self._holding:
+                yield
+                return
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self._holding = True
+                for left in listing.entries(self.root, ".kms-custody-*.tmp"):
+                    left.unlink()
+                yield
+            finally:
+                self._holding = False
+                os.close(fd)
 
     def _open(self, name: str) -> dict[str, Any]:
         if not name or "/" in name or not name.startswith("kms-custody-"):
@@ -685,32 +753,39 @@ class KmsCustody:
 
     def backups(self) -> list[str]:
         """Oldest first; two taken in the same millisecond in the order they were written."""
-        return [p.name for p in sorted(listing.entries(self.root, "kms-custody-*.bin"),
-                                       key=lambda p: (p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.name))]
-
-    def _sweep(self) -> None:
-        if self.root.is_dir():
-            with self._alone():
-                pass
+        found = []
+        for p in listing.entries(self.root, "kms-custody-*.bin"):
+            try:
+                found.append((p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.name))
+            except FileNotFoundError:                              # rotated away since it was listed
+                continue
+        return [name for _taken, _written, name in sorted(found)]
 
     def readable(self) -> Iterator[str]:
         """The copies that open, newest first. A damaged one is named by `unreadable` and keeps nobody from the others (V-XE-04)."""
+        return (name for name, _body in self.bodies())
+
+    def bodies(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """`readable`, each with its content: another plane may rotate a copy away between two looks."""
         for name in reversed(self.backups()):
             try:
-                self._open(name)
+                body = self._open(name)
             except (PolicyDenied, OSError, ValueError):
                 continue
-            yield name
+            yield name, body
 
     def content_keys(self, name: str) -> set[str]:
-        """The records of the content keys this custodian copy holds."""
-        return {r for r, p, _w in self._open(name)["dek"] if _is_content_key(r, p)}
+        """The records of the content keys this custodian copy holds; none when it was rotated away."""
+        try:
+            return {r for r, p, _w in self._open(name)["dek"] if _is_content_key(r, p)}
+        except FileNotFoundError:
+            return set()
 
     def require_same_binding(self, kms_file: str | os.PathLike) -> None:
         """V-SB-08: once a KMS file is wrapped under a master key it stays so. The copies here, sealed under another key on another
         volume, say whether it was: a file without the mark is then an older or an altered one, whose plain keys anybody who can
         write the data volume may have put there."""
-        if Kms.holds_unmarked_keys(kms_file) and any(self._open(n).get("master") for n in self.backups() if n not in self.unreadable()):
+        if Kms.holds_unmarked_keys(kms_file) and any(body.get("master") for _name, body in self.bodies()):
             raise PolicyDenied("the KMS file is not wrapped under its master key any more, though a custodian copy says it was: "
                                "an older or altered file (restore the KMS from the custodian's copy)")
 
@@ -737,25 +812,26 @@ class KmsCustody:
         return kms
 
     def older_than(self, cutoff: float) -> list[str]:
-        return [n for n in self.readable() if self._open(n)["taken_at"] < cutoff]
+        return [n for n, body in self.bodies() if body["taken_at"] < cutoff]
 
     def rotate(self, window_s: float, kms: "Kms | None" = None) -> int:
         """Delete the copies older than the window. When one of them alone holds the key of a project that `kms` still has (another
         plane's, on another clock), a new copy is taken first: its backups and shipped events need it (V-SA-03)."""
-        now = self.clock()
-        for name in [*self.readable()]:                                  # made while the clock was ahead: counts from now, or it stays too long
-            body = self._open(name)
-            if dated_ahead(body["taken_at"], now):
-                log.warning("the custodian's copy %s was dated %.0f s ahead: its retention counts from now", name, body["taken_at"] - now)
-                self._rewrite(name, {**body, "taken_at": now})
-        old = self.older_than(now - window_s)
-        if old and kms is not None:
-            kept = set().union(*(self.content_keys(n) for n in self.readable() if n not in old))
-            if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:
-                self.export(kms)
-        for name in old:
-            (self.root / name).unlink()
-        return len(old)
+        with self._alone():
+            now = self.clock()
+            for name in [*self.readable()]:                                  # made while the clock was ahead: counts from now, or it stays too long
+                body = self._open(name)
+                if dated_ahead(body["taken_at"], now):
+                    log.warning("the custodian's copy %s was dated %.0f s ahead: its retention counts from now", name, body["taken_at"] - now)
+                    self._rewrite(name, {**body, "taken_at": now})
+            old = self.older_than(now - window_s)
+            if old and kms is not None:
+                kept = set().union(*(self.content_keys(n) for n in self.readable() if n not in old))
+                if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:
+                    self.export(kms)
+            for name in old:
+                (self.root / name).unlink()
+            return len(old)
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for name in self.readable() if any(e[0] == record for e in self._open(name)["dek"]))
@@ -767,6 +843,8 @@ class KmsCustody:
         for name in self.backups():
             try:
                 self._open(name)
+            except FileNotFoundError:                              # rotated away since it was listed
+                continue
             except (PolicyDenied, OSError, ValueError):
                 out.append(name)
         return out
@@ -777,37 +855,37 @@ class KmsCustody:
         Checkpoint 23 fix Fpolicy-04: a file that does not open is skipped (never stops the purge of the others) and
         listed by `unreadable()`."""
         n = 0
-        self._sweep()
-        for name in self.backups():
-            try:
-                body = self._open(name)
-            except (PolicyDenied, OSError, ValueError):
-                continue
-            kek = [e for e in body["kek"] if e[0] != project]
-            dek = [e for e in body["dek"] if e[1] != project]
-            if len(kek) == len(body["kek"]) and len(dek) == len(body["dek"]):
-                continue
-            status = [e for e in body.get("project_key", []) if e[0] != project]
-            status.append([project, "SHREDDED", self.clock(), "crypto-shredded after this backup", None])
-            self._rewrite(name, {**body, "kek": kek, "dek": dek, "project_key": sorted(status)})
-            n += 1
+        with self._alone():
+            for name in self.backups():
+                try:
+                    body = self._open(name)
+                except (PolicyDenied, OSError, ValueError):
+                    continue
+                kek = [e for e in body["kek"] if e[0] != project]
+                dek = [e for e in body["dek"] if e[1] != project]
+                if len(kek) == len(body["kek"]) and len(dek) == len(body["dek"]):
+                    continue
+                status = [e for e in body.get("project_key", []) if e[0] != project]
+                status.append([project, "SHREDDED", self.clock(), "crypto-shredded after this backup", None])
+                self._rewrite(name, {**body, "kek": kek, "dek": dek, "project_key": sorted(status)})
+                n += 1
         return n
 
     def purge_record(self, record: str) -> int:
         """SEC-01: remove one destroyed data key from every custodian copy that opens, and note there that it was destroyed."""
         n = 0
-        self._sweep()
-        for name in self.backups():
-            try:
-                body = self._open(name)
-            except (PolicyDenied, OSError, ValueError):
-                continue                                          # reported by Kms.scope_copies and unreadable()
-            gone = [e for e in body.get("dek_destroyed", []) if e[0] != record]
-            if all(e[0] != record for e in body["dek"]) and len(gone) != len(body.get("dek_destroyed", [])):
-                continue
-            self._rewrite(name, {**body, "dek": [e for e in body["dek"] if e[0] != record],
-                                 "dek_destroyed": sorted([*gone, [record, self.clock()]])})
-            n += 1
+        with self._alone():
+            for name in self.backups():
+                try:
+                    body = self._open(name)
+                except (PolicyDenied, OSError, ValueError):
+                    continue                                          # reported by Kms.scope_copies and unreadable()
+                gone = [e for e in body.get("dek_destroyed", []) if e[0] != record]
+                if all(e[0] != record for e in body["dek"]) and len(gone) != len(body.get("dek_destroyed", [])):
+                    continue
+                self._rewrite(name, {**body, "dek": [e for e in body["dek"] if e[0] != record],
+                                     "dek_destroyed": sorted([*gone, [record, self.clock()]])})
+                n += 1
         return n
 
     def _rewrite(self, name: str, body: Mapping[str, Any]) -> None:
@@ -817,11 +895,12 @@ class KmsCustody:
     def update(self, kms: "Kms") -> int:
         """Owner choice A: wrap the project keys in the copies from before, once, with the key files at hand. Returns how many."""
         n = 0
-        for name in [*self.readable()]:
-            body = self._open(name)
-            if not body.get(WRAPPED):
-                self._rewrite(name, {**body, "master": True, WRAPPED: True, "kek": [[p, kms._from_copy(body, p, k).hex()] for p, k in body["kek"]]})
-                n += 1
+        with self._alone():
+            for name in [*self.readable()]:
+                body = self._open(name)
+                if not body.get(WRAPPED):
+                    self._rewrite(name, {**body, "master": True, WRAPPED: True, "kek": [[p, kms._from_copy(body, p, k).hex()] for p, k in body["kek"]]})
+                    n += 1
         return n
 
 
@@ -922,6 +1001,8 @@ class ProtectedStore:
         if not isinstance(content, (bytes, bytearray)):
             raise ValidationError("content must be bytes")
         rid = new_id("art")
+        if self.kms.clock_check is not None and self.kms.clock_check() is not None:
+            self.kms.note_undated(project_id, rid)
         dek = self.kms.new_data_key(project_id, rid)
         nonce = os.urandom(12)
         ct = AESGCM(dek).encrypt(nonce, bytes(content), self._aad(rid, project_id, data_class))
@@ -1105,17 +1186,25 @@ class ProtectedStore:
             "SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id ORDER BY b.id")]
 
     def any_due(self) -> bool:
-        return any(self.of_this_log(p) for (p,) in self._c.execute("SELECT project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
-                                                                    (self.clock(),)).fetchall())
+        return bool(self._due())
+
+    def _due(self) -> list[tuple[str, str]]:
+        """(record, project) of every record of this log past its period. V-ZB-03: one written while the clock could not be believed
+        counts from the first look with a right clock."""
+        now, undated, out = self.clock(), self.kms.undated(), []
+        for rid, project, tag, until in self._c.execute("SELECT id, project, class, retain_until FROM rec WHERE status='ACTIVE'").fetchall():
+            if (project, rid) in undated:
+                since = undated[(project, rid)]
+                until = None if since is None else since + self._days(project, tag) * 86400
+            if until is not None and until <= now and self.of_this_log(project):
+                out.append((rid, project))
+        return out
 
     def retention_job(self, *, signer: Any) -> list[dict[str, Any]]:
         out = self.complete_pending(signer=signer)          # an interrupted deletion gets its proof first
-        now = self.clock()
         due: dict[str, list[str]] = {}
-        for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
-                                            (now,)).fetchall():
-            if self.of_this_log(project):
-                due.setdefault(project, []).append(rid)
+        for rid, project in self._due():
+            due.setdefault(project, []).append(rid)
         return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
                       for p, ids in sorted(due.items())]
 

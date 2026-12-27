@@ -4,7 +4,8 @@ The protected tests, what they printed and the QA person's manifests lie here, s
 runs the daily `data_lifecycle` job, knows the projects' periods and legal holds; it sees what is here (:func:`holdings`: ids, classes and
 scopes, no content) and asks for a scope to end (:func:`end_scope`). The service decides:
 
-* by its own clock, and not at all while the kernel does not vouch for that clock;
+* by its own clock, and not at all while the kernel does not vouch for that clock. What it wrote while the kernel did not counts from the first
+  look with a right clock (V-ZB-03);
 * never before the period of the class is over: the deployment's (`controller.retention_days` in zones.json, root's file), else the default.
   A longer period of the project counts, a shorter one is refused by name.
 
@@ -93,11 +94,16 @@ def _project(session: Any, project: Any) -> str:
 
 
 def holdings(session: Any, *, project: str) -> dict[str, Any]:
-    """What is kept of the project, without content: {"items": [store, class, scope, time, id], "keys": the scopes whose key is here}."""
+    """What is kept of the project, without content: {"items": [store, class, scope, time, id], "keys": the scopes whose key is here,
+    "undated": scope -> from when its period counts}."""
     service, project = session.service, _project(session, project)
     service.entries(project)                                         # refuses when a file of the project is gone: "nothing kept" would be wrong
     return {"items": [[x.store, x.data_class, x.scope, x.at, x.ident] for x in _items(service, project)],
-            "keys": sorted(service.kms.scopes(project))}
+            "keys": sorted(service.kms.scopes(project)), "undated": _undated(service, project)}
+
+
+def _undated(service: Any, project: str) -> dict[str, float | None]:
+    return {scope: since for (p, scope), since in service.kms.undated().items() if p == project}
 
 
 def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str, Any]:
@@ -121,7 +127,10 @@ def end_scope(session: Any, *, project: str, scope: str, days: int) -> dict[str,
             why = service.clock_check()
             if why is not None:
                 raise Unavailable(why)
-            if at > service.clock():
+            undated = _undated(service, project)
+            if scope in undated:
+                at = S.undated_due(scope, undated[scope], None, service.clock(), days)
+            if at is None or at > service.clock():
                 raise PolicyDenied(f"the retention period of {scope} is not over by the clock of the verification controller's service")
             if old is None:
                 items = [x for x in _items(service, project) if x.scope == scope]

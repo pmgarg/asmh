@@ -489,7 +489,8 @@ class ControllerService:
         master = retention.master_key(entry)
         self._keys_are_there(own_key=master is None)
         self.seal_key = self._key("seal.key") if master is None else hmac.digest(master, b"asmh protected store seal", "sha256")
-        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master)
+        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master, clock=lambda: self.clock())
+        self.kms.clock_check = lambda: self.clock_check()           # V-ZB-03: asked before a test is written too
         self.cipher = S.ProjectCipher(self.kms)
         # each log its own cipher: what an ended scope held is listed for each of them
         self.details = S.SealedLog(self.state / "log", S.ProjectCipher(self.kms), name="verification")

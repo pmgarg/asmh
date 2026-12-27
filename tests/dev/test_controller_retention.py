@@ -92,7 +92,7 @@ def test_the_plane_sees_what_is_kept_and_nothing_of_its_content(svc):
     assert {(store, cls) for store, cls, *_ in got["items"]} == {("verification controller: protected tests", "TEST_DATA"),
                                                                   ("verification controller: logs", "EVIDENCE_AUDIT")}
     assert len(got["items"]) == 4 and other not in json.dumps(got) and "secret" not in json.dumps(got) and len(got["keys"]) == 2
-    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": []}
+    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}}
     s = Session(svc.now, prj).real
     with pytest.raises(PolicyDenied, match="own project"):
         R.holdings(s, project=other)
@@ -117,7 +117,7 @@ def test_a_scope_ends_when_its_period_is_over_by_the_services_clock(svc):
     with pytest.raises(Unavailable, match="not synchronised"):
         c.end_scope(tests, 365)
     svc.why = None
-    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t")) == 2 and _scope(c) == tests      # nothing was touched so far
+    assert len(c.holdings()["items"]) == 4 and _scope(c) == tests                   # nothing was touched so far (to open a test is to use it)
     svc.days = 366 + 1
     receipt = c.end_scope(tests, 365)
     assert receipt["records"] == {"verification controller: protected tests": 2}
@@ -127,6 +127,25 @@ def test_a_scope_ends_when_its_period_is_over_by_the_services_clock(svc):
     for scope in ("SPEC/state-1", "TEST_DATA", "NOTHING/d2020-01-01", "TEST_DATA/../x", 3):
         with pytest.raises(ValidationError):
             c.end_scope(scope, 3650)
+
+
+@pytest.mark.parametrize("off", [-400, 500])
+def test_what_the_service_wrote_with_a_wrong_clock_counts_from_when_it_is_right(svc, off):
+    """V-ZB-03: behind, the first job after the correction would have ended it at once; ahead, it stayed longer by as much."""
+    prj = new_id("prj")
+    svc.days, svc.why = off, "the clock is not synchronised"
+    _fill(svc.now, prj)
+    c = svc.look(prj)
+    tests = _scope(c)
+    assert c.holdings()["undated"][tests] is None
+    svc.days, svc.why = 0, None
+    assert abs(c.holdings()["undated"][tests] - time.time()) < 60
+    svc.restart()
+    svc.days = 363
+    with pytest.raises(PolicyDenied, match="not over by the clock"):
+        c.end_scope(tests, 365)
+    svc.days = 365
+    assert c.end_scope(tests, 365)["records"] == {"verification controller: protected tests": 2}
 
 
 def test_nothing_of_an_ended_scope_opens_again_after_a_restart_and_the_project_goes_on(svc):
