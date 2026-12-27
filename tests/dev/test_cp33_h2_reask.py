@@ -9,6 +9,7 @@ import pytest
 from asmh.core.api import Conflict, PolicyDenied, thaw
 from asmh.policy.api import HumanToken
 from asmh.security.api import InstallRefused
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.policy_fixtures import AGENT
 from tests.dev.test_cp27_run_admission import OWNER, SHELL, Run, _wait, answered, ask_registry, settle  # noqa: F401
 from tests.dev.test_dep_controller import LOCK, SEC, env, publish  # noqa: F401
@@ -116,7 +117,7 @@ def test_composed_the_owner_resumes_and_the_next_run_asks_again(tmp_path, ask_re
         states = sorted(a.state for a in u.projections.list("approval") if a.data.get("kind") == "ASK")
         (new,) = [a.entity_id for a in u.projections.list("approval") if a.data.get("kind") == "ASK" and a.state == "REQUESTED"]
     assert states == ["EXPIRED", "REQUESTED"]
-    p.cp.approvals.grant(new, {"id": "sam-sec", "kind": "human"}, p.cp.approvals.record(new)["binds_digest"])
+    p.cp.approvals.grant(new, {"id": "sam-sec", "kind": "human"}, p.cp.approvals.record(new)["binds_digest"], decision=signed_answer(new, "sam-sec"))
     assert answered(w, SHELL).body["decision"] == "ALLOW"
 
 
