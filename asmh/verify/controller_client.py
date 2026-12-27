@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, TreeRefused, Unavailable, ValidationError, agent_repository, record_digest
 from asmh.security.api import call_raised
 from asmh.verify import wire
+from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.controller_service import STORE
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped
 from asmh.verify.signed_evidence import EvidencePublisher
@@ -117,6 +118,17 @@ def _asked(name: str) -> Callable[..., Any]:
 
 for _name in sorted(STORE - {"record_qualification_evidence"}):
     setattr(RemoteStore, _name, _asked(_name))
+
+
+def _called(name: str) -> Callable[..., Any]:
+    def call(self: RemoteStore, **arguments: Any) -> Any:
+        return self._service.ask(name, **arguments)
+    call.__name__ = name
+    return call
+
+
+for _name in sorted(BODY_CALLS):                                     # what a store with bodies here has no need of: its readers look for these
+    setattr(RemoteStore, _name, _called(_name))
 
 
 @dataclass

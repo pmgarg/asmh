@@ -530,7 +530,8 @@ def _ask_test_verdict(test: dict) -> str:
 
 def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm, ask=_ask_test_verdict) -> dict:
     """The person's signed review of a qualification test-review packet (see asmh.evals.test_review_packet)."""
-    from asmh.evals.test_review_packet import decision_body, sign_decision
+    from asmh.evals.test_review_packet import check_bodies, decision_body, sign_decision
+    check_bodies(packet)                                      # before the first one is shown
     given = {}
     for v in verdicts:
         item, sep, verdict = v.rpartition("=")

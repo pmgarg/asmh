@@ -41,6 +41,7 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, Valida
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import wire
+from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from asmh.verify.protected_persist import persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
@@ -55,7 +56,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
                 "inventory", "manifest", "record_qualification_evidence"}
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
-CALLS: dict[str, Callable[..., Any]] = {}
+CALLS: dict[str, Callable[..., Any]] = {**BODY_CALLS}
 JOBS: dict[str, Callable[..., Any]] = {}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
