@@ -241,10 +241,13 @@ class ShownSoFar:
         return any(not c and not self.old(ent, r) for r, c in self._shown.get((ent, view), {}).items())
 
     def explains(self, ent: str, view: str, rid: Any, changed: bool) -> bool:
-        """Whether what the view showed until now explains that it leaves the record out, which was ``changed`` by then or not."""
+        """Whether what the view showed until now explains that it leaves the record out, which was ``changed`` by then or not. Of a record from
+        before this exploration nobody here knows the steps: where the approved interface lets an operation take records out of the view, one may
+        have done so."""
+        may = self.old(ent, rid) and any(v == view for said in self.declared.values() for v, _when in said)
         only_changed = any(self._shown.get((ent, view), {}).values()) and not self.seen_unchanged(ent, view)
         drops = self.old(ent, rid) and any(self.left(ent, view, r) for r in self._gone.get((ent, view), ()))
-        return self.left(ent, view, rid) or drops or (not changed and only_changed)
+        return self.left(ent, view, rid) or may or drops or (not changed and only_changed)
 
 
 __all__ = ["ShownSoFar", "declaration_problems", "entity_of_controls", "narrowed_lists", "plain_lists", "takes_out_of", "views_by_entity",

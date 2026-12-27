@@ -13,10 +13,11 @@ from tests.dev.test_p2_internal_review_explore import TPV, session, sq  # noqa: 
 BOTH = ["list_expenses", "page:expenses"]
 
 
-def product(ops, page_only=False, unique=False, once=False, allowed=None, values=None):
+def product(ops, page_only=False, unique=False, once=False, allowed=None, values=None, chain=None):
     """``ops``: change operation -> (its input fields, what it does to the views: out, in, none, or lost: gone from the store too; or that by its
-    body). ``allowed``: operation -> whether it is allowed after these steps of the record (409 otherwise). ``values``: field -> what it takes."""
-    may, takes = allowed or {}, values or {}
+    body). ``allowed``: operation -> whether it is allowed after these steps of the record (409 otherwise). ``values``: field -> what it takes.
+    ``chain``: field -> the values it takes one after the other, each only after the one before (409 otherwise)."""
+    may, takes, chain = allowed or {}, values or {}, chain or {}
 
     def act(do):
         values, gone, lost, made, done = {}, set(), set(), [], {}
@@ -45,6 +46,9 @@ def product(ops, page_only=False, unique=False, once=False, allowed=None, values
                     return {"code": 422}
                 if name in may and not may[name](done.get(body["id"], ())):
                     return {"code": 409}
+                if any([*order, None].index(body.get(k)) != ([*order].index(had) + 1 if (had := values.get(body["id"], {}).get(k)) else 0)
+                       if body.get(k) in order else True for k, order in chain.items() if k in fields):
+                    return {"code": 409}
                 done.setdefault(body["id"], []).append(name)
                 effect = effect(body) if callable(effect) else effect
                 values.setdefault(body["id"], {}).update({k: body[k] for k in fields})
@@ -63,12 +67,13 @@ def product(ops, page_only=False, unique=False, once=False, allowed=None, values
     return act
 
 
-def judged(sq, monkeypatch, ops, says, *, page_views=True, **kw):  # noqa: F811
-    """(session, the exploration's findings). ``says``: operation -> takes_out_of, or the members it has."""
+def judged(sq, monkeypatch, ops, says, *, page_views=True, journeys=(), **kw):  # noqa: F811
+    """(session, the exploration's findings). ``says``: operation -> takes_out_of, or the members it has; ``journeys``: more of them."""
     spec, m, seen, judge = copy.deepcopy(TPV.RPV.SAMPLE_PRODUCT), copy.deepcopy(TPV.SIM_MANIFEST), [], J.derive_product_verdict
     for x in (spec, m):
         x["interfaces"]["api"] += [{"name": n, "kind": "update", "entity": "expense", "required": ["id", *fields],
                                     **(says[n] if isinstance(says[n], dict) else {"takes_out_of": says[n]})} for n, (fields, _e) in ops.items()]
+    m["journeys"] += [{"criteria": m["journeys"][0]["criteria"], **j} for j in journeys]
     if page_views:
         m["interfaces"]["page_views"] = {"expenses": "expense"}
     assert declaration_problems(m["interfaces"]) == []
