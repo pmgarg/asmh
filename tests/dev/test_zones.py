@@ -581,6 +581,48 @@ def test_a_lost_kms_file_of_the_signer_is_named_and_no_key_is_made(root, how):
     assert [r["status"] for r in keyring(root / "s").records()] == ["ACTIVE"]
 
 
+def test_the_list_of_retired_projects_is_written_after_the_first_start(root):
+    """V-XBB-05: the order that tools/setup_zones.md gives for a signer which begins anew."""
+    from asmh.security.signer_deploy import keyring
+    path, keys = Z.deployment(root), root / "s/keys"
+    Z.start_signer(path).close()
+    assert json.loads((keys / "retired-projects.json").read_text()) == []
+    (keys / "retired-projects.json").write_text(json.dumps([PRJ]))
+    Z.start_signer(path).close()
+    with pytest.raises(Unavailable, match="is retired"):
+        keyring(root / "s").ensure(PRJ, CONTROLLER)
+    guide = (Path(__file__).parents[2] / "tools/setup_zones.md").read_text()
+    order = [guide.index(x) for x in ("in this order: install and start again", "`setup_zones.py stop`; write the projects", "has made; start again")]
+    assert order == sorted(order)
+
+
+def test_a_cut_off_kms_file_or_a_lost_keys_folder_of_the_signer_is_named_and_no_key_is_made(signer):
+    """V-XBB-05: a raw DatabaseError without a file's name; and new keys without a word, though the log counts what the old ones signed."""
+    path, service = signer
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path))
+    _signs(s.answer)
+    s.close()
+    service.close()
+    kms, keys = service.state / "kms/kms.sqlite", service.state / "keys"
+    good = kms.read_bytes()
+    for less in (good[:len(good) // 2], b"x" * len(good)):
+        kms.write_bytes(less)
+        with pytest.raises(Unavailable, match=f"OWNER: the key file {kms} is damaged.*backup.*setup_zones"):
+            Z.start_signer(path)
+    kms.write_bytes(good)
+    away = keys.rename(service.state / "away")
+    with pytest.raises(Unavailable, match=f"names signatures, but {keys} holds no key.*backup"):
+        Z.start_signer(path)
+    assert not list(keys.glob("prj_*"))
+    shutil.rmtree(keys)
+    away.rename(keys)
+    again = Z.start_signer(path)
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path))
+    assert sum(_counts(s).values()) == 1
+    s.close()
+    again.close()
+
+
 @pytest.mark.parametrize("kw, why", [
     ({"protocol_review": None}, "protocol review"), ({"protocol_review": Z.signed_for("reservation:other")}, "is not for reservation:zones-1"),
     ({"protocol_review": Z.signed_for(RES, decision="CHANGES_REQUESTED")}, "decision"),

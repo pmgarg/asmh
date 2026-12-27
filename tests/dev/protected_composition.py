@@ -154,21 +154,22 @@ class _Clients:
 
 class SignerZone(_Zone):
     """One trial's session with the signer service. `sessions`: the file with the trial's own sessions of all generations. The session
-    ends with this process, also when this process is killed."""
+    ends with this process, also when this process is killed. `store`: the pseudo-project of the trial store's own first record
+    (LogAnchor.genesis_project), whose key the session needs to seal and to open it."""
 
-    def __init__(self, *, project: str, operations: str, sessions: Path | None = None):
+    def __init__(self, *, project: str, operations: str, sessions: Path | None = None, store: str | None = None):
         from asmh.security.api import LiveKeyRegister
         from asmh.security.signer import verified_trust_policy
         from asmh.thread.api import EvidenceVerifier
         policy = verified_trust_policy(json.loads(TRUST_FILE.read_text(encoding="utf-8")))
-        self.project, self.operations, self.signer = project, operations, _Clients(self)
+        self.project, self.operations, self.store, self.signer = project, operations, store, _Clients(self)
         super().__init__("signer", sessions)
         self._keys: Any = None
         self.verifier = EvidenceVerifier(policy, LiveKeyRegister(self.records), security_approvers=(), require_project_keys=True)
 
     def _open(self) -> Any:
         from asmh.security import zones
-        return zones.ServiceSession("signer", {"project": self.project, "lifecycle": [self.operations, self.project]},
+        return zones.ServiceSession("signer", {"project": self.project, "lifecycle": [p for p in (self.operations, self.project, self.store) if p]},
                                     doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
 
     @property

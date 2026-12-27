@@ -57,7 +57,7 @@ from asmh.verify import wire
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
 from asmh.verify.product_vm import PlaneEngine
-from asmh.verify.protected_persist import persistent_protected_store
+from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
@@ -275,6 +275,7 @@ class ControllerSession:
             self._operator.on = False
         if method in ("admit", "record_review", "dispute"):
             self.service.ledger(self.project, {"kind": "STORE", "session": self.id, "method": method, "operator": operator is True,
+                                               "uses": access_entries(self.service.stores, self.project),
                                                "args": bytes_digest(wire.encode([list(args), {k: v for k, v in kwargs.items() if not callable(v)}]))})
         return out
 
@@ -598,7 +599,7 @@ class ControllerService:
             os.replace(half, p)                                      # never half a key
         key = p.read_bytes()
         if len(key) != 32:
-            raise Unavailable(f"{p} is not a key of 32 bytes")
+            raise Unavailable(f"OWNER: {p} is not a key of 32 bytes: put it back from a backup (tools/setup_zones.md)")
         return key
 
     def executor_identity(self) -> dict[str, Any]:
@@ -633,6 +634,15 @@ class ControllerService:
             if not self._shredded(lines) and log.length(project) < said:      # each of its lines is on the disk before the ledger's
                 raise Unavailable(f"OWNER: the {what} of {project} in {self.state} has fewer lines than the {said} that the ledger names: put it "
                                   "back from a backup (tools/setup_zones.md says what to do without one)")
+        said = max((int(e.get("uses", 1)) for e in lines if e.get("kind") == "STORE"), default=0)        # 1: from before they were counted
+        if said and not self._shredded(lines):                       # V-XBB-02: an empty file in its place opened as a new store without a test
+            try:
+                have, why = access_entries(self.stores, project), "are not whole"
+            except PolicyDenied as e:
+                have, why = -1, e.detail
+            if have < said:
+                raise Unavailable(f"OWNER: the protected tests of {project} in {self.stores} {why}: {max(have, 0)} of the {said} uses that the ledger "
+                                  "names are there. Put them back from a backup (tools/setup_zones.md says what to do without one)")
 
     @staticmethod
     def _shredded(lines: Sequence[Mapping[str, Any]]) -> bool:
