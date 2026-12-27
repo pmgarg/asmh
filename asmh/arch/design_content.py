@@ -44,6 +44,7 @@ from jsonschema.exceptions import SchemaError
 
 from asmh.arch.compiler import tolerance_of
 from asmh.arch.design_facts import ABSENT, FACTS, PRESENT, fact_problems, reading, sentences, told
+from asmh.arch.semantic import event_schemas
 from asmh.schemas import validator_for
 
 CONTENT_KEYS = ("accepts", "answers", "holds", "says", "errors", "names", "units", "tolerance", "run")
@@ -251,7 +252,7 @@ def vacuous(comp: Mapping[str, Any]) -> list[str]:
     out = [f"event {e['name']}: its payload schema states nothing" for e in comp.get("events") or () if states_nothing(e.get("payload_schema"))]
     for i in comp.get("interfaces") or ():
         sig, posts = i.get("signature") or {}, (i.get("semantics") or {}).get("postconditions") or ()
-        out += [f"{i['id']}: its schema of event {e} states nothing" for e, s in (sig.get("event_schemas") or {}).items() if states_nothing(s)]
+        out += [f"{i['id']}: its schema of event {e} states nothing" for e, s in event_schemas(i).items() if states_nothing(s)]
         out += [f"{i['id']}: its {k} state nothing" for k in ("payload_schema", *FACETS["answers"][0], *FACETS["holds"][0])
                 if isinstance(sig.get(k), (Mapping, bool)) and states_nothing(sig[k])]      # an empty request says: no parameters
         if all(says_nothing(p, _own(i)) for p in posts):
@@ -280,7 +281,7 @@ def declared(i: Mapping[str, Any], facet: str, comp: Mapping[str, Any] | None = 
     sig, (keys, event) = i.get("signature") or {}, FACETS[facet]
     out = [schema_of(sig[k]) for k in keys if sig.get(k)]
     if event and (name := sig.get(event)):
-        out += [schema_of(s) for s in ((sig.get("event_schemas") or {}).get(name),
+        out += [schema_of(s) for s in (event_schemas(i).get(name),
                                        *(e.get("payload_schema") for e in (comp or {}).get("events") or () if e.get("name") == name)) if s]
     if facet == "answers" and i.get("kind") == "DATA_ENTITY":
         out += declared(i, "holds")

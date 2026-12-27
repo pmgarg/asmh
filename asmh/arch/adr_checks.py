@@ -38,7 +38,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.arch.api_spec import SpecError, parse_document
+from asmh.arch.api_spec import SpecError, parse_document, server_paths
 from asmh.core.api import record_digest, thaw
 
 KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST", "FITNESS_FUNCTION")
@@ -281,22 +281,20 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
                 return i
         return None
     viol = []
-    known = set(g)
     for m, deps in sorted(g.items()):
         lm = layer(m)
         for d in sorted(deps):
-            target = d if d in known else next((k for k in sorted(known, key=len, reverse=True) if _under(d, k)), d)
-            ld = layer(target)
+            ld = layer(d)                       # by its own name: a parent the parser holds says less than the import does
             if lm is not None and ld is not None and ld < lm:
-                viol.append(f"{m} ({layers[lm]['name']}) imports {target} ({layers[ld]['name']}): upward dependency")
+                viol.append(f"{m} ({layers[lm]['name']}) imports {d} ({layers[ld]['name']}): upward dependency")
             for f in spec.get("forbidden") or []:
-                if _under(m, f["from"]) and _under(target, f["to"]):
-                    viol.append(f"{m} imports {target}: forbidden {f['from']} -> {f['to']}")
+                if _under(m, f["from"]) and _under(d, f["to"]):
+                    viol.append(f"{m} imports {d}: forbidden {f['from']} -> {f['to']}")
             for grp in spec.get("independent") or []:
                 a = next((p for p in grp if _under(m, p)), None)
-                b = next((p for p in grp if _under(target, p)), None)
+                b = next((p for p in grp if _under(d, p)), None)
                 if a and b and a != b:
-                    viol.append(f"{m} imports {target}: {a} and {b} must be independent")
+                    viol.append(f"{m} imports {d}: {a} and {b} must be independent")
     viol = sorted(set(viol))
     if viol:
         return {"verdict": "FAIL", "evidence": viol}
@@ -323,8 +321,10 @@ _METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
 
 
 def openapi_operations(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
-    return {(str(m).upper(), p) for p, ops in (doc.get("paths") or {}).items() if isinstance(ops, Mapping)
-            for m in ops if str(m).lower() in _METHODS}
+    """(METHOD, path) of every operation, with the path of the server nearest to it before its own."""
+    return {(str(m).upper(), f"{base}{p}") for p, ops in (doc.get("paths") or {}).items() if isinstance(ops, Mapping)
+            for m, op in ops.items() if str(m).lower() in _METHODS
+            for base in server_paths(next((o for o in (op, ops) if isinstance(o, Mapping) and o.get("servers")), doc))}
 
 
 def canonical_path(path: str) -> str:

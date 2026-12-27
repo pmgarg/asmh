@@ -22,6 +22,7 @@ import copy
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Protocol, Sequence
@@ -29,9 +30,9 @@ from typing import Any, Iterable, Mapping, Protocol, Sequence
 from asmh.arch.api_spec import SpecError, openapi, proto
 from asmh.arch.coverage import is_tested_command
 from asmh.arch.profiles import USER_FACING, Profile
-from asmh.arch.semantic import (SUBJECT_KEY, contract_digest, derive_flow_compat, derive_interface_reuse, differing_parts,
+from asmh.arch.semantic import (EVENT_SCHEMAS_FORM, SUBJECT_KEY, contract_digest, derive_flow_compat, derive_interface_reuse, differing_parts, event_schemas,
                                 interface_change, normalise_signature, sr08_interface, subject_name)
-from asmh.core.api import ValidationError
+from asmh.core.api import ValidationError, record_digest
 
 LOW_CONFIDENCE = 0.7            # C10.2 (TBC)
 MAX_INTERFACES_PER_NODE = 7     # C10.1 (TBC): a larger requirement is decomposed by a DESIGN task
@@ -69,6 +70,8 @@ class RequirementGraph:
         out = []
         while nid in parents:
             nid = parents[nid]
+            if nid in out:                             # each other's parent: nothing approved now can be (asmh.req.service), what was before may
+                raise CycleError([*out, nid])
             out.append(nid)
         return out
 
@@ -174,15 +177,25 @@ class SpecSynthesizer:
 
 
 def _iid(text: str) -> str:
-    return "IF-" + (re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X")[:60]
+    return "IF-" + (re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X")
 
 
-def _realised_by(node: Node, *names: str, operation: tuple[str, str] | None = None) -> list[str]:
-    """The criteria of `node` whose text uses one of `names` as a whole word, or the (method, path) of `operation`: the whole path
+def _iids(named: list[tuple[str, Any]]) -> list[str]:
+    """An id for each (name, what it stands for) of one specification. A name that is too long, or that another one becomes too (`listNotes`
+    and `listnotes`), gets a digest of the whole: each thing has its own id, whichever criterion asks for it."""
+    ids = [_iid(n) for n, _w in named]
+    times = Counter(ids)
+    return [i if len(i) <= 63 and times[i] == 1 else i[:54].rstrip("-") + "-" + record_digest({"name": n, "what": w})[-8:].upper()
+            for i, (n, w) in zip(ids, named)]
+
+
+def _realised_by(node: Node, *names: str, operation: tuple[str, ...] = ()) -> list[str]:
+    """The criteria of `node` whose text uses one of `names` as a whole word, or the (method, path, and the path with its server's before
+    it) of `operation`: the whole path
     (a template's parameter stands for one segment), after no other HTTP method. `/orders` is not used by a text about `/orders/7`."""
     rx = [re.compile(rf"(?<![\w/-]){re.escape(n)}(?![\w-])", re.I) for n in names if n]
-    if operation is not None and operation[1].strip("/"):
-        path = "".join("[^/\\s?#]+" if part.startswith("{") else re.escape(part) for part in re.split(r"(\{[^{}/]*\})", operation[1].rstrip("/")))
+    for said in dict.fromkeys(p for p in operation[1:] if p.strip("/")):
+        path = "".join("[^/\\s?#]+" if part.startswith("{") else re.escape(part) for part in re.split(r"(\{[^{}/]*\})", said.rstrip("/")))
         rx.append(re.compile(rf"(?<!\bGET )(?<!\bPUT )(?<!\bPOST )(?<!\bHEAD )(?<!\bPATCH )(?<!\bDELETE )(?<!\bOPTIONS )(?<![\w/]){path}/?(?![\w/-])|"
                              rf"\b{operation[0].upper()} +{path}/?(?![\w/-])", re.I))
     return [c["id"] for c in node.criteria
@@ -200,11 +213,12 @@ def spec_catalogue(document: Any) -> list[dict[str, Any]]:
 def _openapi_interfaces(doc: Mapping[str, Any], node: Node | None) -> list[dict[str, Any]]:
     """One API_OPERATION per operation, as asmh.arch.api_spec reads it (parameters of every place, references replaced)."""
     out, version = [], str((doc.get("info") or {}).get("version") or "") if isinstance(doc.get("info"), Mapping) else ""
-    for op in openapi(doc)[0]:
-        realises = _realised_by(node, op["name"] if op["named"] else "", operation=(op["method"], op["path"])) if node is not None else []
+    ops = openapi(doc)[0]
+    for iid, op in zip(_iids([(op["name"], op["signature"]["operation"]) for op in ops]), ops):
+        realises = _realised_by(node, op["name"] if op["named"] else "", operation=(op["method"], op["path"], op["base"] + op["path"])) if node is not None else []
         if node is not None and not realises:
             continue
-        out.append({"id": _iid(op["name"]), "kind": "API_OPERATION", "name": op["name"], "location": op["location"],
+        out.append({"id": iid, "kind": "API_OPERATION", "name": op["name"], "location": op["location"],
                     "signature": op["signature"], "consumes": [], "produces": [], "realises": realises,
                     "requirement_nodes": [node.id] if node is not None else [], "reuse": {"decision": "NEW"}, "status": "PROPOSED",
                     "binding": {"language": "OTHER", "encoding": "JSON"},
@@ -224,9 +238,11 @@ def _proto_interfaces(text: str, node: Node | None) -> list[dict[str, Any]]:
     except SpecError:
         return []
     out = []
+    said = [(m["name"], "message") for m in messages] + [(f"{c['service']}.{c['name']}", "call") for c in calls]
+    ids = dict(zip(said, _iids(said)))
 
     def add(kind: str, name: str, location: str, signature: dict, realises: list[str], operation: str, post: str, idempotent: bool) -> None:
-        out.append({"id": _iid(name), "kind": kind, "name": name, "location": location, "signature": signature,
+        out.append({"id": ids[name, "message" if kind == "PROTOCOL_MESSAGE" else "call"], "kind": kind, "name": name, "location": location, "signature": signature,
                     "consumes": [], "produces": [], "realises": realises, "requirement_nodes": [node.id] if node is not None else [],
                     "reuse": {"decision": "NEW"}, "status": "PROPOSED", "binding": {"language": "OTHER", "encoding": "PROTOBUF"},
                     "semantics": {"operation": operation, "postconditions": [post], "errors": [], "state_effects": [],
@@ -516,19 +532,20 @@ def derive_events(ifs: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[di
             prod.setdefault(e, []).append(i["id"])
         for e in i.get("consumes", []):
             cons.setdefault(e, []).append(i["id"])
-        for e, s in (sig.get("event_schemas") or {}).items():
+        for e, s in event_schemas(i).items():
             if e in i.get("produces", []) and isinstance(s, dict):
                 schema.setdefault(e, s)
         if i["kind"] == "EVENT_MESSAGE" and isinstance(sig.get("payload_schema"), dict):
             schema.setdefault(sig.get("name") or i["name"], sig["payload_schema"])
     for i in ifs:                                      # consumer declarations only when no producer declares one
-        for e, s in ((i.get("signature") or {}).get("event_schemas") or {}).items():
+        for e, s in event_schemas(i).items():
             if isinstance(s, dict):
                 schema.setdefault(e, s)
     events = []
     for e in sorted(set(prod) | set(cons)):
         if e not in schema:
-            problems.append(f"C10.5: event {e} has no declared payload schema")
+            problems.append(f"C10.5: event {e} has no declared payload schema: state it once in events[] of the design as "
+                            f"{{name, payload_schema}}, or in the signature of its producer, where event_schemas {EVENT_SCHEMAS_FORM}")
             continue
         events.append({"name": e, "payload_schema": schema[e]})
     flows = [{"event": e, "producer": p, "consumer": c} for e in sorted(prod) for p in prod[e]

@@ -43,6 +43,7 @@ Parameter shapes of the checkers are this module's contract (P13 Table 4 names t
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -92,6 +93,8 @@ _PARAMS: dict[str, tuple[set[str], set[str]]] = {        # checker -> (required 
 
 # of a tree a SOURCE rule covers: the start of the evidence for what only the builder can put right
 NOT_READ = "the tree only points at its content: "
+# the same for a rule about commands: the tool calls neither show that the command ran nor that it did not
+NOT_SHOWN = "the tool calls do not show it: "
 UNKNOWN = "UNKNOWN"                                    # internal; written as UNVERIFIABLE in K5 records
 
 
@@ -125,16 +128,21 @@ class CheckEvidence:
         return record_digest({k: thaw(getattr(self, k)) for k in self.__dataclass_fields__ if k != "unread" or self.unread})
 
 
+_NO_FILES = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"           # git's empty tree, which every repository has
+
+
 def diff_evidence(repo: str, base: str, head: str) -> dict[str, dict[str, Any]]:
     """DIFF evidence from git (`--numstat` and `--name-status`, rename detection off so a rename is D + A).
-    Binary files count as one changed line each way. Raises ValidationError if git fails (fail closed)."""
+    Binary files count as one changed line each way; what is binary git sees in the content: no `.gitattributes` of the
+    product is read, whose `-diff` would make every file count as one line. Raises ValidationError if git fails (fail closed)."""
     for c in (base, head):
         if not re.fullmatch(r"[0-9a-f]{40}", c or ""):
             raise ValidationError("diff_evidence needs full commit ids")
     from asmh.repo.api import git_text
 
     def git(*args: str) -> str:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=False)
+        r = subprocess.run(["git", "-C", repo, "-c", "core.attributesFile=/dev/null", *args],
+                           capture_output=True, check=False, env={**os.environ, "GIT_ATTR_SOURCE": _NO_FILES})
         if r.returncode != 0:
             raise ValidationError(f"git {' '.join(args[:2])} failed: {git_text(r.stderr).strip()[:200]}")
         return git_text(r.stdout)
@@ -339,6 +347,45 @@ def invocations(argv: Sequence[Any]) -> tuple[list[list[str]], bool]:
     return [a for a, _ in rows], whole
 
 
+def _python_module(words: Sequence[str]) -> list[str]:
+    """[X, its arguments] of `python -m X ..`; [] for any other command."""
+    n = 1
+    while re.fullmatch(r"python[0-9.]*", _cmd_name(words)) and n < len(words) and words[n].startswith("-") and words[n] != "-c":
+        if m := _PY_MODULE.fullmatch(words[n]):
+            return [m[1], *words[n + 1:]] if m[1] else list(words[n + 1:])
+        n += 2 if words[n] in ("-W", "-X") else 1
+    return []
+
+
+# Commands that certainly run none of their words: program -> (its command words, or None for any; options with which it does run one). Any other
+# command that holds the words of a rule's command may be a launcher (`uv run pytest`, `find . -exec ..`, `trap '..' EXIT`): nobody lists those.
+_INSTALLS = ("install", "add", "uninstall", "remove", "show", "list", "download", "info", "search", "update", "freeze", "lock", "sync")
+_RUNS_NO_WORD: dict[str, tuple[tuple[str, ...] | None, tuple[str, ...]]] = {
+    **{w: (None, ()) for w in ("echo", "printf", "true", "false", ":", "cat", "head", "tail", "wc", "ls", "grep", "egrep", "fgrep", "test", "[", "[[", "cd",
+                               "pwd", "export", "unset", "mkdir", "rmdir", "rm", "cp", "mv", "touch", "chmod", "ln", "which", "type", "whereis", "command",
+                               "man", "file", "stat", "diff", "cmp", "basename", "dirname", "readlink", "realpath", "exit", "for", "select", "case")},
+    "rg": (None, ("--pre",)),
+    "git": (("commit", "add", "status", "log", "diff", "show", "checkout", "switch", "restore", "branch", "tag", "mv", "rm", "init", "stash", "grep",
+             "reset", "merge", "fetch", "pull", "push", "clone", "ls-files", "rev-parse", "blame", "remote"),
+            ("-O", "--open-files-in-pager", "--upload-pack", "--receive-pack", "--exec", "--ext-diff")),
+    **{w: (_INSTALLS, ()) for w in ("pip", "pip3", "pipx", "uv", "poetry", "conda", "npm", "yarn", "pnpm", "apt", "apt-get", "apk", "dnf", "yum", "brew", "cargo", "gem")}}
+
+
+def _may_run(argv: Sequence[str], command: str) -> bool:
+    """Whether a call that is not `command` holds its words in its arguments and may have run them. What a shell's script and a Python
+    module issue are calls of their own (:func:`_issued`)."""
+    words, name = [str(a) for a in argv[1:]], _cmd_name(argv)
+    if name in _SHELLS and any(re.fullmatch(r"-[a-zA-Z]*c", w) for w in words) or _python_module([str(a) for a in argv]):
+        return False
+    if name in _RUNS_NO_WORD:
+        verbs, runs = _RUNS_NO_WORD[name]
+        if (verbs is None or _after_options(words, _GLOBAL.get(name, ()))[:1] in [[v] for v in verbs]) and not any(w.startswith(runs) for w in words if runs):
+            return False
+    said = [t for w in words for t in re.split(r"[\s'\"`;&|(){}\[\],=]+", w) if t]
+    first = command.split()[0]
+    return any(_cmd_name([t]) == first and _cmd_matches(said[n:], command) for n, t in enumerate(said))
+
+
 def _issued(words: list[str], depth: int = 0) -> tuple[list[tuple[list[str], bool]], bool]:
     """:func:`invocations` with, for each command, whether it surely ran: not one after `&&` or `||` whose turn depends on how another
     command ended, in a branch, a loop or a function, or after an `exit`."""
@@ -363,14 +410,8 @@ def _issued(words: list[str], depth: int = 0) -> tuple[list[tuple[list[str], boo
         return [(words, True)], False
     if name not in _SHELLS:
         out = [(words, True)]
-        if re.fullmatch(r"python[0-9.]*", name):
-            n = 1
-            while n < len(words) and words[n].startswith("-") and words[n] != "-c":
-                if m := _PY_MODULE.fullmatch(words[n]):
-                    if module := [m[1], *words[n + 1:]] if m[1] else words[n + 1:]:
-                        out.append((module, True))
-                    break
-                n += 2 if words[n] in ("-W", "-X") else 1
+        if module := _python_module(words):
+            out.append((module, True))
         # a name the environment holds, an alias made in the call, or a list of commands read from somewhere
         return out, "$" not in name and name != "xargs" and not (name == "git" and any(
             a == "-c" and b.lower().startswith("alias.") for a, b in zip(words, words[1:])))
@@ -605,7 +646,10 @@ def run_checker(constraint: Mapping[str, Any], ev: CheckEvidence) -> dict[str, A
         return _result(UNKNOWN, [f"no verifier test outcome for {_key(constraint)}"])
     name, p, et = constraint["checker"]["name"], constraint["checker"]["params"], constraint["evidence_type"]
     try:
-        return _CHECKERS[name](p, ev, et)
+        out = _CHECKERS[name](p, ev, et)
+        if out["verdict"] == UNKNOWN and ev.commands and name in ("command_presence", "command_arg_check", "action_sequence"):
+            out["evidence"] = [f"{NOT_SHOWN}{x}" for x in out["evidence"]]
+        return out
     except patterns.PatternTooSlow as e:
         return _result(UNKNOWN, [str(e)])
 
@@ -758,6 +802,12 @@ def _ordered(rows: Sequence[Mapping[str, Any]] | None) -> list[Mapping[str, Any]
     return sorted(rows, key=lambda r: r["seq"])
 
 
+def _held_in(rows: Sequence[Mapping[str, Any]], command: str) -> list[str]:
+    """The calls that may have run ``command`` for somebody else, each named."""
+    return [f"seq {c['seq']}: {' '.join(map(str, c['argv']))[:120]!r} holds {command!r}, and whether it runs it is not known: call {command!r} itself"
+            for c in rows if not _cmd_matches(c["argv"], command) and _may_run(c["argv"], command)][:5]
+
+
 def _ck_command_presence(p, ev, _et):
     cmds = _ordered(ev.commands)
     if (r := _need(cmds, "TRAJECTORY")) is not None:
@@ -766,6 +816,8 @@ def _ck_command_presence(p, ev, _et):
     hits = [c for c in rows if _cmd_matches(c["argv"], p["command"])]
     if not hits and not whole:
         return _result(UNKNOWN, [f"{p['command']} not seen, but a tool call could not be read completely"])
+    if not hits and (held := _held_in(rows, p["command"])):
+        return _result(UNKNOWN, held)
     if p.get("present", True):
         if ran := next((c for c in hits if c["ran"]), None):
             return _result("PASS", [f"seq {ran['seq']}: {p['command']}"], ran["seq"])
@@ -791,6 +843,8 @@ def _ck_command_arg_check(p, ev, _et):
         return _result("FAIL", [f"seq {c['seq']}: {p['command']} {'without' if req else 'with'} {p['arg']}" for c in bad])
     if not whole:
         return _result(UNKNOWN, [f"a tool call could not be read completely: {p['command']} may have run otherwise"])
+    if held := _held_in(rows, p["command"]):
+        return _result(UNKNOWN, held)
     ran = [c for c in runs if c["ran"]]
     if not ran:
         return _result(UNKNOWN, [f"seq {runs[0]['seq']}: whether {p['command']} ran depends on how another command ended"])
@@ -816,6 +870,8 @@ def _ck_action_sequence(p, ev, _et):
         return _result(UNKNOWN, [f"matched {i}/{len(p['sequence'])} steps; whether the others ran depends on how another command ended"])
     if not ok and not whole:
         return _result(UNKNOWN, [f"matched {i}/{len(p['sequence'])} steps; a tool call could not be read completely"])
+    if not ok and (held := [h for step in p["sequence"] for h in _held_in(rows, step)]):
+        return _result(UNKNOWN, held)
     return _result("PASS" if ok else "FAIL", [f"matched {i}/{len(p['sequence'])} steps at seq {at}"], first if ok else None)
 
 

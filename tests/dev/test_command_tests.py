@@ -103,6 +103,52 @@ def test_the_route_runs_a_pure_native_command_from_phase_2_only():
     assert {k for k, c in other.items() if c["ok"] is False} == {"operation", "values", "negative_case"}
 
 
+def _values(then: str, *checks: tuple, library: bool = False) -> dict:
+    """The values check of a test of (sent, oracle[, exit status]) for a criterion with this Then, whose values the extractor reads."""
+    from asmh.req.constraints import criterion_facets
+    rows = [{"id": f"c{n}", "actions": [{"op": "call", "fn": "mean", "args": [c[0]]} if library else {"op": "cli", "args": [], "stdin": c[0]}],
+             "oracle": c[1], **({"exit_code": c[2]} if len(c) > 2 else {})} for n, c in enumerate(checks)]
+    api = {"library": {"headers": ["n/n.hpp"], "link": ["n"], "std": "c++17", "functions": [
+        {"name": "mean", "symbol": "n::mean", "params": ["vector<double>"]}]}} if library else {"command": {"name": "total"}}
+    comp, ob = _design()
+    return T.analyse_checks(json.dumps({"format": T.FORMAT, **api, "checks": rows}).encode(), ob, comp, negative=None, then=then,
+                            values=criterion_facets({"given": "", "when": "", "then": then})["then_values"])["values"]
+
+
+def _out(expected, field="stdout"):
+    return {"type": "EXPECTED_OUTPUT", "field": field, "expected": expected}
+
+
+def test_a_value_of_the_then_that_the_test_only_sends_is_not_checked():
+    """FR-08-2: an argument, standard input or a piece of another number passed for the expected value."""
+    for then, check in (("it prints 212", ("212.0", _out("3\n"))), ("it prints 5", ("1", _out("15.0\n"))), ("it prints 5", ("15.0", _out("3\n"))),
+                        ('it prints "Ann"', ("Ann", _out("Annex\n"))), ("it exits with status 2", ("2", _out(1, "exit_code"))),
+                        ("it exits with status 0", ("0", _out("x", "stdout"), 3))):
+        got = _values(then, check)
+        assert got["ok"] is False and "expected value" in got["detail"], (then, got)
+    assert "stand in what the test sends" in _values("it prints 212", ("212.0", _out("3\n")))["detail"]
+
+
+def test_a_value_of_the_then_that_an_oracle_states_is_checked():
+    near = {"type": "NUMERICAL", "field": "result", "reference": 2.5, "abs_tol": 1e-9}
+    for then, check, library in (
+            ("it prints 212.0", ("1", _out("212\n")), False), ('it prints "total: 5" and exits with status 0', ("2 3", _out("total: 5\n")), False),
+            ("it prints 50%", ("1", _out("50%\n")), False), ("it exits with status 2", ("x", _out(2, "exit_code")), False),
+            ("it prints 7 and exits with status 3", ("x", _out("7", "stdout"), 3), False), ("it prints the lines 3 and 4", ("x", _out([3, 4], "json")), False),
+            ('it prints an object whose "total" is 5', ("x", _out({"total": 5}, "json")), False), ("the answer is 1,000 rows", ("x", _out("1000\n")), False),
+            ("the result is within 1e-9 of 2.5", ([2.0, 3.0], near), True), ("mean([2, 3]) returns 2.5", ([2.0, 3.0], near), True)):
+        got = _values(then, check, library=library)
+        assert got == {"ok": True, "detail": ""}, (then, got)
+
+
+def test_which_value_is_an_input_is_asked_when_the_then_does_not_say():
+    from asmh.verify.test_values import QUESTION
+    got = _values("the sum of 2 and 4 is printed as 6", ("2 4", _out("6\n")))
+    assert got["ok"] and got["detail"].startswith(QUESTION) and "['2', '4']" in got["detail"]
+    assert _values("the sum of 2 and 4 is printed as 6", ("2 4", _out("7\n")))["ok"] is False
+    assert _values("mean([2, 3]) returns 2", ([2.0, 3.0], _out(3, "result")), library=True)["ok"] is False
+
+
 @pytest.mark.parametrize("over", [
     {"semantics": {"operation": "total", "pure": True, "state_effects": ["writes out.txt"]}}, {"semantics": {"operation": "total"}},
     {"semantics": {"operation": "total", "pure": True}}, {"binding": {"language": "PYTHON"}}, {"binding": None}, {"kind": "LIBRARY_API"}])

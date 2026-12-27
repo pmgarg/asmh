@@ -442,11 +442,18 @@ def library_operations(obligation: Mapping, compilation: Mapping | None) -> list
     return [n for n in dict.fromkeys(s.split("(")[0].strip() for s in out if isinstance(s, str)) if n]
 
 
+_GROUPED = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?![\w,])")
+_CALL = re.compile(r"(?<=\w)\([^()]*\)")
+
+
 def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None, *, values: Iterable[str] | None,
-                   negative: bool | None) -> dict[str, dict]:
+                   negative: bool | None, then: str = "") -> dict[str, dict]:
     """The CR-0024 checks of a test host test, but the route check (:func:`asmh.verify.test_analysis.analyse` adds it).
+    ``values``: those of its Then, which the oracle of a check has to state: one that the test only sends is checked by nobody.
+    ``then``: its text. What it writes only as the argument of a call ("mean([1, 2, 3]) returns 2") is an input, which the test sends.
     ``negative``: the criterion needs an error or refusal case (None: not applicable)."""
-    from asmh.verify.test_values import numbers_in
+    from asmh.verify.test_values import QUESTION, carried, numbers, numbers_in
+    values = None if values is None else list(values)
     spec, probs = parse(body, uncalibrated=lambda _library, _call: None)          # as null_library_runs
     if spec is None:
         return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}
@@ -464,17 +471,30 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
     if values is None:
         out["values"] = {"ok": None, "detail": "no criterion values supplied"}
     else:
-        leaves = [x for c in spec["checks"] for x in _leaves(
-            [[[a.get("args"), a.get("stdin"), a.get("objects")] for a in c["actions"]], c["oracle"], c.get("exit_code")])]
-        text = "\n".join(json.dumps(x) if not isinstance(x, str) else x for x in leaves).lower()
-        have = {float(x) for x in leaves if isinstance(x, (int, float)) and not isinstance(x, bool)}
-        miss = []
-        for v in values:
-            t = str(v).strip().strip("'\"")
+        asked = [x for c in spec["checks"] for o in [c["oracle"]] for x in (
+            *(v for k, v in o.items() if k not in ("type", "field", "observe", "observations", "normalise")),
+            c.get("exit_code", 0 if o["field"] in ("stdout", "json") else None)) if x is not None]
+        want = [y for x in asked for y in (*_leaves(x), json.dumps(x, ensure_ascii=False))]
+        want += [int(m[1]) for c in spec["checks"] for k in ("abs_tol", "rel_tol")        # "within 1e-9" is read as the value 9
+                 if (m := re.search(r"e-0*(\d+)\Z", repr(float(c["oracle"].get(k) or 0))))]
+        sent = [y for c in spec["checks"] for a in c["actions"] for y in _leaves([a.get("args"), a.get("stdin"), a.get("objects")])]
+
+        def among(v: str, texts: list) -> bool:
+            t = v.strip().strip("'\"")
             nums = numbers_in(t)
-            if t and t.lower() not in text and not (nums and all(n in have for n in nums)):
-                miss.append(str(v))
-        out["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}" if miss else ""}
+            return not t or carried(t, texts) or bool(nums) and set(nums) <= numbers(texts)
+        given, rest = " ".join(_CALL.findall(then)), _CALL.sub(" ", then)
+        pieces = {x for n in _GROUPED.findall(rest) if among(n, want) for x in n.split(",")}               # "1,000 rows" is read as 1 and 000 rows
+        stated = [v for v in map(str, values) if not (among(v, sent) and among(v, [given]) and not among(v, [rest])) and v.split(" ")[0] not in pieces]
+        lack = [v for v in stated if not among(v, want)]
+        only_sent = [v for v in lack if among(v, sent)]
+        # the Then may name an input beside the answer in other words ("the sum of 2 and 3 is 5"): which is which, no rule here says for certain
+        ask = bool(lack) and only_sent == lack and len(lack) < len(stated)
+        out["values"] = {"ok": not lack or ask, "detail": "" if not lack else
+                         f"{QUESTION}: the test only sends {lack} and expects other values of the criterion: are they inputs there? "
+                         "A check whose expected value states them leaves no question" if ask else
+                         f"criterion values not in the test: {lack}: the expected value (or exit status) of a check has to state each of them"
+                         + (f"; {only_sent} stand in what the test sends, which checks nothing" if only_sent else "")}
     if negative:
         neg = any(_is_negative(c["oracle"]) or bool(c.get("exit_code")) for c in spec["checks"])
         out["negative_case"] = {"ok": neg, "detail": "" if neg else "no check of an error or refusal (an expected exception, a "

@@ -7,7 +7,7 @@ is a doubt, never skipped.
 * ``parse_document`` JSON or YAML as plain JSON values. YAML scalars are read by the YAML 1.2 core rules (``no`` and ``2024-01-01`` are
   text, as in JSON); a key given twice, an alias that contains itself or a document that expands to more than MAX_NODES values
   ("alias bomb") is found on the unexpanded document, before anything is built.
-* ``openapi`` gives one entry per operation: path, query, header and cookie parameters (those of the path item too), the JSON body, the
+* ``openapi`` gives one entry per operation, named by its method and the server's path before its own: path, query, header and cookie parameters (those of the path item too), the JSON body, the
   first JSON success answer and the error answers with their JSON bodies, with every reference inside the file replaced by what it names. Doubts: references to
   other files, to nothing or to themselves, other media types, several success answers, response headers, callbacks, links, webhooks...
 * ``proto`` gives the messages (nested ones as ``Outer.Inner``, with oneof, map, enum values, labels, options) and the calls of every
@@ -163,6 +163,27 @@ class _Large(Exception):
     pass
 
 
+def server_paths(owner: Mapping[str, Any]) -> dict[str, bool]:
+    """{the path a server of the document, path or operation puts before every path of it: whether that is certain}: `/api/v1` of
+    `https://x.example/api/v1`, "" when there is none. The one reading for the interfaces made here and for an ADR's contract check."""
+    servers = owner.get("servers") or []
+    if "swagger" in owner and not servers:                               # Swagger 2 names it itself
+        servers = [{"url": owner.get("basePath")}]
+    out: dict[str, bool] = {}
+    for s in servers if isinstance(servers, list) else [None]:
+        url = str(s.get("url") or "") if isinstance(s, Mapping) else ""
+        given = s.get("variables") if isinstance(s, Mapping) and isinstance(s.get("variables"), Mapping) else {}
+        said = re.sub(r"\{([^{}]*)\}", lambda m: str(v["default"]) if isinstance(v := given.get(m[1]), Mapping) and "default" in v else m[0], url)
+        try:
+            path, raw = (urllib.parse.urlsplit(u).path.rstrip("/") for u in (said, url))
+        except ValueError:
+            path = raw = "?"
+        fixed = isinstance(s, Mapping) and path == raw and "{" not in path and path[:1] in ("", "/")
+        path = "" if path == "?" else "/" + path.lstrip("./") if path.strip("./") else ""       # a relative one stands beside the file
+        out[path] = out.get(path, True) and fixed
+    return out or {"": True}
+
+
 class _OpenApi:
     def __init__(self, doc: Mapping[str, Any]) -> None:
         self.doc, self.doubts, self.left = doc, set(), MAX_NODES
@@ -309,12 +330,10 @@ class _OpenApi:
             self.doubt("is of a version that is not read", str(self.doc.get("openapi"))[:20])
         if self.doc.get("webhooks"):
             self.doubt("has webhooks, which are not read")
-        servers = self.doc.get("servers") or []
-        bases = {urllib.parse.urlsplit(str(s.get("url") or "")).path.rstrip("/") if isinstance(s, Mapping) else None for s in servers} \
-            if isinstance(servers, list) else {None}
-        if len(bases) > 1 or None in bases or any("{" in str(b) for b in bases):
+        bases = server_paths(self.doc)
+        if len(bases) > 1 or not all(bases.values()):
             self.doubt("has servers with different paths, which are not read")
-        base = bases.pop() if len(bases) == 1 else ""
+        base = next(iter(bases)) if len(bases) == 1 else ""
         seen: set[str] = set()
         paths = self.doc.get("paths")
         for path, item in sorted(paths.items()) if isinstance(paths, Mapping) else ():
@@ -339,7 +358,7 @@ class _OpenApi:
                     self.doubt("names two operations alike", opid[:80])
                 seen.add(opid)
                 try:
-                    yield self.operation(path, method, opid, item, op, where, base or "")
+                    yield self.operation(path, method, opid, item, op, where, base)
                 except _Large:
                     self.doubt("has operations too large to be read", where)
 
@@ -383,14 +402,14 @@ class _OpenApi:
             self.doubt("does not say what success is", where)
         if op.get("deprecated") is True:
             pre.append("the operation is deprecated")
-        sig: dict[str, Any] = {"event_in": f"{opid}.requested", "operation": f"{method.upper()} {path}", "event_out": f"{opid}.completed"}
+        sig: dict[str, Any] = {"event_in": f"{opid}.requested", "operation": f"{method.upper()} {base}{path}", "event_out": f"{opid}.completed"}
         if isinstance(params_schema, (dict, bool)):
             sig["parameters"] = params_schema
         if isinstance(returns, (dict, bool)):
             sig["returns"] = returns
         if bodies:
             sig["error_bodies"] = bodies
-        return {"name": opid, "named": bool(op.get("operationId")), "path": path, "method": method, "location": f"api:{base}{path}", "signature": sig, "preconditions": pre, "errors": errors,
+        return {"name": opid, "named": bool(op.get("operationId")), "path": path, "base": base, "method": method, "location": f"api:{base}{path}", "signature": sig, "preconditions": pre, "errors": errors,
                 "summary": str(op.get("summary") or f"{opid} completed")}
 
 
@@ -720,4 +739,4 @@ def spec_doubts(doc: Any) -> tuple[str, ...]:
         return (str(e),)
 
 
-__all__ = ["METHODS", "OTHER_FILES", "SpecError", "TWICE", "names_twice", "openapi", "parse_document", "parse_spec", "proto", "proto_text", "spec_doubts"]
+__all__ = ["METHODS", "OTHER_FILES", "SpecError", "TWICE", "names_twice", "openapi", "parse_document", "parse_spec", "proto", "proto_text", "server_paths", "spec_doubts"]

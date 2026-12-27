@@ -153,6 +153,15 @@ def _absent(kind: str, sig: Mapping[str, Any], key: str) -> bool:
     return _shown(sig, key) is not None
 
 
+EVENT_SCHEMAS_FORM = 'is a map from the name of each event to the JSON schema of its payload, such as {"order.paid": {"type": "object", ...}}'
+
+
+def event_schemas(iface: Mapping[str, Any]) -> dict[str, Any]:
+    """The payload schemas the interface states for its events. Anything but a map says nothing here; `sr08_interface` names it."""
+    said = (iface.get("signature") or {}).get("event_schemas")
+    return dict(said) if isinstance(said, Mapping) else {}
+
+
 def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = None,
                    evidence: Mapping[str, Any] | None = None, obligations: Iterable[str] | None = None) -> list[str]:
     """SR-08 problems of one interface: signature keys of its kind, postconditions, and (for IMPLEMENTED / VERIFIED)
@@ -166,6 +175,8 @@ def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = N
         why += ["a tolerance is 0 or more and finite: a number, a list or object of numbers, or words that hold one (exact: 0)"] if "tolerance" in missing and sig.get("tolerance") else []
         E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}"
                  + (f" (if there are none, say so with an empty list: {none})" if none else "") + (f" ({'; '.join(why)})" if why else ""))
+    if "event_schemas" in sig and not (isinstance(said := sig["event_schemas"], Mapping) and all(isinstance(s, Mapping) for s in said.values())):
+        E.append(f"SR-08: {iface['id']} signature.event_schemas is not readable: it {EVENT_SCHEMAS_FORM}")
     sem = iface.get("semantics") or {}
     if not sem.get("postconditions"):
         E.append(f"SR-08: {iface['id']} has no postconditions")
@@ -222,8 +233,7 @@ def derive_flow_compat(comp: Mapping[str, Any], f: Mapping[str, Any]) -> str:
     """C10.5: producer output must be accepted by the consumer. Per-interface event schemas when both declare one; one
     shared payload schema is COMPATIBLE by construction; otherwise UNKNOWN (needs a CONTRACT obligation)."""
     ifs = {i["id"]: i for i in comp.get("interfaces", [])}
-    ps = ((ifs.get(f["producer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
-    cs = ((ifs.get(f["consumer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
+    ps, cs = (event_schemas(ifs.get(f[side]) or {}).get(f["event"]) for side in ("producer", "consumer"))
     if isinstance(ps, dict) and isinstance(cs, dict):
         return schema_compat(ps, cs, "INPUT")
     ev = next((e for e in comp.get("events", []) if e.get("name") == f["event"]), {})

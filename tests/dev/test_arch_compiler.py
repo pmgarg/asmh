@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.arch import api_spec
 from asmh.arch import architecture as A
 from asmh.arch import compat as AC
 from asmh.arch import compiler as C
@@ -816,3 +817,73 @@ def test_p07_recheck_detects_changed_compilation_or_basis():
     assert A.still_current(r, w.bd, {"a": w.comp}) == []
     assert A.still_current(r, "sha256:" + "2" * 64, {"a": w.comp})
     assert A.still_current(r, w.bd, {"a": w.comp2})
+
+
+# ------------------------------------------------------------------------------------------------ final review: FR-14-1, FR-14-2, FR-15-1, FR-15-2
+def test_a_parent_that_leads_back_is_a_cycle_and_ends():
+    """FR-15-1: the walk to the top never ended and took all the memory of the plane."""
+    n = Notes()
+    n.reqs[0]["parent"] = {"id": n.r2}
+    with pytest.raises(C.CycleError) as e:
+        C.requirement_graph(n.reqs).ancestors(n.rn(n.r1))
+    assert e.value.cycle[0] == e.value.cycle[-1]
+    with pytest.raises(C.CycleError):
+        n.compile()
+
+
+def _spec(servers=None, **ops):
+    return {"openapi": "3.1.0", "info": {"version": "1.0"}, **({"servers": servers} if servers is not None else {}),
+            "paths": {"/notes": {m: {"operationId": i, "responses": {"200": {"description": "ok"}}} for m, i in ops.items()}}}
+
+
+def _made(doc, when):
+    n = Notes()
+    n.reqs[0]["acceptance_criteria"][0]["when"] = when
+    node = next(x for x in n.graph({n.r1: [{"source_id": "a.yaml", "modality": "API_SPEC", "confidence": 1.0, "document": doc}]}).nodes.values() if x.requirement["id"] == n.r1)
+    return C.SpecSynthesizer().synthesize(node, [], profile("GENERIC"))
+
+
+@pytest.mark.parametrize("servers,base,sure", [
+    ([{"url": "https://x.example/api/v1/"}], "/api/v1", True), ([{"url": "/api/v1"}], "/api/v1", True), ([{"url": "https://{host}/api/v1", "variables": {"host": {"default": "a"}}}], "/api/v1", True),
+    ([{"url": "https://a.example/v1"}, {"url": "https://b.example/v1"}], "/v1", True), (None, "", True), ([{"url": "/"}], "", True),
+    ([{"url": "https://a/v1"}, {"url": "https://a/v2"}], "", False), ([{"url": "https://a/{v}", "variables": {"v": {"default": "v2"}}}], "/v2", False), (["x"], "", False), ("x", "", False)])
+def test_an_operation_of_a_specification_has_the_path_of_its_server(servers, base, sure):
+    """FR-14-1: LLD C10.2, C10.4."""
+    ops, doubts = api_spec.openapi(_spec(servers, get="listNotes"))
+    assert ops[0]["signature"]["operation"] == f"GET {base}/notes" and ops[0]["location"] == f"api:{base}/notes"
+    assert (not doubts) == sure
+    for when in ("the client calls listNotes", "GET /notes is called", f"GET {base}/notes is called"):
+        assert [i["semantics"]["operation"] for i in _made(_spec(servers, get="listNotes"), when)] == [f"GET {base}/notes"], when
+    assert _made(_spec(servers, get="listNotes"), "GET /other/notes is called") == []
+
+
+@pytest.mark.parametrize("a,b", [
+    ("items_api_v1_organizations__organization_id__projects__project_id__items_get", "items_api_v1_organizations__organization_id__projects__project_id__items_delete"),
+    ("listNotes", "listnotes"), ("list.notes", "list-notes")])
+def test_two_operations_never_share_an_interface_id(a, b):
+    """FR-14-2: one operation became the other, and each keeps its id whichever criterion asks for it."""
+    doc = _spec(get=a, delete=b)
+    got = {i["name"]: i["id"] for i in C.spec_catalogue(doc)}
+    assert set(got) == {a, b} and got[a] != got[b] and all(len(i) <= 63 and i.startswith("IF-") for i in got.values())
+    for name in (a, b):
+        assert got[name] in {i["id"] for i in _made(doc, f"the client calls {name}")}
+    n = Notes()
+    k5().validate(DC, dict(n.compile().compilation, interfaces=[dict(i, realises=[n.c1], requirement_nodes=["RN-1"]) for i in C.spec_catalogue(doc)]))
+    assert [i["id"] for i in C.spec_catalogue(_spec(get="listNotes"))] == ["IF-LISTNOTES"]                       # an ordinary name stays as it is
+
+
+def test_two_calls_of_a_proto_file_never_share_an_interface_id():
+    text = 'syntax = "proto3"; message Ping {} message ping {} service S { rpc Get (Ping) returns (ping); rpc get (Ping) returns (ping); }'
+    ids = [i["id"] for i in C.spec_catalogue(text)]
+    assert len(ids) == 4 == len(set(ids))
+
+
+@pytest.mark.parametrize("said", [[{"event": "note.submit"}], None, {"note.submit": None}, "note.submit", {"note.submit": ["a"]}])
+def test_event_schemas_of_another_form_are_named_and_never_an_error_of_the_plane(said):
+    """FR-15-2: C10.5."""
+    n = Notes()
+    n.api["signature"]["event_schemas"] = said
+    (why,) = n.compile().problems
+    assert "IF-NOTE-CREATE signature.event_schemas is not readable" in why and "map from the name of each event to the JSON schema" in why
+    n.ui["signature"]["event_schemas"] = said
+    assert any("event note.submit has no declared payload schema: state it once in events[]" in p for p in n.compile().problems)
