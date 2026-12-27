@@ -15,16 +15,20 @@ root=${1:?usage: bundle_digest.sh BUNDLE_DIR}
 [ -d "$root" ] && [ ! -L "$root" ] || { echo "not a bundle directory: $root" >&2; exit 2; }
 if command -v sha256sum >/dev/null 2>&1; then H="sha256sum"; else H="shasum -a 256"; fi
 cd "$root"
-bad=$(find . ! -type f ! -type d -print | head -1)
-[ -z "$bad" ] || { echo "refused: not a regular file or directory: $bad" >&2; exit 3; }
 LC_ALL=C
 export LC_ALL
+bad=$(find . ! -type f ! -type d -print | head -1)
+[ -z "$bad" ] || { echo "refused: not a regular file or directory: $bad" >&2; exit 3; }
+# before the names are split into words below: a name with a space or a line break would be read as others or as none (P0B-08)
+bad=$(find . -name '*[!A-Za-z0-9._-]*' -print | head -1)
+[ -z "$bad" ] || { echo "refused: path outside the plain ASCII domain: $bad" >&2; exit 3; }
 list=$(find . -type f ! -path ./signatures/bundle.dsse.json -print | sed 's|^\./||' | sort)
 json='{"files":{'
 sep=''
 for f in $list; do
   case "$f" in *[!A-Za-z0-9._/-]*) echo "refused: path outside the plain ASCII domain: $f" >&2; exit 3;; esac
   d=$($H "$f" | cut -d' ' -f1)
+  [ "${#d}" -eq 64 ] || { echo "refused: cannot hash $f" >&2; exit 3; }
   json="$json$sep\"$f\":\"sha256:$d\""
   sep=','
 done

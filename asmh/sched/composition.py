@@ -1465,6 +1465,7 @@ class ControlPlane:
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
                 or not grant.get("authorization"):
             raise PolicyDenied(f"project key {operation}: the authorization names no decider, nonce or digest")
+        self._require_plane_owner(grant["decided_by"], f"project key {operation}")
         for r in self._key_status_rows():
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"project key {operation}: this owner authorization (or its nonce) was already "
@@ -1473,6 +1474,11 @@ class ControlPlane:
                        "decision_ref": str(grant.get("decision_ref"))},
                 "authorization": grant["authorization"], "nonce": grant["nonce"],
                 "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
+
+    def _require_plane_owner(self, who: Any, what: str) -> None:
+        """P0B-01: the owner register says whose key signed; this plane's directory says who its owners are. Both are needed."""
+        if "owner" not in self.directory.human_roles(str(who)):
+            raise PolicyDenied(f"{what}: {who} is no human owner of this plane's directory")
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None) -> str:
@@ -1534,6 +1540,7 @@ class ControlPlane:
         grant = dp.owner_authorizer(authorization, request)
         if not isinstance(grant, Mapping) or not all(grant.get(k) for k in ("decided_by", "nonce", "authorization")):
             raise PolicyDenied(f"legal hold {operation}: the authorization names no decider, nonce or digest")
+        self._require_plane_owner(grant["decided_by"], f"legal hold {operation}")
         for r in self._security_rows("legal_hold", "legal hold"):
             if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
                 raise PolicyDenied(f"legal hold {operation}: this owner authorization (or its nonce) was already used "

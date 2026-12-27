@@ -558,6 +558,8 @@ def attestation_of(record: Mapping[str, Any]):
 def verify_record(record: Mapping[str, Any], registry: Mapping[str, Any], trust: ReviewerTrust):
     """Verify a signed record against the CURRENT registry and register; returns its ReviewAttestation."""
     att = attestation_of(record)
+    if record.get("format") != RECORD_FORMAT or record.get("kind") != "RELEVANCE_REVIEW" or att.role != RELEVANCE_REVIEWER:
+        raise PolicyDenied(f"not a relevance review signed as {RELEVANCE_REVIEWER} (P0B-06)")
     oc = record.get("owner_confirmation")
     if not isinstance(oc, Mapping) or oc.get("confirmed") is not True \
             or oc.get("record_body_digest") != record_body_digest(record) \
