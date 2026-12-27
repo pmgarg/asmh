@@ -26,7 +26,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-from asmh.core.handback import hand_back
+from asmh.core.handback import hand_back, open_folder_to_owner
 
 __all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree"]
 
@@ -92,9 +92,8 @@ def _remove(path: str | os.PathLike) -> bool:
     except (OSError, RecursionError):
         pass
     try:
-        if stat.S_ISDIR(os.lstat(path).st_mode):                     # closed by its owner: a frozen candidate is read-only
-            with suppress(OSError):
-                os.chmod(path, 0o700)
+        with suppress(OSError):                                      # closed by its owner: a frozen candidate is read-only
+            open_folder_to_owner(path)
         top = os.open(path, flags)
     except OSError:
         return not os.path.lexists(path)
@@ -108,7 +107,7 @@ def _remove(path: str | os.PathLike) -> bool:
                         os.unlink(name, dir_fd=top)
                         continue
                     with suppress(OSError):                          # a folder its owner closed
-                        os.chmod(name, 0o700, dir_fd=top)
+                        open_folder_to_owner(name, top)
                     here = os.open(name, flags, dir_fd=top)
                     try:
                         for inner in os.listdir(here):
@@ -116,7 +115,7 @@ def _remove(path: str | os.PathLike) -> bool:
                                 if stat.S_ISDIR(os.stat(inner, dir_fd=here, follow_symlinks=False).st_mode):
                                     number += 1
                                     with suppress(OSError):          # a closed folder is not moved either, except by root
-                                        os.chmod(inner, 0o700, dir_fd=here)
+                                        open_folder_to_owner(inner, here)
                                     os.rename(inner, f".asmh-gone-{number}", src_dir_fd=here, dst_dir_fd=top)
                                 else:
                                     os.unlink(inner, dir_fd=here)

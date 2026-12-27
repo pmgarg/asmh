@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Iterable, NamedTuple
 
 RUNNER_IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
 TIMEOUT_S = 300
@@ -72,36 +73,121 @@ def hand_back(root: str | os.PathLike, image: str | None = None) -> str:
         os.rmdir(me)
 
 
-def open_to_owner(root: str | os.PathLike) -> dict[str, int]:
-    """Make every folder and file under ``root`` that was closed against its own owner readable, so that nothing is left out or fails a
-    reader. Git records none of these mode bits. No link is followed; what is not the caller's stays closed, and whoever reads it then says so.
-    Returns the modes that were changed, by path, for :func:`close_again`."""
-    was: dict[str, int] = {}
+class Opened(NamedTuple):
+    """One folder or file whose mode :func:`open_to_owner` changed: what it was then, not only where."""
+    root: str
+    parts: tuple[str, ...]
+    ident: tuple[int, int]
+    was: int
+    given: int
 
-    def look(path: str) -> None:
+
+def _reach(top: int, parts: Iterable[str]) -> int:
+    """A handle on the folder at ``parts`` below ``top``, one name after the other and through no link."""
+    at = os.dup(top)
+    for name in parts:
         try:
-            mode = os.lstat(path).st_mode
-            need = 0o500 if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) else 0
-            if mode & need != need:
-                os.chmod(path, stat.S_IMODE(mode) | need)
-                was[path] = stat.S_IMODE(mode)
-        except OSError:
-            pass
-    look(os.fspath(root))
-    for at, dirs, files in os.walk(root):                            # from the top: a folder is opened before it is walked
-        for n in (*dirs, *files):
-            look(os.path.join(at, n))
+            below = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+        finally:
+            os.close(at)
+        at = below
+    return at
+
+
+def _chmod(handle: int, mode: int) -> None:
+    os.chmod(f"/proc/self/fd/{handle}", mode)                         # the thing itself; a handle of a closed file has no fchmod
+
+
+def open_folder_to_owner(name: str | os.PathLike, dir_fd: int | None = None) -> None:
+    """Mode 0700 for this folder; OSError for anything else, a link to a folder too."""
+    handle = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        _chmod(handle, 0o700)
+    finally:
+        os.close(handle)
+
+
+def open_to_owner(root: str | os.PathLike, *, write: bool = False) -> list[Opened]:
+    """Make every folder and file under ``root`` that was closed against its own owner readable (with ``write`` also writable), so that
+    nothing is left out or fails a reader. Git records none of these mode bits. Programs we do not trust may work in the tree meanwhile:
+    everything is reached by handles and through no link, so a folder that is swapped for a link leads nowhere (V-XCC-03). What is not the
+    caller's stays closed, and whoever reads it then says so. Returns what was changed, for :func:`close_again`."""
+    root, was, todo = os.fspath(root), [], [()]
+    for_folder, for_file = (0o700, 0o600) if write else (0o500, 0o400)
+
+    def look(handle: int, parts: tuple[str, ...]) -> bool:
+        st = os.fstat(handle)
+        need = for_folder if stat.S_ISDIR(st.st_mode) else for_file if stat.S_ISREG(st.st_mode) else 0
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & need != need:
+            try:
+                _chmod(handle, mode | need)
+                was.append(Opened(root, parts, (st.st_dev, st.st_ino), mode, mode | need))
+            except OSError:
+                pass
+        return stat.S_ISDIR(st.st_mode)
+    try:
+        top = os.open(root, os.O_PATH | os.O_DIRECTORY)
+    except OSError:
+        return was
+    last, held = (), os.dup(top)                                      # the folder just read: the next one is mostly in it
+    try:
+        while todo:                                                  # from the top: a folder is opened before it is read
+            parts = todo.pop()
+            try:
+                at = _reach(held, parts[-1:]) if parts[:-1] == last else _reach(top, parts)
+            except OSError:
+                continue                                             # gone, or something else now
+            try:
+                look(at, parts)
+                listed = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=at)
+                try:
+                    names = os.listdir(listed)
+                finally:
+                    os.close(listed)
+                for name in names:
+                    try:
+                        entry = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=at)
+                    except OSError:
+                        continue
+                    try:
+                        if look(entry, (*parts, name)):
+                            todo.append((*parts, name))
+                    finally:
+                        os.close(entry)
+            except OSError:
+                pass
+            finally:
+                os.close(held)
+                last, held = parts, at
+    finally:
+        os.close(held)
+        os.close(top)
     return was
 
 
-def close_again(was: dict[str, int]) -> None:
-    """The modes :func:`open_to_owner` changed, as they were."""
-    for path, mode in reversed(was.items()):
+def close_again(was: Iterable[Opened]) -> None:
+    """The modes :func:`open_to_owner` changed, as they were: only on the same file or folder, and only where nobody changed the mode
+    since."""
+    for o in reversed(list(was)):
         try:
-            if not os.path.islink(path):
-                os.chmod(path, mode)
+            top = os.open(o.root, os.O_PATH | os.O_DIRECTORY)
+            try:
+                at = _reach(top, o.parts[:-1])
+            finally:
+                os.close(top)
+            try:
+                handle = os.open(o.parts[-1] if o.parts else ".", os.O_PATH | os.O_NOFOLLOW, dir_fd=at)
+            finally:
+                os.close(at)
+            try:
+                st = os.fstat(handle)
+                if (st.st_dev, st.st_ino) == o.ident and stat.S_IMODE(st.st_mode) == o.given:
+                    _chmod(handle, o.was)
+            finally:
+                os.close(handle)
         except OSError:
             pass
 
 
-__all__ = ["close_again", "foreign", "hand_back", "open_to_owner"]
+__all__ = ["close_again", "foreign", "hand_back", "open_folder_to_owner", "open_to_owner"]

@@ -585,7 +585,7 @@ def owner_settings(a) -> dict[str, str]:
     """What this command line chose beside budget and model, as the owner signs it (tests/dev/owner_paid_tool.py SETTINGS)."""
     prices = [*a.price, *(a.long_price or ())]
     return {"mode": a.cmd, "tasks": "+".join(sorted(a.tasks)), "trials": str(a.trials), "upstream": a.upstream,
-            "price": "/".join(f"{x:g}" for x in prices)}
+            "price": "/".join(repr(float(x)).removesuffix(".0") for x in prices), "continue": getattr(a, "continue_run", None) or "none"}
 
 
 def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
