@@ -1011,7 +1011,8 @@ def test_a_file_whose_own_date_is_ahead_is_judged_by_its_content(row_name, tmp_p
 
 # ------------------------------------------------------------------------------------------------ gone is not "never was"
 def test_services_start_empty_but_never_forget(tmp_path):
-    """The first start of signer and broker makes their files; from then on a missing one is a loss that the owner is told."""
+    """The first start of signer and broker makes their files; from then on a missing one is a loss that the owner is told, and what
+    tools/setup_zones.md says to put there lets the service go on."""
     from asmh.core.api import Unavailable
     from asmh.security.broker_zone import CALL_LOG, SpendBook
     SpendBook(tmp_path / "spend.json", total_usd=8.0).open("res-1", 5.0)
@@ -1019,12 +1020,54 @@ def test_services_start_empty_but_never_forget(tmp_path):
     (tmp_path / "spend.json").unlink()
     with pytest.raises(Unavailable, match="spend.json are gone"):
         SpendBook(tmp_path / "spend.json", total_usd=8.0)
+    put(tmp_path / "spend.json", {"res-1": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}})
+    assert SpendBook(tmp_path / "spend.json", total_usd=8.0).open("res-1", 5.0) == {"limit_usd": 5.0, "spent_usd": 1.25}
 
     from asmh.security.project_signer import ProjectKeyring
-    ring = ProjectKeyring(tmp_path / "keys", SimpleNamespace(password=lambda *a, **k: "p"))
+    ring = ProjectKeyring(tmp_path / "new", SimpleNamespace(password=lambda *a, **k: "p"))
     with ring._locked():
         pass
     assert ring.records() == [] and not ring.retired("prj_a") and ring.retired_path.exists()
+    ring = _keyring(tmp_path)
+    ring.retired_path.unlink()
+    with pytest.raises(Unavailable, match="retired-projects.json is gone"):
+        ring.retired("prj_old")
+    put(ring.retired_path, [])
+    assert not ring.retired("prj_a")
+
+    from asmh.security.signer_deploy import SignerSessions
+    s = SignerSessions.__new__(SignerSessions)
+    s._log_path, s._signed, s.keyring = tmp_path / "signature-log.jsonl", {}, ProjectKeyring(tmp_path / "none", SimpleNamespace())
+    s._read_log()                                                    # the first start: no key yet
+    assert s._log_path.exists()
+    s.keyring = ring
+    s._read_log()
+    s._log_path.unlink()
+    with pytest.raises(Unavailable, match="signature-log.jsonl is gone"):
+        s._read_log()
+
+
+def test_a_packet_that_was_cut_off_is_written_again(tmp_path, monkeypatch):
+    """Before: the QA channel ended with a JSON error at every round, and the packet of a test review stayed as it was."""
+    from asmh.evals import qa_review as Q
+    from asmh.evals import test_review_packet as TP
+    ROWS["signed QA manifest"].make(tmp_path, monkeypatch)[1]()
+    packet = next(tmp_path.rglob(Q.PACKET_FILE + "*"))
+    f = packet.with_name(Q.PACKET_FILE)
+    f.write_text('{"crit')
+    ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
+    ch.dir, ch.log = tmp_path, lambda line: None
+    said = ch.step(SimpleNamespace(qa_packet=lambda p: {"criteria": [], "open_defects": []}, manifest_problems=lambda p: ["none"]), "prj_a")
+    assert json.loads(f.read_text()) == {"criteria": [], "open_defects": []} and "packet written" in said[0]
+
+    r = TP.QualificationTestReview.__new__(TP.QualificationTestReview)
+    r._gen_dir = lambda project, gen: tmp_path
+    whole = {"a": 1}
+    gen = {"generation": 1, "packet_digest": TP.packet_digest(whole)}
+    put(tmp_path / TP._held_name(gen["packet_digest"]), whole)
+    (tmp_path / TP.PACKET_FILE).write_text('{"a"')
+    r._give_packet("prj_a", gen)
+    assert json.loads((tmp_path / TP.PACKET_FILE).read_text()) == whole
 
 
 def test_the_shared_reader(tmp_path):

@@ -62,7 +62,7 @@ class SpendBook:
             self._rows = documents.read(self.path, "OWNER: the broker's books", refuse=Unavailable)
         elif (self.path.parent / CALL_LOG).exists():                  # gone is not new: what was spent would be forgotten
             raise Unavailable(f"OWNER: the broker's books {self.path} are gone, but {CALL_LOG} beside them says that sessions were served: "
-                              "put the books back from a backup; no session is opened until then")
+                              "put the books back (tools/setup_zones.md says how); no session is opened until then")
         for reservation, row in self._rows.items():
             try:
                 for session, amount in row["held"].values():
@@ -71,8 +71,8 @@ class SpendBook:
                 if not 0 <= self._used(row) < float("inf") or not row["limit"] > 0:
                     raise ValueError("not an amount")
             except (AttributeError, KeyError, TypeError, ValueError) as e:
-                raise Unavailable(f"OWNER: the broker's books {self.path} cannot be counted at {reservation} ({type(e).__name__}): put them back "
-                                  "from a backup; no session is opened until then") from None
+                raise Unavailable(f"OWNER: the broker's books {self.path} cannot be counted at {reservation} ({type(e).__name__}): put them "
+                                  "right (tools/setup_zones.md says how); no session is opened until then") from None
         self._write()
 
     def _write(self) -> None:

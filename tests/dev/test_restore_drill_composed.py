@@ -92,6 +92,19 @@ def test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_record
     assert jobs.state("restore_drill")[1]["last_error"].startswith("DrillFailed")
 
 
+def test_a_backup_dated_ahead_is_told_and_the_next_one_puts_it_right(plane):
+    """Before: a backup made while the clock was ahead looked new until that date had come."""
+    p, _, sched, jobs, clock, _ = plane
+    right = sched.clock
+    sched.clock = lambda: right() + 40 * DAY_S
+    sched.backup()
+    sched.clock = right
+    with pytest.raises(Exception, match="the clock was ahead"):
+        sched.drill()
+    sched.backup()
+    assert sched.drill()["verdict"] == "PASS"
+
+
 def test_backups_need_the_planes_durable_store():
     p = Platform(InMemoryStateStore(), Clock())
     with pytest.raises(ValidationError, match="SqliteStateStore"):
