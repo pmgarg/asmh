@@ -16,9 +16,10 @@ have made a copy, tried it, and signed that you did. Do this once, and again aft
 
 1. Have one trial without provider calls run on the deployment, so that there is a backup to restore.
 2. On the runner, in the checkout, with `ASMH_DATA_PROTECTION_CONFIG` set:
-   `.venv/bin/python tools/data_protection_job.py recovery-copy --to /mnt/c/Users/YOU/asmh-recovery.json`. It asks for a new
-   passphrase of at least 16 characters. The file must not be on the two volumes.
-3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy /mnt/c/Users/YOU/asmh-recovery.json`. This restores
+   `.venv/bin/python tools/data_protection_job.py recovery-copy --to ~/asmh-exchange/asmh-recovery.json`. It asks for a new
+   passphrase of at least 16 characters. The file must not be on the two volumes. Windows opens the folder (`mkdir -p -m 700
+   ~/asmh-exchange`) as `\\wsl.localhost\Ubuntu\home\YOU\asmh-exchange`, also when `/mnt/c` is switched off (`tools/setup_zones.md`).
+3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy ~/asmh-exchange/asmh-recovery.json`. This restores
    the newest backup with the keys from the copy alone, deletes the result again, and writes `key-recovery.json` beside the
    data-protection file.
 4. Move the copy away from this machine, for example to a USB stick in a safe place. Keep the passphrase in your password manager,
