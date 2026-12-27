@@ -1,5 +1,9 @@
 # CR-0006 pipeline baseline: S0.3.5, S0.4.3 and S0.3.7 completion (builder handoff, NOT acceptance)
 
+> **Quarantined, 27 December 2026 (P0EV-01, owner decision 31): every score below is descriptive only and decides nothing.** The
+> phase 0 grader ran the hidden tests in the process of the candidate. See `candidates/cr-0006-baseline/QUARANTINE.md`; the
+> remeasurement is S1.15.2.
+
 Status: CANDIDATE_READY for S0.3.5, S0.4.3, S0.3.7. Branch `phase0/cr-0006-baselines`. Builder evidence only;
 independent verification still required. Phase 0 is not accepted by this handoff.
 

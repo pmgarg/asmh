@@ -4,6 +4,10 @@ Trust the repository, not this summary: re-run `tools/verify_baseline.py`, `impl
 the test suite before relying on anything below (implementation/prompts/05-resume.md).
 
 * Baseline: 1.0.0-draft.6, tag `baseline/1.0.0-draft.6` (commit 74a12fa). Verified 2026-12-11.
+* **Every score of phase 0 is descriptive only and decides nothing (quarantined 27 December 2026, P0EV-01, owner decision 31):**
+  the phase 0 grader ran the hidden tests in the process of the candidate. This holds for the CR-0006 baseline, its regrade, the
+  multi-step report and the FR-EV-04 table, wherever this file names them (S0.3.5, S0.4.3). See
+  `candidates/cr-0006-baseline/QUARANTINE.md`; remeasured at S1.15.2. The acceptance records themselves are unchanged.
 * Inventory reconciliation: `governance/inventory-reconciliation.json` (exact match on all counts; no mismatches).
 * Environment: `governance/environment.md`. Plan: `governance/plans/phase0-plan.md`. CRs: `governance/change-requests/`.
 * Phase 0: ACCEPTED by the owner 2026-12-12 17:26 UTC at `9d81885123b800d93592b9c1dd63251f06d7e61e` (tree

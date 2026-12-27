@@ -18,7 +18,9 @@ in-process transport the `asmh` CLI uses in tests) goes through. The order is fi
 
 Errors are RFC 9457 problem details from `AsmhError.problem()`. A success answers with the status and the K5 schema the
 frozen contract names for the operation (decision 11, SEC-08): a core entity as its K5 record (`entity_k5_record`, never the
-controller's bookkeeping such as lease tokens), a list as a JSON array.
+controller's bookkeeping such as lease tokens), a list as a JSON array. An event of the audit log is answered as it was recorded,
+bookkeeping numbers (`fencing_token`, `lease_token`) included: its hash covers them, so an auditor can check the chain; they are
+counters, not credentials (a run proves who it is with its signed token).
 """
 from __future__ import annotations
 

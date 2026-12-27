@@ -47,8 +47,18 @@ def test_sw2_03_an_outage_that_lasts_ends_the_trial_as_an_infrastructure_failure
 
 
 def test_sw2_03_a_round_limit_reached_inside_an_outage_is_no_result_of_the_product():
-    rec, _waits, _calls = _drive(ExecutorUnavailable("docker is gone"), 10 ** 9, max_rounds=5)
+    p, _impl, _clock = _plane()
+
+    def down(pid):
+        raise ExecutorUnavailable("docker is gone")
+    rec = C.Conductor(p.cp, p.prj, human=object(), wait=lambda s: None, workers={"verification": down}, human_wait_s=0.0,
+                      max_rounds=5).run()                                       # the pauses return at once: these rounds count
     assert rec.rounds == 5 and rec.outcome == "INFRASTRUCTURE_FAILURE"
+
+
+def test_sw2_03_rounds_waited_out_in_an_outage_do_not_use_up_the_round_limit():
+    rec, _waits, calls = _drive(ExecutorUnavailable("docker is gone"), 10 ** 9, max_rounds=5)       # P0A-07: the outage limit ends it
+    assert rec.outcome == "INFRASTRUCTURE_FAILURE" and rec.rounds > 5 and calls[-1] >= C.INFRA_OUTAGE_S - max(C.INFRA_PAUSES_S)
 
 
 def test_sw2_03_a_wait_that_returns_early_never_stretches_the_outage():

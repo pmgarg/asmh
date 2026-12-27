@@ -1,5 +1,9 @@
 # Review 05 corrections IR18-IR21 (builder handoff, NOT acceptance)
 
+> **Quarantined, 27 December 2026 (P0EV-01, owner decision 31): every score below is descriptive only and decides nothing.** The
+> phase 0 grader ran the hidden tests in the process of the candidate. See `candidates/cr-0006-baseline/QUARANTINE.md`; the
+> remeasurement is S1.15.2.
+
 Status: corrections submitted for independent verification. Branch `phase0/cr-0006-baselines` (PR 15). The review
 verdict (CRITERIA_NOT_MET, `governance/reviews/review-05/`) is unchanged by this handoff. Phase 0 is not accepted and
 Phase 1 is not authorised. No architecture change, no new component; CR-0006 stays approved and the full baseline
