@@ -118,3 +118,52 @@ def test_composed_the_owner_resumes_and_the_next_run_asks_again(tmp_path, ask_re
     assert states == ["EXPIRED", "REQUESTED"]
     p.cp.approvals.grant(new, {"id": "sam-sec", "kind": "human"}, p.cp.approvals.record(new)["binds_digest"])
     assert answered(w, SHELL).body["decision"] == "ALLOW"
+
+
+# ---------------------------------------------------------------- V-TA-02: the expiry is the DENY of every run that asked
+def test_every_run_that_waited_for_the_expired_dependency_review_keeps_its_deny(env):  # noqa: F811
+    ctl, reg, w, _ = env
+    lock = new_package(reg, w)
+    first = ctl.request(lock, root="asmhnew", subject=run(1)).approval_id
+    for _i in range(2):                                                     # waiting twice is one record
+        assert ctl.request(lock, root="asmhnew", subject=run(2)).approval_id == first
+    with w.engine.store.read() as u:
+        assert [r.data["asked_for"] for r in u.projections.list("record:approval_waiter")] == [run(2)["run_id"]]
+    lapse(w)
+    for n in (1, 2):
+        with pytest.raises(InstallRefused, match="was expired"):
+            ctl.request(lock, root="asmhnew", subject=run(n))
+    second = ctl.request(lock, root="asmhnew", subject=run(3)).approval_id    # a run that did not wait may ask
+    with w.engine.store.read() as u:
+        authors = thaw(u.projections.get("approval", second).data)["authors"]
+    assert second != first and authors == ["builder-1", "builder-2", "builder-3"]
+    assert ctl.request(lock, root="asmhnew", subject=run(2)).approval_id == second
+    w.svc.grant(second, SEC, w.svc.record(second)["binds_digest"])
+    assert ctl.request(lock, root="asmhnew", subject=run(2)).status == "ADMITTED"        # a person's yes serves every run
+
+
+def test_a_run_that_joined_the_second_request_keeps_the_deny_of_that_one(env):  # noqa: F811
+    ctl, reg, w, _ = env
+    lock = new_package(reg, w)
+    first = ctl.request(lock, root="asmhnew", subject=run(1)).approval_id
+    lapse(w)
+    again = [w.svc.ask_again(first, asked_for=run(n)["run_id"], requested_by={"id": "asmh", "kind": "service"}, authors=[f"b{n}"])
+             for n in (2, 3)]                                                # both ask at once: one request
+    assert again[0] == again[1]
+    lapse(w)
+    assert [w.svc.may_ask_again(again[0], run(n)["run_id"]) for n in (1, 2, 3, 4)] == [False, False, False, True]
+
+
+def test_the_run_that_only_waited_is_told_of_the_expiry_after_another_run_asked_again(env):  # noqa: F811
+    ctl, reg, w, risk = env
+    publish(reg)
+    risk["class"] = "HIGH"
+    first = ctl.request(LOCK, root="asmhdemo", subject=run(1)).approval_id
+    ctl.request(LOCK, root="asmhdemo", subject=run(3))
+    lapse(w)
+    ctl.request(LOCK, root="asmhdemo", subject=run(2))
+    d = w.svc.record(first)
+    s = d["scope"]
+    scope = (d["project_id"], s["action"], s["target"], s["params_digest"], d["binds_digest"])
+    assert [w.svc.expired_for(run(n)["run_id"], *scope) for n in (1, 3)] == [(first, "EXPIRED")] * 2
+    assert w.svc.expired_for(run(2)["run_id"], *scope) is None
