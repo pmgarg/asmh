@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -33,7 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "p2-people-drill"
 
 
-def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, research: bool = False, advance_s: float = 31) -> dict:
+def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, research: bool = False, advance_s: float = 31,
+          stop=lambda: False) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("ASMH_LEDGER_RUN", "ASMH_DEV_KEY_ROOT")}
     home = state.parent / "home"
     home.mkdir(mode=0o700, exist_ok=True)
@@ -46,10 +48,18 @@ def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, res
                 "ASMH_DRILL_APPROVALS": "1", "ASMH_DRILL_PI": "1" if pi else "0", "ASMH_DRILL_SLICE": "1" if research else "0", "ASMH_DRILL_ADVANCE_S": str(advance_s),
                 TR.REVIEWER_REGISTER_ENV: str(register), "ASMH_MODEL_LEDGER": str(ledger),
                 "ASMH_RUN_ARCHIVE": str(state.parent / "archive"), "GITHUB_RUN_ID": ledger_run})
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                        "tests/dev/cp21_trial_drive_drill.py::test_generation"], cwd=ROOT, env=env, capture_output=True,
-                       text=True, timeout=1700)
-    assert r.returncode == 0, r.stdout[-6000:] + r.stderr[-2000:]
+    end = time.monotonic() + 1700
+    with subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/dev/cp21_trial_drive_drill.py::test_generation"],
+                          cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as r:
+        while True:
+            try:
+                out, err = r.communicate(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                if stop() or time.monotonic() > end:
+                    r.kill()
+                    raise
+    assert r.returncode == 0, out[-6000:] + err[-2000:]
     return json.loads((state.parent / f"result-{ledger_run}.json").read_text())
 
 

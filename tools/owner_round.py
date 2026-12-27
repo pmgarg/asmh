@@ -443,9 +443,33 @@ def _charge_argv(c: dict, ask) -> list[str]:
             "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, unclear charge"]
 
 
+def _environments(ask) -> list[dict]:
+    """Where the project's production is, in words a person can type. The plane's own rules are checked here already: an answer it refuses
+    comes back only in the next round, and the run waits meanwhile."""
+    from asmh.sched.phase2_trajectory import registry_problems
+    text = ("\nWhere does this project run in production? The run has to know it, because its agents may never touch a production machine.\n"
+            "  Type NONE when there is no production environment: the product is only built and tested.\n"
+            "  Else type the host names of production, separated by spaces.\n"
+            "  Or paste the complete list of environments as JSON, on one line.\n")
+    note = ""
+    while True:
+        a = ask(f"{note}{text}Type NONE, the host names or the list ").strip()
+        try:
+            said = (json.loads(a) if a.startswith("[") else [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}] if a.upper() == "NONE" else
+                    [{"name": "production", "kind": "PRODUCTION", "hosts": a.replace(",", " ").split()}])
+            problems = ["yes or no does not say where"] if a.lower() in ("y", "n", "yes", "no") else registry_problems(said)
+        except ValueError:
+            problems = ["the list is not JSON"]
+        if not problems:
+            return said
+        note = f"\n>>> Not taken: {'; '.join(problems)}.\n" if a else ""
+
+
 def _statement(packet: dict, ask) -> tuple[str, dict]:
     """The person's verdict and what they state with it, for a question that no APPROVE or DENY answers (CORE2-12)."""
     can, content = verdicts_of(packet), packet["content"]
+    if list(can.values()) == [("environments",)]:
+        return next(iter(can)), {"environments": _environments(ask)}
     print(json.dumps({"what it does": packet.get("effect"), **content}, indent=1, sort_keys=True).replace("\\n", "\n"), file=sys.stderr)
     note = ""
     while True:
@@ -465,8 +489,6 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
             if a.isdigit() and 1 <= int(a) <= len(ways):
                 said.update(ways[int(a) - 1])
             note = "\n>>> Not taken: type one of the numbers.\n"
-    if "environments" in can[v]:
-        said["environments"] = json.loads(ask("\nPaste the list of environments on one line, as shown above "))
     return v, said
 
 
