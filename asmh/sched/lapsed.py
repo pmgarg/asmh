@@ -35,10 +35,12 @@ import logging
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Command, Conflict, PreconditionFailed, ReadView, thaw
+from asmh.core.api import Command, Conflict, PreconditionFailed, ReadView, record_digest, thaw
+from asmh.sched.budget_raise import reopened_limits
 from asmh.sched.project import CONTROL_PLANE
 
 LAPSED = ("EXPIRED", "STALE")
+REOPEN_LIMITS = "reopen_limits"        # one record per failed task: the limits its owner stated before granting its escalation
 FINISHED = ("RETIRING", "RETIRED")
 WAITING_STATES = {("SPEC", "requirement"): ("PROPOSED",), ("ESCALATION", "task"): ("FAILED_TERMINAL", "SUSPENDED"),
                   ("ESCALATION", "side_effect_intent"): ("MISMATCH",)}
@@ -193,26 +195,52 @@ class LapsedQuestions:
             raise failed
         return out
 
+    def keep_limits(self, project_id: str, task_id: str, limits: Mapping[str, Any], owner: Mapping[str, str]) -> str | None:
+        """V-VB-03: the grant alone reopens the task within one maintenance round, so limits stated after it come too late. An
+        owner states them before: K4 reopen of a FAILED_TERMINAL task whose escalation is still open keeps the checked limits for
+        exactly this failure, and ``reopen_granted`` applies them with the grant. They grant nothing. A later statement replaces an
+        earlier one; another failure, whose digest differs, never uses them. Returns the open escalation, or None (nothing kept)."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", task_id)
+            if t is None or t.state != "FAILED_TERMINAL" or t.data.get("project_id") != project_id:
+                return None
+            digest = self.guards.current_digest(view, ("task", task_id))
+            ask = next((a.entity_id for a in view.projections("approval") if a.state == "REQUESTED" and a.data.get("kind") == "ESCALATION"
+                        and thaw(a.data.get("subject")) == {"type": "task", "id": task_id} and a.data.get("binds_digest") == digest), None)
+            if ask is None or digest is None:
+                return None
+            reopened_limits(view, t, limits)                         # refused now, not when the grant is given
+            old = view.projection(f"record:{REOPEN_LIMITS}", task_id)
+        rec = {"task": task_id, "failure": digest, "limits": {k: thaw(limits[k]) for k in ("max_attempts", "budget")}, "by": dict(owner),
+               "at": self.clock().isoformat()}
+        self.engine.put_record(REOPEN_LIMITS, task_id, rec, project_id=project_id, actor=dict(owner),
+                               idempotency_key=f"reopen-limits:{record_digest(rec)}", expected_version=0 if old is None else old.version)
+        return ask
+
     def reopen_granted(self, project_id: str) -> list[str]:
         """V-RD-01: the owner's GRANT of a FAILED_TERMINAL task's escalation reopens the task (K2 T17). T17 is a person's
         act, so it is recorded as the act of the person who granted, never of a service; T17's guard (approval_current)
         decides whether the grant answers THIS failure and is unexpired. Read from the committed approval, so a process
         lost between the grant and the reopening loses nothing, and one key per approval: a grant is used once. Returns
-        the reopened task ids."""
+        the reopened task ids. Limits an owner stated for this failure before the grant (`keep_limits`) are applied with it."""
         with self.engine.store.read() as u:
             view = ReadView(u)
             granted = [a for a in view.projections("approval") if a.state == "GRANTED" and a.data.get("kind") == "ESCALATION"
                        and a.data.get("project_id") == project_id and (a.data.get("subject") or {}).get("type") == "task"
                        and (a.data.get("approver") or {}).get("kind") == "human"]
-            rows = [(t, a.entity_id, thaw(a.data["approver"])) for a in granted
+            kept = {r.entity_id: thaw(r.data) for r in view.projections(f"record:{REOPEN_LIMITS}")}
+            rows = [(t, a.entity_id, thaw(a.data["approver"]), a.data["binds_digest"]) for a in granted
                     if (t := view.projection("task", a.data["subject"]["id"])) is not None
                     and t.state == "FAILED_TERMINAL" and t.data.get("project_id") == project_id
                     and self.guards.current_digest(view, ("task", t.entity_id)) == a.data.get("binds_digest")]
         out = []
-        for t, aid, who in rows:
+        for t, aid, who, digest in rows:
+            stated = kept.get(t.entity_id) or {}
+            limits = stated["limits"] if stated.get("failure") == digest else {}
             try:
                 self.engine.transition(Command("task", t.entity_id, "T17", t.version, {"kind": "human", "id": who["id"]},
-                                               f"approval-reopen:{aid}", project_id))
+                                               f"approval-reopen:{aid}", project_id, payload=limits))
                 out.append(t.entity_id)
             except (PreconditionFailed, Conflict):      # expired (asked again by ``sweep``), or the task moved on
                 continue

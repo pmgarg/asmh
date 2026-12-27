@@ -3,6 +3,7 @@
 The Pi runtime, the ASMH Pi extension, the shim, the harness tools, the sandbox and the B2 endpoints are real. Only
 the model is scripted (tests/dev/scripted_model.py), so these tests show the plumbing and enforcement, never model
 quality. The Pi image is built by tools/build_pi_image.sh when missing (pinned Node, Pi lockfile, pyflakes hash)."""
+import os
 import re
 import json
 import shutil
@@ -694,3 +695,25 @@ def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure(
     assert rt.failed_last_call()["class"] == "POLICY"
     rt.model_call({"start": 1, "end": 2, "status": 200, "error": None, "stop_reason": "end_turn"})
     assert rt.failed_last_call() is None
+
+
+@pytest.mark.parametrize("options, user", [("[name=seccomp,profile=builtin]", None), ("[name=seccomp,profile=builtin name=rootless]", "0:0")])
+def test_a_run_is_this_account_on_the_host_whatever_daemon_runs_it(monkeypatch, options, user):
+    """Shown for real on Dec 27 2026 with Docker 29.10 without root rights; the microVM launcher keeps the flags as they are."""
+    import subprocess
+    from asmh.adapters.container import compat
+    asked = []
+
+    def docker(args, timeout=60.0):
+        asked.append(list(args))
+        return subprocess.CompletedProcess(args, 0, options if args[0] == "info" else "", "")
+    monkeypatch.setattr(compat, "_run", docker)
+    own = f"{os.getuid()}:{os.getgid()}"
+    flags = compat.sandbox_flags(network="none", workspace=Path("/tmp"), workspace_mode="rw", bundle=None)
+    assert flags[flags.index("--user") + 1] == own
+    compat.start_detached("n", "image", ["true"], flags)
+    compat.run_once("image", ["true"], [*flags, "-e", "A=1"], 5.0)
+    for run in (a for a in asked if a[0] == "run"):
+        assert run[run.index("--user") + 1] == (user or own) and "ALL" in run and "no-new-privileges" in run
+    other = compat.for_daemon(["--user", "10001:10001"])
+    assert other == ["--user", "10001:10001"]

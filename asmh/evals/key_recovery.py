@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, workdirs
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, workdirs
 from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/1"
@@ -83,7 +83,11 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
     except (OSError, ValueError) as e:
         return [f"OWNER: no attestation of the key recovery ({type(e).__name__}: {ATTESTATION_FILE}): sign it ({_STEP})"]
     try:
-        said = verify_attestation(envelope, trust_of(), capability=KEY_RECOVERY, project=doc[OPERATIONS_PROJECT], now=now)
+        trust = trust_of()
+    except Unavailable as e:                                    # an outage says nothing about what the owner signed (V-UD-02)
+        return [f"the register of the owner's keys cannot be read now, so the attestation of the key recovery is not checked: {e}"]
+    try:
+        said = verify_attestation(envelope, trust, capability=KEY_RECOVERY, project=doc[OPERATIONS_PROJECT], now=now)
         if said.get("demonstration") != record_digest(demo):
             raise PolicyDenied("it names another demonstration")
         if not str(said.get("kept") or "").strip():

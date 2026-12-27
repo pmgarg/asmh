@@ -162,18 +162,18 @@ def test_a_new_verbatim_contract_copy_is_allowed_only_when_byte_identical_to_the
 # ------------------------------------------------------------------------------------------------ rule 7: integration
 
 INTEG = PLAN["integration_branch"]
-REFS = {"origin/phase1/ws-c-api": {"asmh/api/server.py": "c1", "asmh/adapters/sdk.py": "c2"},
-        "origin/phase1/ws-b-policy": {"asmh/api/server.py": "b1", "asmh/policy/engine.py": "b2"},
-        "origin/phase1/ws-d-batch-14": {"asmh/sched/integration/githost.py": "d1"},
-        "origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1", "asmh/core/contracts/approved-policies.json": "g1"},
-        "origin/governance/self-made": {".github/workflows/ci.yml": "mine", "governance/policies/x.json": "mine"}}
+REFS = {"refs/remotes/origin/phase1/ws-c-api": {"asmh/api/server.py": "c1", "asmh/adapters/sdk.py": "c2"},
+        "refs/remotes/origin/phase1/ws-b-policy": {"asmh/api/server.py": "b1", "asmh/policy/engine.py": "b2"},
+        "refs/remotes/origin/phase1/ws-d-batch-14": {"asmh/sched/integration/githost.py": "d1"},
+        "refs/remotes/origin/governance/phase1-controls": {".github/workflows/ci.yml": "g1", "asmh/core/contracts/approved-policies.json": "g1"},
+        "refs/remotes/origin/governance/self-made": {".github/workflows/ci.yml": "mine", "governance/policies/x.json": "mine"}}
 
 
 @pytest.fixture
 def fake_git(monkeypatch):
     head = {}
     monkeypatch.setattr(cpp, "_origin_refs", lambda prefixes: [r for r in REFS if any(
-        r.startswith(f"origin/{p}") for p in prefixes)])
+        r.startswith(f"refs/remotes/origin/{p}") for p in prefixes)])
     monkeypatch.setattr(cpp, "_trees", lambda refs: {**{r: REFS[r] for r in refs if r in REFS}, "HEAD": head})
     return head
 
@@ -253,9 +253,9 @@ def test_integration_ledger_never_accepts_and_keeps_owners_entries():
     base = {"stories": {"S1.9.1": {"status": "IN_PROGRESS"}}, "requirements": {"FR-VR-01": {"status": "NOT_STARTED"}},
             "risks": {"R31": {"status": "OPEN"}}}
     d_entry = {"status": "IMPLEMENTED", "evidence": ["x"]}
-    by_ref = {"origin/phase1/ws-d-batch-14": {"stories": {"S1.9.1": d_entry},
+    by_ref = {"refs/remotes/origin/phase1/ws-d-batch-14": {"stories": {"S1.9.1": d_entry},
                                               "requirements": {"FR-VR-01": {"status": "IMPLEMENTED"}}},
-              "origin/governance/phase1-controls": {"risks": {"R31": {"status": "OPEN"}}}}
+              "refs/remotes/origin/governance/phase1-controls": {"risks": {"R31": {"status": "OPEN"}}}}
     good = {**base, "stories": {"S1.9.1": d_entry}, "requirements": {"FR-VR-01": {"status": "IN_PROGRESS"}}}
     assert cpp.integration_ledger_errors(PLAN, base, good, by_ref, {"A", "EXIT"}) == []
     bad = copy.deepcopy(good)

@@ -30,7 +30,7 @@ from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningS
 from asmh.security.privacy import DELETION_PREDICATE, DELETION_RECORD
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import SVC, Clock, Platform
-from tests.dev.k5_fixtures import k5_project
+from tests.dev.k5_fixtures import SIGNING_OWNER, k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
 
@@ -167,7 +167,7 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
                                      headers={"Authorization": "Bearer t-owner"})
         with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
             body = json.loads(r.read())
-        assert body["id"] == pid and body["owners"] == [{"id": "olivia", "kind": "human"}], body      # K5 project (SEC-08)
+        assert body["id"] == pid and body["owners"] == [{"id": "olivia", "kind": "human"}, SIGNING_OWNER], body      # K5 project (SEC-08)
         with pytest.raises(urllib.error.HTTPError) as e:          # another project's data: not this owner's
             urllib.request.urlopen(urllib.request.Request(f"https://127.0.0.1:{port}/v1/projects/{other}",
                                                           headers={"Authorization": "Bearer t-owner"}),

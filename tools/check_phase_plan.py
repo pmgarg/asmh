@@ -280,11 +280,12 @@ def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
     return out
 
 
-GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
+ORIGIN = "refs/remotes/origin/"                             # full names only: git takes a TAG called origin/... before the branch (V-VB-02)
+GOVERNANCE_LINE = ORIGIN + "governance/phase1-controls"     # where approved governance changes are merged
 
 
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
-    r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short)", *[f"refs/remotes/origin/{p}" for p in prefixes]],
+    r = subprocess.run(["git", "for-each-ref", "--format=%(refname)", *[ORIGIN + p for p in prefixes]],
                        cwd=ROOT, capture_output=True, text=True)
     return [x for x in r.stdout.split() if x]
 
@@ -305,7 +306,7 @@ def file_owners(plan: dict, f: str) -> set[str]:
 
 
 def integration_errors(plan: dict, changes, base: str | None, head: str | None) -> list[str]:
-    ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"origin/{plan.get('integration_branch')}"]
+    ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"{ORIGIN}{plan.get('integration_branch')}"]
     gov_refs = [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]         # P0C-02: merged, not proposed
     if not ws_refs:
         return ["integration: no workstream branch tips are available to compare with (fail closed; fetch them)"]
@@ -320,7 +321,7 @@ def integration_errors(plan: dict, changes, base: str | None, head: str | None) 
             return gov_refs
         if not owners:
             return ws_refs + gov_refs
-        return [r for r in ws_refs if any(re.match(rf"^origin/phase\d+/ws-{o.lower()}-", r) for o in owners)] + gov_refs
+        return [r for r in ws_refs if any(re.match(rf"^{ORIGIN}phase\d+/ws-{o.lower()}-", r) for o in owners)] + gov_refs
 
     errors = []
     for f, st in changes:
@@ -342,7 +343,7 @@ def integration_errors(plan: dict, changes, base: str | None, head: str | None) 
 
 def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]:
     errs = []
-    gov = [v for r, v in by_ref.items() if r.startswith("origin/governance/")]
+    gov = [v for r, v in by_ref.items() if r.startswith(ORIGIN + "governance/")]
     for group in ("risks", "phase_reviews", "baseline"):
         if after.get(group) != before.get(group) and not any(v.get(group) == after.get(group) for v in gov):
             errs.append(f"integration ledger: {group} differs from the merged governance line")
@@ -368,8 +369,8 @@ def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]
             w = owner.get(k)
             if group == "stories" and w in authors:
                 continue
-            refs = [r for r in by_ref if w is None or r.startswith("origin/governance/")
-                    or re.match(rf"^origin/phase\d+/ws-{(w or '').lower()}-", r)]
+            refs = [r for r in by_ref if w is None or r.startswith(ORIGIN + "governance/")
+                    or re.match(rf"^{ORIGIN}phase\d+/ws-{(w or '').lower()}-", r)]
             if not any((by_ref[r].get(group, {}).get(k)) == a.get(k) for r in refs):
                 errs.append(f"integration ledger: {group} {k} is not the entry of any branch of its owner {w}")
     return errs
@@ -411,8 +412,9 @@ def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
 
 def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None,
                   target: str = "") -> list[str]:
-    """`target`: the branch the change goes to. Into a governance/* branch the owner reviews the protected paths there,
-    so rule 5b does not apply."""
+    """`target`: the branch the change goes to. Into the governance line, and only there (V-VE-05), the owner reviews the protected
+    paths in that pull request, so rule 5b does not apply."""
+    into_line = ORIGIN + target == GOVERNANCE_LINE
     errors: list[str] = []
     phase = plan["phase"]
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
@@ -432,12 +434,12 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
         code = [f for f, _ in changes if f.startswith("asmh/") and not any(_under(f, p) for p in plan["protected_paths"])]
         errors += [f"{f}: product code on a governance branch (use the owning workstream branch)" for f in code]
         # P0C-02: a governance/* branch is a proposal for the governance line; into another branch it brings what was merged there
-        return errors if not target or re.match(pats["governance"], target) else errors + protected_copy_errors(plan, changes, head)
+        return errors if not target or into_line else errors + protected_copy_errors(plan, changes, head)
     m = re.match(rf"^phase{phase}/ws-([a-z0-9]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]
     if not m:                                           # not a phase branch: the global rules and rule 5b
-        if pats and re.match(pats["governance"], target):
+        if into_line:
             return errors
         return errors + protected_copy_errors(plan, changes, head)
     w = m.group(1).upper()
@@ -524,12 +526,15 @@ def main(argv=None) -> int:
         errors += [why for _kind, why in gaps]
     else:
         print("".join(f"{kind}: {why}\n" for kind, why in gaps), end="")
+    if a.changed and a.changed[0].startswith("origin/"):
+        print(f"FAIL: the base {a.changed[0]!r} is no full name (refs/remotes/{a.changed[0]}): a tag of the same name could stand for it")
+        return 1
     if a.changed:
         m = re.match(r"^phase(\d+)/", a.branch)
         plan = plans.get(int(m.group(1)) if m else 0) or plans[min(plans)]
         base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
         errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1],
-                                target=a.changed[0].removeprefix("origin/"))
+                                target=a.changed[0].removeprefix(ORIGIN))
     for e in dict.fromkeys(errors):
         print("FAIL:", e)
     print("PHASE PLAN CHECK:", "FAIL" if errors else "PASS")

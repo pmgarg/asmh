@@ -153,6 +153,46 @@ def test_the_production_rule_matches_the_ci_workflow_step_names():
     assert RE.ci_stage({"shard": 2, "conclusion": "cancelled", "steps": real_steps(2)}) == "CANCELLED"
 
 
+def _queued(gh, run=802, **other):
+    """What GitHub lists for a shard of run 51919061270 (cancelled in the queue, 2026-12-26); it has no log for it."""
+    gh.jobs[(run, 1)][0].update({"status": "completed", "conclusion": "cancelled", "runner_id": 0, "runner_name": "", "steps": [], **other})
+    job, real = gh.jobs[(run, 1)][0]["id"], gh.__class__.__call__
+
+    def fetch(path):
+        if path.endswith(f"/actions/jobs/{job}/logs"):
+            raise OSError("gh: Not Found (HTTP 404)")
+        return real(gh, path)
+    return fetch
+
+
+def test_a_shard_cancelled_before_it_got_a_machine_does_not_make_the_commit_unreadable(repo):
+    """P0D-02, commit ba9dba72: the push run was cancelled in the queue, the dispatched run passed. Before: ingest-ci refused the
+    whole commit for the missing log, for good (the old attempt stays in GitHub's history)."""
+    fetch = _queued(_shape(repo))
+    out = ingest_ci(repo, 801, fetch)
+    assert out["refused"] == [] and [r["ci"]["shard"] for r in out["recorded"]] == [0], out
+    assert (_entry(repo)["stage"], _entry(repo)["steps"], _entry(repo)["log_sha256"]) == ("CANCELLED", [], None)
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
+    assert [(x["run_id"], x["stage"]) for x in out["inventory"]["cancelled_executions"]] == [(802, "CANCELLED")]
+    assert RE.verify_ci(repo.root, repo.root / EXEC, fetch=fetch)["problems"] == []
+
+
+@pytest.mark.parametrize("other", [{"runner_id": 21}, {"runner_name": "GitHub Actions 21"}, {"runner_id": None}, {"runner_id": False}, {"runner_name": None},
+                                   {"steps": None}, {"conclusion": "failure"}, {"conclusion": "timed_out"}, {"status": "in_progress"}],
+                         ids=lambda o: "-".join(f"{k}={v}" for k, v in o.items()))
+def test_a_job_without_a_log_that_may_have_run_is_still_refused(repo, other):
+    """Y10 NEGATIVE: only GitHub's own answer that no machine was given says that nothing ran; its failing tests would be unknown."""
+    with pytest.raises(RE.CIRefused, match="its failing tests would be unknown|has not finished|not completed"):
+        ingest_ci(repo, 801, _queued(_shape(repo), **other))
+
+
+def test_the_entry_of_a_queued_job_cannot_be_claimed_for_one_with_steps(repo):
+    assert RE.ci_stage({"shard": 0, "conclusion": "cancelled", "steps": [], "runner": {"id": 0, "name": ""}}) == "CANCELLED"
+    for entry in ({"steps": []}, {"steps": [], "runner": {"id": 7, "name": "x"}}, {"steps": real_steps(0, test="failure"), "runner": dict(RE.NO_RUNNER)},
+                  {"steps": None, "runner": dict(RE.NO_RUNNER)}):
+        assert RE.ci_stage({"shard": 0, "conclusion": "cancelled", **entry}) == "FAILED", entry
+
+
 # ------------------------------------------------------------------------------------------- fail closed
 
 @pytest.mark.parametrize("test,status", [("cancelled", "completed"), ("failure", "completed"),

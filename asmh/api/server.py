@@ -31,7 +31,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Unavailable, ValidationError,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError,
                            entity_k5_record, new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
 from asmh.req.api import request_ref_for, request_ref_of
@@ -505,8 +505,27 @@ class ApiApp:
                           payload=dict(req.body))
 
     def h_post_v1_projects_projectid_tasks_id_reopen(self, req: Request) -> Response:
-        """K2 T17: attempt.reset applies `max_attempts` and `budget` of the body in the transition's transaction, or refuses it."""
-        return self._fire("task", req.params["id"], "T17", req, guard_inputs=dict(req.body), payload=dict(req.body))
+        """K2 T17: attempt.reset applies `max_attempts` and `budget` of the body in the transition's transaction, or refuses it.
+        V-VB-03: the plane reopens the task itself soon after the owner's grant. Limits that come later are refused, and the answer says
+        so and names those in force; limits that come before the grant are kept and applied with it (412: not reopened yet)."""
+        tid = req.params["id"]
+        try:
+            return self._fire("task", tid, "T17", req, guard_inputs=dict(req.body), payload=dict(req.body))
+        except PreconditionFailed as e:
+            keep = self.c.get("reopenings")
+            ask = keep.keep_limits(req.project_id, tid, req.body, req.actor) if keep is not None else None
+            if ask is None:
+                raise
+            raise PreconditionFailed(f"the task is not reopened: its escalation {ask} is not granted. Your limits (max_attempts and "
+                                     f"budget) are kept and apply when it is granted", **e.extensions) from None
+        except Conflict as e:
+            t = self._get("task", tid, req.project_id)
+            if t.state == "FAILED_TERMINAL":
+                raise
+            now = thaw(t.data)
+            raise Conflict(f"your limits were not taken: the task is {t.state}, not FAILED_TERMINAL. In force are max_attempts "
+                           f"{now.get('max_attempts')} and budget {now.get('budget')}. A reopening's limits are stated before its "
+                           f"escalation is granted, by the same request", **e.extensions) from None
 
     def h_get_v1_projects_projectid_runs_runid(self, req: Request) -> Response:
         return Response(200, _view(self._get("execution_run", req.params["runId"], req.project_id)))

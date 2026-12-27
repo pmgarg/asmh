@@ -951,6 +951,17 @@ def _inventory(fmt: str, workflow: str, head: str, runs: list[dict]) -> dict:
     return inv
 
 
+NO_RUNNER = {"id": 0, "name": ""}                       # what GitHub's job listing says of a job that waits for a machine
+
+
+def _no_machine(j: dict) -> bool:
+    """P0D-02: a job that was cancelled while it waited for a machine, as GitHub lists it: completed, cancelled, runner_id 0,
+    no runner name, no step. GitHub keeps no log for it (HTTP 404), and nothing of it ran. An answer that leaves one of
+    these fields out is not that (fail closed: its log is then asked for)."""
+    return (j.get("status"), j.get("conclusion")) == ("completed", "cancelled") and j.get("steps") == [] \
+        and type(j.get("runner_id")) is int and {"id": j["runner_id"], "name": j.get("runner_name")} == NO_RUNNER
+
+
 def ci_stage(sh: dict) -> str:
     """Stage of one python-shard job execution of the CI attempt inventory (checkpoint 28, Y10; mirrors kvm_stage):
       SUCCESS    conclusion success
@@ -960,7 +971,7 @@ def ci_stage(sh: dict) -> str:
                  ("... shard N/"), completed and `skipped`; every step before it completed and success / skipped /
                  cancelled (none failed); every step after it skipped, or GitHub's own post steps ("Complete job",
                  "Post Run ...") or the workflow's `if: always()` upload-artifact step (it uploads the report, runs no
-                 test)
+                 test); or the job never got a machine (_no_machine): GitHub names no runner and lists no step for it
       FAILED     anything else, fail closed: any other conclusion (failure, timed_out, skipped, ...), the steps absent /
                  empty / malformed, the test step missing, renamed, of another shard or listed twice, a test step that
                  started (in progress, cancelled, failure, success), a failed step before it, a step run after it
@@ -971,6 +982,8 @@ def ci_stage(sh: dict) -> str:
     if c == "success":
         return "SUCCESS"
     steps, k = sh.get("steps"), sh.get("shard")
+    if c == "cancelled" and steps == [] and sh.get("runner") == NO_RUNNER:
+        return "CANCELLED"                                  # P0D-02: cancelled in the queue, nothing ran
     if c != "cancelled" or not isinstance(steps, list) or not steps or type(k) is not int:
         return "FAILED"
     if any(not isinstance(x, dict) or type(x.get("number")) is not int or not isinstance(x.get("name"), str)
@@ -1012,7 +1025,7 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
     """The candidate's CI attempt history as GitHub lists it (CP25-05): every run of CI_REPO's CI_WORKFLOW for the
     exact head SHA whose event tests the head commit (push, schedule, workflow_dispatch: `_head_runs`), every attempt
     1..run_attempt of each, each attempt's python-shard jobs (a job of an earlier attempt listed again by a re-run, same
-    name and timestamps, is `carried_from` that attempt), and for every failed shard job that ran, the failing nodes its
+    name and timestamps, is `carried_from` that attempt), and for every failed shard job that got a machine, the failing nodes its
     GitHub job log names, with its GitHub step list and stage (`ci_stage`, Y10). Refused (CIRefused) when the answer
     is incomplete (a truncated listing, an unfinished run, an attempt or a failed job's log that cannot be read) or not
     this repository's workflow. A pull-request run (GitHub's
@@ -1041,7 +1054,10 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
                 entry = {"shard": k, "job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
                          "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
                          "carried_from": carried, "failed_nodes": None, "log_sha256": None}
-                if carried is None and j.get("conclusion") != "success":
+                if carried is None and _no_machine(j):
+                    entry.update(failed_nodes=[], steps=[], runner=dict(NO_RUNNER))
+                    entry["stage"] = ci_stage(entry)
+                elif carried is None and j.get("conclusion") != "success":
                     try:
                         log = fetch(f"repos/{CI_REPO}/actions/jobs/{j.get('id')}/logs")
                     except Exception as ex:   # noqa: BLE001 - an unreadable failure is a missing attempt record

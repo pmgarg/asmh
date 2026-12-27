@@ -11,6 +11,8 @@ REQUEST_REF = {"artifact_id": "art_" + "0" * 26, "digest": "sha256:" + "0" * 64}
 BUDGET = {"tokens": 1_000_000, "cost_usd": 10.0, "wall_seconds": 36_000}
 ROLE_OF = {"DISCOVERY": "planner", "ELICITATION": "planner", "PLANNING": "planner", "RESEARCH": "research",
            "VERIFICATION_JOB": "verifier"}
+# V-VD-01: a signed owner operation counts only from an owner the project was created with; this is owner_signing.owner_key's
+SIGNING_OWNER = {"id": "olivia-owner", "kind": "human"}
 PRE_SPEC = ("DISCOVERY", "ELICITATION", "PLANNING", "RESEARCH")
 FILLER_REQ = "req_" + "0" * 26
 KIND_OF = {"builder": "IMPLEMENTATION", "planner": "PLANNING", "research": "RESEARCH", "verifier": "VERIFICATION_JOB"}
@@ -22,7 +24,8 @@ def k5_project(**data: Any) -> dict[str, Any]:
     owner = data.get("owner")
     out = {"name": "test project", "scope": "test scope", "kind": "GREENFIELD", "risk_class": "LOW",
            "on_hold": False,
-           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"}]}
+           "owners": [{"id": owner if isinstance(owner, str) and owner else "owner", "kind": "human"},
+                      dict(SIGNING_OWNER)]}
     if data.get("request_accepted") is True:
         out["request_ref"] = dict(REQUEST_REF)      # an accepted request is always recorded with its reference
     out.update(data)
