@@ -503,13 +503,18 @@ class VerificationController:
                                 note="verification controller: empty obligation set (non-build task)")
         return obs
 
-    def complete(self, task_id: str) -> dict:
+    def complete(self, task_id: str, *, again: bool = False) -> dict:
         """K2 T12 (VERIFYING -> SUCCEEDED, trigger verifier.done) as the controller, once an obligation set of the current
-        run is recorded. The composed guards decide; a refusal is returned with its failed guards, never retried around."""
+        run is recorded. The composed guards decide; a refusal is returned with its failed guards, never retried around.
+        ``again``: a later turn over a task refused before looks first and records no second rejection: an event per round
+        would pass for progress, so a run that only waits for a person would never be seen waiting."""
         p = self._task(task_id)
+        cmd = Command("task", task_id, "T12", p.version, dict(CONTROLLER),
+                      f"T12:{task_id}:{p.data.get('current_run_id')}", p.data["project_id"])
+        if again and (failed := self.engine.check(cmd)):
+            return {"task": task_id, "action": "T12_REFUSED", "reason": "T12: guard failed", "failed": [str(f) for f in failed]}
         try:
-            self.engine.transition(Command("task", task_id, "T12", p.version, dict(CONTROLLER),
-                                           f"T12:{task_id}:{p.data.get('current_run_id')}", p.data["project_id"]))
+            self.engine.transition(cmd)
         except PreconditionFailed as e:
             return {"task": task_id, "action": "T12_REFUSED", "reason": str(e),
                     "failed": thaw(e.extensions.get("failed"))}
@@ -525,15 +530,15 @@ class VerificationController:
         outage: BaseException | None = None      # SW2-05: an outage met for one task: raised once the others had theirs
         self.recover(project_id)                 # CP16-01: no STARTED attempt outlives a controller crash unrecorded
         for tid in self.settled_unfinished(project_id):
-            # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
-            # controller stopped between recording and T12, or an earlier T12 was refused without a route)
+            # a task whose obligation set of the current run is recorded but which is still VERIFYING (the controller
+            # stopped between recording and T12, a person had to decide first, or an earlier T12 was refused without a route)
             if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
                 # checkpoint 23 F-core-03 audit: an escalated verification is not completed either until released
                 out.append({"task": tid, "action": "HELD",
                             "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
                 continue
             try:
-                res = self.complete(tid)
+                res = self.complete(tid, again=True)
                 if res["action"] == "T12_REFUSED":
                     res = self._route_or_wait(project_id, tid, res)
             except (ExecutorUnavailable, Outage, OSError, subprocess.SubprocessError) as e:
@@ -587,6 +592,8 @@ class VerificationController:
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
+                    if res["action"] == "T12_REFUSED":
+                        res = self._route_or_wait(project_id, tid, res)
             except Outage as e:
                 outage = outage or e
                 continue
@@ -626,7 +633,9 @@ class VerificationController:
         # checkpoint 23 F-core-03 N1: an ERROR, a refused T12 left unrouted or a ROUTE_ERROR is no progress: it counts
         # toward the bound like WAITING and never resets it (an alternating WAITING / error task is still escalated)
         if res.get("action") in COUNTED_VERIFICATION_WAITS:
-            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid})
+            # a standing refusal is bounded by the clock alone: a record per round would pass for progress, and a trial with
+            # nothing left to do would run to its round limit instead of saying STALLED
+            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid}, count=not res.get("standing"))
             res = dict(res, bound=b)
             if b["action"] != "WAIT_COUNTED":
                 res["action"] = b["action"]
@@ -651,6 +660,8 @@ class VerificationController:
         if unaudited:
             return dict(res, action="WAITING", monitor=unaudited,
                         reason=f"T12 refused while the builder run has no trusted trajectory audit: {unaudited}")
+        if self._task(task_id).data.get("kind") not in BUILD_TASK_KINDS:
+            return dict(res, standing=True)      # no candidate, so nothing to repair: the refusal stands until a recorded fact changes
         res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
         return res
 
@@ -681,8 +692,9 @@ class VerificationController:
                 "limit": MAX_VERIFY_ERRORS}
 
     def settled_unfinished(self, project_id: str) -> list[str]:
-        """Build tasks of the project still VERIFYING whose current run already has the controller's obligation set
-        (and was not stopped): T12 must be decided for them, then the failure route if refused. Checkpoint 30 cold
+        """Tasks of the project still VERIFYING whose current run already has the controller's obligation set (and was not
+        stopped): T12 must be decided for them, then the failure route if refused. A task that is no build is one of them:
+        a discovery refused only until the owner answered was never looked at again. Checkpoint 30 cold
         review C1 (finding 5): the controller's OWN record (obligation_set_problem, as the T12 guard), not a set whose
         `by` merely names it."""
         out = []
@@ -690,7 +702,7 @@ class VerificationController:
             view = ReadView(u)
             for t in u.projections.list("task"):
                 d = t.data
-                if t.state != "VERIFYING" or d.get("project_id") != project_id or d.get("kind") not in BUILD_TASK_KINDS:
+                if t.state != "VERIFYING" or d.get("project_id") != project_id:
                     continue
                 obs, stop = d.get("obligation_set"), d.get("verification_stop")
                 run_id = d.get("current_run_id")
