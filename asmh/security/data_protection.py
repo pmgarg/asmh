@@ -45,6 +45,7 @@ _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_mo
 _PROJECT_MEMORY = ("memory_entry", "note")
 _TEST_DATA = ("test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
 _EVIDENCE_AUDIT = (
+    "content_expiry",      # SEC-01: the deletion of content at the end of its retention period (asmh.sched.content_expiry)
     "ai_model", "backup", "budget_account", "budget_reservation", "capability_register", "checkpoint", "claim_ledger",
     "credential_revocation", "defect_ticket", "deletion_proof", "dependency_admission",
     "dependency_admission_revocation", "dependency_proposal", "dependency_version", "gate_status",

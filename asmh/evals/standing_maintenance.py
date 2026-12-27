@@ -39,6 +39,8 @@ class NoSigner:
     """The lifecycle manager's signing service where none is deployed: a deletion that needs a proof fails, and with it its job;
     backups, drills and checks do not need one."""
 
+    absent = True             # so a deletion is refused before anything is destroyed (asmh.sched.content_expiry)
+
     def sign(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
         raise Unavailable("no signing service for deletion proofs is given to this maintenance (--signer): nothing was deleted")
 
@@ -114,7 +116,9 @@ def deployment_problems(state_root: str | os.PathLike, config: str | os.PathLike
     from asmh.security.api import unencrypted_paths
     doc, bad = data_protection_config_problems(config, checkout=checkout)
     if doc is not None and not bad:
+        from asmh.evals import key_recovery
         bad = unencrypted_paths({k: doc[k] for k in PATH_KEYS}, status=encryption_status)
+        bad += key_recovery.custody_problems(doc, encryption_status=encryption_status)
     root = Path(state_root).expanduser()
     if not root.is_dir():
         bad.append(f"the state root {root} does not exist: is the data volume open?")
@@ -168,28 +172,29 @@ def backups(config: str | os.PathLike, *, checkout: Path | str | None = None) ->
     return sorted(out, key=lambda b: (str(b["log"]), b["events"], b["taken_at"]))
 
 
-def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None
-            ) -> dict[str, Any]:
+def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None,
+            keys: tuple[bytes, bytes] | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
-    deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written."""
+    deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
+    `keys`: (custodian key, wrapping key) to use instead of the deployment's files (asmh.evals.key_recovery.demonstrate)."""
     from asmh.security.api import KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
     doc = _config(config, checkout)
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
         raise ValidationError(f"{backup!r} is no backup of this deployment")
-    custodian, master = key_bytes(doc)
+    custodian, master = keys or key_bytes(doc)
     custody = KmsCustody(doc["kms_custody_root"], custodian, master=master)
     bad = custody.unreadable()
     if len(bad) == len(custody.backups()):
         raise PolicyDenied("no KMS custodian copy opens with the custodian key: the backup stays sealed")
-    keys: list[str] = []
+    held: list[str] = []
 
     def cipher(clean: Path, _manifest: Mapping[str, Any]) -> Any:
-        keys.append(str(custody.holding(logged_projects(clean / "state.db"))))
-        return ProjectCipher(custody.restore(keys[0], clean / "kms.sqlite"))
+        held.append(str(custody.holding(logged_projects(clean / "state.db"))))
+        return ProjectCipher(custody.restore(held[0], clean / "kms.sqlite"), trust_destroyed=True)
     shipped = shipped_path(doc["backups_root"], b / "state.db")
     out = restore_backup(b, dest, shipped=shipped if shipped is not None and shipped.is_file() else None, cipher=cipher)
-    out["keys"], out["keys_unreadable"] = keys[0], bad
+    out["keys"], out["keys_unreadable"] = held[0], bad
     dest = Path(dest)
     (dest / "data").mkdir(mode=0o700)
     (dest / "data.db").rename(dest / "data" / "protected.sqlite")

@@ -65,13 +65,38 @@ def _json(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True).encode("utf-8")
 
 
+def stored_content(path: str | os.PathLike) -> list[tuple[str, Any]]:
+    """(test handle, stored value) of every content value of a protected test store file, as it lies there."""
+    with closing(sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)) as c:
+        rows = [(h, v) for h, *vs in c.execute("SELECT handle, record, body, authored_by FROM tests") for v in vs]
+        rows += [r for t, col in (("disputes", "dispute"), ("notes", "notes")) for r in c.execute(f"SELECT handle, {col} FROM {t}")]
+    return [(h, v) for h, v in rows if v is not None]
+
+
 def unsealed_content(path: str | os.PathLike) -> int:
     """How many content values of a protected test store file are stored in clear."""
     from asmh.security.api import is_sealed_bytes
-    with closing(sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)) as c:
-        rows = [v for row in c.execute("SELECT record, body, authored_by FROM tests") for v in row]
-        rows += [v for t, col in (("disputes", "dispute"), ("notes", "notes")) for (v,) in c.execute(f"SELECT {col} FROM {t}")]
-    return sum(1 for v in rows if v is not None and not is_sealed_bytes(v))
+    return sum(1 for _h, v in stored_content(path) if not is_sealed_bytes(v))
+
+
+def retire_store(path: str | os.PathLike, scope: str) -> bool:
+    """SEC-01: the retention period of the tests in this file ended (`scope`: what they are sealed under; its key is destroyed).
+    The content is deleted; the ids, digests and the access log stay for the audit, in a file beside it that no plane
+    opens as a store. A project that goes on begins a new store. False: nothing in the file is under that scope."""
+    from asmh.security.api import ProjectCipher
+    p = Path(path)
+    old = p.with_name(f"{p.name.split('.', 1)[0]}.expired-tests.{scope.rsplit('/', 1)[1]}.sqlite")
+    if p.is_file() and any(ProjectCipher.header(v).get("scope") == scope for _h, v in stored_content(p)):
+        with closing(sqlite3.connect(p, isolation_level=None)) as c:
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            c.execute("PRAGMA journal_mode=DELETE")                      # one file, without a log beside it
+        os.replace(p, old)
+    if not old.is_file():
+        return False
+    with closing(sqlite3.connect(old, isolation_level=None)) as c:
+        c.executescript("BEGIN IMMEDIATE; UPDATE tests SET record='', body=x'', authored_by=NULL; DELETE FROM disputes; "
+                        "DELETE FROM notes; COMMIT; VACUUM;")
+    return True
 
 
 def store_path(root: str | os.PathLike, project_id: str) -> Path:
@@ -127,7 +152,8 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     def _put(self, handle: str, column: str, data: bytes) -> Any:
         """The stored form of a content column: sealed bytes under a cipher, else the value itself."""
         if self.cipher is not None:
-            return self.cipher.seal(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, data)
+            return self.cipher.seal(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, data,
+                                    scope=self.cipher.state_scope(self.project_id, "TEST_DATA"))
         return data if column == "body" else data.decode("utf-8")
 
     def _get(self, handle: str, column: str, stored: Any) -> bytes:
@@ -299,4 +325,5 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
     return s
 
 
-__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "store_path", "unsealed_content"]
+__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "retire_store", "store_path", "stored_content",
+           "unsealed_content"]

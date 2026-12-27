@@ -18,7 +18,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         verify against the current registry and register (HMAC: the verifier needs the key)
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
-  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
+  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|CHANGES_REQUESTED --decision-ref REF --out FILE
         [--protocol YAML]
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
@@ -182,6 +182,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
         --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project prj_... --status key-recovery.json
+        --target kept=TEXT --ref REF --credential-file PATH --out key-recovery.signed.json
+        SEC-09: you made the recovery copy of the wrapping keys, tried it (tools/restore.md) and keep it where TEXT says. The signed
+        file goes beside the runner's data-protection file and counts until one of the two keys changes.
         SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
         exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
         directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
@@ -760,10 +764,10 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE
-    if args.operation not in OWNER_OPERATIONS.get(args.capability, ()):
-        raise ValidationError(f"no operation {args.capability} {args.operation}; one of "
-                              f"{ {k: list(v) for k, v in OWNER_OPERATIONS.items()} }")
+    from asmh.policy.api import ATTESTATIONS, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE
+    known = {**OWNER_OPERATIONS, **ATTESTATIONS}
+    if args.operation not in known.get(args.capability, ()):
+        raise ValidationError(f"no operation {args.capability} {args.operation}; one of { {k: list(v) for k, v in known.items()} }")
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
@@ -772,6 +776,13 @@ def owner_operation_predicate(args, now) -> dict:
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
     bound = {}
+    if args.capability == KEY_RECOVERY:
+        from asmh.evals.key_recovery import attestation_target
+        if set(target) != {"kept"} or not args.status:
+            raise ValidationError(f"{KEY_RECOVERY} names --target kept=<where you keep the copy> and --status key-recovery.json")
+        project, target = attestation_target(args.status, target["kept"])
+        if project != args.project:
+            raise ValidationError(f"the demonstration is of the operations project {project}, not {args.project}")
     if args.capability in PLANE_OPERATIONS:
         plane, entry = _plane_status(args)
         want = {"reason", "scope"} if args.capability == LEGAL_HOLD else {"reason"}
@@ -894,7 +905,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--reason", required=True)
     p = sub.add_parser("protocol-review")
     p.add_argument("--credential-file")
-    p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
+    p.add_argument("--decision", required=True, choices=("APPROVED", "CHANGES_REQUESTED"))          # asmh.evals.protocol.REVIEW_DECISIONS
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
     p.add_argument("--scope", action="append", default=[], metavar="reservation:NAME", help="a paid run the approval is for (repeatable)")

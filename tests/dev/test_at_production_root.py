@@ -36,6 +36,7 @@ from tests.dev.test_integration_flow import DIRECTORY, SVC, Clock, evidence, sto
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import p  # noqa: F401 (fixture)
 from tests.dev.k5_fixtures import k5_project
+from tests.dev.key_recovery_fixture import attest, new_key
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,7 +58,7 @@ def _fake_host(tmp, entries):
 
 class Deployment:
     """What the owner provides, synthetically: one dm-crypt volume for the data (`enc`), a separate one for the KMS
-    custodian (`custody`), the custodian key file (0600, 32 random bytes) and the data-protection file."""
+    custodian (`custody`), the two key files (0600, 32 random bytes), the attested recovery and the data-protection file."""
 
     def __init__(self, tmp: Path):
         tmp = Path(os.path.realpath(tmp))
@@ -68,17 +69,17 @@ class Deployment:
                                               (str(self.enc), "253:0", "CRYPT-LUKS2-0123abcd-asmh"),
                                               (str(self.custody), "253:4", "CRYPT-LUKS2-4567ef01-custody")])
         self.status = functools.partial(encryption_status, **self.host)
-        self.key = self.etc / "kms-custodian.key"
-        self.key.write_bytes(os.urandom(D.CUSTODIAN_KEY_BYTES))           # synthetic: never a deployment key
-        os.chmod(self.key, 0o600)
+        self.key = new_key(self.custody / "kms-custodian.key")            # synthetic: never a deployment key
+        self.wrapping_key = new_key(self.custody / "kms-wrapping.key")
         self.ops = new_id("prj")
         self.doc = {"format": D.DATA_PROTECTION_FORMAT, "operations_project": self.ops,
                     "data_root": str(self.enc / "data"), "backups_root": str(self.enc / "backups"),
                     "drills_root": str(self.enc / "drills"), "evidence_root": str(self.enc / "evidence"),
                     "artifacts_root": str(self.enc / "artifacts"), "logs_dir": str(self.enc / "logs"),
                     "temp_dir": str(self.enc / "tmp"), "kms_custody_root": str(self.custody / "kms"),
-                    "kms_custodian_key_file": str(self.key)}
+                    "kms_custodian_key_file": str(self.key), "kms_master_key_file": str(self.wrapping_key)}
         self.config = self.write(self.doc)
+        attest(self.config, self.doc)
 
     def write(self, doc, name="data-protection.json"):
         p = self.etc / name
