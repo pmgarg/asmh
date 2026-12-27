@@ -220,7 +220,7 @@ class ExperimentWorkspaces:
         """{metrics, problem, commit, exit, output_digest, inputs}: the metrics the reported commands produce again, or none and
         why. A replay shows that the commands give these numbers again, not that they compute them: a command that copies a
         committed file does too. `inputs` (see `_inputs`) lets the person and the independent checker see which it was.
-        Unavailable: the sandbox itself did not start, which says nothing about the spike."""
+        Unavailable: the sandbox itself did not start or did not answer, which says nothing about the spike."""
         rec = self.record(task_id)
         out: dict[str, Any] = {"metrics": [], "commit": commit, "exit": None, "output_digest": None, "inputs": []}
         if rec is None:
@@ -254,6 +254,8 @@ class ExperimentWorkspaces:
                                      *map(str, report["commands"])], flags, self.replay_timeout_s + 60)
             if code == 125:
                 raise Unavailable(f"the replay sandbox did not start: {text[:300]}")
+            if (code, text) == (124, "timeout"):       # the runtime's own limit: the commands' limit inside, a minute shorter, never ended them
+                raise Unavailable("the replay sandbox did not end, not even at the time limit of its commands")
             out.update(exit=code, output_digest="sha256:" + hashlib.sha256(text.encode()).hexdigest())
             if code != 0:
                 return {**out, "problem": f"the reported commands ended with exit code {code}"}

@@ -123,21 +123,22 @@ class TrajectoryControl:
             return None                                              # unreadable inputs: nothing to approve
         return {"artifact_digests": ds} if ds else None
 
-    def human_wait(self, task_id: str) -> str | None:
+    def human_wait(self, task_id: str, view: Any = None) -> str | None:
         """Why T12 of the task waits for a person: no usable environment registry, or a MANDATORY trajectory FAIL whose
         review is not decided. A DENIED review waits for nobody: the verification then takes its failure route."""
-        with self.cp.store.read() as u:
-            view = ReadView(u)
-            t = view.projection("task", task_id)
-            pid = t.data.get("project_id") if t is not None else None
-            try:
-                if pid is None or not self.failures(view, task_id):
-                    return None
-            except RegistryMissing as e:
-                return str(e)
-            except ValidationError:
+        if view is None:
+            with self.cp.store.read() as u:
+                return self.human_wait(task_id, ReadView(u))
+        t = view.projection("task", task_id)
+        pid = t.data.get("project_id") if t is not None else None
+        try:
+            if pid is None or not self.failures(view, task_id):
                 return None
-            state = standing(self.cp, view, pid, (SUBJECT, task_id), "owner")[0]
+        except RegistryMissing as e:
+            return str(e)
+        except ValidationError:
+            return None
+        state = standing(self.cp, view, pid, (SUBJECT, task_id), "owner")[0]
         return f"trajectory review of {task_id} is {state or 'not asked yet'}" if state not in ("GRANTED", "DENIED") else None
 
     def refused(self, task_id: str) -> str | None:
@@ -152,10 +153,11 @@ class TrajectoryControl:
             denied = failing and standing(self.cp, view, t.data.get("project_id"), (SUBJECT, task_id), "owner")[0] == "DENIED"
         return f"the owner denied the trajectory review of {task_id}: {[f['id'] for f in failing]}" if denied else None
 
-    def stands(self, task_id: str) -> bool | None:
+    def stands(self, task_id: str, view: Any = None) -> bool | None:
         """Whether the work of a lost run may end its task (asmh.sched.accepted_work), as T12 would judge it: True; None: a person
         decides first; False: they said no, or it cannot be judged."""
-        return True if not self.cp.trajectory_of(task_id) else None if self.human_wait(task_id) else False
+        bad = self.cp.trajectory_of(task_id) if view is None else self.cp._trajectory(view, task_id)
+        return True if not bad else None if self.human_wait(task_id, view) else False
 
     def step(self, project_id: str) -> list[dict]:
         out = []

@@ -373,8 +373,10 @@ class Scheduler:
                  rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
                  on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
                  call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-                 hold: Callable[[], Any] | None = None, run_stands: Callable[[str], bool | None] | None = None):
+                 hold: Callable[[], Any] | None = None, run_stands: Callable[[str], bool | None] | None = None,
+                 experiment_over: Callable[[ReadView, Any], str | None] | None = None):
         self.engine, self.project_id = engine, project_id
+        self.experiment_over = experiment_over # phase 2 (asmh.sched.experiments): why a research experiment ends now; None: it goes on
         self.run_stands = run_stands           # phase 2 (S2.7.2): may what the task's runs did stand; None: a person decides first
         self.max_live, self.call_reservation, self.hold = max_live, call_reservation, hold
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
@@ -417,7 +419,8 @@ class Scheduler:
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and not t.data.get("cancel_requested")]
-        ended = {t.entity_id for t in tasks if t.state in ("PENDING", "BLOCKED", "READY", "FAILED_TERMINAL") and self._ends(t, moved)}
+        ended = {t.entity_id for t in tasks if t.state in CANCELLABLE and (
+            t.state not in ("FAILED_RETRYABLE", "SUSPENDED") or t.data.get("research_of")) and self._ends(t, moved)}
         for t in tasks:
             if t.state not in ("PENDING", "BLOCKED", "READY") or t.entity_id in ended:
                 continue
@@ -506,10 +509,12 @@ class Scheduler:
     def _ends(self, t, moved: dict[str, list[str]]) -> bool:
         """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it. What T12 would
         have asked about the lost run is asked first: while a person decides it neither ends nor runs, after their no it runs again, but for
-        a planner that a later one has replaced meanwhile (V-UBB-02: two planners could plan the same build twice)."""
+        a planner that a later one has replaced meanwhile (V-UBB-02: two planners could plan the same build twice). For a research experiment
+        `experiment_over` says all of it."""
+        own = self.experiment_over is not None and t.data.get("research_of")
         with self.engine.store.read() as u:
-            why = accepted_work(ReadView(u), t)
-        stands = why is not None and (self.run_stands is None or self.run_stands(t.entity_id))
+            why = self.experiment_over(ReadView(u), t) if own else accepted_work(ReadView(u), t)
+        stands = why is not None and (bool(own) or self.run_stands is None or self.run_stands(t.entity_id))
         if stands is False and why is not None and (later := self._later_planner(t)):
             why, stands = f"what its run did may not stand, and planning task {later}, opened after it, plans the project as it is now", True
         if stands is not True:

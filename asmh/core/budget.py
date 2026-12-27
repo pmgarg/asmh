@@ -270,11 +270,12 @@ def reserve_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
     _put(ctx, "project", project_id, acc)
 
 
-def separate_refused(view, project_id: str, grant: Any) -> list[str]:
-    """Why `reserve_separate` would refuse this grant now; empty: the project has room for it."""
+def separate_refused(view, project_id: str, grant: Any, *, reserved: bool = True) -> list[str]:
+    """Why `reserve_separate` would refuse this grant now; empty: the project has room for it. `reserved` False: were nothing reserved, only spent."""
     proj = view.projection("project", project_id)
     try:
-        return over(_open(view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id), amounts(grant))
+        acc = _open(view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id)
+        return over(acc if reserved else {**acc, "reserved": dict.fromkeys(DIMENSIONS, 0)}, amounts(grant))
     except (BudgetExhausted, ValidationError) as e:
         return [str(e)]
 
