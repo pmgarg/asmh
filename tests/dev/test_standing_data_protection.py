@@ -273,21 +273,21 @@ def test_a_damaged_store_and_a_file_for_a_finished_trial_are_said_and_stop_nothi
     assert left.parent.is_dir() and not left.exists()
 
 
-def _hold(idle, who, name="op.json"):
-    """A legal hold on the finished trial, signed by `who`, in its inbox."""
+def _hold(idle, who, name="op.json", **body):
+    """An owner operation on the finished trial, signed by `who`, in its inbox: a legal hold, or what `body` says."""
     from tests.dev.owner_signing import owner_key, signed_operation
     box, now = idle.state / "owner-operations" / idle.dep.ops, datetime.now(timezone.utc)
     box.mkdir(parents=True, exist_ok=True)
     (box / name).write_text(json.dumps(signed_operation(
         {"capability": "LEGAL_HOLD", "operation": "place", "projects": [idle.trial], "decision_ref": "d", "nonce": new_id("evt"),
          "target": {"plane": idle.dep.ops, "scope": "project", "reason": "litigation"},
-         "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat()}, key=owner_key(who))))
+         "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat(), **body}, key=owner_key(who))))
     return box / name
 
 
-def _holds(idle):
+def _holds(idle, record="legal_hold"):
     with closing(sqlite3.connect(idle.state / "trial.db")) as db:
-        return db.execute("select count(*) from projections where entity_type = 'record:legal_hold'").fetchone()[0]
+        return db.execute("select count(*) from projections where entity_type = ?", (f"record:{record}",)).fetchone()[0]
 
 
 @pytest.mark.parametrize("who, expected", [("olivia-owner", 1), ("other-owner", 0)])
@@ -311,9 +311,11 @@ def test_a_finished_trial_obeys_only_the_owners_it_was_started_with(idle, who, e
 
 @pytest.mark.parametrize("fails", [OSError, ValueError, Unavailable, ValidationError, PolicyDenied, None])
 def test_a_register_that_cannot_be_read_once_loses_no_file_of_the_owner(idle, fails):
-    """V-VD-03: the first read of the round fails and the next would work (None: a register that is not there)."""
+    """V-VD-03: the first read of the round fails and the next would work (None: a register that is not there).
+    V-XB-07: a key revocation, because a round reads the register for the holds of its inbox as well, before the directory."""
     from tests.dev.owner_signing import owner_key, owner_register
-    f, reads = _hold(idle, "olivia-owner"), []
+    f, reads = _hold(idle, "olivia-owner", capability="PROJECT_KEY_CONTROL", operation="revoke", target={"reason": "x"}, plane=idle.dep.ops,
+                     prior=None), []
 
     def flicker():
         reads.append(1)
@@ -323,9 +325,9 @@ def test_a_register_that_cannot_be_read_once_loses_no_file_of_the_owner(idle, fa
             return None
         raise fails("no register")
     idle.run(owner_trust_of=flicker)
-    assert f.exists() and _holds(idle) == 0
+    assert f.exists() and _holds(idle, "project_key_status") == 0
     idle.run(owner_trust_of=flicker, now=lambda: datetime.now(timezone.utc) + timedelta(minutes=30))
-    assert not f.exists() and _holds(idle) == 1
+    assert not f.exists() and _holds(idle, "project_key_status") == 1
 
 
 def test_a_backup_keeps_the_locks_of_a_live_evidence_store(lived_in, producer):  # noqa: F811
