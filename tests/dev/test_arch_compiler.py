@@ -401,8 +401,8 @@ def test_signature_and_part_verdicts_match_reference():
 
 def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed():
     """DEV-AR-1, CR-0076: every required key of every kind with every value; the reference refuses each falsy one. Only an empty list or
-    object of a key that may be none is an answer (units only of a routine without inputs), and the tolerance 0; `true` is no tolerance. A
-    missing key is missing for every kind."""
+    object of a key that may be none is an answer (units only of a routine without inputs), and the tolerance 0; `true` and "x" are no
+    tolerance. A missing key is missing for every kind."""
     RS, _ = _ref()
     assert S.SIGNATURE_KEYS == RS.SIGNATURE_KEYS
     may = {("UI_VIEW", "events_out"), ("UI_VIEW", "events_in"), ("PROTOCOL_MESSAGE", "fields"), ("NUMERIC_ROUTINE", "inputs"),
@@ -412,7 +412,7 @@ def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed
     for kind, keys in S.SIGNATURE_KEYS.items():
         for key in keys:
             for v in ("x", ["x"], {"x": 1}, 1, True, None, "", [], {}, 0, 0.0, False, "ABSENT"):
-                sig = {**{k: "x" for k in keys}, **({"inputs": []} if key == "units" and v in ([], {}) else {}), key: v}
+                sig = {**{k: 1e-6 if k == "tolerance" else "x" for k in keys}, **({"inputs": []} if key == "units" and v in ([], {}) else {}), key: v}
                 if v == "ABSENT":
                     del sig[key]
                 i = {"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()}
@@ -420,7 +420,7 @@ def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed
                 if v in ([], {}) and (kind, key) in may or key == "tolerance" and v == 0 and v is not False:
                     assert (mine, len(ref)) == ([], 1), (kind, key, v)
                     deviations.add((kind, key))
-                elif key == "tolerance" and v is True:
+                elif key == "tolerance" and (v is True or v in ("x", ["x"])):
                     assert ref == [] and "0 or more and finite" in mine[0]
                 else:
                     assert [m.split(" (if there are none")[0] for m in mine] == ref, (kind, key, v)

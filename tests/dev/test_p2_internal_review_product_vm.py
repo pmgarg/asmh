@@ -407,7 +407,7 @@ def test_what_a_native_product_writes_is_read_with_a_bound_and_no_link_is_follow
 
 # ------------------------------------------------------------------ VM-05: a guest that lies about the root of a tree
 def test_an_output_folder_that_became_a_link_is_no_artifact(tmp_path):
-    """The second line of defence: the link check includes the output folder itself."""
+    """The second line of defence. The folder is the controller's own, no build can replace it, so it says nothing of the candidate."""
     (tmp_path / "host").mkdir()
     (tmp_path / "host" / "a").write_text("HOST ONLY")
 
@@ -428,8 +428,9 @@ def test_an_output_folder_that_became_a_link_is_no_artifact(tmp_path):
     sb = PR.ProductSandbox(web(tmp_path), m, {})
     (tmp_path / "work").mkdir()
     sb._run_on, sb._work, sb._adapter = On(), tmp_path / "work", "adapter"
-    o = sb.act({"op": "build"})
-    assert o["status"] == "FAIL" and sb.artifact is None and "symlink" in o["tail"], o
+    with pytest.raises(PR.ExecutorUnavailable, match="build-out is no folder"):
+        sb.act({"op": "build"})
+    assert sb.artifact is None and not (tmp_path / "work" / "artifact").exists()
 
 
 # ------------------------------------------------------------------ VM-02: names of images are read once

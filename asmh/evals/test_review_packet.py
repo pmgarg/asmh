@@ -995,7 +995,7 @@ class QualificationTestReview:
         write, packet_at = getattr(self.store_of(project_id), "review_packet", None), PACKET_FILE
         if write is not None:                               # owner decision I: the bodies are the service's to write
             try:
-                packet_at = f"{write(packet=self.packet(project_id, gen))} (the verification controller's, read with sudo)"
+                packet_at = f"{write(packet=self.packet(project_id, gen))} (the verification controller's; tools/setup_zones.md says how to read it)"
             except (PolicyDenied, ValidationError) as e:
                 self._refuse_packet(project_id, f"{type(e).__name__}: {e}")
                 return

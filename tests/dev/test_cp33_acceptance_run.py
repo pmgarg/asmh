@@ -37,7 +37,7 @@ def listed(*rows, fmt=A.SUITES_FORMAT):
 
 def registered(use="QUALIFIED", status="ACTIVE"):
     from tests.dev.test_cp33_independent_qa import register
-    return lambda: register(status, use)
+    return lambda: register(status, use, second={"status": status})          # both people of the register
 
 
 def test_the_recorded_suite_is_loaded_for_its_reservation_only(owner):

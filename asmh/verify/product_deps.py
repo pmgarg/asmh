@@ -3,8 +3,10 @@
 A candidate declares its third-party dependencies only in ``asmh.deps.json`` (B's ``asmh-deps/1``: entries
 ``{name, version, sha256, admission_id}``). The verifier never fetches anything: before the first isolated step it asks
 B's controller to install each named admission (``DependencyController.install(admission_id, target, subject=,
-purpose="product")``, which re-establishes the admission's current authority and installs exactly its hash-pinned
-closure from the controller's wheelhouse), on the controller's host, into a directory outside the candidate. Every
+purpose="product", declared=)``, which re-establishes the admission's current authority, compares the entries the
+candidate lists under it and installs exactly its hash-pinned closure from the controller's wheelhouse), on the
+controller's host, into a directory outside the candidate. The verification controller's service is handed the wheels
+and checks them against the same entries itself (asmh.verify.controller_phase2.handed). Every
 step's read-only tree then gets a copy of those directories under ``.asmh-deps/<n>`` (placed by the controller before
 the job; owner decision 8: the tree is read-only and mounted read-only) and they join the test pythonpath.
 
@@ -12,8 +14,9 @@ The rebuild and the black-box service get them too (B's section 9 scenario; befo
 in-process protected tests saw them, so a service importing an admitted package failed level 2 on every executor):
 ``with_dependencies(argv, deps)`` rewrites the step's command, executor-independently (the workspace is ``/ws`` in the
 container and in the microVM guest alike). A Python command keeps every interpreter option the product gave (``-I``
-included, which ignores PYTHONPATH) and runs its script or module through a fixed bootstrap that only puts the admitted
-directories first on ``sys.path``, keeping the interpreter's own rule for the script directory; any other command gets
+included, which ignores PYTHONPATH) and runs its script or module through a fixed bootstrap that puts the admitted
+directories where the interpreter puts PYTHONPATH: behind the script's own directory, so that a package never takes the
+place of a module of the product (V-XDD-02), and before the standard library; any other command gets
 ``PYTHONPATH`` through ``env``. No admission: the command is unchanged.
 
 Fail closed: a declaration without an installer composed, an unreadable declaration, a refused install, or a candidate
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,25 +42,29 @@ FAILURE = "INSTALL_FAILED"     # recovery.RULE_FAILURE_LABELS -> DEPENDENCY_RESO
 # K6 subject of the verifier's installs (the verification controller as a service)
 INSTALL_SUBJECT = {"principal": "asmh-verification-controller", "kind": "service", "role": "verification_controller"}
 
-Installer = Callable[..., Any]     # B's DependencyController.install(admission_id, target, *, subject, purpose)
+Installer = Callable[..., Any]     # B's DependencyController.install(admission_id, target, *, subject, purpose, declared)
 
 
-def declared_admissions(root: Path) -> list[str]:
-    """The admission ids ``asmh.deps.json`` of the candidate names ([] when it declares none)."""
+def declared_closures(root: Path) -> dict[str, tuple[tuple[str, str, str], ...]]:
+    """{admission id: the (name, version, sha256) listed under it} of the candidate's ``asmh.deps.json`` ({} when it declares none)."""
     f = Path(root) / DEPS_FILE
     if f.is_symlink():
         raise ValidationError(f"{DEPS_FILE} is a symlink")
     if not f.exists():
-        return []
+        return {}
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))
         entries = doc["dependencies"]
         if doc.get("format") != DEPS_FORMAT or not isinstance(entries, list):
             raise ValueError("format")
-        ids = sorted({str(e["admission_id"]) for e in entries})
+        out: dict[str, set] = {}
+        for e in entries:
+            if not all(isinstance(e[k], str) and e[k] for k in ("name", "version", "sha256", "admission_id")):
+                raise ValueError("an entry's name, version, sha256 and admission_id are texts")
+            out.setdefault(e["admission_id"], set()).add((re.sub(r"[-_.]+", "-", e["name"]).lower(), e["version"], e["sha256"]))
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ValidationError(f"{DEPS_FILE} is not a {DEPS_FORMAT} document ({e!r})") from None
-    return ids
+    return {k: tuple(sorted(out[k])) for k in sorted(out)}
 
 
 @dataclass(frozen=True)
@@ -93,7 +101,7 @@ GUEST_ROOT = "/ws"                                  # the step's workspace insid
 PRODUCT_DEPS_ROOT = "/opt/asmh-product"             # product validation: <root>/.asmh-deps mounted read-only
 # interpreter options that take a separate argument (python --help)
 _ARG_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
-# run the product's script / module exactly as the interpreter would, with the admitted directories first on sys.path.
+# run the product's script / module exactly as the interpreter would with the admitted directories in PYTHONPATH.
 # argv[1] = JSON {paths, kind: script|module, target, safe_path}; argv[2:] = the product's own arguments.
 DEPS_BOOT = (
     "import json, os, runpy, sys\n"
@@ -103,7 +111,7 @@ DEPS_BOOT = (
     "else os.getcwd()]\n"
     "if not c['safe_path']:\n"
     "    del sys.path[0]\n"
-    "sys.path[:0] = list(c['paths']) + own\n"
+    "sys.path[:0] = own + list(c['paths'])\n"
     "sys.argv = [c['target']] + sys.argv[2:]\n"
     "(runpy.run_path(c['target'], run_name='__main__') if c['kind'] == 'script' else "
     "runpy.run_module(c['target'], run_name='__main__', alter_sys=True))\n")
@@ -153,7 +161,8 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
     """Install the admitted closures the candidate declares. Raises ValidationError (with the reason) on any refusal."""
     if any(p == DEPS_DIR or p.startswith(DEPS_DIR + "/") for p in files):
         raise ValidationError(f"the candidate ships {DEPS_DIR}/: installed dependencies come only from the controller")
-    ids = declared_admissions(candidate_root)
+    closures = declared_closures(candidate_root)
+    ids = list(closures)
     if not ids:
         return NONE
     if install is None:
@@ -163,7 +172,7 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
     reports = []
     for n, aid in enumerate(ids):
         try:
-            reports.append(install(aid, target / str(n), subject=dict(subject), purpose="product"))
+            reports.append(install(aid, target / str(n), subject=dict(subject), purpose="product", declared=closures[aid]))
         except (Outage, OSError):
             raise           # SW2-04: the package index or this machine failed, not the product: waited out, never a FAIL
         except AsmhError as e:
@@ -172,4 +181,4 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
 
 
 __all__ = ["DEPS_DIR", "FAILURE", "GUEST_ROOT", "INSTALL_SUBJECT", "PRODUCT_DEPS_ROOT", "InstalledDependencies",
-           "declared_admissions", "install_declared", "with_dependencies"]
+           "declared_closures", "install_declared", "with_dependencies"]

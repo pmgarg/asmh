@@ -424,28 +424,38 @@ def wheel_metadata(wheel: Path) -> str | None:
         return z.read(metas[0]).decode("utf-8", "replace")
 
 
-def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
-                          env: Mapping[str, str] | None = None) -> list[str]:
-    """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
-    distribution outside the closure."""
-    env = env if env is not None else _target_environment(None)
+def admitted_wheels(wheelhouse: Path, arts: Sequence[AdmittedArtifact]) -> tuple[dict[str, tuple[Path, str]], list[str]]:
+    """({name: (the wheel with the artifact's hash, its METADATA)}, the problems: none has the hash, or it is another package)."""
     by_hash: dict[str, Path] = {}
     for f in sorted(Path(wheelhouse).glob("*.whl")):
         by_hash.setdefault("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest(), f)
-    names, problems, texts = {a.name for a in arts}, [], {}
+    problems, found = [], {}
     for a in arts:
         f = by_hash.get(a.sha256)
         if f is None:
             problems.append(f"{a.name}=={a.version}: no artifact with the admitted hash in the wheelhouse")
             continue
-        text = wheel_metadata(f)
+        try:
+            text = wheel_metadata(f)
+        except zipfile.BadZipFile:
+            text = None
         if text is None:
             problems.append(f"{f.name}: not one METADATA")
             continue
         meta = Parser().parsestr(text)
         if (_norm(meta["Name"] or ""), str(meta["Version"])) != (a.name, a.version):
             problems.append(f"{f.name}: is {meta['Name']} {meta['Version']}, not the admitted {a.name} {a.version}")
-        texts[a.name] = text
+        found[a.name] = (f, text)
+    return found, problems
+
+
+def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
+                          env: Mapping[str, str] | None = None) -> list[str]:
+    """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
+    distribution outside the closure."""
+    env = env if env is not None else _target_environment(None)
+    found, problems = admitted_wheels(wheelhouse, arts)
+    names, texts = {a.name for a in arts}, {n: text for n, (_f, text) in found.items()}
     # SEC-10: every member's own requirements, and those of each extra another member asks of it
     todo, seen = [(n, ()) for n in texts], set()
     while todo:
@@ -501,3 +511,26 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     return InstallReport(admission_id, ca.digest, str(target),
                          tuple((a.name, a.version, a.sha256) for a in ca.artifacts),
                          tuple(cmd[:-1] + ["<requirements>"]))
+
+
+def hand_over_wheels(admission_id: str, *, admissions: EngineDependencyAdmissions, wheelhouse: Path, target: Path) -> InstallReport:
+    """The wheels of the committed admission themselves in ``target``, for a process that installs them where it runs and checks each against
+    the candidate's commit (the verification controller's service: asmh.security.wheel_files)."""
+    ca = admissions.load(admission_id)
+    if ca.scope == TEST_SCOPE:
+        raise InstallRefused(f"admission {admission_id} is a source archive for tests: it is never installed")
+    found, problems = admitted_wheels(Path(wheelhouse), ca.artifacts)
+    if problems:
+        raise InstallRefused("; ".join(problems))
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=False)
+    for f, _text in found.values():
+        shutil.copyfile(f, target / f.name)
+    return InstallReport(admission_id, ca.digest, str(target), tuple((a.name, a.version, a.sha256) for a in ca.artifacts), ())
+
+
+def listed_problem(ca: ClosureAdmission, listed: Iterable[Sequence[str]]) -> str | None:
+    """Why the (name, version, sha256) a candidate lists under the admission are not its artifacts, None if they are. Compared, never used."""
+    has, named = {(a.name, a.version, a.sha256) for a in ca.artifacts}, {tuple(e) for e in listed}
+    return None if has == named else (f"the candidate lists other packages than its admission has: missing {sorted(has - named)[:5]}, "
+                                      f"not admitted {sorted(named - has)[:5]}")

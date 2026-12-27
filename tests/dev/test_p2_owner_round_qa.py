@@ -90,7 +90,7 @@ def test_what_a_signed_manifest_replaces_is_approved_in_the_round_by_another_per
     assert turn(I.signer(), "fine") == {"signed": [], "left_open": [name]}
     c.give(c.approve(I.signer()))
     O.collect(state, reviews, "runner", tmp_path / "again.json", settle_s=0.0)
-    assert "wrote the replacement" in json.loads((tmp_path / "again.json").read_text())["items"][0]["refused_before"]
+    assert "the author never approves it" in json.loads((tmp_path / "again.json").read_text())["items"][0]["refused_before"]
     assert turn(I.approver(), "the new check shows the refusal")["signed"] == [name]
     assert "registered" in c.ch.step(c.pv, c.prj)[0] and c.versions() == [1, 2] and not O.pending(state, reviews)
 

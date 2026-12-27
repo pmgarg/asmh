@@ -547,11 +547,11 @@ def _(tmp, mp):
     return f, lambda: Q.load_manifest(tmp)
 
 
-@row("admissions a candidate declares", "verify/product_deps:declared_admissions", absent="nothing", names="asmh.deps.json")
+@row("admissions a candidate declares", "verify/product_deps:declared_closures", absent="nothing", names="asmh.deps.json")
 def _(tmp, mp):
     from asmh.verify import product_deps as PD
     f = put(tmp / PD.DEPS_FILE, {"format": PD.DEPS_FORMAT, "dependencies": []})
-    return f, lambda: PD.declared_admissions(tmp)
+    return f, lambda: PD.declared_closures(tmp)
 
 
 @row("relevance record of a task", "evals/validity:relevance_review", absent="nothing", names="relevance")

@@ -525,7 +525,6 @@ def test_the_jobs_judge_a_state_test_with_the_transitions_of_its_machine():
 
 
 def test_every_reader_of_a_commit_message_reads_one_that_is_no_utf_8(tmp_path):
-    from asmh.adapters import workspaces
     from asmh.context import warmstart
     from asmh.core import checkpoints
     from asmh.sched.phase2_constraints import commit_message
@@ -542,7 +541,7 @@ def test_every_reader_of_a_commit_message_reads_one_that_is_no_utf_8(tmp_path):
     assert checkpoints._git(d, *log).strip() == want
     assert service._git(d, *log).strip() == want
     assert warmstart._git(d, *log).strip() == want
-    assert workspaces._git(d, *log) == (0, want)
+    # asmh/adapters/workspaces.py reads an agent's repository through agent_repository now, which gives bytes: nothing there decodes a message
 
 
 # ------------------------------------------------------------------------------------------------ equal faults: the trace and the phase 2 round

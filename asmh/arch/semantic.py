@@ -127,16 +127,17 @@ def _shown(sig: Mapping[str, Any], key: str) -> str | None:
     return None
 
 
-def _no_bound(v: Any) -> bool:
-    """Whether a tolerance holds a number that bounds nothing: negative, infinite, not a number, or true and false."""
+def _no_bound(v: Any, inside: bool = False) -> bool:
+    """Whether a tolerance, or one of the numbers of a list or object of them, bounds nothing: negative, infinite, not a number, nothing, or
+    true and false. Words with a number in them ("1e-6 relative") are for the reader; words without one ("none") state no bound."""
     if isinstance(v, (Mapping, list, tuple)):
-        return any(map(_no_bound, v.values() if isinstance(v, Mapping) else v))
+        return not v or any(_no_bound(x, True) for x in (v.values() if isinstance(v, Mapping) else v))
     if isinstance(v, str):
         try:
             v = float(v)
         except ValueError:
-            return False                                        # "1e-6 relative": words, for the reader
-    return isinstance(v, bool) or isinstance(v, (int, float)) and not 0 <= v < float("inf")
+            return inside or not re.search(r"\d", v)
+    return isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < float("inf")
 
 
 def _absent(kind: str, sig: Mapping[str, Any], key: str) -> bool:
@@ -162,7 +163,7 @@ def sr08_interface(iface: Mapping[str, Any], links: Mapping[str, Any] | None = N
     if missing:
         none = [k for k in missing if k in MAY_BE_NONE.get(iface["kind"], ()) and sig.get(k) in (None, "")]
         why = [w for k in missing if k in MAY_BE_NONE.get(iface["kind"], ()) and isinstance(sig.get(k), (list, tuple, Mapping)) and (w := _shown(sig, k))]
-        why += ["a tolerance is 0 or more and finite"] if "tolerance" in missing and sig.get("tolerance") else []
+        why += ["a tolerance is 0 or more and finite: a number, a list or object of numbers, or words that hold one (exact: 0)"] if "tolerance" in missing and sig.get("tolerance") else []
         E.append(f"SR-08: {iface['id']} signature lacks {missing} for kind {iface['kind']}"
                  + (f" (if there are none, say so with an empty list: {none})" if none else "") + (f" ({'; '.join(why)})" if why else ""))
     sem = iface.get("semantics") or {}

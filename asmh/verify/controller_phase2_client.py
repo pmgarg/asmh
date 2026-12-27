@@ -50,6 +50,8 @@ def handed_over(place: Callable[..., Any], question: Mapping[str, Any]) -> dict[
     about = {k: v for k, v in question.items() if k not in ("state", "number", "kind", "admission_id")}
     with workdirs.held("handed") as d:
         root = Path(d) / "files"
+        if question["kind"] == "install":          # the wheels themselves: the service holds them against the candidate's commit
+            about |= {"declared": [tuple(e) for e in about.get("declared") or ()], "wheels": True}
         try:
             place(question["admission_id"], root, **about)
             buf = io.BytesIO()

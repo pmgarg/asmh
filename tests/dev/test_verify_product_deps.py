@@ -28,7 +28,8 @@ class Installer:
     def __init__(self, refuse=None):
         self.calls, self.refuse = [], refuse
 
-    def __call__(self, admission_id, target, *, subject, purpose):
+    def __call__(self, admission_id, target, *, subject, purpose, declared):
+        assert declared == (("admitted-pkg", "1.0.0", "sha256:" + "a" * 64),)
         self.calls.append((admission_id, str(target), dict(subject), purpose))
         if self.refuse:
             raise PolicyDenied(self.refuse)
@@ -107,10 +108,11 @@ def test_a_shared_service_keeps_each_verifications_installs_apart(tmp_path):
     assert svc._deps is None
 
 
-def test_declared_admissions_reads_only_the_deps_file(tmp_path):
-    assert PD.declared_admissions(tmp_path) == []
-    (tmp_path / PD.DEPS_FILE).write_text(DECL)
-    assert PD.declared_admissions(tmp_path) == [AID]
-    (tmp_path / PD.DEPS_FILE).write_text(json.dumps({"format": "other", "dependencies": []}))
-    with pytest.raises(Exception, match="not a asmh-deps/1"):
-        PD.declared_admissions(tmp_path)
+def test_the_closures_a_candidate_lists_are_read_from_the_deps_file_only(tmp_path):
+    assert PD.declared_closures(tmp_path) == {}
+    (tmp_path / PD.DEPS_FILE).write_text(DECL.replace("admitted-pkg", "Admitted_pkg"))
+    assert PD.declared_closures(tmp_path) == {AID: (("admitted-pkg", "1.0.0", "sha256:" + "a" * 64),)}
+    for wrong in (json.dumps({"format": "other", "dependencies": []}), DECL.replace('"version": "1.0.0", ', ""), DECL.replace('"1.0.0"', "1")):
+        (tmp_path / PD.DEPS_FILE).write_text(wrong)
+        with pytest.raises(Exception, match="not a asmh-deps/1"):
+            PD.declared_closures(tmp_path)

@@ -13,10 +13,13 @@ from tests.dev.test_p2_internal_review_explore import TPV, session, sq  # noqa: 
 BOTH = ["list_expenses", "page:expenses"]
 
 
-def product(ops, page_only=False, unique=False, once=False):
-    """``ops``: change operation -> (its input fields, what it does to the views: out, in, none, or lost: gone from the store too)."""
+def product(ops, page_only=False, unique=False, once=False, allowed=None, values=None):
+    """``ops``: change operation -> (its input fields, what it does to the views: out, in, none, or lost: gone from the store too; or that by its
+    body). ``allowed``: operation -> whether it is allowed after these steps of the record (409 otherwise). ``values``: field -> what it takes."""
+    may, takes = allowed or {}, values or {}
+
     def act(do):
-        values, gone, lost, made = {}, set(), set(), []
+        values, gone, lost, made, done = {}, set(), set(), [], {}
 
         def rows():
             return [i for i in do({"op": "db", "entity": "expense"}).get("rows", []) if i not in lost]
@@ -38,6 +41,12 @@ def product(ops, page_only=False, unique=False, once=False):
                     return {"code": 404}
                 if any(body.get(k) in (None, "") for k in fields):
                     return {"code": 400}
+                if any(body.get(k) not in takes.get(k, (body.get(k),)) for k in fields):
+                    return {"code": 422}
+                if name in may and not may[name](done.get(body["id"], ())):
+                    return {"code": 409}
+                done.setdefault(body["id"], []).append(name)
+                effect = effect(body) if callable(effect) else effect
                 values.setdefault(body["id"], {}).update({k: body[k] for k in fields})
                 {"out": gone.add, "in": gone.discard, "lost": lost.add, "none": lambda _i: None}[effect](body["id"])
                 return {"code": 200, "id": body["id"]}

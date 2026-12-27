@@ -11,8 +11,11 @@ nothing, and the plane verifies every signed answer against the governance regis
         --qa-answers FILE: with the answers of the QA person whose manifest you approve, when the request shows its checks by digest
   owner_round.py deliver --bundle BUNDLE.json --answers ANSWERS.json --reviews DIR --state DIR --runner NAME --register PATH
         on the runner, no key: put each signed answer where the waiting trial reads it. Where the verification controller has its own
-        account (tools/setup_zones.md), a signed runtime manifest goes to that account with sudo, which asks for your password, and
-        its private checks are taken out of ANSWERS.json
+        account (tools/setup_zones.md), you give it a signed runtime manifest yourself, with the command of that file; deliver waits until
+        the run has read it and takes its private checks out of ANSWERS.json
+
+This program runs from a folder of the runner's account. It never asks for your password and never shows a command with sudo: those stand in
+tools/setup_zones.md and run root's own copy. If it seems to do either, stop and type nothing.
 
 The bundle holds packets, requests and the source under review; the answers hold signed decisions. Neither holds a key."""
 from __future__ import annotations
@@ -24,7 +27,7 @@ import hashlib
 import io
 import json
 import os
-import subprocess
+import re
 import sys
 import tarfile
 import tempfile
@@ -43,6 +46,9 @@ BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
 OWNER_KINDS = ("stakeholder-map", "requirement-review")
 QA_KINDS = ("qa-manifest", "qa-replacement", "qa-verdict")
 SETTLE_S = 10.0
+GIVE_WAIT_S = 900.0                     # how long deliver waits for the person to give the signed manifest to the controller's account
+GUIDE = "tools/setup_zones.md"
+PROJECT, TEST = re.compile(r"prj_[0-9A-Za-z]{1,40}"), re.compile(r"t_[0-9a-f]{12}")      # as a command may name them: nothing a shell reads
 QUESTION = "owner-question"             # an agent's blocking question (RUN-05): answered with one signed owner operation
 CHARGE = "unclear-charge"               # a model call whose cost is not known (CR-0074): accepted at its maximum with one signed owner operation
 ADMISSION = "data-admission"            # the data the project may use (CR-0029), before the run's first model call
@@ -103,35 +109,33 @@ def _research(state: Path) -> dict[str, dict]:
 def _qa(state: Path) -> dict[str, dict]:
     """What the QA person still signs (asmh.evals.qa_review): the runtime manifest while the run waits for it, what a signed one
     replaces (another QA person approves that, CR-0091), and after the run the verdict on its evidence packet."""
-    from asmh.evals.qa_review import APPROVAL_FILE, APPROVAL_REFUSAL_FILE, DECISION_FILE, GIVEN_FILE, PACKET_FILE, QA_DIR, REPLACEMENT_FILE, VERDICT_FILE, VERDICT_PACKET_FILE
+    from asmh.evals.qa_review import APPROVAL_FILE, APPROVAL_REFUSAL_FILE, DECISION_FILE, PACKET_FILE, QA_DIR, REPLACEMENT_FILE, VERDICT_FILE, VERDICT_PACKET_FILE
     out = {}
     for d in sorted((state / "requirement-review").glob(f"prj_*/{QA_DIR}")):
         for kind, packet, answer in (("qa-manifest", PACKET_FILE, DECISION_FILE), ("qa-replacement", REPLACEMENT_FILE, APPROVAL_FILE), ("qa-verdict", VERDICT_PACKET_FILE, VERDICT_FILE)):
-            if (d / packet).is_file() and not (d / answer).exists() and not (kind == "qa-manifest" and _given(d / packet, d / GIVEN_FILE)):
+            if (d / packet).is_file() and not (d / answer).exists() and not (kind == "qa-manifest" and (d / REPLACEMENT_FILE).is_file()):
                 out[f"{kind}/{d.parent.name}"] = {"kind": kind, "dir": d, "packet": d / packet, "answer": d / answer,
                                                        **({"refusal": APPROVAL_REFUSAL_FILE} if kind == "qa-replacement" else {})}
     return out
 
 
-def _given(packet: Path, marker: Path) -> bool:
-    """The answer to exactly this packet went to the verification controller's account and the run has not read it yet."""
-    return marker.is_file() and _read(marker).get("packet") == hashlib.sha256(packet.read_bytes()).hexdigest()
-
-
-def _give(signed: dict, project: str, d: Path, zones: dict, run) -> str:
-    """The signed manifest with its private checks to the controller's own account ('' = given), never into a folder of this account."""
-    from asmh.evals.qa_review import GIVEN_FILE, PACKET_FILE
-    if ((signed.get("signed") or {}).get("body") or {}).get("project_id") != project:
-        return "the signed manifest names another project"
-    write_json_atomic(d / GIVEN_FILE, {"packet": hashlib.sha256((d / PACKET_FILE).read_bytes()).hexdigest()})      # first: the run may refuse at once
-    with tempfile.TemporaryDirectory(prefix="asmh-owner-round-") as t:                                             # this account's alone
-        f = Path(t) / "answer.json"
-        f.write_text(json.dumps(signed), encoding="utf-8")
-        # -I: root loads the services' installed code and nothing from the folder this command was started in
-        rc = run(["sudo", str(zones["python"]), "-I", "-B", "-m", "asmh.verify.controller_acceptance", str(f)]).returncode
-    if rc != 0:
-        (d / GIVEN_FILE).unlink(missing_ok=True)
-        return f"the verification controller's account did not take it (exit {rc})"
+def _taken(state: Path, name: str, d: Path, answers: Path, wait_s: float, sleep, clock) -> str:
+    """Waits until the run has read the signed manifest from the controller's account ('' = read). The person gives it to that account: this
+    program runs from a folder the runner's account can change, so it is no place for a password (V-XDD-03)."""
+    from asmh.evals.qa_review import REFUSAL_FILE
+    def refused() -> str:
+        f = d / REFUSAL_FILE
+        return f"{f.stat().st_mtime_ns} {f.read_text(encoding='utf-8', errors='replace')[:2000]}" if f.is_file() else ""
+    before, t0 = refused(), clock()
+    if name in _qa(state):
+        print(f"YOUR TURN, in another window: give {answers} to the verification controller with the command under \"A signed runtime manifest\" in "
+              f"tools/setup_zones.md. This window waits up to {int(wait_s // 60)} minutes until the run has read it.", flush=True)
+    while name in _qa(state):
+        if refused() != before:
+            return f"the run refused it: {refused().partition(' ')[2]}"
+        if clock() - t0 >= wait_s:
+            return "the run has not read it from the verification controller's account. Give it there, then run deliver again"
+        sleep(5.0)
     return ""
 
 
@@ -192,13 +196,13 @@ def by_hand(reviews: Path, zones: dict | None) -> list[str]:
     never copies it into a file of the runner's account."""
     from asmh.evals.test_review_packet import DECISION_FILE, PACKET_FILE
     out = []
-    for p in sorted(reviews.glob("prj_*")) if reviews.is_dir() else ():
+    for p in sorted(p for p in reviews.glob("prj_*") if PROJECT.fullmatch(p.name)) if reviews.is_dir() else ():
         gens = [g for g in p.glob("gen-*") if g.name[4:].isdecimal() and (g / PACKET_FILE).is_file()]
         d = max(gens, key=lambda g: int(g.name[4:]), default=None)
         if d is None or (d / DECISION_FILE).exists() or any(d.glob(f"{DECISION_FILE}.applied-*")):
             continue
-        at = d / PACKET_FILE if zones is None else Path(zones["controller"]["state"]) / "review" / p.name / PACKET_FILE
-        out.append(f"the tests of {p.name} wait for your review: take {at} {'' if zones is None else '(read it with sudo) '}to your own machine, "
+        at = d / PACKET_FILE if zones is None else f"its packet (\"Protected tests that wait for your review\" in {GUIDE})"
+        out.append(f"the tests of {p.name} wait for your review: take {at} to your own machine, "
                    f"not through a folder of this account, sign it there with tools/reviewer_cli.py test-review and put {DECISION_FILE} into {d}")
     return out
 
@@ -240,8 +244,10 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
         else:
             item["packet"] = p.get("question") or _read(p.get("packet") or p["dir"] / "packet.json")
             if p["kind"] == "approval-review":
-                notes += [f"{name} is about a protected test. Read it on this computer before you sign: sudo cat {c[BODY_AT]}"
-                          for c in (item["packet"].get("content") or {}).values() if isinstance(c, dict) and c.get(BODY_AT)]
+                notes += [f"{name} is about the protected test {t if TEST.fullmatch(t) else '(it has no proper name: do not sign)'}. Read it on this "
+                          f"computer before you sign: \"Protected tests that wait for your review\" in {GUIDE}. Its body_digest there has to be the one you sign"
+                          for k, c in (item["packet"].get("content") or {}).items() if isinstance(c, dict) and c.get(BODY_AT)
+                          for t in [str(k).partition("/")[2]]]
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
@@ -572,7 +578,7 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
 
 # ---------------------------------------------------------------------------------------------- back on the runner
 def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str, register: Path, *, zones: dict | None = None,
-            run=subprocess.run) -> dict:
+            wait_s: float = GIVE_WAIT_S, sleep=time.sleep, clock=time.monotonic) -> dict:
     from asmh.evals.requirement_review import LEDGER_DIR
     raw, a = bundle.read_bytes(), _read(answers)
     if a.get("format") != ANSWERS or a.get("code") != code_of(raw):
@@ -581,7 +587,9 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
     now, done, failed, private = pending(state, reviews), [], {}, []
     for name, signed in a["answers"].items():
         item = items.get(name)
-        if item is None or name not in now:
+        if item is not None and item["kind"] == "qa-manifest" and zones is not None:
+            private.append(name)                          # last: it waits for the person
+        elif item is None or name not in now:
             failed[name] = "no longer asked"
         elif item["kind"] in OWNER_KINDS:
             s = steps[name]
@@ -595,15 +603,14 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
                 done.append(name)
             else:
                 failed[name] = f"import-decision refused it (exit {rc})"
-        elif item["kind"] == "qa-manifest" and zones is not None:
-            why = _give(signed, name.partition("/")[2], now[name]["dir"], zones, run)
-            if why:
-                failed[name] = why
-            else:
-                done.append(name)
-                private.append(name)
         else:
             write_json_atomic(now[name].get("answer") or now[name]["dir"] / "decision.json", signed)      # the trial verifies it before it counts
+            done.append(name)
+    for name in list(private):
+        if name in now and (why := _taken(state, name, now[name]["dir"], answers, wait_s, sleep, clock)):
+            failed[name] = why
+            private.remove(name)
+        else:
             done.append(name)
     if private:                                       # this account keeps no private check (owner decision I)
         write_json_atomic(answers, {**a, "answers": {k: v for k, v in a["answers"].items() if k not in private}})

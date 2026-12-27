@@ -232,12 +232,12 @@ def test_files_that_leave_their_folder_are_refused(tmp_path):
     for raw in (buf.getvalue(), b"no archive"):
         job = SimpleNamespace(took=[], ask=lambda kind, **about: {"files": raw})
         with pytest.raises(ValidationError, match="are refused"):
-            C2.handed(job, "install")("adm_1", tmp_path / "in" / "target")
+            C2.handed(job, "source_archive")("adm_1", tmp_path / "in" / "target")
         assert job.took == [] and not (tmp_path / "in" / "outside").exists()
 
 
 def test_a_folder_of_nothing_is_handed_over_as_nothing(tmp_path):
-    got = handed_over(lambda admission_id, target: Path(target).mkdir(), {"kind": "install", "state": "ASKS", "number": 1, "admission_id": "a"})
+    got = handed_over(lambda admission_id, target: Path(target).mkdir(), {"kind": "source_archive", "state": "ASKS", "number": 1, "admission_id": "a"})
     assert set(got) == {"files"} and tarfile.open(fileobj=io.BytesIO(got["files"])).getnames() == ["."]
 
 

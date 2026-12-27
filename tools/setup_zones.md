@@ -195,11 +195,27 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
   ```
-* **A signed runtime manifest** (the QA person's answer) goes to the controller's account: `tools/owner_round.py deliver` does it with sudo and
-  takes the private checks out of the answers file; delete every other copy of that file on this computer. The suite itself, once:
-  `sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_acceptance SUITE.zip`, then delete it here.
-* **Protected tests that wait for your review** lie under `/srv/asmh/data/asmh-verification-controller/review`; `owner_round.py collect` names the
-  file. Read it with `sudo cat`; never copy it into a folder of your runner's user.
+* **Your password** belongs only to the commands of this file, which run root's own copy in `/opt/asmh-zones`. `tools/owner_round.py` runs from a folder
+  that your runner's user can change: it never asks for a password and never shows a command with sudo. If it seems to, stop and type nothing.
+* **A signed runtime manifest** (the QA person's answer). Start `tools/owner_round.py deliver` as before. It says that it is your turn and waits; then,
+  in another window, with the full path of the answers file:
+
+  ```bash
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_acceptance /FULL/PATH/ANSWERS.json
+  ```
+
+  `deliver` goes on once the run has read it, and takes the private checks out of the answers file. Until then they lie in that file, where your runner's
+  user can read them (agents and candidates run in microVMs and cannot): copy the file here only when you deliver, and delete every other copy.
+  The suite itself, once: the same command with `SUITE.zip`, then delete it here.
+* **Protected tests that wait for your review.** The first command lists them with their digests, the second shows one, the third gives the packet of
+  the qualification test review for your own machine. Never copy one into a folder of your runner's user. The `body_digest` it shows has to be the one
+  in what you sign:
+
+  ```bash
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading t_0123456789ab
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading packet prj_...
+  ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops

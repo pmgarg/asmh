@@ -46,6 +46,7 @@ DEFECT_ROUTES = {
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
 MAX_MORE = 12                         # bodies tried to get one more record (more_bodies)
+MAX_SEARCH = 200                      # actions spent on finding the record one refused operation is allowed on (Explorer._search)
 MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
 
@@ -106,16 +107,23 @@ def _controls(manifest) -> dict:
     return {c.get("id"): c.get("api") for p in pages.values() for c in (p or []) if isinstance(c, dict)}
 
 
+def refused(r) -> bool:
+    """The product answered, and said that this request is not allowed (4xx)."""
+    return 400 <= (r.get("code") or 0) < 500
+
+
 def journey_examples(manifest) -> dict:
-    """Example bodies per operation from the manifest's journeys (untrusted: examples only add inputs, never evidence)."""
+    """Example bodies per operation from the manifest's journeys (untrusted: examples only add inputs, never evidence). Those of an operation
+    on a stored record come without the record's id: the exploration has records of its own."""
     ctl, out = _controls(manifest), {}
+    ops = {o.get("name"): o for o in ((manifest or {}).get("interfaces") or {}).get("api") or [] if isinstance(o, dict)}
     for j in (manifest or {}).get("journeys") or []:
         for st in j.get("steps") or []:
             if not isinstance(st, dict) or not isinstance(st.get("body"), dict):
                 continue
             op = st.get("op") if st.get("do") == "api" else ctl.get(st.get("control")) if st.get("do") == "ui" else None
-            if op and "id" not in st["body"]:
-                out.setdefault(op, []).append(copy.deepcopy(st["body"]))
+            if op and ("id" not in st["body"] or effect_of(ops.get(op)) in ("merge", "delete")):
+                out.setdefault(op, []).append({k: copy.deepcopy(v) for k, v in st["body"].items() if k != "id"})
     return out
 
 
@@ -437,12 +445,15 @@ class Explorer:
         self.act, self.surfaces, self.budget = act, surfaces, budget
         self.trajectory, self.findings = [], []
         self.complete = self.exhausted = False
+        self.refused: list = []                                 # operations the product refused on every record and after every step tried
+        self._own_budget = budget is None                       # the allowance is worked out here (_run), nobody set one
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
         self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
         self._wents: dict[str, str] = {}                        # write -> its entity
         self._makers: dict[str, tuple] = {}                     # entity -> the action, its operation and the body that made a record of it
         self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
+        self._steps: dict[tuple, list] = {}                     # (entity, record) -> its accepted changes: the action, its operation, its values
         self._later: list[tuple] = []                           # what a view that never showed an unchanged record leaves out: judged at the end
 
     def _do(self, a):
@@ -485,15 +496,107 @@ class Explorer:
         def fit():
             out = {r for r in ids if shown.out(ent, r)}
             return max((out if name in shown.returns else ()) or ids.keys() - out, key=seen, default=None)
-        action, maker, body = self._makers.get(ent) or (None, None, None)
-        for b in more_bodies(body, examples.get(maker) or ()) if ids and maker else ():
-            if fit() is not None:
-                break
-            r = self._do({**action, "body": b})
-            r = r if action["op"] == "api" else r.get("response") or {}
-            if (r.get("code") or 500) < 300 and self.M.apply(maker, b, r) not in (None, "NO_ID"):
-                self._check(ent, maker)
+        if ids and fit() is None:
+            self._another(ent, examples)
         return fit() if fit() is not None else max(ids, key=seen, default=None)
+
+    def _another(self, ent, examples):
+        """The id of one more record, made as the first one was; None where the product takes none of :func:`more_bodies`."""
+        action, maker, body = self._makers.get(ent) or (None, None, None)
+        for b in more_bodies(body, examples.get(maker) or ()) if maker else ():
+            r = self._sent(self._do({**action, "body": b}))
+            if (r.get("code") or 500) < 300 and (rid := self.M.apply(maker, b, r)) not in (None, "NO_ID"):
+                self._check(ent, maker)
+                if rid in (self.M.state.get(ent) or {}):
+                    return rid
+        return None
+
+    @staticmethod
+    def _sent(o):
+        """The answer of the operation, sent directly or by a control ({}: the control sent nothing)."""
+        return o.get("response") or {} if "network" in o or "response" in o else o
+
+    def _applied(self, action, name, ent, body, r):
+        """The accepted write in the expected state, and noted as a step of its record."""
+        t = self.M.apply(name, body, r)
+        rid = (body or {}).get("id") if isinstance(body, dict) else None
+        if ent and rid is not None and effect_of(self.M.ops.get(name)) in ("merge", "upsert", None):
+            self._steps.setdefault((ent, str(rid)), []).append((action, name, {k: v for k, v in body.items() if k != "id"}))
+        return t
+
+    def _values(self, name, fields, examples):
+        """Bodies (without the id) an operation on a stored record is tried with: made up values, the values its declaration names, the examples."""
+        base = {f: synth_alt(f) for f in fields if f != "id"}
+        said = [*self.M.shown.declared.get(name, ()), *self.M.shown.returns.get(name, ())]
+        more = [{**base, **{f: v[0] for f, v in w.items()}} for _view, w in said if w] + [dict(b) for b in examples.get(name) or () if isinstance(b, dict)]
+        out: list = []
+        for b in [base, *more]:
+            if b not in out:
+                out.append(b)
+        return out[:4]
+
+    def _try(self, action, name, ent, fields, examples):
+        """One operation on a stored record, on the first record the product allows it on (V-XDD-01): the one it is seen best on
+        (:meth:`_subject`), and when the product refuses it there, :meth:`_search`. Returns the observation and the body sent."""
+        values, first = self._values(name, fields, examples), self._subject(name, ent, examples)
+        o, body = {}, {**values[0], "id": first} if first is not None else {f: synth(f) for f in fields}
+        for v in values if first is not None else ({},):
+            body = {**v, "id": first} if first is not None else body
+            o = self._do({**action, "body": body})
+            if not refused(self._sent(o)):
+                return o, body
+        return (self._search(action, name, ent, values, first, examples) if first is not None and ent else None) or (o, body)
+
+    def _search(self, action, name, ent, values, first, examples):
+        """A step may be allowed only after another one (pay after approve, reopen after close): the operation is tried on the records earlier
+        steps changed, then on new records after each step another record took, then after all steps the product took so far, in turn and with one
+        of them left out. What a view no longer shows of such a record stays unjudged there. None: refused wherever it was tried."""
+        start, steps = self.used, self._steps
+
+        def way(rid):
+            return tuple(json.dumps(s[1:], sort_keys=True, default=str) for s in steps.get((ent, str(rid)), ()))
+
+        def attempt(rid):
+            for v in values:
+                o = self._do({**action, "body": {**v, "id": rid}})
+                if not refused(self._sent(o)):
+                    return o, {**v, "id": rid}
+            return None
+
+        def spent():
+            return self.used - start > MAX_SEARCH
+        try:
+            tried = {way(first)}
+            known = sorted((r for r in self.M.state.get(ent) or {} if r != first), key=lambda r: (len(self.M.shown.out(ent, r)), len(way(r)), str(r)))
+            for rid in known:                                       # one record per history; of older ones, whose history nobody knows, a few
+                old = self.M.shown.old(ent, rid) and len([t for t in tried if t and t[0] == "old"]) < 3
+                mark = ("old", str(rid)) if old else way(rid)
+                if mark in tried or spent():
+                    continue
+                tried.add(mark)
+                if (found := attempt(rid)) is not None:
+                    return found
+            walks = sorted({way(r): [*steps[(ent, str(r))]] for r in known + [first] if way(r)}.items(), key=lambda x: (len(x[0]), x[0]))
+            every = list({json.dumps(s[1:], sort_keys=True, default=str): s for (e, _r), said in steps.items() if e == ent for s in said}.values())
+            routes = [w for _k, w in walks] + [every] + [[s for s in every if s is not x] for x in every if len(every) > 2]
+            for route in routes:
+                rid = None if spent() else self._another(ent, examples)
+                if rid is None:
+                    return None
+                for act, op, v in route:
+                    r = self._sent(self._do({**act, "body": {**v, "id": rid}}))
+                    if (r.get("code") or 500) >= 300 or spent():
+                        continue
+                    self._applied(act, op, ent, {**v, "id": rid}, r)
+                    self._check(ent, op)
+                    if way(rid) not in tried:
+                        tried.add(way(rid))
+                        if (found := attempt(rid)) is not None:
+                            return found
+            return None
+        finally:
+            if self._own_budget:                                    # the search takes nothing away from the rest of the exploration
+                self.budget = min(self.budget + self.used - start, EXPLORE_MAX_ACTIONS)
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
         d = self._explained(ent, where, self.M.diff(self._do, ent, durable=durable), durable)
@@ -642,24 +745,32 @@ class Explorer:
         self._wents, wrote_by = {}, {}
         order = {"read": 0, "pure": 0, "create": 1, "upsert": 1, "merge": 2, "delete": 3, None: 4}
         # what puts a record back comes after what takes it out
-        for name in sorted(apis, key=lambda n: (order[effect_of(apis[n])], n in self.M.shown.returns, n)):
+        turn, waiting, moved = sorted(apis, key=lambda n: (order[effect_of(apis[n])], n in self.M.shown.returns, n)), [], False
+        seen: set = set()
+        while turn or (waiting and moved):                    # what was refused has another turn once a step after it was accepted
+            if not turn:
+                turn, waiting, moved = waiting, [], False
+            name = turn.pop(0)
+            again = name in seen
+            seen.add(name)
             o = apis[name]
             req, eff, ent = list(o.get("required") or []), effect_of(o), o.get("entity")
             if eff not in ("read", "pure") and self.stateful:
                 self.write_ops.add(name)
             if eff is None and self.stateful:
                 self.unclassified.add(name)
-            if eff in ("merge", "delete") or (eff is None and "id" in req):
-                rid = self._subject(name, ent, ex_bodies) if ent else None
-                cands = [dict({f: synth_alt(f) for f in req if f != "id"}, id=rid)] if rid is not None else []
+            r, body, bad = {}, None, False
+            on_record = eff in ("merge", "delete") or (eff is None and "id" in req)
+            if on_record:
+                r, body = self._try({"op": "api", "name": name}, name, ent, req, ex_bodies)
+                cands = [body]
+                if refused(r):
+                    waiting.append(name)
             else:
                 cands = [{f: synth(f) for f in req}] + [b for b in ex_bodies.get(name, []) if isinstance(b, dict)]
-            if not cands:
-                cands = [{f: synth(f) for f in req}]
-            r, body, bad = {}, None, False
             for b in cands:
-                r = self._do({"op": "api", "name": name, "body": b})
-                body = b
+                if not on_record:
+                    r, body = self._do({"op": "api", "name": name, "body": b}), b
                 if r.get("status") == "DOWN" or (r.get("code") or 0) >= 500:
                     self._find("SERVER_ERROR", name, self.trajectory[-1:])
                     if r.get("status") == "DOWN":
@@ -670,8 +781,12 @@ class Explorer:
                     break
             if not bad and eff == "read" and (r.get("code") or 0) >= 400 and not o.get("required"):
                 self._find("OBSERVATION_FAILED", name, self.trajectory[-1:], f"read answered {r.get('code')}")
+            if not bad and on_record and (r.get("code") or 500) < 300:
+                moved = True
+            if self.stateful and not bad and eff is None and on_record and (r.get("code") or 500) < 300:
+                self._applied({"op": "api", "name": name}, name, ent, body, r)
             if self.stateful and not bad and eff not in (None, "read") and (r.get("code") or 0) < 300:
-                t = self.M.apply(name, body, r)
+                t = self._applied({"op": "api", "name": name}, name, ent, body, r)
                 if t == "NO_ID":
                     self._find("NOT_PERSISTED", name, self.trajectory[-1:], "create returned no id")
                 elif t is not None:
@@ -681,7 +796,7 @@ class Explorer:
                         self._makers.setdefault(ent, ({"op": "api", "name": name}, name, copy.deepcopy(body)))
                     if self._check(ent, name):
                         self.verified_writes.add(name)
-            if eff != "read" and not bad:
+            if eff != "read" and not bad and not again:
                 e = self._do({"op": "api", "name": name, "body": {}})
                 if e.get("status") == "DOWN" or (e.get("code") or 0) >= 500:
                     self._find("SERVER_ERROR", name + " (invalid input)", self.trajectory[-1:])
@@ -690,6 +805,7 @@ class Explorer:
                 elif self.stateful and (e.get("code") or 0) < 300 and eff not in (None, "read", "pure"):
                     if self.M.apply(name, {}, e) not in (None, "NO_ID"):
                         self._check(ent, name)
+        self.refused = sorted(waiting)
         if self.stateful and self._wents:
             self._restart_check(wrote_by)
         for page in served + declared_only:
@@ -702,10 +818,11 @@ class Explorer:
                 eff, ent = effect_of(op), op.get("entity")
                 fields = list(c.get("fields", []))
                 body = {f: synth(f) for f in fields}
-                if "id" in fields and ent and self.M.state.get(ent):
-                    body = dict({f: synth_alt(f) for f in fields if f != "id"}, id=self._subject(c.get("op"), ent, ex_bodies))
                 snap = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists} if self.stateful else {}
-                r = self._do({"op": "click", "control": c["id"], "body": body})
+                if "id" in fields and ent and self.M.state.get(ent):
+                    r, body = self._try({"op": "click", "control": c["id"]}, c.get("op"), ent, fields, ex_bodies)
+                else:
+                    r = self._do({"op": "click", "control": c["id"], "body": body})
                 if r.get("status") == "DOWN" or (r.get("response") or {}).get("code") == 502 and \
                         "crash" in json.dumps(self._do({"op": "probe", "what": "health"})).lower():
                     self._find("CRASH", c["id"], self.trajectory[-4:])
@@ -730,7 +847,7 @@ class Explorer:
                     if fields and eff is None and self.stateful:
                         self.unclassified.add(c.get("op") or c["id"])
                     continue
-                t, aside = self.M.apply(c.get("op"), body, r.get("response") or {}), len(self._later)
+                t, aside = self._applied({"op": "click", "control": c["id"]}, c.get("op"), ent, body, r.get("response") or {}), len(self._later)
                 kept = t != "NO_ID" and self._check(ent, c["id"])
                 if not kept or len(self._later) > aside:
                     after = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists}
@@ -788,6 +905,8 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         rep_deps = act({"op": "probe", "what": "dependencies"}).get("dependencies") or []
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
+        if stuck := sorted(set(ex.refused) & set(obs["unverified_writes"])):
+            obs["refused_writes"] = stuck
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
         obs["exploration"] = {"completed": ex.complete or bool(_failing(ex.findings)), "incomplete": not ex.complete, "budget": ex.budget,
                               "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
@@ -826,7 +945,10 @@ def derive_product_verdict(obs, manifest) -> dict:
             reasons.append(f"check {c.get('id')}: MISSING")
     if (obs or {}).get("unverified_writes"):
         reasons.append(f"write verification: NOT_RUN for operation(s) {obs['unverified_writes']} (effect unclassified, or neither the "
-                       "explorer nor a journey restart-checked them)")
+                       "explorer nor a journey restart-checked them)"
+                       + (f"; the product refused {obs['refused_writes']} on every record and after every step the exploration tried: a mandatory journey "
+                          "that brings a record there, uses the operation, restarts and expects the record listed verifies it"
+                          if obs.get("refused_writes") else ""))
     if (obs or {}).get("unverified_views"):
         reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
     if (obs or {}).get("persistence_check_declared") is False:

@@ -38,7 +38,7 @@ UNCALIBRATED_ORACLES = {
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
 from asmh.verify.obligations import command_criteria
-from asmh.verify.partial_views import declaration_problems, views_in_words
+from asmh.verify.partial_views import declaration_problems, operations_of, views_by_entity, views_in_words
 from asmh.verify.qa_signers import (PROJECT_FORMAT, REPLACEMENT_FORMAT, QaSignerRegister, persons_problem, signature_valid,
                                     template_digest, template_obligations, verify_attestation)
 
@@ -103,16 +103,33 @@ def obligation_facts(version: int, kind: str, o: Mapping) -> dict:
             "only_prohibitions": sorted(bans) if bans and all(bans) and not o.get("criteria") else []}
 
 
-def view_obligations(m: Mapping) -> list[dict]:
-    """What each list and page of the manifest may leave out, as an obligation of its own: a declaration changed or added after the first
-    manifest excuses what an earlier version called a fault, so it is replaced like a check, with another person's approval (FR-VR-36, CR-0091)."""
-    itf = m.get("interfaces")
-    return [{"id": f"view:{v}", "criteria": [], "leaves_out": said} for v, said in views_in_words(itf if isinstance(itf, Mapping) else {}).items()]
+def declared_obligations(m: Mapping) -> list[dict]:
+    """What the manifest declares and the product is judged by without a journey or check that says so, as obligations of their own: what each
+    list and page shows and may leave out, what each operation does to which entity, what a dependency is for, and that the state of the product is
+    followed. A declaration changed after the first manifest can excuse what an earlier version called a fault, so it is replaced like a check,
+    with another person's approval (FR-VR-36, CR-0091; V-XDD-04: a page said to show another entity was compared with nothing)."""
+    itf = m.get("interfaces") if isinstance(m.get("interfaces"), Mapping) else {}
+    shows = {v: ent for ent, views in views_by_entity(itf).items() for v in views}
+    out = [{"id": f"view:{v}", "criteria": [], "shows": shows.get(v), "leaves_out": said} for v, said in views_in_words(itf).items()]
+    for o in operations_of(itf):
+        required = o.get("required") or []
+        out.append({"id": f"operation:{o['name']}", "criteria": [], "does": {
+            "kind": o.get("kind"), "entity": o.get("entity"), "transform": o.get("transform") or {},
+            "required": sorted(map(str, required)) if isinstance(required, (list, tuple)) else required}})
+    out += [{"id": f"dependency:{d['name']}", "criteria": [], "role": d.get("role")} for d in m.get("dependencies") or ()
+            if isinstance(d, Mapping) and d.get("name")]
+    return out + ([{"id": "oracle:STATE_MODEL", "criteria": [], "follows": "every accepted write, in every list and page"}]
+                  if _follows_state(m.get("profile")) else [])
+
+
+def _follows_state(profile: Any) -> bool:
+    oracles = profile.get("oracles") if isinstance(profile, Mapping) else None
+    return isinstance(oracles, (list, tuple)) and "STATE_MODEL" in oracles
 
 
 def manifest_obligations(m: Mapping, version: int) -> list[dict]:
     return [obligation_facts(version, kind, o) for kind, os in (("journey", m.get("journeys")), ("check", m.get("checks")),
-                                                                ("view", view_obligations(m)))
+                                                                ("declaration", declared_obligations(m)))
             for o in os or [] if isinstance(o, Mapping)]
 
 
@@ -452,7 +469,7 @@ class ReplacementApprovalNeeded(PolicyDenied):
 
 
 def _obligations(m: Mapping) -> list[Mapping]:
-    return [o for o in [*(m.get("journeys") or []), *(m.get("checks") or []), *view_obligations(m)] if isinstance(o, Mapping)]
+    return [o for o in [*(m.get("journeys") or []), *(m.get("checks") or []), *declared_obligations(m)] if isinstance(o, Mapping)]
 
 
 def _who(principal: Mapping) -> str:
@@ -665,6 +682,7 @@ class RuntimeManifestRegistry:
                 used.add(j.get("id"))
             for what, get in (("dependency", lambda x: {d.get("name") for d in x.get("dependencies") or [] if isinstance(d, dict)}),
                               ("page", lambda x: set((x.get("interfaces") or {}).get("pages") or {})),
+                              ("oracle", lambda x: {"STATE_MODEL"} if _follows_state(x.get("profile")) else set()),
                               ("operation", lambda x: {o.get("name") for o in (x.get("interfaces") or {}).get("api") or [] if isinstance(o, dict)})):
                 if get(pm) - get(m):
                     E.append(f"FR-VR-36: manifest drops declared {what}(s) {sorted(get(pm) - get(m))}")
