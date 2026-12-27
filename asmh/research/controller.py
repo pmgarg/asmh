@@ -693,7 +693,8 @@ class ResearchController:
                     self.replay_spike(project_id=project_id, spike_id=sid, idempotency_key=f"replay:lost:{sid}",
                                       replay={"by": dict(CONTROLLER), "rel_tol": self.spike_rel_tol_max, "metrics": []})
                     continue
-                raise ValidationError(f"SR-16: subtask {rep['subtask_id']} already has a live spike report")
+                raise ValidationError(f"SR-16: subtask {rep['subtask_id']} already has a live spike report, which stands: hand in "
+                                      "`research_plan.update` with what it showed and end the run")
         exp = S.experiment_digest(rep)
         for r in self._list(SPIKE, project_id):
             if r.data.get("experiment_digest") == exp and r.data.get("status") != "REPLAY_FAILED" \
