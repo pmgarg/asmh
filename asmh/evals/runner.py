@@ -270,7 +270,9 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
     the first rule violation stops new trials (trials already running are still recorded, with their spend); results
     are recorded in the canonical configuration/task/trial order, so the report does not depend on timing. `journal`: a file that
     keeps each finished trial (trial_journal.py); the same comparison started again with it runs only the trials it does not hold.
-    `not_run`: (configuration, task, trial) -> why, for lost trials that it holds and that are to run again (V-ZC-01)."""
+    `not_run`: (configuration, task, trial) -> why, for lost trials that it holds and that are to run again (V-ZC-01). An executor that
+    runs trials again says so with `run_again()`: the same keys -> why each earlier attempt was lost; the report shows them beside the
+    score (V-WAA-03)."""
     if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= MAX_PARALLEL_TRIALS:
         raise ValidationError(f"parallel must be an integer 1..{MAX_PARALLEL_TRIALS}")
     admitted_by_task = preflight(spec, verifier)
@@ -421,6 +423,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     violations: list[dict] = []
     env_violations: list[dict] = []
     ran = _execute_trials(spec, executor, admitted_by_task, n_trials, parallel, journal)
+    repeated = executor.run_again() if hasattr(executor, "run_again") else {}
     for c in spec.configurations:
         r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
         allocation = c.trial_budget_usd / n_trials
@@ -512,7 +515,9 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
             "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
             "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials]),
-            **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {})})
+            **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {}),
+            **({"trials_run_again": again} if (again := [f"{t}/trial-{k}: {w}" for (cid, t, k), whys in sorted(repeated.items())
+                                                         if cid == c.id for w in whys]) else {})})
     report["report_digest"] = record_digest(report)
     return report
 
@@ -639,6 +644,9 @@ def render_markdown(report: dict) -> str:
         if c.get("lost_trials"):
             lines += ["", f"{len(c['lost_trials'])} of {c['n_trials']} trials of {c['id']} were lost by the infrastructure and count 0 in its score "
                           "and rates, which says nothing about the configuration:", *(f"* {x}" for x in c["lost_trials"])]
+        if c.get("trials_run_again"):
+            lines += ["", f"{len(c['trials_run_again'])} earlier attempts at trials of {c['id']} are in no score: their loss ended the whole run, and the "
+                          "trials ran again when the owner had it continued:", *(f"* {x}" for x in c["trials_run_again"])]
     if any(c.get("metrics_summary") for c in report["configurations"]):
         lines += ["", "Multi-step and project metrics (share of all trials, one that did not finish counts as not successful; "
                   "regression rate: of the measured trials; review 05 IR19):", "",

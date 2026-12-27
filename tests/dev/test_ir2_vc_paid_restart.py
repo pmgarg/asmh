@@ -250,12 +250,16 @@ def test_a_provider_that_is_away_stops_the_run_after_three_trials_in_a_row(tmp_p
     assert scores(got) == [("OK", 1.0)] and got["status"] == "COMPLETE" and len(got["trials"]) == 20 and got["lost"] == {}
     money, held = got["money"], sum(a["settled_usd"] + sum(a["inflight"].values()) for a in got["held"].values())
     aside = money["set_aside"]
+    # V-WAA-03: beside the score, not only in the account of the money
+    assert {c: [x.split(": ")[0] for x in xs] for c, xs in got["again"].items()} == {
+        "plain_agent": [f"{T}/trial-5"], "best_of_n": [f"{T}/trial-1", f"{T}/trial-2"]}
+    assert "2 earlier attempts at trials of best_of_n are in no score" in got["shown"] and "of sequential_refinement are" not in got["shown"]
     assert [x["trial"] for x in aside] == [f"plain_agent/{T}/trial-5", *(f"best_of_n/{T}/trial-{n}" for n in (1, 2))]
     assert (sum(x["usd"] for x in aside) > 0) is (what == "network")         # a call nobody answered is counted with its maximum
     assert money["not_in_a_trial_usd"] == pytest.approx(sum(x["usd"] for x in aside), abs=1e-5)
     assert money["in_trials_usd"] + money["not_in_a_trial_usd"] == pytest.approx(held, abs=1e-5)
     code, said, again = start(tmp_path, "r:three")                          # the journal says it all: nothing is taken back a second time
-    assert code == 0 and again["trials"] == got["trials"] and again["money"]["set_aside"] == aside
+    assert code == 0 and again["trials"] == got["trials"] and again["money"]["set_aside"] == aside and again["again"] == got["again"]
 
 
 @needs_ext4
@@ -281,7 +285,7 @@ def test_trials_lost_while_the_run_goes_on_keep_their_zero_and_stand_beside_the_
     assert code == 0, said
     (config, lost), = got["lost"].items()
     assert config == "plain_agent" and [x.split(": ")[0] for x in lost] == [f"{T}/trial-2", f"{T}/trial-3"] and all("HTTP 529" in x for x in lost)
-    assert got["money"]["set_aside"] == []
+    assert got["money"]["set_aside"] == [] and got["again"] == {}
     code, said, again = start(tmp_path, "r:two")
     assert code == 0 and again["trials"] == got["trials"] and again["lost"] == got["lost"]
 

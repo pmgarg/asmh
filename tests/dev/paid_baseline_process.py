@@ -19,6 +19,7 @@ import pipeline_baseline as pb  # noqa: E402
 
 from asmh.core.api import PolicyDenied  # noqa: E402
 from asmh.evals import execution_identity, replay_gate  # noqa: E402
+from asmh.evals.api import render_markdown  # noqa: E402
 from asmh.security import reservation_registry  # noqa: E402
 from asmh.security.gateway import Price  # noqa: E402
 from tests.dev import owner_paid_tool  # noqa: E402
@@ -104,8 +105,10 @@ def main():
     spec, verifier = pb.build_spec([T], M, 1.0, 5, "api.anthropic.com", pb.environment_digest(ENV, ex.grader))
     rep = pb.run_comparison(spec, ex, verifier, journal=pb.resumed(W / "out"), not_run=ex.not_run())
     trials = {f"{c['id']}/{t['trial']}": t for c in rep["configurations"] for t in c["trials"]}
-    print("RESULT " + json.dumps({"status": rep["status"], "trials": trials, "lost": {c["id"]: c["lost_trials"] for c in rep["configurations"] if "lost_trials" in c}, "money": ex.folder.account(sum(
-        t["spend_usd"] for t in trials.values())), "held": {k: x["account"] for k, x in reservation_registry.claims().items()}}))
+    named = {k: {c["id"]: c[key] for c in rep["configurations"] if key in c} for k, key in (("lost", "lost_trials"), ("again", "trials_run_again"))}
+    print("RESULT " + json.dumps({"status": rep["status"], "trials": trials, **named, "shown": render_markdown(rep),
+                                  "money": ex.folder.account(sum(t["spend_usd"] for t in trials.values())),
+                                  "held": {k: x["account"] for k, x in reservation_registry.claims().items()}}))
 
 
 if __name__ == "__main__":
