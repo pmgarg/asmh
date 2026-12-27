@@ -65,7 +65,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log, listing
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, canonical_json, line_log, listing
 from asmh.security.machine_clock import CLOCK_JUMP_S, clock_offset
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
@@ -148,12 +148,12 @@ class ProjectCipher:
         # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
         self.today: Callable[[], float] = kms.clock
         self._blocked: dict[str, str] = {}
-        self._looking = threading.local()          # the project whose owners this thread looks up (`before_shred`)
         # V-ZB-02, V-ZB-05: whether the job of another trial ended a scope of what the trials share (the control plane's word)
         self.ended_elsewhere: Callable[[str, str], bool] = lambda _project, _scope: False
         self._asking = threading.local()
         self._sealed_here: set[tuple[str, str]] = set()
         self._offset: float | None = None
+        self._looking = threading.local()          # the project whose owners this thread looks up (`before_shred`)
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
         # by the control plane from the state store's sealed headers, updated on every seal and open). The KMS is
@@ -451,6 +451,8 @@ class SealedLog:
             raw = self.path(project).read_bytes()
         except FileNotFoundError:
             return []
+        except OSError as e:
+            raise Unavailable(f"the sealed log {self.path(project).name} is there but cannot be read ({type(e).__name__})") from None
         return raw[:raw.rfind(b"\n") + 1].splitlines()           # P0A-10: a line cut off by a crash was never written
 
     def append(self, project: str, record: Mapping[str, Any]) -> int:
@@ -477,7 +479,12 @@ class SealedLog:
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
         """The lines that are not past their retention period."""
-        lines = [base64.b64decode(line, validate=True) for line in self._lines(project)]
+        lines = []
+        for n, line in enumerate(self._lines(project)):
+            try:
+                lines.append(base64.b64decode(line, validate=True))
+            except ValueError:                                       # V-YCC-04: it named no file
+                raise SealRefused(f"line {n + 1} of the sealed log {self.path(project).name} is not a sealed line") from None
         scopes = [self.cipher.scope_of(blob) for blob in lines]
         for scope in {s for s in scopes if self.cipher.expired(project, s)}:
             self.cipher.require_listed(project, scope, "logs", [f"{self.path(project).name}:{n}" for n, s in enumerate(scopes) if s == scope])

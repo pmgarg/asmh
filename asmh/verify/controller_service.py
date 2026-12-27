@@ -19,8 +19,8 @@ asks over it (asmh/verify/controller_client.py):
 
 What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the plan, the tests it
 admits, the approvals of their reviews, the person's answer to a level 4 review, the policy bundle in force and the plane's time. All of
-it is in the service's ledger, by digest. A lying control plane can so have the wrong thing verified, and that shows; it cannot have a
-result that no run here gave."""
+it is in the service's ledger, by digest, and the plan itself in the sealed log. A lying control plane can so have the wrong thing verified;
+it cannot have a result that no run here gave, nor another program than the candidate's own started for it (:func:`start_command_problem`)."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import pwd
+import re
 import secrets
 import signal
 import subprocess
@@ -40,8 +41,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
-from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
@@ -203,6 +204,7 @@ class ControllerSession:
         self._lock, self._operator = threading.Lock(), threading.local()
         self._jobs: dict[str, _Job] = {}
         self._runs: dict[str, dict[str, Any]] = {}
+        self._attempts: set[str] = set()
         self._vacuity: dict[str, Any] = {}
         self._slots = threading.BoundedSemaphore(JOBS_AT_ONCE)
         self.signing: Any = None
@@ -328,6 +330,8 @@ class ControllerSession:
         repo = self.dir / "none" if repository is None else self.repository(repository)
         if repository is None and not refused:
             raise ValidationError("a verification names the candidate's repository or why it is refused")
+        if repository is not None and plan.service_command and (why := start_command_problem(plan.service_command, _files(repo, commit))):
+            raise PolicyDenied(f"the plan's start command {list(plan.service_command)!r:.300} is refused: {why}")
         verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(job),
                                    identity_of=self.verification_identity)
         suite = self.store.suite_digest()
@@ -337,7 +341,7 @@ class ControllerSession:
         if job.stop.is_set():
             raise VerificationStopped("verification stopped by the controller")
         number, shown = "vrun_" + secrets.token_hex(12), without_test_text(run)
-        self.service.details.append(self.project, {"run": number, "candidate": commit, "results": [
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
         self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
                                            "plan": bytes_digest(wire.encode(plan)), "verifying_run": verifying_run})
@@ -376,14 +380,16 @@ class ControllerSession:
             if kept is None or kept["published"]:
                 raise PolicyDenied("evidence is signed once, for a run of this session: "
                                    + ("this service has no such run" if kept is None else "this one has its evidence already"))
-            problems = self._suite_problems(suite, kept["suite"], requirement_versions)
+            problems = self._suite_problems(suite, kept["suite"], requirement_versions, [r.check for r in kept["run"].results if r.level == 2])
             if not isinstance(attempt_id, str) or not attempt_id:
                 problems.append("evidence belongs to a verification attempt")
-            elif any(e["kind"] == "EVIDENCE" and e["attempt"] == attempt_id for e in self.service.entries(self.project)):
+            elif attempt_id in self._attempts or \
+                    any(e["kind"] == "EVIDENCE" and e["attempt"] == attempt_id for e in self.service.entries(self.project)):
                 problems.append("this attempt has evidence of another run")
             if problems:
                 raise PolicyDenied("no evidence for this run: " + "; ".join(problems), issues=problems)
             kept["published"] = True
+            self._attempts.add(attempt_id)                               # V-YAA-05: the ledger's line comes only after the lock
         run: VerificationRun = kept["run"]
         publisher = EvidencePublisher(EvidenceProducer(self.signing), None, self.project, lambda: created_at, dict(policy_bundle), self.harness_version)
         out = list(publisher.signed(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id))
@@ -398,14 +404,13 @@ class ControllerSession:
                                            "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_id(envelope),
                                            "envelope": record_digest(envelope)})
 
-    def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int]) -> list[str]:
+    def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int], ran: Sequence[str]) -> list[str]:
         out = []
         if suite.get("suite_id") == PRODUCT_SUITE_ID:
             out.append("a run of the protected tests is no product validation")
         out += [f"{what} is not a part of the suite in force that is unchanged since" for what, digest in
                 (("the named suite", str(suite.get("digest"))), ("the suite of the run", at_run)) if not self.store.suite_grew_from(digest)]
-        return out + [f"requirement {r} is at version {now}, not {v}" for r, v in sorted(versions.items())
-                      if (now := self.store.current_requirement_version(r, v)) != v]
+        return out + self.store.requirement_version_problems(versions, ran)
 
     # -------------------------------------------------------------------------------------------------- the session
     def status(self) -> dict[str, Any]:
@@ -438,6 +443,39 @@ def _named(doc: Any) -> dict[str, Any]:
 def _evidence_id(envelope: Mapping[str, Any]) -> str:
     import base64
     return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
+
+
+# what may stand between the interpreter and the candidate's own file: switches that bring no program of their own
+_SWITCH = re.compile(r"-[bBdEIOPqsSuv]+|-jar|-m")
+
+
+def _files(repo: Path, commit: str) -> frozenset[str]:
+    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", str(commit), "--"], cwd=repo, capture_output=True, timeout=120,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+    return frozenset(os.fsdecode(n) for n in r.stdout.split(b"\0") if n) if r.returncode == 0 else frozenset()
+
+
+def start_command_problem(argv: Sequence[str], files: Collection[str]) -> str:
+    """V-YAA-01 (HLD section 8, FR-VR-01): why this command would not start the candidate's own program, or "". A black-box test asks
+    whatever the plan starts, so the first thing that the command gives its interpreter must be a file of the candidate's tree; what comes
+    after it is that program's. The plan's word is not enough: a command can carry a whole program of its own (``python -c``)."""
+    argv = [str(a) for a in argv]
+
+    def own(name: str) -> bool:
+        return PurePosixPath(name.removeprefix("/ws/")).as_posix() in files
+    if not argv or own(argv[0]):
+        return "" if argv else "it is empty"
+    if not re.fullmatch(r"(/usr/(local/)?bin/|/bin/)?[A-Za-z][A-Za-z0-9.+_-]*", argv[0]):
+        return f"{argv[0]:.80} is neither a file of the candidate nor an installed program"
+    for n, a in enumerate(argv[1:], 1):
+        if argv[n - 1] == "-m":
+            at = a.replace(".", "/")
+            return "" if own(f"{at}.py") or own(f"{at}/__main__.py") else f"the module {a:.80} is not in the candidate"
+        if own(a):
+            return ""
+        if not _SWITCH.fullmatch(a):
+            return f"{a:.80} comes before any file of the candidate"
+    return "it names no file of the candidate"
 
 
 def without_test_text(run: VerificationRun) -> VerificationRun:

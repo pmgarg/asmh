@@ -213,10 +213,20 @@ def _value(doc: Mapping[str, Any]) -> bytes:
 def summary(name: str, body: bytes) -> str:
     """What a request asks for, for the service's log: no key and no content."""
     try:
-        project = _request(name, body).get("project")
+        _request(name, body)
     except ValidationError:
         return "a request this service does not know"
-    return f"{name} {project[:64]}" if isinstance(project, str) else name
+    project = project_of(name, body)
+    return f"{name} {project[:64]}" if project is not None else name
+
+
+def project_of(name: str, body: bytes) -> str | None:
+    """The project whose keys a request asks for; None when it names none."""
+    try:
+        project = _request(name, body).get("project")
+    except ValidationError:
+        return None
+    return project if isinstance(project, str) else None
 
 
 def service(keys: WrappingKeys) -> Callable[..., bytes]:
