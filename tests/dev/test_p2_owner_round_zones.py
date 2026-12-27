@@ -18,6 +18,7 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.evals import approval_review as AR
 from asmh.evals import qa_review as Q
 from asmh.evals import test_review_packet as TRP
+from asmh.evals.reviewers import ReviewerRegister
 from asmh.security import zones as Z
 from asmh.verify import controller_acceptance as A
 from asmh.verify import controller_reading as R
@@ -271,7 +272,8 @@ def test_the_bodies_of_the_tests_that_are_asked_about_and_no_other_lie_there(hel
     p = SimpleNamespace(store=SimpleNamespace(read=lambda: contextlib.nullcontext(rows)), cp=SimpleNamespace(protected_store_of=store_of))
 
     def port():
-        return AR.RunnerApprovalReviewer(p, SimpleNamespace(decide=lambda a: None), tmp_path / "reviews", None, log=said.append)
+        return AR.RunnerApprovalReviewer(p, SimpleNamespace(decide=lambda a: None), tmp_path / "reviews",
+                                         AR.ReviewerTrust(ReviewerRegister([])), log=said.append)
     one = port()
 
     def ask(who, n):
