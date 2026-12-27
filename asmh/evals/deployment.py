@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied
+from asmh.core.api import PolicyDenied, key_counts
 
 DATA_PROTECTION_ENV = "ASMH_DATA_PROTECTION_CONFIG"
 QA_REGISTER_ENV = "ASMH_QA_SIGNER_REGISTER"
@@ -298,7 +298,7 @@ class ProtectedQaSigners:
             reg = QaSignerRegister.load(self.path)
         except (AsmhError, ValueError, OSError, KeyError, TypeError) as e:
             return None, [f"the QA signer register {self.path} is not valid: {e}"]
-        active = [e for e in reg.entries if e["status"] == "ACTIVE"
+        active = [e for e in reg.entries if key_counts(e)
                   and (self.require_use is None or e["use"] == self.require_use)]
         if not active:
             use = f"{self.require_use} " if self.require_use else ""
