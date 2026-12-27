@@ -140,7 +140,7 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
             with tarfile.open(fileobj=sealer, mode="w|", format=tarfile.PAX_FORMAT) as tar:         # type: ignore[arg-type]
                 for name in names:
                     tar.add(root / name, arcname=f"{BACKUPS}/{name}")
-                with workdirs.held("away", dir=doc["drills_root"]) as d:                            # a copy as of one moment
+                with workdirs.held_after_sweep("away", dir=doc["drills_root"]) as d:                            # a copy as of one moment
                     for src in listing.entries(root / "shipped", "*.sqlite"):
                         copy_database(src, Path(d) / src.name)
                         tar.add(Path(d) / src.name, arcname=f"{BACKUPS}/shipped/{src.name}")
@@ -159,7 +159,7 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
         raise Unavailable(f"the daily job replaced a backup or a key copy meanwhile ({e.filename}): nothing was written, run the command again") from e
     finally:
         tmp.unlink(missing_ok=True)
-    return {"written": os.fspath(path), "sha256": digest(path), "made_at": head["made_at"], "backups": names,
+    return {"written": os.fspath(path), "sha256": digest(path), "backup made": day(head["made_at"]), "backups": names,
             "removed": _remove_older(to, path, doc[OPERATIONS_PROJECT])}
 
 
@@ -229,6 +229,11 @@ def part_of(path: str | os.PathLike, custodian: bytes, to: BinaryIO, *, project:
     return found
 
 
+def day(at: float) -> str:
+    """A time that a file keeps as a number, for the person who reads a command's answer."""
+    return datetime.fromtimestamp(at).astimezone().isoformat(timespec="minutes")
+
+
 def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> str | None:
     ahead = dated_ahead(made_at, now.timestamp())
     if now.timestamp() - made_at <= max_age_s and not ahead:
@@ -239,4 +244,4 @@ def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> 
     return f"the backup away from the computer is from {at} and counts for {max_age_s / 86400:.0f} days"
 
 
-__all__ = ["MAX_AGE_S", "age_problem", "digest", "header", "make", "part_of", "unpack"]
+__all__ = ["MAX_AGE_S", "age_problem", "day", "digest", "header", "make", "part_of", "unpack"]

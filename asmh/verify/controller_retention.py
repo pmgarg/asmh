@@ -96,13 +96,14 @@ def _project(session: Any, project: Any) -> str:
 
 def holdings(session: Any, *, project: str) -> dict[str, Any]:
     """What is kept of the project, without content: {"items": [store, class, scope, time, id], "keys": the scopes whose key is here,
-    "undated": scope -> from when its period counts, "periods": scope -> the days that the deployment names for its class}."""
+    "undated": scope -> from when its period counts, "periods": scope -> the days that the deployment names for its class, "status": REVOKED or
+    SHREDDED when the owner ordered that here, else None}."""
     service, project = session.service, _project(session, project)
     service.entries(project)                                         # refuses when a file of the project is gone: "nothing kept" would be wrong
     keys = sorted(service.kms.scopes(project))
     named = {s: service.retention_days[s.split("/")[0]] for s in keys if s.split("/")[0] in service.retention_days}
     return {"items": [[x.store, x.data_class, x.scope, x.at, x.ident] for x in _items(service, project)],
-            "keys": keys, "undated": _undated(service, project), "periods": named}
+            "keys": keys, "undated": _undated(service, project), "periods": named, "status": service.withheld.get(project)}
 
 
 def _undated(service: Any, project: str) -> dict[str, float | None]:

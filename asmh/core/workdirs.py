@@ -153,6 +153,19 @@ def held(what: str, dir: str | os.PathLike | None = None) -> Iterator[Path]:
         release(d)
 
 
+@contextmanager
+def held_after_sweep(what: str, dir: str | os.PathLike) -> Iterator[Path]:
+    """``held``, for a directory that others use too: what a killed process of this user left there under the same ``what`` goes first, and
+    nothing else. A copy of keys or content that stayed would outlive every deletion."""
+    for n in leftovers(dir):
+        p = Path(dir) / n
+        with suppress(OSError):
+            if n.startswith(f"{PREFIX}{what}-") and stat.S_ISDIR((st := os.lstat(p)).st_mode) and st.st_uid == os.geteuid():
+                remove_tree(p)
+    with held(what, dir) as d:
+        yield d
+
+
 def owned(path: str | os.PathLike) -> bool:
     with _LOCK:
         return _MINE.get(os.fspath(path)) == os.getpid()

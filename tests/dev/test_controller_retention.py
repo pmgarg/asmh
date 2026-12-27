@@ -94,7 +94,7 @@ def test_the_plane_sees_what_is_kept_and_nothing_of_its_content(svc):
     assert {(store, cls) for store, cls, *_ in got["items"]} == {("verification controller: protected tests", "TEST_DATA"),
                                                                   ("verification controller: logs", "EVIDENCE_AUDIT")}
     assert len(got["items"]) == 4 and other not in json.dumps(got) and "secret" not in json.dumps(got) and len(got["keys"]) == 2
-    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}}
+    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}, "status": None}
     s = Session(svc.now, prj).real
     with pytest.raises(PolicyDenied, match="own project"):
         R.holdings(s, project=other)

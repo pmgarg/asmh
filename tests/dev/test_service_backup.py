@@ -435,6 +435,11 @@ def test_the_owners_steps_with_the_three_services(host, dep, monkeypatch):  # no
     with pytest.raises(PolicyDenied, match="made before they were set up"):
         KR.try_services(dep.config, dep.copy, PASS, old, **{**kw, "encryption_status": OPEN})
     at = datetime.fromtimestamp(AB.header(open(old, "rb"))["made_at"], timezone.utc)
+    with pytest.raises(PolicyDenied, match="section 4, then this command again"):
+        KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
+    Z.with_key_files(host.path, dep.doc)
+    for name in KR.KEY_FILES:
+        os.chown(dep.doc[name], pwd.getpwnam(host.doc["signer"]["user"]).pw_uid, -1)
     part = KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
     made = KR.make_away_backup(dep.config, dep.drive, now=lambda: at, services=part, **kw)
     assert made["services"]["files"]["controller"] == 6

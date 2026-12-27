@@ -171,10 +171,12 @@ def runners(dep, tmp_path, monkeypatch):  # noqa: F811
         for p in (d, *d.rglob("*")):
             os.chown(p, 65534, 65534, follow_symlinks=False)
     for key in (dep.key, dep.wrapping_key):
-        os.chown(key, 4712, 4712)
+        os.chown(key, pwd.getpwnam("daemon").pw_uid, 0)
         os.chown(key.parent, 0, 65534)
         key.parent.chmod(0o1771)
     monkeypatch.setattr(zones.sys, "prefix", zones.sys.base_prefix)
+    dep.zoned = {"runner_uid": 65534, "signer": {"user": "daemon", "key_files": {n: str(dep.doc[n]) for n in KR.KEY_FILES}}}
+    monkeypatch.setattr("asmh.evals.service_backup.zones", lambda *a: dep.zoned)
     import asmh.security.api as A
     monkeypatch.setattr(A, "refuse_foreign_code_as_root", lambda: None)                       # this checkout is not the matter here
     ctx, held = mp.get_context("fork"), []
@@ -211,6 +213,7 @@ def test_the_key_commands_read_the_keys_and_are_the_runners_user_from_then_on(ru
                 key.read_bytes()                                                              # only what was read before
         with pytest.raises(PermissionError):
             os.setresuid(0, 0, 0)
+        d.zoned = None                                                                        # what the services add: test_service_backup.py
         _copy(d)
         away = _away(d, datetime.now(timezone.utc))
         KR.demonstrate(d.config, d.copy, PASS, away, checkout=ROOT, encryption_status=d.status)
@@ -255,6 +258,10 @@ def test_leaving_root_fails_closed_and_leaves_a_deployment_of_roots_own_alone(ru
     d = runners
     said, why = d.fork(lambda: D.leave_root(tmp_path / "none"))[1]
     assert said == "PolicyDenied" and "cannot be read" in why
+    os.chown(d.config, 1, 1)
+    said, why = d.fork(lambda: D.leave_root(d.config))[1]
+    assert said == "PolicyDenied" and "not a file of the runner's user" in why
+    d.zoned = None                                                                            # before the services are set up
     os.chown(d.config, 54321, 54321)
     said, why = d.fork(lambda: D.leave_root(d.config))[1]
     assert said == "PolicyDenied" and "its user is not known" in why

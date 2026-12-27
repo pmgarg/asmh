@@ -32,7 +32,8 @@ cd / && JOB="/opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/dat
 ```
 
 Never run a command with `sudo` from another checkout, also not from the runner's: every program of the runner's user can change a file there,
-and with your next command it would be root and have the keys. The tools refuse that. Give the data-protection file with `--config`, with its
+and with your next command it would be root and have the keys. The tools refuse that. Which two files the keys are, root takes from
+`/etc/asmh/zones.json`; when the data-protection file names others, the tool stops and says so. Give the data-protection file with `--config`, with its
 whole path. As soon as the tool has read the two keys it goes on as the runner's user, so that user must be able to write to the drive.
 
 1. Have one trial without provider calls run on the deployment, so that there is a backup with evidence to restore.
@@ -98,7 +99,9 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
    run it again; until it is through, that service does not start.
 4. `install` again with the same `N` and `M` as before (`tools/setup_zones.md`, section 2), which makes the rest: directories, images. Then the provider's
    key, when the broker's directory was lost (section 3), the two wrapping keys (section 4) when the custody volume was, and `start` and `check`.
-5. Give again what you ordered after the backup was made, because the restored files do not know it: orders about a project's keys or evidence
+5. The restored files do not know what you ordered after the backup was made. The destruction or revocation of a project's keys is carried out
+   there again by the next daily job of the trial whose log has it: start the job once by hand. Until then the data protection check names the
+   project. When the order is older than 30 days the job says so, and you sign it once more. Give again yourself: a revocation of evidence
    (`tools/reviewer_cli.py owner-operation`), a project's retirement, a revoked signing key when the answer says that the register's public copy is
    "not there", and a suite or a QA decision (`tools/setup_zones.md`, section 5).
 6. Make a new backup, try it and sign ("Before a paid run", from step 3). When all works, delete what you moved away.
