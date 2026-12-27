@@ -411,14 +411,17 @@ def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
     return body, signer, r["signature"]
 
 
-def paid_run_scope(*, reservation: str, commit: str, tree: str, policy_digest: str, budget_usd: float, program: str, model: str) -> dict:
+def paid_run_scope(*, reservation: str, commit: str, tree: str, policy_digest: str, budget_usd: float, program: str, model: str,
+                   settings: Mapping[str, str] | None = None) -> dict:
     """One run as the owner's approval names it (owner's condition on CR-0098, 2026-12-27): the base reservation, the exact candidate, the
-    policy bundle in force, the budget of the whole trial and what is executed: the program and the model ("none": no provider call)."""
+    policy bundle in force, the budget of the whole trial and what is executed: the program, the model ("none": no provider call) and every
+    choice of the program that is made outside the candidate (`settings`: which request, which tasks, how many trials)."""
     return {"reservation": reservation, "candidate": {"commit": commit, "tree": tree}, "policy_digest": policy_digest,
-            "budget_usd": float(budget_usd), "execution": {"program": program, "model": model}}
+            "budget_usd": float(budget_usd), "execution": {"program": program, "model": model, "settings": dict(settings or {})}}
 
 
-def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: str, model: str) -> dict:
+def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: str, model: str,
+                   settings: Mapping[str, str] | None = None) -> dict:
     """The `paid_run_scope` of a run started from this checkout: its commit and tree and the policy bundle it packages. A tracked file that
     differs from the commit is refused: the owner would sign, or a run would claim, something the commit does not hold."""
     from asmh.policy.api import BASE_BUNDLE, bundle_digest, read_bundle_files
@@ -432,16 +435,19 @@ def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: 
     if changed := git("status", "--porcelain", "--untracked-files=no"):
         raise PolicyDenied(f"{root} is not the committed candidate: {changed.splitlines()[:5]}")
     return paid_run_scope(reservation=reservation, commit=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"),
-                          policy_digest=bundle_digest(read_bundle_files(BASE_BUNDLE)), budget_usd=budget_usd, program=program, model=model)
+                          policy_digest=bundle_digest(read_bundle_files(BASE_BUNDLE)), budget_usd=budget_usd, program=program, model=model,
+                          settings=settings)
 
 
 def _scope_entry(e: Any) -> bool:
     if not isinstance(e, Mapping) or set(e) != {"reservation", "candidate", "policy_digest", "budget_usd", "execution"}:
         return False
     c, x, usd = e["candidate"], e["execution"], e["budget_usd"]
-    named = [e["reservation"], *(x.values() if isinstance(x, Mapping) else ())]
+    if not isinstance(x, Mapping) or set(x) != {"program", "model", "settings"} or not isinstance(x["settings"], Mapping):
+        return False
+    named = [e["reservation"], x["program"], x["model"], *x["settings"], *x["settings"].values()]
     return (isinstance(c, Mapping) and set(c) == {"commit", "tree"} and all(_COMMIT.match(str(v)) for v in c.values()) and
-            isinstance(x, Mapping) and set(x) == {"program", "model"} and all(isinstance(v, str) and v and v == v.strip() for v in named) and
+            all(isinstance(v, str) and v and v == v.strip() for v in named) and
             bool(_SHA.match(str(e["policy_digest"]))) and type(usd) in (int, float) and 0 < usd < float("inf"))
 
 

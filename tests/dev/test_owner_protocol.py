@@ -29,20 +29,21 @@ COMMIT, TREE, POLICY = "c" * 40, "d" * 40, "sha256:" + "e" * 64
 MODEL = "claude-haiku-5-5"
 
 
-def paid(run: str = RUN, usd: float = 5.0, program: str = "tests/dev/kvm_real_model_trial.py", model: str = MODEL) -> P.PaidRun:
-    return P.PaidRun(run, usd, program, model)
+def paid(run: str = RUN, usd: float = 5.0, program: str = "tests/dev/kvm_real_model_trial.py", model: str = MODEL,
+         **settings: str) -> P.PaidRun:
+    return P.PaidRun(run, usd, program, model, {"request": "full", **settings})
 
 
 def scope_of(run: P.PaidRun, **over) -> dict:
     return {**paid_run_scope(reservation=run.reservation, commit=COMMIT, tree=TREE, policy_digest=POLICY, budget_usd=run.budget_usd,
-                             program=run.program, model=run.model), **over}
+                             program=run.program, model=run.model, settings=run.settings), **over}
 
 
 @pytest.fixture(autouse=True)
 def candidate(monkeypatch):
     """The checkout is the candidate COMMIT with the policy POLICY (`checkout_scope` itself: the last tests of this file)."""
-    monkeypatch.setattr("asmh.evals.protocol.checkout_scope", lambda root, *, reservation, budget_usd, program, model: scope_of(
-        P.PaidRun(reservation, budget_usd, program, model)))
+    monkeypatch.setattr("asmh.evals.protocol.checkout_scope", lambda root, *, reservation, budget_usd, program, model, settings: scope_of(
+        P.PaidRun(reservation, budget_usd, program, model, settings)))
 
 
 def stamp(days: float = 0) -> str:
@@ -87,7 +88,7 @@ def test_the_owners_command_signs_exactly_what_the_paid_run_needs(tmp_path):
     got = read(out.read_bytes())
     assert got.review.protocol_digest == protocol_digest(load_protocol()) and thaw(got.review.scope) == [scope_of(paid())]
     assert protocol_digest(got.protocol) == protocol_digest(load_protocol())
-    for part in (RUN, protocol_digest(load_protocol()), COMMIT, TREE, POLICY, "at most USD 5 ", "tests/dev/kvm_real_model_trial.py", MODEL):
+    for part in (RUN, protocol_digest(load_protocol()), COMMIT, TREE, POLICY, "at most USD 5 ", "tests/dev/kvm_real_model_trial.py", MODEL, "request full"):
         assert part in shown[0], part                                                           # the person sees what it is for
     assert got.as_report()["key"] == "GOVERNANCE" and got.as_report()["reviewer"] == owner_key()[0]["identity"]
 
@@ -106,6 +107,8 @@ def _altered():
     (lambda: resigned(scope=[RUN]), None, "scope is a list of runs"),
     (lambda: resigned(scope=[{k: v for k, v in scope_of(paid()).items() if k != "policy_digest"}]), None, "scope is a list of runs"),
     (lambda: resigned(scope=[scope_of(paid(), budget_usd=True)]), None, "scope is a list of runs"),
+    (lambda: resigned(scope=[scope_of(paid(), execution={"program": "p", "model": "m"})]), None, "scope is a list of runs"),
+    (lambda: resigned(scope=[scope_of(paid(request=""))]), None, "scope is a list of runs"),
     (lambda: protocol_record(scope=(RUN, RUN)), None, "scope is a list of runs"),
     (lambda: protocol_record(scope=(RUN,), decision="CHANGES_REQUESTED"), None, "CHANGES_REQUESTED"),
     (lambda: protocol_record(protocol={**thaw(load_protocol()), "version": 99}), None, "another version"),
@@ -117,7 +120,7 @@ def _altered():
     (protocol_record, lambda: register({**owner_key()[0], "expires_at": "next year"}), "expires_at is a time like"),
     (lambda: protocol_record(reviewed_at="1999-01-01T00:00:00Z"), None, "dated 1999-01-01T00:00:00Z"),
     (lambda: protocol_record(reviewed_at=stamp(1)), None, "in the future"), (lambda: protocol_record(reviewed_at="today"), None, "dated today")],
-    ids=["cut", "list", "empty", "deep", "no-scope", "other-run", "bad-scope", "reservation-alone", "no-policy", "no-budget", "twice", "not-approved", "other-version", "altered", "unregistered",
+    ids=["cut", "list", "empty", "deep", "no-scope", "other-run", "bad-scope", "reservation-alone", "no-policy", "no-budget", "no-settings", "empty-setting", "twice", "not-approved", "other-version", "altered", "unregistered",
          "not-an-owner", "revoked", "expired", "unreadable-expiry", "too-old", "future", "no-time"])
 def test_any_other_record_opens_no_paid_run(record, reg, why):
     with pytest.raises(P.OwnerProtocolRefused, match=re.escape(why)):
@@ -153,13 +156,14 @@ def test_every_paid_driver_asks_for_it_before_its_trial_opens():
 @pytest.mark.parametrize("signed,why", [
     ({"candidate": {"commit": "1" * 40, "tree": TREE}}, "another candidate"), ({"candidate": {"commit": COMMIT, "tree": "1" * 40}}, "another candidate"),
     ({"policy_digest": "sha256:" + "1" * 64}, "another policy bundle"), ({"budget_usd": 4.99}, "at most USD 4.99"),
-    ({"execution": {"program": "tests/dev/kvm_real_e07_trial.py", "model": MODEL}}, "another execution"),
-    ({"execution": {"program": "tests/dev/kvm_real_model_trial.py", "model": "claude-opus-5-5"}}, "another execution")],
-    ids=["commit", "tree", "policy", "budget", "program", "model"])
+    (paid(program="tests/dev/kvm_real_e07_trial.py"), "another execution"), (paid(model="claude-opus-5-5"), "another execution"),
+    (paid(request="service-only"), "another execution"), (paid(more="1"), "another execution"),
+    (P.PaidRun(RUN, 5.0, "tests/dev/kvm_real_model_trial.py", MODEL), "another execution")],
+    ids=["commit", "tree", "policy", "budget", "program", "model", "setting", "one-more-setting", "no-setting"])
 def test_an_approval_for_the_same_reservation_covers_nothing_else(signed, why):
     """The owner's condition on CR-0098: protocol, candidate, policy, reservation, budget and execution are all exactly what was signed."""
     with pytest.raises(P.OwnerProtocolRefused, match=why):
-        read(protocol_record(scope=[scope_of(paid(), **signed)]))
+        read(protocol_record(scope=[scope_of(signed) if isinstance(signed, P.PaidRun) else scope_of(paid(), **signed)]))
 
 
 def test_a_run_may_cost_less_than_the_owner_approved_and_the_plane_asks_with_its_own_budget_and_policy():
@@ -171,7 +175,8 @@ def test_a_run_may_cost_less_than_the_owner_approved_and_the_plane_asks_with_its
 
 
 @pytest.mark.parametrize("text", ["", RUN, f"{RUN},usd=5,program=x", f"{RUN},usd=five,program=x,model=m", f"{RUN},usd=5,program=x,model=",
-                                  f"{RUN},usd=5,usd=5,program=x,model=m", f",usd=5,program=x,model=m"])
+                                  f"{RUN},usd=5,usd=5,program=x,model=m", f",usd=5,program=x,model=m",
+                                  f"{RUN},usd=5,program=x,model=m,request=", f"{RUN},usd=5,program=x,model=m,=full"])
 def test_the_owners_command_takes_only_a_whole_run(text, tmp_path):
     out = tmp_path / "review.json"
     assert CLI.main(["protocol-review", "--credential-file", str(owner_key()[2]), "--decision", "APPROVED", "--decision-ref", "card",
@@ -198,3 +203,16 @@ def test_the_candidate_is_the_commit_of_the_checkout_and_a_changed_file_is_no_ca
     (tmp_path / "f").write_text("2")
     with pytest.raises(PolicyDenied, match="not the committed candidate"):
         checkout_scope(tmp_path, **kw)
+
+
+def test_a_resume_goes_on_with_the_request_the_trial_was_signed_for(monkeypatch, tmp_path):
+    """V-ZA-04: the kept trial's request decides what is executed, so the dispatch must be for the same one."""
+    from tests.dev import kvm_real_model_trial as K
+    (tmp_path / "trial.db").touch()
+    monkeypatch.setattr(K.TR, "read_record", lambda state: {"config": {"request_variant": "service-only"}})
+    kw = {"ledger_run": f"{RUN}-resume-1", "budget": 1.0, "environment": None, "process": {}}
+    with pytest.raises(K.TR.TrialStateError, match="for the request 'service-only', this dispatch for 'full'"):
+        K._open_generation(tmp_path, **kw)
+    monkeypatch.setenv("ASMH_REQUEST_VARIANT", "service-only")
+    with pytest.raises(K.TR.TrialStateError, match="stops here"):
+        K._open_generation(tmp_path, **kw, anchor_witness=lambda *a: ["stops here"])
