@@ -208,6 +208,11 @@ def test_easy_additions_never_lift_a_gate_that_fails_without_them():
     assert r.state == "FAIL" and "FUN-3" in r.failing_items and any("items of core alone" in x for x in r.reasons)
     # a second profile lifts the first one's failures as little
     assert state([("A", 2)], ("A-0", "A-1")).state == state([("A", 2), ("B", 40)], ("A-0", "A-1")).state == "FAIL"
+    # V-QAA-04: in any order, and two that fail only together are lifted by no third
+    assert state([("B", 40), ("A", 2)], ("A-0", "A-1")).state == state([("A", 30), ("B", 3)], ("B-0", "B-1")).state == state([("B", 3), ("A", 30)], ("B-0", "B-1")).state == "FAIL"
+    two = [("A", 9), ("B", 9)]
+    assert state(two[:1], ("A-0",)).state == state(two[1:], ("B-0",)).state == "PASS"
+    assert state(two, ("A-0", "B-0")).state == state([("C", 40), *two], ("A-0", "B-0")).state == state([*two, ("C", 40)], ("A-0", "B-0")).state == "FAIL"
     # and an addition still counts, in both directions
     assert state([("A", 10)], ()).state == "PASS" and state([("A", 10)], ("A-0", "A-1", "A-2")).state == "FAIL"
     assert state([("A", 20)], ("A-0",)).state == "PASS"
