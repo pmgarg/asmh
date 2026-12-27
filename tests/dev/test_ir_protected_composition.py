@@ -69,7 +69,7 @@ def acceptance(tmp_path):
 
 
 def _signed(rep: dict) -> tuple:
-    return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial"))
+    return tuple(rep["signatures"][k] for k in ("by_signer", "in_own_sessions", "not_by_this_trial", "not_by_this_service"))
 
 
 def _both(project=PRJ, **kw):
@@ -126,7 +126,7 @@ def made(services, monkeypatch):
                         approved_criteria=[TVS.C1], obligation={"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}})
         (session,) = [s for s in services.controller._live.values() if getattr(s, "project", None) == PRJ]
         number = new_id("art")
-        session._runs[number] = {"run": SimpleNamespace(candidate=SimpleNamespace(commit="c" * 40)), "suite": session.store.suite_digest(),
+        session._runs[number] = {"run": SimpleNamespace(candidate=SimpleNamespace(commit="c" * 40), results=()), "suite": session.store.suite_digest(),
                                  "published": False}
         ((_, envelope),) = controller.service.ask("publish", number=number, requirement_versions={}, attempt_id=new_id("art"),
                                                   suite={"suite_id": "asmh-protected", "digest": session.store.suite_digest()},
@@ -141,7 +141,7 @@ def test_the_controller_signs_for_its_project_only_and_counts(services, made, pr
     mine = record(project_id=PRJ)
     env = made(controller, mine)
     assert zone.verifier.verify_evidence(env).record == mine
-    assert controller.report()["mode"] == PC.DEPLOYED and _signed(controller.report()) == (1, 1, 0)
+    assert controller.report()["mode"] == PC.DEPLOYED and _signed(controller.report()) == (1, 1, 0, 0)
     assert {(k["identity"], k["project_id"]) for k in controller.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS), (PC.LIFECYCLE, PRJ)}
     assert set(zone.signer.clients) == {PC.LIFECYCLE} and zone.signer.clients[PC.LIFECYCLE].project_id is None    # for the project a proof names
     with pytest.raises(PolicyDenied):                                     # a record of another project
@@ -159,11 +159,11 @@ def test_the_controller_signs_for_its_project_only_and_counts(services, made, pr
     with pytest.raises(AsmhError):
         controller.service.store().suite_digest()
     zone, controller = _again(**mine_only)                                # the next generation
-    assert _signed(controller.report()) == (1, 1, 0) and zone.verifier.verify_evidence(env).record == mine
+    assert _signed(controller.report()) == (1, 1, 0, 0) and zone.verifier.verify_evidence(env).record == mine
     _close(zone, controller)
     _the_daily_job_signs_a_deletion_proof()                               # V-ZC-03: no evidence, so the waiting trial stays acceptable
     zone, controller = _again(**mine_only)
-    assert _signed(controller.report()) == (1, 1, 0)
+    assert _signed(controller.report()) == (1, 1, 0, 0)
     assert sum(n for by in controller.report()["signed"].values() for who, n in by.items() if who.startswith(PC.LIFECYCLE)) == 1
     _close(zone, controller)
     other = _again()                                                      # another program, between two generations
@@ -171,7 +171,7 @@ def test_the_controller_signs_for_its_project_only_and_counts(services, made, pr
     _close(*other)
     for _ in range(2):                                                    # V-XA-03: it never goes away again
         later = _again(**mine_only)
-        assert _signed(later[1].report()) == (2, 1, 1)
+        assert _signed(later[1].report()) == (2, 1, 1, 0)
         _close(*later)
 
 
@@ -191,22 +191,22 @@ def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothi
         return got
     monkeypatch.setattr(signer_server, "sign_via_mtls", loses)
     env = made(controller)                                                # signed twice, received once
-    assert lost and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (3, 2, 0)
+    assert lost and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (3, 2, 0, 0)
 
     def start_again(name, start):
         getattr(services, name).close()
         threading.Timer(1.0, lambda: setattr(services, name, start(services.path))).start()
     start_again("signer", Z.start_signer)
     env = made(controller)                                                # the service waits for the signer and opens a session of its own again
-    assert zone.renewed(zone.session) and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (4, 3, 0)
+    assert zone.renewed(zone.session) and zone.verifier.verify_evidence(env) and _signed(controller.report()) == (4, 3, 0, 0)
     start_again("controller", Z.start_controller)
     assert controller.service.store().suite_digest() and len(controller.mine.ids) == 2      # the trial waits for the controller
     made(controller)
     got = controller.report()
-    assert _signed(got) == (5, 4, 0) and got["signatures"]["not_by_this_service"] == 0
+    assert _signed(got) == (5, 4, 0, 0) and got["signatures"]["not_by_this_service"] == 0
     _close(zone, controller)
     later = _again(**mine_only)
-    assert _signed(later[1].report()) == (5, 4, 0)
+    assert _signed(later[1].report()) == (5, 4, 0, 0)
     _close(*later)
 
 
@@ -394,7 +394,7 @@ def test_a_whole_trial_is_verified_and_signed_by_the_service(tmp_path, services,
         assert p.prj == PRJ and rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors)
         log = [json.loads(line) for line in services.log.read_text().splitlines()]
         assert len(log) > 3 and {(e["result"], e["requester"], e["project_id"]) for e in log} == {("SIGNED", PC.CONTROLLER, PRJ)}
-        assert _signed(controller.report()) == (len(log), len(log), 0)
+        assert _signed(controller.report()) == (len(log), len(log), 0, 0)
     finally:
         evidence.close()
         _close(zone, controller)
