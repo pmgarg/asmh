@@ -1061,9 +1061,10 @@ def derive_product_verdict(obs, manifest) -> dict:
     for op, vs in ((obs or {}).get("untried_values") or {}).items():
         said = ", ".join(json.dumps(v, sort_keys=True, default=str)[:80] for v in vs[:4]) + (f" and {len(vs) - 4} more" if len(vs) > 4 else "")
         reasons.append(f"write verification: NOT_RUN for operation {op} with {said}: the runtime manifest names these values, and the product took "
-                       "them on no record of the exploration, neither a new one nor after the steps it tried. A mandatory journey verifies one "
-                       "that brings a record there, uses the operation with the value, restarts and expects the record listed; a value the product "
-                       "never takes is named wrongly")
+                       "them on no record of the exploration, neither a new one nor after the steps it tried. When a record first has to take "
+                       "other values, a journey with \"mandatory\": false that uses the operation with each of those is enough. Else a mandatory "
+                       "journey verifies it that brings a record there, uses the operation with the value, restarts and expects the record listed. "
+                       "A value the product never takes is named wrongly")
     if (obs or {}).get("unverified_views"):
         reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
     if (obs or {}).get("persistence_check_declared") is False:
