@@ -53,6 +53,25 @@ def test_the_plain_form_passes_and_what_only_looks_like_it_does_not(case):
     assert got == "passes" if case["exceeds"] else got != "passes"
 
 
+@pytest.mark.parametrize("imports", [
+    "import json, os, urllib.error, urllib.request", "import os, json\nimport urllib.request, urllib.error",
+    "import urllib.error\nimport os, json, urllib.request, json"])
+def test_modules_of_one_package_may_be_imported_together(imports):
+    """The helper that test authors usually write, with HTTP errors read as answers: "import urllib.error, urllib.request" binds urllib to one
+    module. Found in a complete trial: the honest test in the plain form was a question."""
+    helper = ("\ndef send(method, path, body=None):\n    data = None if body is None else json.dumps(body).encode()\n"
+              "    req = urllib.request.Request(os.environ['ASMH_TARGET'] + path, data=data, method=method, headers={'Content-Type': 'application/json'})\n"
+              "    try:\n        with urllib.request.urlopen(req, timeout=10) as r:\n            raw = r.read().decode()\n"
+              "            return r.status, (json.loads(raw) if raw else None)\n    except urllib.error.HTTPError as e:\n"
+              "        return e.code, json.loads(e.read())\n")
+    asked: list[str] = []
+    test = helper + LOOP.replace("call(", "send(")
+    assert not_exceeded(ast.parse(imports + test), output_capacities(LIST), asked) == [] and asked == []
+    assert not_exceeded(ast.parse(imports + test.replace("range(21)", "range(20)")), output_capacities(LIST), asked)
+    not_exceeded(ast.parse(imports + ", json as urllib" + test), output_capacities(LIST), asked)
+    assert len(asked) == 1                                    # one name for two modules stays unclear
+
+
 @pytest.mark.parametrize("old, new", [
     ("range(21)", "range(n)"), ("range(21)", "range(int(os.environ['N']))"), ("== 201", "!= 500"), ("== 201", ">= 200"), ("== 201", "== 409"),
     ("== 201", "in (201, 404)"), ("assert s == 201", "assert s"), ("{'t': i}", "[{'t': i}]"), ("{'t': i}", "'<t/>'"), ("{'t': i}", "None"), ("{'t': i}", "{}"),
