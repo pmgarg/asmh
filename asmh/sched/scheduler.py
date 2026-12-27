@@ -404,7 +404,7 @@ class Scheduler:
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and not t.data.get("cancel_requested")]
-        ended = {t.entity_id for t in tasks if t.state in ("PENDING", "BLOCKED", "READY") and self._ends(t, moved)}
+        ended = {t.entity_id for t in tasks if t.state in ("PENDING", "BLOCKED", "READY", "FAILED_TERMINAL") and self._ends(t, moved)}
         for t in tasks:
             if t.state not in ("PENDING", "BLOCKED", "READY") or t.entity_id in ended:
                 continue
@@ -509,12 +509,12 @@ class Scheduler:
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""
         for tid in ("T16", "T15"):
+            if tid == "T15" and self._ends(t, moved):      # no question to the owner about repeating work that stands
+                return
             cmd = self._cmd(t, tid, f"{tid}:{t.entity_id}:{t.version}")
             if not self.engine.check(cmd):
                 self._fire(cmd, moved)
                 return
-        if self._ends(t, moved):
-            return
         attempt = int(t.data.get("attempt", 0) or 0)
         stamp = thaw(t.data.get("retry_backoff")) or {}
         now = self._clock()

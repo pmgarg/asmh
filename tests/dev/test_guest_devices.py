@@ -30,12 +30,12 @@ def _load(which):
 
 
 def _bare_dev(prepare, code, tmp_path):
-    """Python `code` as root where /dev holds null only, after the shell lines `prepare`."""
+    """Python `code` as root where /dev holds what the kernel makes without udev and Python needs to start (null, zero, urandom), after the shell lines `prepare`."""
     (tmp_path / "run.py").write_text(textwrap.dedent(code))
     lines = f"""set -e
         mount --make-rprivate / 2>/dev/null || true
-        d={tmp_path}/dev; mkdir $d; mount -t tmpfs -o mode=0755 dev $d; touch $d/null $d/zero
-        mount --bind /dev/null $d/null; mount --bind /dev/zero $d/zero; mount --rbind $d /dev
+        d={tmp_path}/dev; mkdir $d; mount -t tmpfs -o mode=0755 dev $d; touch $d/null $d/zero $d/urandom
+        mount --bind /dev/null $d/null; mount --bind /dev/zero $d/zero; mount --bind /dev/urandom $d/urandom; mount --rbind $d /dev
         {prepare}
         exec {sys.executable} -B {tmp_path}/run.py"""
     return subprocess.run(["unshare", "-m", "bash", "-c", lines], capture_output=True, text=True, timeout=90)
@@ -57,7 +57,7 @@ def test_a_script_of_the_candidate_prints_to_dev_stderr_in_the_verification_vm(t
     code = LOAD.format(path=str(GUEST["verify"])) + f"""
     g.OUT = {str(tmp_path)!r}
     rc = g.timed(["bash", "-c", {SCRIPT!r}], 30, cwd="/")
-    locks = g.timed.__globals__["subprocess"].run([*g.DROP, sys.executable, "-c", "import multiprocessing as m; m.Lock(); print('ok')"], capture_output=True, text=True)
+    locks = g.timed.__globals__["subprocess"].run([*g.DROP, "/usr/bin/python3", "-c", "import multiprocessing as m; m.Lock(); print('ok')"], capture_output=True, text=True)
     st = os.stat(g.OUT + "/log")
     print(json.dumps([rc, open(g.OUT + "/log").read(), st.st_uid, oct(st.st_mode & 0o777), locks.stdout.strip() or locks.stderr[-300:]]))
     """

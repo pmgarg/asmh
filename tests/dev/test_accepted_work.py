@@ -9,6 +9,7 @@ import pytest
 import tests.dev.test_integration_flow as F
 from asmh.core.api import InMemoryStateStore, thaw
 from asmh.sched.accepted_work import STAGES, accepted_work
+from asmh.sched.leases import EXPIRY_LIMIT
 from tests.dev.test_cp33_h2_decisions import asks, in_discovery, later
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import OWNER, evidence, needs_grader  # noqa: F401
@@ -40,7 +41,7 @@ def world(kind, *, task="READY", run="EXPIRED", ack="ACCEPTED", of=None, project
 
 
 @pytest.mark.parametrize("kind", sorted(RESULT))
-@pytest.mark.parametrize("task", ["PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE"])
+@pytest.mark.parametrize("task", ["PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE", "FAILED_TERMINAL"])
 def test_a_task_whose_result_was_accepted_before_its_run_was_lost_needs_no_other_run(kind, task):
     for run in ("EXPIRED", "FAILED"):
         assert "accepted before its run run_1" in accepted_work(*world(kind, task=task, run=run, project="DISCOVERY"))
@@ -50,10 +51,16 @@ def test_a_task_whose_result_was_accepted_before_its_run_was_lost_needs_no_other
 
 
 def test_a_task_that_a_run_holds_or_whose_result_is_judged_on_the_task_is_left_alone():
-    for state in ("LEASED", "RUNNING", "VERIFYING", "SUSPENDED", "SUCCEEDED", "FAILED_TERMINAL", "CANCELLED"):
+    for state in ("LEASED", "RUNNING", "VERIFYING", "SUSPENDED", "SUCCEEDED", "CANCELLED"):
         assert all(accepted_work(*world(k, task=state)) is None for k in RESULT)
     assert all(accepted_work(*world(k)) is None for k in ("IMPLEMENTATION", "REPAIR", "VERIFICATION_JOB", "OPERATIONS"))
     assert set(STAGES) == {*RESULT, "ELICITATION"}
+
+
+def test_a_run_the_plane_stopped_is_the_owners_to_judge_before_the_task_ends():
+    for k in RESULT:
+        assert accepted_work(*world(k, task="FAILED_TERMINAL", run="CANCELLED", project="DISCOVERY")) is None
+        assert "was stopped" in accepted_work(*world(k, task="READY", run="CANCELLED", project="DISCOVERY"))       # reopened by them
 
 
 def question(state, digest="d1", by="tsk_0"):
@@ -72,7 +79,7 @@ def test_a_result_whose_receipt_was_lost_counts_and_another_tasks_does_not():
         assert not accepted_work(*world("DISCOVERY", **at, more=[question(state, "older", "tsk_1")]))
 
 
-@pytest.mark.parametrize("task", ["PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE"])
+@pytest.mark.parametrize("task", ["PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE", "FAILED_TERMINAL"])
 def test_a_discovery_whose_report_is_approved_is_never_run_again(task):
     """Also when its run ended COMPLETED and the verification sent it back: past DISCOVERY it could never run (V-P1C-01)."""
     at = {"task": task, "run": "COMPLETED"}
@@ -116,6 +123,26 @@ def test_a_no_opens_a_rework_that_knows_why(p):
     p.tick()
     (again,) = [x for x in p.tasks() if x.data["kind"] == "DISCOVERY" and x.entity_id != t]
     assert again.state == "LEASED" and thaw(again.data)["reason"][0]["id"] == apr
+
+
+@pytest.mark.parametrize("answer", ["none", "no"])
+def test_the_last_run_allowed_stops_nothing_when_its_report_was_accepted(p, answer):
+    """The limit of lost runs asks the owner whether to run the task again. A no left the project in DISCOVERY for good, its report approved."""
+    apr, t = in_discovery(p), p.task_of("DISCOVERY").entity_id
+    p.controller_record(t, lease_expiries=EXPIRY_LIMIT)
+    F.run_task(p, t)
+    p.clock.advance(hours=1)
+    p.leases.reap()
+    (ask,) = asks(p, "ESCALATION")
+    assert p.state("task", t) == "FAILED_TERMINAL" and ask.state == "REQUESTED"
+    if answer == "no":
+        p.approvals.deny(ask.entity_id, OWNER)
+    p.tick()
+    assert p.state("task", t) == "CANCELLED" and later(p, minutes=1) == ["DISCOVERY"]        # only the report waits for them
+    assert p.cp.lapsed_questions.refused_stops(p.prj) == []
+    p.grant(apr)
+    later(p, minutes=1)
+    assert p.state("project", p.prj) == "REQUIREMENTS"
 
 
 def test_a_run_lost_before_its_report_runs_again(p, monkeypatch):

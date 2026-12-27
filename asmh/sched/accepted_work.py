@@ -7,7 +7,9 @@ first is thrown away; another design; another plan, and with it the whole produc
 So a task of these stages whose last run was lost or failed (EXPIRED, FAILED) with its work done is not run again. It ends CANCELLED (T18: the
 only way out of its states that starts no run), and what was accepted goes the way of every finished task's: a yes moves the project on, a
 no opens a rework task with the reason (asmh.sched.design_stage, which waits only for live tasks), a question that lapses is asked again
-(asmh.sched.lapsed). "Done" is the stage's own completion condition, the one that would have let the run end COMPLETED
+(asmh.sched.lapsed). The same when that run was the last one allowed (FAILED_TERMINAL): whether to repeat what stands is no question, and a
+no to it must not stop the project. A run that the plane stopped for what it did (T10 with R09: CANCELLED) is the owner's to judge first;
+when they reopen the task, it ends the same way. "Done" is the stage's own completion condition, the one that would have let the run end COMPLETED
 (asmh.adapters.stages), and, for the two results that a stop between the commit and its receipt could hide, the committed result itself.
 
 Not here: the build, repair and assurance tasks. Their result is judged on the task (T12, T13), so it has to come back to VERIFYING; the
@@ -22,7 +24,7 @@ from asmh.core.api import thaw
 
 STAGES = ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "PLANNING")
 LOST = ("EXPIRED", "FAILED")
-NOT_RUNNING = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE")
+NOT_RUNNING = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE", "FAILED_TERMINAL")
 BEFORE_THE_REPORT = ("INTAKE", "DISCOVERY")
 
 
@@ -34,10 +36,10 @@ def accepted_work(view: Any, task: Any) -> str | None:
     if d["kind"] == "DISCOVERY" and _report_approved(view, d):
         return "its discovery report is approved"
     run = view.projection("execution_run", d.get("current_run_id") or "")
-    if run is None or run.state not in LOST:
-        return None
+    if run is None or run.state not in LOST and (run.state != "CANCELLED" or task.state == "FAILED_TERMINAL"):
+        return None                                      # a task with a CANCELLED run is back in work only when a person reopened it (T17)
     if _committed(view, task) or completion_problem(view, task, run.entity_id) is None:
-        return f"its work was accepted before its run {run.entity_id} was lost"
+        return f"its work was accepted before its run {run.entity_id} was {'stopped' if run.state == 'CANCELLED' else 'lost'}"
     return None
 
 
