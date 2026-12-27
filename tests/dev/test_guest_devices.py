@@ -30,12 +30,12 @@ def _load(which):
 
 
 def _bare_dev(prepare, code, tmp_path):
-    """Python `code` as root where /dev holds null only, after the shell lines `prepare`."""
+    """Python `code` as root where /dev holds null, zero and urandom only, as every kernel's own does, after the shell lines `prepare`."""
     (tmp_path / "run.py").write_text(textwrap.dedent(code))
     lines = f"""set -e
         mount --make-rprivate / 2>/dev/null || true
-        d={tmp_path}/dev; mkdir $d; mount -t tmpfs -o mode=0755 dev $d; touch $d/null $d/zero
-        mount --bind /dev/null $d/null; mount --bind /dev/zero $d/zero; mount --rbind $d /dev
+        d={tmp_path}/dev; mkdir $d; mount -t tmpfs -o mode=0755 dev $d; touch $d/null $d/zero $d/urandom
+        mount --bind /dev/null $d/null; mount --bind /dev/zero $d/zero; mount --bind /dev/urandom $d/urandom; mount --rbind $d /dev
         {prepare}
         exec {sys.executable} -B {tmp_path}/run.py"""
     return subprocess.run(["unshare", "-m", "bash", "-c", lines], capture_output=True, text=True, timeout=90)
