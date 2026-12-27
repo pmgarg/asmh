@@ -151,6 +151,7 @@ def _relay(listener: socket.socket, connect: Callable[[], socket.socket], stop: 
 
 
 INCOMPLETE_ANSWER = "incomplete_answer"
+UNREADABLE_ANSWER = "unreadable_answer"   # V-SBB-02: an answer whose shape is none the provider documents; it may have cost its maximum
 NOTHING = "nothing"                    # what a failed call was booked at, in the model channel's own error event
 
 
@@ -221,9 +222,16 @@ class ModelTap:
 
     def response(self, data: bytes) -> None:
         with self._lock:
+            if self._state == "lost":
+                return
             self._buf += data
-            while self._step():
-                pass
+            try:
+                while self._step():
+                    pass
+            except Exception as e:  # noqa: BLE001 - V-SBB-02: bytes that are no HTTP answer: this connection cannot be read any further
+                self._state = "lost"
+                self.on_call({**self._call(self._starts.pop(0) if self._starts else self.clock()), "error": UNREADABLE_ANSWER,
+                              "error_message": f"{type(e).__name__}: {e}"[:300], "lost": True})
 
     def _step(self) -> bool:
         if self._state == "head":
@@ -283,9 +291,20 @@ class ModelTap:
 
     def _finish(self) -> None:
         start = self._starts.pop(0) if self._starts else self.clock()
-        call: dict[str, Any] = {"start": start, "end": self.clock(), "status": self._status, "model": None,
-                                "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
-                                "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}, "lost": False}
+        call = self._call(start)
+        try:
+            self._read(call)
+        except Exception as e:  # noqa: BLE001 - V-SBB-02: an answer of an unexpected shape is a failed one that may have cost everything
+            call.update(error=call["error"] or UNREADABLE_ANSWER, error_message=f"{type(e).__name__}: {e}"[:300], tools={}, lost=True)
+        self._state, self._body, self._req_open = "head", b"", False
+        self.on_call(call)
+
+    def _call(self, start: float) -> dict[str, Any]:
+        return {"start": start, "end": self.clock(), "status": self._status, "model": None,
+                "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+                "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}, "lost": False}
+
+    def _read(self, call: dict[str, Any]) -> None:
         text = self._body.decode("utf-8", errors="replace")
         opened: dict[Any, tuple[str, list[str]]] = {}        # content block index -> (tool call id, its input's fragments)
         free = False
@@ -296,6 +315,8 @@ class ModelTap:
                 ev = json.loads(line[5:].strip())
             except ValueError:
                 continue
+            if not isinstance(ev, dict):
+                raise ValueError(f"a stream event that is no object: {line[5:85].strip()}")
             if ev.get("type") == "message_start":
                 m = ev.get("message") or {}
                 u = m.get("usage") or {}
@@ -314,9 +335,11 @@ class ModelTap:
             elif ev.get("type") == "content_block_delta" and ev.get("index") in opened:
                 opened[ev["index"]][1].append(str((ev.get("delta") or {}).get("partial_json") or ""))
             elif ev.get("type") == "error":
-                call["error"] = (ev.get("error") or {}).get("type", "error")
+                said = ev.get("error")
+                kind = said.get("type") if isinstance(said, dict) else said
+                call["error"] = kind[:80] if isinstance(kind, str) and kind else "error"
                 call["error_message"] = _error_message(json.dumps(ev))
-                free = (ev.get("error") or {}).get("booked") == NOTHING   # said by our own channel (sse_error)
+                free = isinstance(said, dict) and said.get("booked") == NOTHING   # only our own channel says it (sse_error, provider_stream)
         call["tools"] = {tid: _is_object("".join(parts)) for tid, parts in opened.values()}
         if self._status >= 400 and not call["error"]:
             call["error"] = _error_type(text) or f"http_{self._status}"
@@ -327,8 +350,6 @@ class ModelTap:
             call["error"] = _error_type(text) or INCOMPLETE_ANSWER
             call["error_message"] = _error_message(text)
         call["lost"] = bool(call["error"]) and not free
-        self._state, self._body, self._req_open = "head", b"", False
-        self.on_call(call)
 
 
 def forward_tcp_to_unix(port: int, sock_path: str, tap_factory: Callable[[], Any] | None = None) -> threading.Event:
