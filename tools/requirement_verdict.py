@@ -178,7 +178,7 @@ def confirmation_phrase(body: dict) -> str:
 def sign_verdict(req: dict, credential, *, verdict: str, notes: str, confirm) -> dict:
     """The reviewer's or owner's signature over one request, after they type the confirmation phrase. Run on the
     signer's own machine with their own credential (asmh.evals.reviewers.load_credential); tests use synthetic keys."""
-    from asmh.core.api import PolicyDenied, ValidationError
+    from asmh.core.api import PolicyDenied, ValidationError, screen
     if not isinstance(req, dict) or req.get("format") != REQUEST_FORMAT:
         raise ValidationError("not a requirement verdict request")
     if verdict not in VERDICTS:
@@ -188,9 +188,10 @@ def sign_verdict(req: dict, credential, *, verdict: str, notes: str, confirm) ->
     body = {"format": VERDICT_FORMAT, "request": req, "verdict": verdict, "notes": str(notes or ""),
             "reviewer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
     phrase = confirmation_phrase(body)
-    shown = [f"Requirement {req['requirement']} {req['at']} ({req['frozen']['method']})",
-             f"Pass condition: {req['frozen']['pass_condition']}", f"Candidate {req['candidate']}",
-             f"Manifest entry {req['manifest_entry_digest']}", f"Verdict {verdict}", f"Type exactly: {phrase}"]
+    q = screen.marked(req)                                                   # what is signed stays as it is
+    shown = [f"Requirement {q['requirement']} {q['at']} ({q['frozen']['method']})",
+             f"Pass condition: {q['frozen']['pass_condition']}", f"Candidate {q['candidate']}",
+             f"Manifest entry {q['manifest_entry_digest']}", f"Verdict {verdict}", f"Type exactly: {screen.quoted(phrase)}"]
     typed = confirm("\n".join(shown) + "\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise PolicyDenied("the signer did not confirm this exact verdict; nothing signed")
