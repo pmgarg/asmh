@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from asmh.core.api import workdirs
+from asmh.core.api import holes, workdirs
 from asmh.core.api import ValidationError, named_in, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
 from asmh.core.api import bounded
@@ -341,7 +341,7 @@ def _beside(workspace: Path, task: TaskPackage, *, trusted_reference: bool = Fal
     """`run_repo_suite` with what each test was: (counts, "class.name" -> passed | failed | errors | skipped)."""
     with workdirs.held("repo") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)      # a candidate symlink is copied, never followed
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)      # a candidate symlink is copied, never followed
         out = Path(tmp) / "out"
         out.mkdir()
         empty = {"ran": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
@@ -392,7 +392,7 @@ def _with_original_tests(workspace: Path, start: Path, targets: list[str], ws: P
         elif (start / rel).is_file():
             shutil.copy2(start / rel, at)
 
-    shutil.copytree(workspace, ws, symlinks=True)
+    shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
     for t in targets:
         for up in [*Path(t).parents][::-1]:                          # a folder on the way that is a link or a file of the candidate's
             if (ws / up).is_symlink() or not (ws / up).is_dir():
@@ -479,7 +479,7 @@ def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[
     None when the run ended without a report, {} when it did not end `within` its time. `stalled`: the test did not end in `seconds`. `leave`: tests that are not run."""
     with workdirs.held("repo") as tmp:
         ws, out, tests = Path(tmp) / "ws", Path(tmp) / "out", Path(tmp) / "tests"
-        shutil.copytree(workspace, ws, symlinks=True)
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
         out.mkdir()
         tests.mkdir()
         _copy_tests(source, tests, targets)
@@ -593,7 +593,7 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
     candidate's code is compiled, never imported or run). False on any error or timeout."""
     with workdirs.held("build") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
         for d in [ws, *_real_dirs(ws)]:
             os.chmod(d, 0o777)
         cmd = ["python", "-P", "-s", "-c",
@@ -637,7 +637,7 @@ def _run_hidden(workspace: Path, task: TaskPackage, steps: list[int], selected: 
     """`run_hidden_tests` for the tests `selected`, in one run on a copy of its own."""
     with workdirs.held("validity") as tmp:
         ws = Path(tmp) / "ws"
-        shutil.copytree(workspace, ws, symlinks=True)
+        shutil.copytree(workspace, ws, symlinks=True, copy_function=holes.copy_file)
         hid = _canary_dir(Path(tmp) / "hidden", ws)
         for s in steps:
             shutil.copytree(task.root / "tests" / f"step-{s}", hid / f"step-{s}")

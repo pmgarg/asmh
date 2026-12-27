@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Mapping
 
-from asmh.core import workdirs
+from asmh.core import holes, workdirs
 from asmh.core.gittree import TreeRefused
 from asmh.core.handback import open_to_owner
 
@@ -151,7 +150,7 @@ def copy_product(tree: Path, dest: Path) -> None:
             if kind == stat.S_IFLNK:
                 (to / n).symlink_to(os.readlink(src))
             elif kind == stat.S_IFREG:
-                shutil.copy2(src, to / n, follow_symlinks=False)
+                holes.copy_file(src, to / n, follow_symlinks=False)
 
 
 def commit_product(store: Path, tree: Path, message: str, ident: tuple[str, str]) -> str:

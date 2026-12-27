@@ -110,7 +110,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product
+from asmh.core.api import AGENT_GIT_ENV as GIT_ENV, commit_product, holes
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
@@ -359,7 +359,7 @@ class NamespaceIsolation:
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
         open_to_owner(source)                               # what an agent closed against its own user (V-YDD-03)
-        shutil.copytree(source, dest, symlinks=True, ignore=_special)
+        shutil.copytree(source, dest, symlinks=True, ignore=_special, copy_function=holes.copy_file)
         return dest
 
     def open(self, key: str, workspace: Path, *, masked: Sequence[str]) -> "NamespaceSandbox":
@@ -1052,8 +1052,8 @@ def _copy_product(src: Path, dst: Path, rel: str, ignored: list[str]) -> None:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 ignored.append(rel)
                 return
-            data = f.read()
-        dst.write_bytes(data)
+            with open(dst, "wb") as out:
+                holes.copy_data(f, out)
     elif stat.S_ISDIR(st.st_mode):
         if os.path.basename(rel) == "__pycache__":
             return
