@@ -107,7 +107,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                                               pi_image, monkeypatch):
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev.owner_policy import owner_signed_policy
-    from tests.dev.owner_protocol import owner_signed_protocol
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
@@ -115,11 +115,13 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
     owner_trust, owner_bundle, activation = owner_signed_policy()
-    protocol = owner_signed_protocol(K.base_reservation(ledger_run))     # owner decision 4: signed for exactly this run
+    # owner decision 4, CR-0098: signed for exactly this run
+    protocol = owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), budget, "tests/dev/kvm_real_protected_e05.py"))
     acceptance = acceptance_for(K.base_reservation(ledger_run))     # CP33-IR04: no recorded suite and file, no run
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
     K.require_product_vm(artefacts, rootfs)
-    prechecks = protected_prechecks(reservation=K.base_reservation(ledger_run), budget_usd=budget, prices=K.model_prices())
+    prechecks = protected_prechecks(reservation=K.base_reservation(ledger_run), budget_usd=budget, prices=K.model_prices(),
+                                    protocol=protocol)
 
     content = protected_run_product.compose(monkeypatch)
 

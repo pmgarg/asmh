@@ -115,8 +115,8 @@ def protocol():
     f = os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW")
     if not f:
         return None
-    from tests.dev.owner_protocol import owner_signed_protocol
-    return owner_signed_protocol(K.base_reservation(LEDGER_RUN), record=Path(f).read_bytes(),
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    return owner_signed_protocol(PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py"), record=Path(f).read_bytes(),
                                  register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
 
 

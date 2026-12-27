@@ -1,0 +1,543 @@
+"""The verification controller as a process of its own operating system user (HLD section 8, "Process and identity": the only identity that
+can read the tier 2 stores; security architecture section 4, Z3; owner decision I of 2026-12-27).
+
+  python -m asmh.verify.controller_service [--deployment /etc/asmh/zones.json]
+
+What is here and nowhere else: the protected tests of every project, the sandboxes that run them, and the one session in which the signer
+signs as asmh-verification-controller. The control plane (the runner's user) opens a session for its project (asmh/security/zones.py) and
+asks over it (asmh/verify/controller_client.py):
+
+* **store**: the calls of :data:`STORE`. None of them returns a test's body; a call that would is refused, whoever asks.
+* **verify**: a candidate commit that is handed over as a git pack and frozen here. The answer is the run without the free text of protected
+  results (their digests stay; the text lies in this service's sealed log) and the number under which this service keeps it.
+* **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
+  a result that the caller sends.
+
+What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the plan, the tests it
+admits, the approvals of their reviews, the person's answer to a level 4 review, the policy bundle in force and the plane's time. All of
+it is in the service's ledger, by digest. A lying control plane can so have the wrong thing verified, and that shows; it cannot have a
+result that no run here gave."""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import pwd
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from functools import partial
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
+from asmh.security import api as S
+from asmh.thread.api import EvidenceProducer
+from asmh.verify import wire
+from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
+from asmh.verify.protected_persist import persistent_protected_store
+from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
+from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
+from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
+
+CLIENT = "asmh-control-plane"
+PURE = frozenset({"status", "usable_for_pass", "suite_digest", "suite_grew_from", "handle_of", "reference", "current_requirement_version",
+                  "review_binding_problems", "semantic_review", "qualification_evidence", "vacuity_verified"})
+STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed", "requirement_superseded", "dispute", "usable_tests", "disputes",
+                "obligation_readiness", "obligation_status", "criterion_status", "review_facts", "review_binds_now", "awaiting_review",
+                "inventory", "manifest", "record_qualification_evidence"}
+# further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
+# answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
+CALLS: dict[str, Callable[..., Any]] = {}
+JOBS: dict[str, Callable[..., Any]] = {}
+JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
+KEPT_RUNS = 512
+REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
+_LOG = logging.getLogger("asmh.verify.controller")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+class _Signing:
+    """This service's own session with the signer, opened again when the signer was started again."""
+
+    def __init__(self, open_: Callable[[], Any], project: str, used: Callable[[str], None]):
+        self._open, self.project, self._used, self._lock = open_, project, used, threading.RLock()
+        self._take()
+
+    def _take(self) -> None:
+        session = self._open()
+        try:
+            self._used(session.answer["session"])                    # known here before it signs anything
+            c, a = session.answer["clients"][VERIFIER_ID], session.answer
+            self._client = S.RemoteSigner(tuple(a["address"]), credential=S.Credential(a["ca_pem"], c["cert"], c["key"]),
+                                          server_name=a["server_name"], identity=VERIFIER_ID, project_id=self.project)
+        except BaseException:
+            session.close()
+            raise
+        self.session = session
+
+    def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
+        client, session = self._client, self.session
+        try:
+            return client.sign(identity, payload, payload_type)
+        except (Unavailable, OSError):                               # asked again once: a signature whose answer was lost harms nothing
+            self.renewed(session)
+            return self._client.sign(identity, payload, payload_type)
+
+    def renewed(self, stale: Any) -> None:
+        with self._lock:
+            if self.session is stale:
+                try:
+                    stale.status()
+                except (AsmhError, OSError):
+                    stale.close()
+                    until = time.monotonic() + REOPEN_S
+                    while self.session is stale:
+                        try:
+                            self._take()
+                        except Unavailable:                          # it is still starting
+                            if time.monotonic() > until:
+                                raise
+                            time.sleep(0.5)
+
+    def signed(self) -> dict[str, dict[str, int]]:
+        try:
+            return self.session.status()["signed"]
+        except Unavailable:
+            self.renewed(self.session)
+            return self.session.status()["signed"]
+
+    def close(self) -> None:
+        self.session.close()
+
+
+class _Job:
+    """One long piece of work of a session. It may ask the control plane one question at a time (:meth:`ask`)."""
+
+    def __init__(self, work: Callable[["_Job"], Any]):
+        self.stop, self._cond, self._work = threading.Event(), threading.Condition(), work
+        self._end: dict[str, Any] | None = None
+        self._question: dict[str, Any] | None = None
+        self._answers: dict[int, Any] = {}
+        self._asked = 0
+
+    def run(self) -> None:
+        try:
+            end = {"state": "done", "value": self._work(self)}
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            end = {"state": "error", "error": "ExecutorUnavailable", "detail": f"{type(e).__name__}: {e}"[:600]}
+        except VerificationStopped as e:
+            end = {"state": "error", "error": "VerificationStopped", "detail": e.detail}
+        except AsmhError as e:
+            end = {"state": "error", **S.call_refusal(e)}
+        except Exception as e:  # noqa: BLE001 - this job only; the log of the service says what it was
+            _LOG.error("a verification job failed", exc_info=True)
+            end = {"state": "error", "error": "Unavailable", "detail": f"the verification service failed on this job ({type(e).__name__}); its log says why"}
+        with self._cond:
+            self._end = end
+            self._cond.notify_all()
+
+    def ask(self, kind: str, **what: Any) -> Any:
+        with self._cond:
+            self._asked += 1
+            n = self._asked
+            self._question = {"state": "ask", "number": n, "kind": kind, **what}
+            self._cond.notify_all()
+            if not self._cond.wait_for(lambda: n in self._answers or self.stop.is_set(), ANSWER_S) or n not in self._answers:
+                raise VerificationStopped(f"the control plane gave no answer to the question {kind}")
+            self._question = None
+            return self._answers.pop(n)
+
+    def poll(self, stop: bool, answer: Mapping[str, Any] | None) -> dict[str, Any]:
+        with self._cond:
+            if answer is not None and self._question is not None and answer["number"] == self._question["number"]:
+                self._answers[answer["number"]], self._question = answer["value"], None
+            if stop:
+                self.stop.set()
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: self._end is not None or self._question is not None, POLL_S)
+            return self._end or self._question or {"state": "running"}
+
+
+class _AskedReview:
+    """Level 4 (S1.9.6): the verdict is a person's and lies in the control plane, which is asked for it."""
+
+    def __init__(self, job: _Job):
+        self.job = job
+
+    def bind(self, project_id: str, candidate: Any) -> Callable[[Mapping, list], Any]:
+        return lambda check, _observations: self.job.ask("semantic_review", project=project_id, candidate=candidate, check=check)
+
+
+class ControllerSession:
+    """One control plane's session for one project."""
+
+    def __init__(self, service: "ControllerService", number: str, project: str, harness_version: str):
+        self.service, self.id, self.project, self.harness_version = service, number, project, harness_version
+        self.dir = workdirs.make("vsession", service.state / "work")
+        self._lock, self._operator = threading.Lock(), threading.local()
+        self._jobs: dict[str, _Job] = {}
+        self._runs: dict[str, dict[str, Any]] = {}
+        self._vacuity: dict[str, Any] = {}
+        self._slots = threading.BoundedSemaphore(JOBS_AT_ONCE)
+        self.signing: Any = None
+        try:
+            self.store = persistent_protected_store(service.stores, project, now_iso, operator_allowed=lambda _p: getattr(self._operator, "on", False),
+                                                    seal_key=service.seal_key, cipher=service.cipher)
+            self.signing = _Signing(lambda: service.open_signer(project), project, self._signs_in)
+        except BaseException:
+            self.close()
+            raise
+
+    def _signs_in(self, signer_session: str) -> None:
+        self.service.ledger(self.project, {"kind": "SESSION", "session": self.id, "signer_session": signer_session})
+
+    # -------------------------------------------------------------------------------------------------- the calls
+    def call(self, name: str, body: bytes) -> bytes:
+        fn = {"store": self._store, "candidate": self._candidate, "start": self._start, "poll": self._poll, "identity": self.service.executor_identity,
+              "publish": self._publish, "record_vacuity": self._record_vacuity}.get(name)
+        if fn is None and name in CALLS:
+            fn = partial(CALLS[name], self)
+        if fn is None:
+            raise NotFound(f"no call {name}")
+        return wire.encode(fn(body) if fn == self._candidate else fn(**_named(wire.decode(body))))
+
+    def _store(self, *, method: str, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None, operator: bool = False) -> Any:
+        if method not in STORE:
+            raise PolicyDenied(f"the protected store does not answer {str(method)[:60]} outside the verification controller (tier 2)")
+        kwargs = _named(kwargs or {})
+        if method not in PURE and (not args or dict(args[0]) not in (CONTROLLER, EVAL_OPERATOR)):
+            raise PolicyDenied("the control plane asks the protected store as the controller or the evaluation operator only")
+        if method == "record_qualification_evidence":
+            kwargs["evidence_problems"] = self._not_signed_here
+        self._operator.on = operator is True
+        try:
+            out = getattr(self.store, method)(*args, **kwargs)
+        finally:
+            self._operator.on = False
+        if method in ("admit", "record_review", "dispute"):
+            self.service.ledger(self.project, {"kind": "STORE", "session": self.id, "method": method, "operator": operator is True,
+                                               "args": bytes_digest(wire.encode([list(args), {k: v for k, v in kwargs.items() if not callable(v)}]))})
+        return out
+
+    def _not_signed_here(self, ids: Sequence[str], candidate: str) -> list[str]:
+        known = {e["evidence"]: e["candidate"] for e in self.service.entries(self.project) if e["kind"] == "EVIDENCE"}
+        return [f"{i}: this service signed no such evidence for candidate {candidate[:12]}" for i in ids if known.get(i) != candidate]
+
+    def _candidate(self, pack: bytes) -> str:
+        """A pack of commits, kept as a repository of this service: bare, with git's own settings and no reference."""
+        repo = Path(tempfile.mkdtemp(prefix="candidate-", dir=self.dir))
+        env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
+        for argv, data in ((["init", "-q", "--bare", "."], None), (["index-pack", "--stdin"], pack)):
+            r = subprocess.run(["git", *argv], cwd=repo, env=env, input=data, capture_output=True, timeout=600)
+            if r.returncode:
+                raise ValidationError(f"the candidate's pack is refused: {r.stderr.decode(errors='replace')[:300]}")
+        return repo.name
+
+    def _start(self, *, kind: str, args: Mapping[str, Any]) -> str:
+        work = {"verify": self._verify, "vacuity": self._run_vacuity}.get(kind) or (partial(JOBS[kind], self) if kind in JOBS else None)
+        if work is None:
+            raise NotFound(f"no job {kind}")
+        if not self._slots.acquire(blocking=False):
+            raise Unavailable(f"the verification service runs {JOBS_AT_ONCE} jobs of this session already")
+        job, number = _Job(lambda j: work(j, **_named(args))), "job_" + secrets.token_hex(12)
+
+        def run() -> None:
+            try:
+                job.run()
+            finally:
+                self._slots.release()
+        self._jobs[number] = job
+        threading.Thread(target=run, name="asmh-verification-job", daemon=True).start()
+        return number
+
+    def _poll(self, *, job: str, stop: bool = False, answer: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        if job not in self._jobs:
+            raise NotFound("no such job in this session")
+        got = self._jobs[job].poll(stop is True, answer)
+        if got["state"] in ("done", "error"):
+            self._jobs.pop(job, None)
+        return got
+
+    # -------------------------------------------------------------------------------------------------- verification
+    def verification_identity(self) -> dict[str, Any]:
+        return environment_identity(self.service.executor, self.service.lockfile, lambda: verification_config(self.harness_version), executor_errors=True)
+
+    def _verify(self, job: _Job, *, repository: str | None, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
+                impact_report: Mapping | None, test_components: Mapping[str, str] | None, protected_handles: Sequence[str], release_scope: bool,
+                refused: str | None) -> dict[str, Any]:
+        if plan.project_id not in (None, self.project):
+            raise PolicyDenied("the plan is of another project than this session")
+        repo = self.dir / "none" if repository is None else self.dir / Path(repository).name
+        if repository is None and not refused:
+            raise ValidationError("a verification names the candidate's repository or why it is refused")
+        verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(job),
+                                   identity_of=self.verification_identity)
+        suite = self.store.suite_digest()
+        run = verifier.verify(repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
+                              impact_report=impact_report, test_components=test_components, protected_handles=protected_handles,
+                              stop=job.stop.is_set, release_scope=release_scope is True, refused=refused if repository is None else None)
+        if job.stop.is_set():
+            raise VerificationStopped("verification stopped by the controller")
+        number, shown = "vrun_" + secrets.token_hex(12), without_test_text(run)
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "results": [
+            {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
+        self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
+                                           "plan": bytes_digest(wire.encode(plan)), "verifying_run": verifying_run})
+        with self._lock:
+            while len(self._runs) >= KEPT_RUNS:
+                self._runs.pop(next(iter(self._runs)))
+            self._runs[number] = {"run": shown, "suite": suite, "published": False}
+        return {"number": number, "run": shown}
+
+    def _sub(self, name: str) -> Path:
+        d = self.dir / name
+        d.mkdir(mode=0o700, exist_ok=True)
+        return d
+
+    def _run_vacuity(self, job: _Job, *, principal: Mapping, handle: str, port: int, timeout_s: int, launch_env: Mapping[str, str] | None,
+                     pythonpath: Sequence[str]) -> dict[str, Any]:
+        if dict(principal) != CONTROLLER:
+            raise PolicyDenied("only the controller has a protected test checked for vacuity")
+        ran = self.store.vacuity_job(CONTROLLER, handle)
+        result = ran.run(self.service.executor, port=port, timeout_s=timeout_s, launch_env=launch_env, pythonpath=pythonpath)
+        number = "vac_" + secrets.token_hex(12)
+        self._vacuity[number] = ran
+        return {"number": number, "result": result}
+
+    def _record_vacuity(self, *, number: str) -> dict[str, Any]:
+        ran = self._vacuity.pop(number, None)
+        if ran is None:
+            raise PolicyDenied("this service ran no such vacuity check, or it was already recorded")
+        return self.store.record_vacuity(CONTROLLER, ran)
+
+    # -------------------------------------------------------------------------------------------------- evidence
+    def _publish(self, *, number: str, requirement_versions: Mapping[str, int], suite: Mapping[str, str], attempt_id: str,
+                 policy_bundle: Mapping[str, str], created_at: str) -> list[tuple[str, dict]]:
+        with self._lock:
+            kept = self._runs.get(number)
+            if kept is None or kept["published"]:
+                raise PolicyDenied("evidence is signed once, for a run of this session: "
+                                   + ("this service has no such run" if kept is None else "this one has its evidence already"))
+            problems = self._suite_problems(suite, kept["suite"], requirement_versions)
+            if not isinstance(attempt_id, str) or not attempt_id:
+                problems.append("evidence belongs to a verification attempt")
+            elif any(e["kind"] == "EVIDENCE" and e["attempt"] == attempt_id for e in self.service.entries(self.project)):
+                problems.append("this attempt has evidence of another run")
+            if problems:
+                raise PolicyDenied("no evidence for this run: " + "; ".join(problems), issues=problems)
+            kept["published"] = True
+        run: VerificationRun = kept["run"]
+        publisher = EvidencePublisher(EvidenceProducer(self.signing), None, self.project, lambda: created_at, dict(policy_bundle), self.harness_version)
+        out = list(publisher.signed(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id))
+        for key, envelope in out:
+            self.service.ledger(self.project, {"kind": "EVIDENCE", "session": self.id, "run": number, "attempt": attempt_id, "key": key,
+                                               "candidate": run.candidate.commit, "bundle": dict(policy_bundle), "created_at": created_at,
+                                               "evidence": _evidence_id(envelope), "envelope": record_digest(envelope)})
+        return out
+
+    def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int]) -> list[str]:
+        out = []
+        if suite.get("suite_id") == PRODUCT_SUITE_ID:
+            out.append("a run of the protected tests is no product validation")
+        out += [f"{what} is not a part of the suite in force that is unchanged since" for what, digest in
+                (("the named suite", str(suite.get("digest"))), ("the suite of the run", at_run)) if not self.store.suite_grew_from(digest)]
+        return out + [f"requirement {r} is at version {now}, not {v}" for r, v in sorted(versions.items())
+                      if (now := self.store.current_requirement_version(r, v)) != v]
+
+    # -------------------------------------------------------------------------------------------------- the session
+    def status(self) -> dict[str, Any]:
+        """The evidence signed for this project by session, and what the signer signed for it in no session of this service."""
+        by: dict[str, int] = {}
+        signer = set()
+        for e in self.service.entries(self.project):
+            if e["kind"] == "EVIDENCE":
+                by[e["session"]] = by.get(e["session"], 0) + 1
+            elif e["kind"] == "SESSION":
+                signer.add(e["signer_session"])
+        signed = self.signing.signed()
+        mine = {s: n for s, n in signed.items() if any(who.startswith(f"{VERIFIER_ID}@") for who in n)}
+        return {"evidence": by, "signatures": sum(sum(n.values()) for n in mine.values()),
+                "not_by_this_service": sum(sum(n.values()) for s, n in mine.items() if s not in signer)}
+
+    def close(self) -> None:
+        for job in list(self._jobs.values()):
+            job.stop.set()
+        if self.signing is not None:
+            self.signing.close()
+        workdirs.release(self.dir)
+
+
+def _named(doc: Any) -> dict[str, Any]:
+    if not isinstance(doc, Mapping) or not all(isinstance(k, str) for k in doc):
+        raise ValidationError("a call names its arguments")
+    return dict(doc)
+
+
+def _evidence_id(envelope: Mapping[str, Any]) -> str:
+    import base64
+    return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
+
+
+def without_test_text(run: VerificationRun) -> VerificationRun:
+    """The run as it leaves this service: what a protected test printed or asserted is named by its digest only."""
+    return replace(run, results=tuple(replace(r, detail=f"withheld, {bytes_digest(r.detail.encode())}") if r.level in (2, 3) and r.detail else r
+                                      for r in run.results))
+
+
+class _Look:
+    """A session without a project: where candidates would run, and nothing else."""
+
+    def __init__(self, service: "ControllerService"):
+        self.service = service
+
+    def call(self, name: str, body: bytes) -> bytes:
+        if name != "identity" or wire.decode(body) != {}:
+            raise PolicyDenied("a session without a project asks for the executor's identity only")
+        return wire.encode(self.service.executor_identity())
+
+    def status(self) -> dict[str, Any]:
+        return {}
+
+    def close(self) -> None:
+        """Nothing is held."""
+
+
+class ControllerService:
+    """`entry`: the deployment's "controller"; `uid`: the control plane's user; `open_signer(project)`: a session with the signer as the
+    controller; `executor`: where candidates and protected tests run, never the caller's."""
+
+    def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
+                 host: str = "127.0.0.1"):
+        self.state = S.own_state(entry["state"])
+        for d in ("stores", "kms", "ca", "work", "ledger", "log"):
+            (self.state / d).mkdir(mode=0o700, exist_ok=True)
+        workdirs.sweep(self.state / "work")                          # of a service that was killed
+        self.stores, self.open_signer, self.executor, self.lockfile = self.state / "stores", open_signer, executor, Path(lockfile)
+        self.seal_key = self._key("seal.key")
+        self.cipher = S.ProjectCipher(S.Kms(self.state / "kms" / "kms.sqlite"))
+        self.details = S.SealedLog(self.state / "log", self.cipher, name="verification")
+        self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
+        self._held: dict[str, str] = {}
+        self._live: dict[str, ControllerSession | _Look] = {}
+        ca = S.SignerCa(self.state / "ca", clients=[CLIENT])
+        self.calls = S.CallServer(ca, self._call, host=host, name="verification-controller")
+        self.ca, self._code = ca, S.code_facts()
+        self.desk = S.SessionDesk(entry["socket"], uids=(uid,), open_=self._open)
+
+    def _key(self, name: str) -> bytes:
+        p = self.state / name
+        if not p.exists():
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_bytes(32))
+        key = p.read_bytes()
+        if len(key) != 32:
+            raise Unavailable(f"{p} is not a key of 32 bytes")
+        return key
+
+    def executor_identity(self) -> dict[str, Any]:
+        try:
+            return dict(self.executor.identity())
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            raise Unavailable(f"the executor of the verification service: {type(e).__name__}: {e}"[:600]) from None
+
+    # -------------------------------------------------------------------------------------------------- the ledger: ids and digests only
+    def _ledger_file(self, project: str) -> Path:
+        return self.state / "ledger" / f"{project}.jsonl"
+
+    def ledger(self, project: str, entry: Mapping[str, Any]) -> None:
+        with self._ledger_lock:
+            fd = os.open(self._ledger_file(project), os.O_RDWR | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "r+b") as f:
+                raw = f.read()
+                f.truncate(raw.rfind(b"\n") + 1)                     # what a crash left of a line, never acknowledged
+                f.seek(0, os.SEEK_END)
+                line_log.append_line(f, json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
+
+    def entries(self, project: str) -> list[dict[str, Any]]:
+        try:
+            raw = self._ledger_file(project).read_bytes()
+        except FileNotFoundError:
+            return []
+        try:
+            return [json.loads(line) for line in raw[:raw.rfind(b"\n") + 1].splitlines()]
+        except ValueError as e:
+            raise Unavailable(f"the ledger of {project} cannot be read ({type(e).__name__})") from None
+
+    # -------------------------------------------------------------------------------------------------- sessions
+    def _call(self, fingerprint: str, name: str, body: bytes) -> bytes:
+        session = self._live.get(fingerprint)
+        if session is None:
+            raise PolicyDenied("this certificate belongs to no open session of the verification controller")
+        return session.call(name, body)
+
+    def _open(self, request: dict, _pid: int, _uid: int) -> tuple[dict, Any, Any]:
+        project, version = request.get("project"), request.get("harness_version")
+        if set(request) != {"project", "harness_version"} or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
+                not isinstance(version, str) or not 0 < len(version) <= 60:
+            raise ValidationError("a session names its project and the harness version")
+        number = os.urandom(12).hex()
+        with self._lock:
+            if project in self._held:
+                raise PolicyDenied(f"another session has {project} verified now")
+            if project is not None:
+                self._held[project] = number
+        session, mark = None, None
+
+        def end() -> None:
+            self._live.pop(mark, None)
+            if session is not None:
+                session.close()
+            with self._lock:
+                self._held.pop(project, None)
+        try:
+            session = _Look(self) if project is None else ControllerSession(self, number, project, version)
+            self.calls.renew()
+            client, mark = self.ca.credential(f"session-{number}", identity=CLIENT, projects=[] if project is None else [project])
+            self._live[mark] = session
+            return {**self.calls.where(), "client": client, "code": self._code, "session": number, **session.status()}, session.status, end
+        except BaseException:
+            end()
+            raise
+
+    def close(self) -> None:
+        self.desk.close()
+        self.calls.close()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from asmh.verify.microvm import verification_executor
+    ap = argparse.ArgumentParser(description="ASMH verification controller: protected tests, their sandboxes and the evidence's signature")
+    ap.add_argument("--deployment", type=Path, default=S.DEPLOYMENT)
+    a = ap.parse_args(argv)
+    doc = S.deployment(a.deployment)
+    mine = doc["controller"]
+    if pwd.getpwnam(mine["user"]).pw_uid != os.geteuid():
+        raise PolicyDenied(f"the verification controller runs as {mine['user']} only")
+    executor = verification_executor(artefacts=mine.get("artefacts"), rootfs=mine.get("rootfs"), require_microvm=mine.get("artefacts") is not None)
+    service = ControllerService(mine, uid=doc["runner_uid"], executor=executor,
+                                open_signer=lambda project: S.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    print(json.dumps({"ready": type(service).__name__, "pid": os.getpid()}), flush=True)
+    stop.wait()
+    service.close()
+    return 0
+
+
+__all__ = ["CLIENT", "ControllerService", "STORE", "main", "without_test_text"]
+
+if __name__ == "__main__":
+    sys.exit(main())

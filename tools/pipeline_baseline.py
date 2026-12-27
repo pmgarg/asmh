@@ -329,7 +329,7 @@ def _graded(task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict,
 class VmExecutor:
     def __init__(self, artefacts: Path, rootfs: Path, out: Path, model: str, price: Price, upstream: str,
                  cache: Path, slot: int = 2, timeout_s: int = 1800, session=None, parallel: int = 1,
-                 reservation: str | None = None, ledger_path: Path | None = None):
+                 reservation: str | None = None, ledger_path: Path | None = None, budget_usd: float = 0.0):
         # cold review 2 N2-05: the real (paid) path spends only under the dispatch's open benchmark reservation in the
         # governance ledger copy (bench_env.benchmark_reservation, checked by main for the whole budget first)
         if session is None and not (reservation and ledger_path):
@@ -340,7 +340,7 @@ class VmExecutor:
             be.require_paid_identity()           # cold review 1 C1-02: before the provider key is read
         if session is None:                      # checkpoint 24 review CP23-06: the paid executor's composition is gated
             be.require_replay_gate(reservation)  # itself (not only main), before the provider key is read
-            be.require_owner_signatures("pipeline_baseline", reservation)
+            be.require_owner_signatures("pipeline_baseline", reservation, budget_usd=budget_usd, model=model)
         _plain_folder(out)
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
@@ -567,7 +567,7 @@ def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
     """One plain-agent sample per task in the real environment, each capped at budget/len(tasks): measures what one
     sample costs, so the owner can set the baseline cap from data. Not a baseline: no grading, no report claim."""
     ex = ex or VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache,
-                          reservation=a.reservation, ledger_path=a.ledger_path)
+                          reservation=a.reservation, ledger_path=a.ledger_path, budget_usd=a.budget_usd)
     cfg = SimpleNamespace(id="calibration")             # _sample only names the output directory with it
     cap = a.budget_usd / len(a.tasks)
     rows, leaked = [], False
@@ -780,7 +780,7 @@ def main(argv=None) -> int:
     be.require_paid_identity()
     be.require_replay_gate(a.reservation)   # FEVALS-05 / CP23-06: the $0 replay passed for this commit, run attempt,
     #                                         reservation and the current governance, in this dispatch
-    be.require_owner_signatures("pipeline_baseline", a.reservation)
+    be.require_owner_signatures("pipeline_baseline", a.reservation, budget_usd=a.budget_usd, model=a.model)
     if a.cmd == "calibrate":
         return calibrate(a, price)
     report_to = a.out
@@ -790,7 +790,7 @@ def main(argv=None) -> int:
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
     ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,
-                    reservation=a.reservation, ledger_path=a.ledger_path)
+                    reservation=a.reservation, ledger_path=a.ledger_path, budget_usd=a.budget_usd)
     report = run_comparison(spec, ex, verifier, parallel=a.parallel, journal=resumed(a.out))
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",

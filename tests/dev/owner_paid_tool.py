@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT, OwnerPolicyRefused, protected_register
-from tests.dev.owner_protocol import REGISTER_PATH, OwnerProtocolRefused, owner_signed_protocol
+from tests.dev.owner_protocol import REGISTER_PATH, OwnerProtocolRefused, PaidRun, owner_signed_protocol
 
 ADMISSIONS_DIR = "governance/reviews/data-admission"
 # tool -> what it sends: the description the owner signs, and the committed files (or folders) that hold it
@@ -49,13 +49,13 @@ def statement(tool: str, reservation: str, root: Path = ROOT) -> dict:
                              phase=RUNTIME_PHASE)
 
 
-def require_owner(tool: str, reservation: str, *, protocol: bytes | None = None, admission: bytes | None = None, register: bytes | None = None,
+def require_owner(tool: str, reservation: str, *, budget_usd: float, model: str, protocol: bytes | None = None, admission: bytes | None = None, register: bytes | None = None,
                   root: Path = ROOT) -> dict:
     """What the owner signed for this paid run, for its report; OwnerProtocolRefused when either signature is missing or for something
     else. The records and the register are parameters for the tests; a run passes none of them."""
     from asmh.core.api import AsmhError, verify_data_statement
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
-    signed = owner_signed_protocol(reservation, record=protocol, register=register, root=root)
+    signed = owner_signed_protocol(PaidRun(reservation, budget_usd, tool, model), record=protocol, register=register, root=root)
     path = f"{ADMISSIONS_DIR}/{reservation.removeprefix('reservation:')}.json"
     try:
         raw = protected_register(root, path) if admission is None else admission

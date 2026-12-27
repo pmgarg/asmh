@@ -234,6 +234,18 @@ def _read_request(conn: Any, *, project: bool = False, deadline: float | None = 
     return payload, str(req["payload_type"]), (str(req["project_id"]) if project else None)
 
 
+def _envelope(answer: bytes) -> dict[str, Any]:
+    """The envelope in the signer's answer, or the refusal it reported; no whole answer is Unavailable, never a refusal."""
+    try:
+        reply = json.loads(answer)
+    except ValueError:
+        raise Unavailable("the signer ended the connection without an answer") from None
+    if "envelope" in reply:
+        return reply["envelope"]
+    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
+    raise err(reply.get("detail", "signer refused"))
+
+
 def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type: str, *,
                     extra: Mapping[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     """Client: returns the DSSE envelope or raises the refusal the signer reported."""
@@ -251,11 +263,7 @@ def sign_via_socket(socket_path: str | os.PathLike, payload: bytes, payload_type
             buf += chunk
     finally:
         s.close()
-    reply = json.loads(buf)
-    if "envelope" in reply:
-        return reply["envelope"]
-    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
-    raise err(reply.get("detail", "signer refused"))
+    return _envelope(buf)
 
 
 # ------------------------------------------------------------------------------------------ mTLS endpoint (review 14)
@@ -267,9 +275,12 @@ class SignerCa:
     """The signer zone's private certificate authority for its mTLS endpoint (NFR-SE-08, FR-RL-05): it issues the
     signer's server certificate and one client certificate per accepted signing identity, naming the identity only in
     a SAN URI `spiffe://asmh/<identity>`. Its key never leaves the signer zone. The broker's service has a CA of its own for the identities
-    the broker accepts (`clients`; asmh/security/broker_zone.py)."""
+    the broker accepts (`clients`; asmh/security/broker_zone.py).
 
-    def __init__(self, directory: Path, *, clients: Iterable[str] | None = None):
+    Its own certificate counts for `days`: longer than any process that makes one runs (the key ends with the process). The ones it
+    issues count for 7 days, so a service that runs longer issues its own again for every session (V-XA-01)."""
+
+    def __init__(self, directory: Path, *, clients: Iterable[str] | None = None, days: int = 3650):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -284,7 +295,7 @@ class SignerCa:
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "asmh-signer-ca")])
         self._cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
                       .public_key(self._key.public_key()).serial_number(x509.random_serial_number())
-                      .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=30))
+                      .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=days))
                       .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
                       .sign(self._key, hashes.SHA256()))
         self.ca_pem = self.dir / "ca.pem"
@@ -375,8 +386,9 @@ class SignerTlsServer(_Endpoint):
     request can name or change the identity, and the signing service refuses identities it does not accept."""
 
     def __init__(self, service: SigningService, host: str, port: int, *, ca_pem: Path, cert: Path, key: Path,
-                 on_request: Callable[[str | None], None] | None = None, live: Callable[[str], bool] | None = None):
-        """`live`: whether the certificate with this fingerprint still counts (its session is open); without it every one of the CA does."""
+                 on_request: Callable[[str | None], None] | None = None, live: Callable[[str], str | None] | None = None):
+        """`live`: the open session that the certificate with this fingerprint belongs to, None when it has ended; without it every
+        certificate of the CA counts."""
         import ssl
         self.service, self._on_request, self._live = service, on_request, live
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -386,6 +398,7 @@ class SignerTlsServer(_Endpoint):
         ctx.load_cert_chain(str(cert), str(key))
         self._ctx = ctx
         self._sock = socket.create_server((host, port))
+        self.renew = ctx.load_cert_chain                           # (cert, key): for the connections from now on
         self.address = self._sock.getsockname()[:2]
         self._start("asmh-signer-tls")
 
@@ -405,11 +418,12 @@ class SignerTlsServer(_Endpoint):
             self._on_request(who)
         if who is None:
             raise PolicyDenied("client certificate names no single signing identity")
-        if self._live is not None and not self._live(fingerprint(conn.getpeercert(binary_form=True))):
+        session = self._live(fingerprint(conn.getpeercert(binary_form=True))) if self._live is not None else None
+        if self._live is not None and session is None:
             raise PolicyDenied("the session of this client certificate has ended")
         if scoped:
             from asmh.security.project_signer import Principal
-            principal = Principal(who, _peer_projects(conn))
+            principal = Principal(who, _peer_projects(conn), session)
             with self._sign:
                 return {"envelope": self.service.sign_for(principal, payload, ptype, project)}
         with self._sign:
@@ -438,8 +452,4 @@ def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *
             if not chunk:
                 break
             buf += chunk
-    reply = json.loads(buf)
-    if "envelope" in reply:
-        return reply["envelope"]
-    err = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}.get(reply.get("error"), Unavailable)
-    raise err(reply.get("detail", "signer refused"))
+    return _envelope(buf)

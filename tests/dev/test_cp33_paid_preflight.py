@@ -29,7 +29,7 @@ from tests.dev.test_cp20_trial_identity import RES, env, runner_key_file  # noqa
 from tests.dev.k5_fixtures import typed_phrase
 from tests.dev.owner_protocol import OwnerProtocol
 from tests.dev.owner_signing import owner_key, owner_register
-from tests.dev.test_owner_protocol import protocol_record
+from tests.dev.test_owner_protocol import candidate, paid, protocol_record, scope_of  # noqa: F401 (candidate: autouse)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 
 FAKE_ROUTE = {"route": "no provider: never called", "ledger_run": RES}
@@ -72,9 +72,12 @@ def _owner_present(m, sign=None):
     m.setattr(DataAdmissionChannel, "__init__", init)
 
 
-def _protocol(scope=(RES,), **over):
-    """The packaged evaluation protocol with the owner's signed review of it for this test's reservation."""
-    return OwnerProtocol(**{"protocol": thaw(load_protocol()), "source": "test",
+def _protocol(scope=(RES,), policy=None, usd=5.0, **over):
+    """The packaged evaluation protocol with the owner's signed review of it for this test's reservation and `policy` (trust, bundle)."""
+    if policy is not None:
+        from asmh.policy.api import bundle_digest, read_bundle_files
+        scope = [scope_of(paid(r, usd), policy_digest=bundle_digest(read_bundle_files(policy[1]))) for r in scope]
+    return OwnerProtocol(**{"protocol": thaw(load_protocol()), "source": "test", "run": paid(RES),
                             "review": verify_protocol_review(protocol_record(scope=scope), owner_register()), **over})
 
 
@@ -146,7 +149,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
                       verifier=verifier, policy_bundle=policy, monkeypatch=m, environment=lambda v: env(), plane=plane,
                       carry_of=lambda p, a: _carry(p), source_review=lambda report: None,
                       requirement_review=lambda report, state: RequirementReviewChannel(state / "requirement-review", owner_register()),
-                      data_protection_required=required, protocol=_protocol() if protocol == "signed" else protocol,
+                      data_protection_required=required, protocol=_protocol(policy=policy) if protocol == "signed" else protocol,
                       policy_activation=activation, acceptance=acceptance)
     assert (tmp_path / "r.json").is_file(), f"no generation was opened: {got.value!r}"
     report = json.loads((tmp_path / "r.json").read_text())
@@ -197,14 +200,17 @@ def test_the_trial_composes_the_owners_channel_and_states_the_verifiers_qualific
     monkeypatch.setattr(AR, "verifier_qualification", lambda executor: asked.append(executor) or {"in_force": True, "problems": []})
     from tests.dev import protected_composition as PC       # the deployed signer has its own tests (test_ir_protected_composition)
     monkeypatch.setattr(PC, "operations_project", lambda: "ops")
-    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(producer=producer, verifier=verifier, report=dict,
-                                                                             close=lambda: None))
+    executor = SimpleNamespace(identity=dict)
+    monkeypatch.setattr(PC, "SignerZone", lambda **kw: SimpleNamespace(verifier=verifier, close=lambda: None))
+    monkeypatch.setattr(PC, "ControllerZone", lambda **kw: SimpleNamespace(
+        producer=producer, service=SimpleNamespace(project=kw["project"], executor=executor, store=lambda **kw: SimpleNamespace(
+            suite_digest=lambda: "sha256:" + "0" * 64)), report=dict, close=lambda: None))
     exc, seen, report, _rec = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS,
                                      policy=policy, at_probe=planes.append,
                                      acceptance={"name": "E07", "loaded": loaded, "signers": lambda: None, "require_use": "DEVELOPMENT"})
     assert isinstance(exc, ProbeReached), exc
     assert report["verifier_qualification"] == {"in_force": True, "problems": []}          # stated before the first call
-    assert len(asked) == 1 and callable(asked[0].identity)
+    assert asked == [executor]
     (plane,) = planes
     ops = plane.cp.owner_operations
     assert isinstance(ops, OwnerOperations) and ops.trust_of is K.owner_trust and ops.dir == tmp_path / "s" / "owner-operations"
@@ -260,11 +266,14 @@ def test_a_refused_policy_or_reservation_makes_no_call(over, why, tmp_path, prod
     (lambda: None, "no evaluation protocol signed by the owner"),
     (lambda: _protocol(scope=()), "is not for " + RES),
     (lambda: _protocol(scope=("reservation:another-run",)), "is not for " + RES),
-    (lambda: _protocol(protocol={**thaw(load_protocol()), "version": 99}), "another version")])
+    (lambda: _protocol(protocol={**thaw(load_protocol()), "version": 99}), "another version"),
+    (lambda: _protocol(), "another policy bundle"),
+    ("small", "at most USD 1.99, not for USD 2.0")])
 def test_a_protocol_the_owner_did_not_sign_for_this_run_makes_no_call(protocol, why, tmp_path, producer, verifier,  # noqa: F811
                                                                       monkeypatch, policy):  # noqa: F811
     """Owner decision EV2-09: the owner's own signature, bound to the exact version and to the run's reservation."""
-    got = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=policy, protocol=protocol())
+    got = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=policy,
+                 protocol=_protocol(policy=policy, usd=1.99) if protocol == "small" else protocol())
     _refused_before_the_probe(got, why)
 
 
@@ -290,7 +299,7 @@ def _drive_unopened(tmp_path, producer, verifier, monkeypatch, policy):  # noqa:
         K.drive_trial(ledger_run=RES, budget=2.0, state=tmp_path / "s", report_path=tmp_path / "r.json", producer=producer, verifier=verifier,
                       policy_bundle=policy, monkeypatch=m, environment=lambda v: env(),
                       plane=lambda *a: {"real_model": _route(tmp_path)}, carry_of=lambda p, a: _carry(p),
-                      source_review=lambda report: None, protocol=_protocol(),
+                      source_review=lambda report: None, protocol=_protocol(policy=policy),
                       requirement_review=lambda report, state: RequirementReviewChannel(state / "requirement-review", owner_register()))
     return got.value, seen
 
