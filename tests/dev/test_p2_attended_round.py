@@ -52,7 +52,12 @@ def _person(code: str, seen: list):
             return FAILED if fresh else "PASS read it against the request"
         if "security-relevant?" in text:
             return "OK"
-        return "PASS the page says it" if "Type PASS or FAIL" in text else ""
+        if "Type NONE" in text:                      # where production is: a product that is only built and tested has none
+            return "NONE"
+        if "press Enter" in text:
+            return ""
+        assert "Type PASS or FAIL" in text, f"the run asked something this owner does not answer: {text}"
+        return "PASS the page says it"
 
     def confirm(summary: str) -> str:
         return re.search(r"Type exactly: (.+)\n", summary).group(1).strip()
@@ -125,11 +130,11 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
     t = threading.Thread(target=person, daemon=True)
     t.start()
     try:
-        g = P.drill(state, P.BASE, register, **drill)
+        g = P.drill(state, P.BASE, register, stop=lambda: bool(err), **drill)      # nobody answers any more: say why, do not wait
     finally:
         over.set()
         t.join(60)
-    assert not err, err
+        assert not err, err
     assert g["report"]["outcome"] == "DONE", f"{_why(g['report'])}\nrounds: {rounds}"
     assert not TR.resumable(g["record"]) and g["report"]["generation"] == 0, g["record"]      # no continuation was needed
     assert not O.pending(state, reviews)
@@ -158,7 +163,8 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     if as_paid:
         _as_paid(tmp_path, monkeypatch, request)
     # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
-    g, rounds, *_ = _attended(tmp_path, monkeypatch, [], pi=as_paid, advance_s=2 if as_paid else 31)
+    seen: list = []
+    g, rounds, *_ = _attended(tmp_path, monkeypatch, seen, pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
     keys = [g["report"][k]["key"].split()[0] for k in ("data_admission", "protocol_review")]
     if as_paid:                                       # the owner's own signatures: the first round is the data admission
@@ -167,8 +173,10 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
         assert O.ADMISSION not in kinds and keys == ["SYNTHETIC"] * 2, (rounds, keys)
     # the first review failed three requirements: the agents rewrote them and the new set was asked about once more
     assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
-    # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
-    assert kinds.count("approval") == 3 and kinds.count("source") == 2, rounds
+    # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's. With the owner's own data
+    # admission nobody has stated yet where production is (the test signatures' fixture does): the owner is asked that too
+    assert sum("Where does this project run in production?" in t for t in seen) == int(as_paid)
+    assert kinds.count("approval") == 3 + as_paid and kinds.count("source") == 2, rounds
     assert g["report"].get("data_protection", {}).get("composed", False) is as_paid, g["report"].get("data_protection")
 
 

@@ -5,6 +5,16 @@ import pytest
 from tests.dev.config_fixture import DEV_POLICIES
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "needs_root: only root can run it; for another user it is run with sudo (tests/dev/as_root.py)")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    from tests.dev.as_root import protocol
+    return protocol(item, nextitem)
+
+
 @pytest.fixture(autouse=True)
 def _dev_policy_register(request, monkeypatch):
     if "real_policy_register" in request.fixturenames:

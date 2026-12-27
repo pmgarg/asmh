@@ -24,12 +24,13 @@ from asmh.evals import deployment as D
 from asmh.evals import key_recovery as KR
 from asmh.evals import service_backup as SB
 from asmh.verify import controller_orders as O
+from tests.dev.as_root import needs_root
 from tests.dev.test_controller_orders import plane, svc, world  # noqa: F401
 from tests.dev.test_sec09_key_recovery import ROOT, dep  # noqa: F401
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401
 from tests.dev.test_evidence import signer  # noqa: F401
-from tests.dev.test_ybb_owner_commands import as_root, runners  # noqa: F401
+from tests.dev.test_ybb_owner_commands import runners  # noqa: F401
 
 DAEMON = pwd.getpwnam("daemon").pw_uid
 
@@ -42,7 +43,7 @@ def _file(path: Path, content: bytes, uid: int, mode: int = 0o600) -> Path:
 
 
 # ------------------------------------------------------------------------------------------------ V-TBB-01: whose key root takes
-@as_root
+@needs_root
 def test_root_seals_with_no_key_that_the_runners_file_names(runners, monkeypatch):
     """The runner's own key, and one of another service: neither is read, nothing is sealed, and the refusal names both paths."""
     d, used = runners, []
@@ -63,7 +64,7 @@ def test_root_seals_with_no_key_that_the_runners_file_names(runners, monkeypatch
             assert str(other) in said and str(d.doc[name]) in said and b"E" * 32 not in held.values() and uid_after == 0
 
 
-@as_root
+@needs_root
 def test_the_key_of_the_services_part_is_roots_choice_even_without_the_first_check(runners, monkeypatch):
     d = runners
     evil = _file(d.enc / "evil.key", b"E" * 32, 65534)
@@ -73,7 +74,7 @@ def test_the_key_of_the_services_part_is_roots_choice_even_without_the_first_che
     assert KR.services_part(d.config, checkout=ROOT) == d.key.read_bytes()
 
 
-@as_root
+@needs_root
 def test_only_a_file_of_the_signers_user_alone_is_a_key(tmp_path):
     good = {n: _file(tmp_path / n, os.urandom(32), DAEMON) for n in KR.KEY_FILES}
     zoned = {"runner_uid": 65534, "signer": {"user": "daemon", "key_files": {n: str(p) for n, p in good.items()}}}
@@ -108,7 +109,7 @@ def test_only_a_file_of_the_signers_user_alone_is_a_key(tmp_path):
     assert D.keys_of_the_signer(zoned, lost=True) == {}
 
 
-@as_root
+@needs_root
 def test_the_way_back_after_a_loss_stays_open(runners):
     """`recover-keys` runs while the key files are gone, and the next command while they are the runner's again."""
     d, keys = runners, (runners.key.read_bytes(), runners.wrapping_key.read_bytes())
@@ -118,7 +119,7 @@ def test_the_way_back_after_a_loss_stays_open(runners):
     assert d.fork(lambda: (D.leave_root(d.config), D.key_bytes(d.doc))[1])[1] == ("ok", keys)
 
 
-@as_root
+@needs_root
 def test_without_the_services_root_reads_no_key_of_anyone(runners):
     d = runners
     d.zoned = None

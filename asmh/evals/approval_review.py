@@ -59,7 +59,7 @@ SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAP
                            "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP", "OWNER_DENIED_QUESTION",      # the last two: the owner's no was the answer
                            "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
 # no item of the signing round: the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083)
-STATED_BY_API = frozenset({"INTENT_MISMATCH", "OWNER_CHANGE_REFUSED"})
+STATED_BY_API = frozenset({"INTENT_MISMATCH", "OWNER_CHANGE_REFUSED", "OWNER_CHANGE_REVIEW_LAPSED"})
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "

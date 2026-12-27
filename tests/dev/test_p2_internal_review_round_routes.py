@@ -37,7 +37,7 @@ NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-cat
          "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",
          "REFUSED_CONSTRAINT": "ENDS", "INTENT_MISMATCH": "API",
          "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket", "UNCERTAIN_CHARGE": "unclear-charge",
-         "TASK_BUDGET": "task-budget", "OWNER_CHANGE_REFUSED": "API",
+         "TASK_BUDGET": "task-budget", "OWNER_CHANGE_REFUSED": "API", "OWNER_CHANGE_REVIEW_LAPSED": "API",
          "QA_SIGNER_REGISTER": "NETWORK"}                # nobody's work: the run goes on when the register can be read again
 SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation", "unclear-charge": "owner-operation",
              "task-budget": "owner-operation"}          # the command of the CLI that signs it, where its name differs
@@ -229,14 +229,28 @@ def test_the_owner_states_the_environments_in_the_round(world):
     p.cp.waits.escalate(p.prj, ST.WAIT_ENVIRONMENTS, "no environment registry", details={"needed": "the environments"}, hold=False)
     r.turn()
     assert r.asked()["ENVIRONMENT_REGISTRY"]["required_role"] == "owner"
-    assert not r.answer("STATE", json.dumps([{"name": "production", "hosts": []}]))["left_open"]
+    (d,) = [d for d in (r.reviews / "approvals").iterdir() if json.loads((d / "packet.json").read_text())["approval"]["kind"] == "ENVIRONMENT_REGISTRY"]
+    packet, cred = json.loads((d / "packet.json").read_text()), load_credential(r.cred)
+    wrong = AR.decision_body(packet, "STATE", identity=cred.identity, role=cred.role, key_id=cred.key_id,
+                             statement={"environments": [{"name": "production", "hosts": []}]})
+    (d / "decision.json").write_text(json.dumps(AR.sign_decision(wrong, cred, RR._confirm)))
     r.turn()
     assert "environment registry refused" in r.port.refused[-1]["reason"]                   # the plane's own check, and it is asked again
-    assert not r.answer("STATE", json.dumps(NO_PROD))["left_open"]
+    # the signing tool says the same before anything is signed: a wrong answer would cost a whole round of the running run
+    assert not r.answer("no", "https://shop.example.com/", json.dumps([{"name": "production", "hosts": []}]), "[broken", "none")["left_open"]
+    assert r.text.count(">>> Not taken") == 4 and "STATE" not in r.text.split("Where does this project")[1].split(">>>")[0]
     r.turn()
     assert open_wait(p, ST.WAIT_ENVIRONMENTS)["status"] == "CLEARED" and "ENVIRONMENT_REGISTRY" not in r.asked()
     (reg,) = [x.data for x in p.listing(f"record:{ST.RECORD}") if x.data["recorded_by"]["id"] == OWNER][-1:]
     assert thaw(reg)["environments"] == NO_PROD
+
+
+@pytest.mark.parametrize("typed, stated", [
+    ("NONE", NO_PROD), ("shop.example.com, 10.0.0.7", [{"name": "production", "kind": "PRODUCTION", "hosts": ["shop.example.com", "10.0.0.7"]}]),
+    (json.dumps(BOTH := [*NO_PROD, {"name": "staging", "kind": "STAGING", "hosts": ["st.example.com"]}]), BOTH)])
+def test_where_production_is_can_be_typed_in_plain_words(typed, stated):
+    left = ["", typed]
+    assert O._statement({"approval": {"kind": "ENVIRONMENT_REGISTRY"}, "content": {}}, lambda t: left.pop(0)) == ("STATE", {"environments": stated})
 
 
 def test_the_owner_reopens_an_escalation_they_denied_in_the_round(world):
