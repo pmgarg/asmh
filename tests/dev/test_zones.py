@@ -339,6 +339,15 @@ def test_ways_to_root_without_a_password_are_found(tmp_path, monkeypatch, sudo, 
     assert (got == []) if found is None else (len(got) == 1 and found in got[0]), got
 
 
+@pytest.mark.parametrize(("code", "says", "found"), [
+    (0, "true true true\n", None), (1, "", None), (0, "false false false\n", "memory, number of processes, processor time"),
+    (0, "true true false\n", "processor time"), (0, "\n", "does not say")])
+def test_an_engine_that_drops_a_containers_limits_is_named(monkeypatch, code, says, found):
+    monkeypatch.setattr(zones, "_said", lambda *a: (code, says))
+    got = zones.lost_limits()
+    assert (got == []) if found is None else (len(got) == 1 and found in got[0]), got
+
+
 def test_a_docker_daemon_of_root_is_a_way_to_root(tmp_path, monkeypatch):
     sock = tmp_path / "docker.sock"
     sock.touch()

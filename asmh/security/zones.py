@@ -282,7 +282,7 @@ def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path 
     code = Path(doc.get("code") or "/nonexistent")
     for p in (code, code / "asmh", code / "asmh" / "security" / "zones.py", Path(doc.get("python") or "/nonexistent")):
         out += _writable(p, "the services' code")
-    return out + root_ways()
+    return out + root_ways() + lost_limits()
 
 
 def _writable(path: Path, what: str) -> list[str]:
@@ -335,6 +335,19 @@ def root_ways(*, sockets: tuple[str, ...] = ("/run/docker.sock", "/run/container
     return out
 
 
+def lost_limits() -> list[str]:
+    """Limits that the harness gives its containers and this engine only pretends to keep: without the kernel's control groups a rootless
+    Docker starts a container all the same, with a warning, and it may then use all memory and start any number of processes."""
+    code, text = _said("docker", "info", "--format", "{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}")
+    if code != 0:
+        return []                                         # no engine: no container either
+    kept = dict(zip(("memory", "number of processes", "processor time"), text.split()))
+    lost = [name for name, on in kept.items() if on != "true"]
+    if len(kept) != 3:
+        return ["the Docker engine does not say which limits of a container it keeps"]
+    return [f"the Docker engine does not keep a container's limit of {', '.join(lost)} (tools/setup_zones.md, control groups)"] if lost else []
+
+
 def main() -> int:
     """`python -m asmh.security.zones`, as the runner's user: what still keeps signer and broker from being separate; nothing is changed."""
     problems = separation_problems()
@@ -342,7 +355,7 @@ def main() -> int:
     return 1 if problems else 0
 
 
-__all__ = ["DEPLOYMENT", "Credential", "ServiceSession", "SessionDesk", "code_differences", "code_facts", "deployment", "own_state",
+__all__ = ["DEPLOYMENT", "Credential", "ServiceSession", "SessionDesk", "code_differences", "code_facts", "deployment", "lost_limits", "own_state",
            "peer", "private_memory", "root_ways", "separation_problems"]
 
 if __name__ == "__main__":

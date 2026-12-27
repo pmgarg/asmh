@@ -1,6 +1,7 @@
 # Signer and broker under users of their own (HLD section 8, owner decision 12)
 
-You run this on the paid computer **pmgarg** (WSL2, Ubuntu 24.04), about 30 minutes. The builder never runs it and never sees the key.
+You run this on the paid computer **DESKTOP-OTPPC3L** (runner label `asmh-paid`; WSL2, Ubuntu 24.04), not on `pmgarg`, which is the free
+one: `hostname` must print `DESKTOP-OTPPC3L`. It takes about 30 minutes. The builder never runs it and never sees the key.
 A protected trial (E05, E07) is refused, before anything is opened or spent, until the check at the end finds no problem.
 
 | Service | User | Holds | Does |
@@ -9,6 +10,21 @@ A protected trial (E05, E07) is refused, before anything is opened or spent, unt
 | `asmh-broker` | `asmh-broker` | the provider's key, the books of what every trial spent | sends the trial's model calls to `api.anthropic.com`, within your limits |
 
 The trial's process holds neither a signing key nor the provider's key. Your limits lie in `/etc/asmh/zones.json`, which only root changes.
+
+## Before you start
+
+* **No run may be open.** A paid run that began before this setup, a resume of it included, ends first: the setup moves the provider's key,
+  makes Docker's image store new and changes the code's users.
+* **One folder for files between Windows and Ubuntu.** `/mnt/c` goes away below. Make the folder now and open it once from Windows, while
+  the old way still works:
+
+  ```bash
+  mkdir -p -m 700 ~/asmh-exchange
+  ```
+
+  In the Explorer's address bar: `\\wsl.localhost\Ubuntu\home\prateek\asmh-exchange` (`wsl -l` in Windows shows the name if yours is not
+  `Ubuntu`). What you put there Ubuntu sees in `~/asmh-exchange`, and the other way round. It must still open after step 1; if it does
+  not, stop and say so. Never put the provider's key or a signing key in it.
 
 ## 1. Close the ways to root
 
@@ -28,8 +44,8 @@ appendWindowsPath=false
 enabled=false
 ```
 
-Windows programs and `/mnt/c` are then not reachable from this Ubuntu. Take `automount` out again if you need `/mnt/c` for other work; the
-check names it as long as it is there.
+Windows programs and `/mnt/c` are then not reachable from this Ubuntu; use `~/asmh-exchange`. Take `automount` out again if you need `/mnt/c`
+for other work; the check names it as long as it is there.
 
 **Docker without root.** The Docker daemon that Ubuntu installs runs as root, and whoever may use it can read every file.
 
@@ -41,9 +57,25 @@ dockerd-rootless-setuptool.sh install                                  # as the 
 sudo loginctl enable-linger "$USER"
 ```
 
+Then `wsl --shutdown` in Windows once more: the runner's service keeps its old membership of the docker group until it starts again.
 `docker context show` must then say `rootless`. The harness starts Docker with a small environment that keeps only the home directory, so the
 context counts, not a `DOCKER_HOST` variable. If Docker came with Docker Desktop, switch its WSL integration for this Ubuntu off instead of
-the second line. The images are built again once, because the new daemon has a store of its own.
+the second line. The new daemon has a store of its own, so the next run builds every image again, a few
+minutes longer.
+
+**Control groups.** Without them a Docker without root rights starts containers whose limits of memory, processes and processor time do not
+hold. This must print `true true true cgroupfs` or `true true true systemd`:
+
+```bash
+docker info --format '{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.CgroupDriver}}'
+```
+
+If it does not, put these two lines into `C:\Users\YOU\.wslconfig` in Windows, then `wsl --shutdown`, and ask again:
+
+```ini
+[wsl2]
+kernelCommandLine = cgroup_no_v1=all
+```
 
 **sudo.** Only `/usr/local/sbin/asmh-bench-net` may run without a password: `sudo -n -l` shows it.
 
