@@ -185,6 +185,7 @@ class TrialRecord:
     blockers: list[dict] = field(default_factory=list)      # at a stall: {"transition", "failed"}
     errors: list[dict] = field(default_factory=list)        # {"round", "actor", "error"} (an actor raised)
     pending_human: list[dict] = field(default_factory=list) # what a person still has to do (E09)
+    waited_rounds: int = 0                                   # of `rounds`: nothing moved and the pause after it was waited out
     human_wait_s: float = 0.0                                # time spent waiting for people (cost accounting)
     human_decisions: int = 0                                 # approvals answered through the human port
     completion: dict = field(default_factory=dict)          # phase 1 completion facts at the end: fact -> problem
@@ -196,7 +197,7 @@ class TrialRecord:
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
-                "rounds": self.rounds, "actions": list(self.actions), "blockers": list(self.blockers),
+                "rounds": self.rounds, "waited_rounds": self.waited_rounds, "actions": list(self.actions), "blockers": list(self.blockers),
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
                 "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels),
@@ -213,7 +214,12 @@ class Conductor:
     run with no accepted result RUNNING forever: real-model run 9.) `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
-    until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
+    until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live.
+
+    `max_rounds` bounds the rounds in which something can happen, not the time (P0A-07): a round in which nothing moved, and whose pause
+    was waited out, does not count to it. What bounds the waiting is `wall_limit_s`, `human_wait_s` and `outage_limit_s`. (With every
+    default, 500 polls of 5 s ended a trial after 42 minutes that gave a person 4 hours.) A pause that returns at once still counts, so
+    a driver whose clock stands still ends too."""
 
     def __init__(self, cp: Any, project_id: str, *, human: HumanPort, launcher: Any = None, jobs: Any = None,
                  stop_states: frozenset[str] = frozenset({"RETIRED", "CANCELLED"}),
@@ -320,6 +326,7 @@ class Conductor:
         lim = self._durable_limits()
         if lim is not None:                     # M08: a restart continues the trial's counts, never resets them
             rec.rounds, rec.human_wait_s = int(lim["rounds"]), float(lim["human_wait_used_s"])
+            rec.waited_rounds = int(lim.get("waited_rounds") or 0)
             if lim.get("round_open") or lim.get("wait_open_at"):
                 # CP15-05: work interrupted by a crash. The open round already counts as used; an open human wait is
                 # charged up to now on the plane's clock (the whole remaining wait budget when there is no clock).
@@ -357,6 +364,16 @@ class Conductor:
     def _outage_lasted(self, s: Any) -> bool:
         # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
         return max(self.monotonic() - s.outage_since, s.outage_paused) >= self.outage_limit_s
+
+    def _rounds_used(self, rec: TrialRecord) -> int:
+        return rec.rounds - rec.waited_rounds
+
+    def _waits(self, rec: TrialRecord, pause: Callable[[], None], seconds: float) -> None:
+        """The pause after a round in which nothing moved: waited out, the round does not count to `max_rounds`."""
+        t0 = self.monotonic()
+        pause()
+        if self.monotonic() - t0 >= seconds / 2 > 0:
+            rec.waited_rounds += 1
 
     def _outage_pause(self, s: Any) -> None:
         pause = INFRA_PAUSES_S[min(s.outage_n, len(INFRA_PAUSES_S) - 1)]
@@ -397,7 +414,7 @@ class Conductor:
                 except Conflict:
                     rec.outcome = None
                     continue
-            limit = "ROUND_LIMIT" if rec.rounds >= self.max_rounds else \
+            limit = "ROUND_LIMIT" if self._rounds_used(rec) >= self.max_rounds else \
                 "WALL_LIMIT" if self.monotonic() - s.started > self.wall_limit_s or self.past_deadline() else None
             if limit is not None:
                 if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
@@ -423,7 +440,7 @@ class Conductor:
                 s.outage_since = round_began if s.outage_since is None else s.outage_since
                 # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
                 if not self._outage_lasted(s) or 0 < infra_rounds < INFRA_ERROR_ROUNDS:
-                    self._outage_pause(s)
+                    self._waits(rec, lambda: self._outage_pause(s), INFRA_PAUSES_S[0])
                     continue
             if infra_rounds:
                 return self._end_outage(rec)
@@ -466,7 +483,7 @@ class Conductor:
                     why = self.no_progress_reason(rec)
                     lost = self.lost_runs()
             if waiting:
-                self.wait(pause)
+                self._waits(rec, lambda: self.wait(pause), pause)
                 continue
             if late:
                 continue
@@ -477,7 +494,7 @@ class Conductor:
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
                     self._save(rec, wait_open_at=self._now_iso())
-                    self.wait(self.poll_s)
+                    self._waits(rec, lambda: self.wait(self.poll_s), self.poll_s)
                     rec.human_wait_s += max(self.monotonic() - t0, 0.0)
                     self._save(rec, wait_open_at=None)
                     continue
@@ -640,7 +657,7 @@ class Conductor:
         if cur is None:
             t0 = self.trial_started_at()
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id,
-                                      {**self._limits_config(), "rounds": 0, "human_wait_used_s": 0.0,
+                                      {**self._limits_config(), "rounds": 0, "waited_rounds": 0, "human_wait_used_s": 0.0,
                                        "started_at": t0.isoformat() if t0 else None, "outcome": None,
                                        "completed_at": None, "completion_event": None, "round_open": None,
                                        "wait_open_at": None, "interrupted": 0}, project_id=self.project_id, actor=dict(TRIAL_RUNNER),
@@ -657,7 +674,7 @@ class Conductor:
         if cur is None:
             return
         d = thaw(cur.data)
-        new = {**d, "rounds": int(rec.rounds), "human_wait_used_s": round(float(rec.human_wait_s), 6), **extra}
+        new = {**d, "rounds": int(rec.rounds), "waited_rounds": int(rec.waited_rounds), "human_wait_used_s": round(float(rec.human_wait_s), 6), **extra}
         if new != d:
             self.cp.engine.put_record(LIMITS_RECORD, self.project_id, new, project_id=self.project_id,
                                       actor=dict(TRIAL_RUNNER), expected_version=cur.version,
@@ -698,7 +715,7 @@ class Conductor:
         wall_limit_s of the trial's first event (a completion exactly at the deadline counts)."""
         t0 = self.trial_started_at()
         t1 = datetime.fromisoformat(str(snap["event"]["ts"]).replace("Z", "+00:00"))
-        return rec.rounds <= self.max_rounds and t0 is not None and (t1 - t0).total_seconds() <= self.wall_limit_s
+        return self._rounds_used(rec) <= self.max_rounds and t0 is not None and (t1 - t0).total_seconds() <= self.wall_limit_s
 
     def completed_within_limits(self, rec: TrialRecord) -> bool:
         snap = self.completion_snapshot()
