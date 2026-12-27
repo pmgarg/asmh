@@ -32,7 +32,13 @@ design are approved: ``project_attestation_body`` (asmh-qa-project-attestation/1
 digest, criterion texts, prohibitions, design interfaces), the whole manifest and every obligation, and the acceptance suite the
 checks come from; and after the run ``verdict_body`` (asmh-qa-verdict/1) binds the QA person's PASS or FAIL to the exact evidence
 packet (requirements, manifest, delivered commit and tree, product session and evidence). Formats are part of what is signed, so
-none of the three signatures verifies as another.
+none of the signatures verifies as another.
+
+CR-0091 (owner decision F, Dec 27 2026): a manifest that replaces an earlier obligation needs the approval of an independent
+person besides its author's signature. A QA reviewer gives it with ``replacement_approval_body``
+(asmh-qa-replacement-approval/1), which binds the digest of the signed manifest body, the replaced obligations and a reason. Two
+keys or two names are no proof of two people, so the owner states in the protected registers who holds a key (``person`` of an
+entry); without it, or with the same person on both, the approval is refused (:func:`independence_problem`).
 
 CLI for the QA human (their own machine; the private key never leaves it):
   python -m asmh.verify.qa_signers prepare --template T.json --criteria C.json --identity ID --public-key K.pub \\
@@ -53,7 +59,7 @@ import tempfile
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, check_expiry, key_counts, record_digest, thaw
 
@@ -62,6 +68,7 @@ REGISTER_FORMAT = "asmh-qa-signer-register/1"
 BODY_FORMAT = "asmh-qa-attestation/1"
 PROJECT_FORMAT = "asmh-qa-project-attestation/1"
 VERDICT_FORMAT = "asmh-qa-verdict/1"
+REPLACEMENT_FORMAT = "asmh-qa-replacement-approval/1"
 VERDICTS = ("PASS", "FAIL")
 ROLE = "QA"
 SSH_ED25519 = "SSH-ED25519"
@@ -112,6 +119,8 @@ class QaSignerRegister:
             check_expiry(e)
             if e.get("use") not in USES:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: use is required, one of {USES} (no default)")
+            if "person" in e and not person_of(e):
+                raise ValidationError(f"QA signer entry {e.get('key_id')}: person is the name of the human who holds the key")
             key, kid = parse_public_key(e.get("public_key", ""))
             if e.get("key_id") != kid or e["public_key"] != key:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: key id is not the fingerprint of its key")
@@ -132,12 +141,32 @@ class QaSignerRegister:
                      and key_counts(e)), None)
 
 
-def register_entry(public_key_line: str, identity: str, *, use: str, registered_by: str, now: str | None = None) -> dict:
-    """A register entry for the owner to add (public key only); ``use`` QUALIFIED or DEVELOPMENT."""
+def person_of(entry: Mapping | None) -> str:
+    """Who holds the key of this register entry (QA signers or reviewers) by the owner's own statement, "" if it states nobody."""
+    p = (entry or {}).get("person")
+    return " ".join(unicodedata.normalize("NFKC", p).casefold().split()) if isinstance(p, str) else ""
+
+
+def independence_problem(author: Mapping | None, approver: Mapping | None) -> str | None:
+    """Why ``approver`` is not shown to be another human than ``author`` (register entries, as they are now); None if they are two."""
+    if author is None or approver is None:
+        return "the author's or the approver's key is not ACTIVE in its register now"
+    if author.get("identity") == approver.get("identity"):
+        return f"{approver.get('identity')} wrote the replacement: its author never approves it"
+    a, b = person_of(author), person_of(approver)
+    if not a or not b:
+        return (f"the registers do not say which person holds the key of {author.get('identity') if not a else approver.get('identity')}: "
+                "two names are no proof of two people (the owner adds 'person' to the entry)")
+    return f"{author.get('identity')} and {approver.get('identity')} are the same person: the author never approves it" if a == b else None
+
+
+def register_entry(public_key_line: str, identity: str, *, use: str, registered_by: str, now: str | None = None,
+                   person: str | None = None) -> dict:
+    """A register entry for the owner to add (public key only); ``use`` QUALIFIED or DEVELOPMENT; ``person``: who holds the key."""
     key, kid = parse_public_key(public_key_line)
     e = {"identity": identity, "role": ROLE, "use": use, "algorithm": SSH_ED25519, "public_key": key, "key_id": kid,
          "status": "ACTIVE", "provisioned_at": now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-         "registered_by": registered_by}
+         "registered_by": registered_by, **({"person": person} if person is not None else {})}
     QaSignerRegister([e])
     return e
 
@@ -226,6 +255,18 @@ def verdict_body(packet: Mapping, *, verdict: str, notes: str, qa_identity: str,
     return {"format": VERDICT_FORMAT, "qa": _signer(qa_identity, key_id), "decided_at": decided_at,
             "packet_digest": record_digest(thaw(dict(packet))), "verdict": verdict, "notes": str(notes)[:2000], "use": use,
             **{k: packet.get(k) for k in ("project_id", "requirements_digest")}}
+
+
+def replacement_approval_body(*, project_id: str, signed_manifest: str, replaced: Iterable[str], reason: str, qa_identity: str,
+                              key_id: str, approved_at: str, use: str) -> dict:
+    """What an independent QA reviewer signs for the obligations another person's signed manifest replaces (CR-0091).
+    ``signed_manifest``: the record digest of that person's signed body, which binds the whole manifest and the packet."""
+    if use not in USES:
+        raise ValidationError(f"an approval names its use, one of {USES}")
+    if not str(reason or "").strip():
+        raise ValidationError("an approval states its reason")
+    return {"format": REPLACEMENT_FORMAT, "qa": _signer(qa_identity, key_id), "approved_at": approved_at, "project_id": project_id,
+            "signed_manifest": signed_manifest, "replaced": sorted(replaced), "reason": str(reason).strip()[:2000], "use": use}
 
 
 def sign_attestation(body: Mapping, private_key: Path) -> dict:
@@ -324,6 +365,7 @@ if __name__ == "__main__":
     sys.exit(_main())
 
 
-__all__ = ["BODY_FORMAT", "NAMESPACE", "PROJECT_FORMAT", "USES", "VERDICTS", "VERDICT_FORMAT", "QaSignerRegister",
-           "attestation_body", "project_attestation_body", "register_entry", "sign_attestation", "signature_valid",
+__all__ = ["BODY_FORMAT", "NAMESPACE", "PROJECT_FORMAT", "REPLACEMENT_FORMAT", "USES", "VERDICTS", "VERDICT_FORMAT", "QaSignerRegister",
+           "attestation_body", "independence_problem", "person_of", "project_attestation_body", "register_entry",
+           "replacement_approval_body", "sign_attestation", "signature_valid",
            "template_digests", "verdict_body", "verify_attestation"]

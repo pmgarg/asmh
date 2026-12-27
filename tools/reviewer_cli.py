@@ -150,6 +150,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
         --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
+  reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
+        --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of
+        pending items; replacement-request.json on the runner shows each check as it was and as it is now). Refused when the
+        registers do not say that your key and the author's belong to two people
   reviewer_cli.py owner-operation --capability RISK_ASSESSMENT --operation record --project prj_...
         --target assessment=@assessment.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the risks of the project were assessed: {"scope": "what was looked at", "requirements": "sha256:...", "outcome":
@@ -159,7 +164,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability REQUIREMENT_CHANGE --operation propose --project prj_...
         --target requirement=req_... --target version=1 --target change=@change.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the next version of an approved requirement; change.json holds only the fields that change ({"statement": "..."}). Another
-        person reviews it, then you approve it; --operation withdraw --target requirement=req_... --target reason=TEXT drops it before that
+        person with the owner role reviews and approves it, never you; --operation withdraw --target requirement=req_... --target reason=TEXT drops it before that
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...

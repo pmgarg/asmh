@@ -5,7 +5,7 @@ manifest (asmh/verify/acceptance_suite.py); requests and expected answers stay i
   sudo python -m asmh.verify.controller_acceptance FILE        # the owner, on the computer of the service: a suite file or decision.json
 
 The owner's command puts the file into the service's directory ``acceptance``, where neither the runner's account nor a candidate reads. Suite files
-are found by their hash, which the protected governance ref names; the answer is taken once, for exactly the packet the control plane asks about."""
+are found by their hash, which the protected governance ref names; an answer is accepted for exactly the packet the control plane asks about."""
 from __future__ import annotations
 
 import argparse
@@ -48,8 +48,9 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     file = session.service.acceptance / f"answer-{session.project}.json"
     try:
         raw = file.read_bytes()
-    except FileNotFoundError:
-        return None
+    except FileNotFoundError:                                      # asked again: the accepted one, whose first answer may have been lost
+        old = [e for e in session.service.qa.read(session.project) if e["signed"]["body"]["packet_digest"] == record_digest(thaw(dict(packet)))]
+        return {"manifest": outline(old[-1]["manifest"]), "signed": old[-1]["signed"]} if old else None
     try:
         a = json.loads(raw)
         if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict) or not isinstance(a.get("signed"), dict):
@@ -73,11 +74,12 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
         os.replace(file, file.with_name(f"refused-{secrets.token_hex(6)}-{file.name}"))
         # what a parser says may quote the file: only this service's own words go out
         raise PolicyDenied(f"the signed QA manifest was refused: {e.detail if isinstance(e, AsmhError) else 'it is damaged'}"[:2000]) from None
-    session.service.qa.append(session.project, {"manifest": manifest})
+    signed = {"body": body, "signature": signed["signature"]}
+    session.service.qa.append(session.project, {"manifest": manifest, "signed": signed})
     os.replace(file, file.with_name(f"taken-{hashlib.sha256(raw).hexdigest()[:12]}-{file.name}"))
     session.service.ledger(session.project, {"kind": "QA", "session": session.id, "manifest": body["manifest_digest"], "packet": body["packet_digest"],
                                              "by": (body.get("qa") or {}).get("identity"), "suite": kept["digest"]})
-    return {"manifest": outline(manifest), "signed": {"body": body, "signature": signed["signature"]}}
+    return {"manifest": outline(manifest), "signed": signed}
 
 
 def full(session: Any, manifest: Mapping) -> dict:

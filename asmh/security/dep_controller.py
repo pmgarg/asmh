@@ -372,7 +372,7 @@ class DependencyController:
                                              binds_digest(binds), who)
         if prior and prior[1] == "EXPIRED" and self.approvals.may_ask_again(prior[0], who):   # CR-0081
             return None, self.approvals.ask_again(prior[0], asked_for=who, requested_by=dict(CONTROLLER_ACTOR), authors=[author])
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
             raise InstallRefused(f"the review of this exact dependency view was {prior[1].lower()} "
                                  "(expiry counts as deny)")
         if prior:

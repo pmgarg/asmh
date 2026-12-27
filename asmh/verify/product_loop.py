@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, evaluation_of, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, evaluation_of, record_digest, thaw
 from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, design_state, runs_cli_then_file
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
@@ -287,18 +287,32 @@ class ProductValidation:
                      **({"open_defects": tickets} if tickets else {})})
 
     def register_signed(self, project_id: str, manifest: Mapping, signed: Mapping, *, registrar: Mapping,
-                        require_use: str | None = None):
+                        require_use: str | None = None, approval: Mapping | None = None):
         """CP33-IR04: register the runtime manifest a human QA signed for this project (RuntimeManifestRegistry
         .register_signed): the packet it must answer and the requirements are recomputed here from committed state, and the
-        key is checked against the protected QA signer register."""
+        key is checked against the protected QA signer register. ``approval``: an independent QA reviewer's, when it replaces an
+        obligation (CR-0091)."""
         packet = self.qa_packet(project_id)
         if packet is None:
             raise PolicyDenied("signed QA manifest refused: no approved requirements with a current design")
         return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
                                                          registrar=registrar, signers=self._register_now(),
-                                                         require_use=require_use,
+                                                         require_use=require_use, approval=approval,
                                                          open_defect_obligations=self._open_obligations(project_id),
                                                          outlined=self.remote is not None)
+
+    def waiting_replacements(self, project_id: str) -> list[dict]:
+        """CR-0091: the signed manifests that answer the packet in force and wait for an independent person's approval of what they
+        replace."""
+        waiting = self.registry(project_id).waiting_replacements()
+        now = record_digest(self.qa_packet(project_id)) if waiting else None
+        return [r for r in waiting if r["packet_digest"] == now]
+
+    def approve_replacement(self, project_id: str, target: Mapping, owner: Mapping) -> dict:
+        """The owner operation QA_REPLACEMENT / approve (``owner``: their entry in the reviewer register now)."""
+        if target.get("signed") not in {r["signed_manifest"] for r in self.waiting_replacements(project_id)}:
+            raise ValidationError(f"no signed QA manifest {target.get('signed')} waits for the approval of its replacements")
+        return self.registry(project_id).approve_replacement(target, owner, self._register_now())
 
     def _open_obligations(self, project_id: str) -> set[str]:
         return self.service(project_id).open_defect_obligations()

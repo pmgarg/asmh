@@ -12,7 +12,7 @@ import json
 import re
 import zipfile
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from asmh.core.api import NotFound, PolicyDenied, ValidationError, record_digest
 from asmh.verify.manifest import WITHHELD, obligation_content, obligation_digest, withheld
@@ -115,6 +115,18 @@ def resolved(manifest: Mapping, held: Mapping[str, Mapping]) -> dict:
     return {**manifest, "checks": checks}
 
 
+def filled_in(request: Mapping, manifests: Iterable[Mapping]) -> dict:
+    """A replacement request (CR-0091) that came from an outline, with the checks of ``manifests``, the signed answers its approver got from
+    their author; what none of them holds stays withheld, and :func:`asmh.evals.qa_review.request_problems` refuses to show it for approval."""
+    held = {obligation_digest(c): c for m in manifests for c in m.get("checks") or []}
+
+    def full(o: Mapping) -> Mapping:
+        return resolved({"checks": [o]}, held)["checks"][0] if (withheld(o) or {}).get("obligation") in held else o
+    return {**request, "manifest": {**request["manifest"], "checks": [full(c) for c in request["manifest"].get("checks") or []]},
+            "replaced": [{**r, "before": [{**b, "obligation": full(b["obligation"])} for b in r["before"]], "after": [full(o) for o in r["after"]]}
+                         for r in request["replaced"]]}
+
+
 def withheld_ids(manifest: Mapping) -> set[str]:
     return {str(c.get("id")) for c in manifest.get("checks") or [] if withheld(c) is not None}
 
@@ -143,4 +155,4 @@ def without_answers(got: tuple, full: Mapping, hidden: set[str]) -> tuple:
             {**verdict, "reasons": [plain(r) for r in verdict.get("reasons") or []]}, separation, artifact, kept)
 
 
-__all__ = ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "outline", "resolved", "suite_checks", "suite_problems", "withheld_ids", "without_answers"]
+__all__ = ["ANSWER_FORMAT", "SUITE_FORMAT", "filled_in", "load_suite", "outline", "resolved", "suite_checks", "suite_problems", "withheld_ids", "without_answers"]

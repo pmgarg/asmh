@@ -345,7 +345,7 @@ def test_the_control_plane_gets_the_task_and_never_a_check(zone, qa):
     assert [c["id"] for c in got["manifest"]["checks"]] == [c["id"] for c in whole["manifest"]["checks"]] and len(got["manifest"]["checks"]) == 3
     assert [c["criteria"] for c in got["manifest"]["checks"]] == [c["criteria"] for c in whole["manifest"]["checks"]]
     assert "SENTINEL" in json.dumps(qa.suite) and not [s for s in SECRET if s in json.dumps(got)] and '"expected"' not in json.dumps(got)
-    assert qa.take() is None and [p.name.split("-")[0] for p in sorted(qa.dir.iterdir())] == ["suite", "taken"]        # taken once
+    assert qa.take() == got and [p.name.split("-")[0] for p in sorted(qa.dir.iterdir())] == ["suite", "taken"]   # an answer that got lost is given again
     assert b"a=2" not in b"".join(p.read_bytes() for p in (zone.root / "c" / "qa").iterdir())
 
 

@@ -187,7 +187,7 @@ def test_a_hanging_sample_hides_none_of_the_others(tmp_path, monkeypatch, real_p
 @needs_ext4
 def test_a_provider_key_in_the_guests_output_still_stops_the_run(tmp_path, monkeypatch, real_policy_register):
     ex = _executor(tmp_path, monkeypatch)
-    monkeypatch.setattr(ex, "_steps", lambda *a: True)
+    monkeypatch.setattr(ex, "_steps", lambda *a: (True, None))
     with pytest.raises(RuntimeError, match="provider key"):
         _compare(ex)
 
@@ -407,6 +407,14 @@ def test_the_rate_of_the_tasks_without_an_original_repository_stands_apart():
     lost = metrics_summary([*green[1:], {"task": "g0", "metrics": None}, *of([("b", unknown)])], [*green, *of([("b", unknown)])])
     assert lost["COMPLETE_PRODUCT_SUCCESS"]["without_original_repository"] == {"rate": 0.6, "applicable": 5}       # g0 did not finish
     assert metrics_summary(green)["COMPLETE_PRODUCT_SUCCESS"] == {"rate": 0.8, "applicable": 5}
+    # V-XC-04: an arm that broke every repository has a rate over all tasks, 5 of 6 below it, and is better on the others: both are shown
+    broken = _m(False, None, ["REPO_INTEGRATION"])
+    broken["project"] |= {"PUBLIC_INTERFACE_COMPATIBILITY": True, "REPO_INTEGRATION": False}
+    bad = [*of([(f"g{i}", _m(True)) for i in range(5)]), *of([("b", broken)])]
+    both = [*green, *of([("b", unknown)]), *bad]
+    assert metrics_summary(bad, both)["COMPLETE_PRODUCT_SUCCESS"] == {
+        "rate": pytest.approx(5 / 6), "applicable": 6, "without_original_repository": {"rate": 1.0, "applicable": 5}}
+    assert "without_original_repository" not in metrics_summary(bad, bad)["COMPLETE_PRODUCT_SUCCESS"]       # everything is established
 
     class Mixed(Table):
         def run(self, c, task, trial, budget, admitted):
