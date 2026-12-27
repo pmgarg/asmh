@@ -408,8 +408,9 @@ def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]], unre
     if not caps:
         return []
     r = _Reader(tree)
-    made_of = {"THINGS": _things(r), "SIZE": _length(r), "AMOUNT": _amount(r)}
-    return not_exceeded_by(made_of, caps, r.unread, unread)
+    things = _things(r)
+    repeats = list(r.unread)                              # of what makes something; the two readings below repeat other calls too
+    return not_exceeded_by({"THINGS": things, "SIZE": _length(r), "AMOUNT": _amount(r)}, caps, repeats, unread)
 
 
 def not_exceeded_by(made_of: Mapping[str, float], capacities: Iterable[Mapping[str, Any]], repeats: Iterable[str] = (),
