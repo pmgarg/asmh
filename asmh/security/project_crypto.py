@@ -246,6 +246,7 @@ class ProjectCipher:
         if self.expired(project, scope):
             raise KeyUnavailable(f"content of {project} ({scope}) was deleted at the end of its retention period: its key is "
                                  f"destroyed", status="EXPIRED")
+        unknown = create and self.kms.project_status(project) is None      # the KMS holds nothing of this project: a new one, or a loss
         if scope is None:
             key, kid = self.kms.project_content_key(project, create=create)
         else:
@@ -265,9 +266,24 @@ class ProjectCipher:
             # a KMS rolled back to before the project was keyed, or swapped): recorded, never silent (Fpolicy-05)
             self.kms.record_key_loss(project, f"content key {seen} (the plane's sealed content names it; the KMS "
                                               f"no longer holds it)")
+        elif unknown:
+            self._note_lost_keys(project)
         if create:
             self.note_kid(project, kid, scope)
         return key, kid
+
+    def _note_lost_keys(self, project: str) -> None:
+        """The KMS did not know a project that the plane sealed content of, and gave it a key just now. The write may be the first one of
+        a new day or class, whose own key was never seen, so every key that was seen is looked for (the custodian may have given it back)."""
+        with self._lock:
+            seen = {s: kid for (p, s), kid in self._seen.items() if p == project and (project, s) not in self._expired}
+        for s, kid in seen.items():
+            try:
+                now = (self.kms.project_content_key(project, create=False) if s is None else self.kms.scope_key(project, s, create=False))[1]
+            except KeyUnavailable:
+                now = None
+            if now != kid:
+                self.kms.record_key_loss(project, f"content key {kid} (the plane's sealed content names it; the KMS no longer holds it)")
 
     def ensure_key(self, project: str, scope: str | None) -> None:
         """Make the key exist now (before the custodian's copy is taken, for what is sealed right after it)."""

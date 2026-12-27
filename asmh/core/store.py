@@ -217,7 +217,13 @@ def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | No
     payload = draft.payload if isinstance(draft.payload, Mapping) else {}
     after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
     data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
-    tag = data.get("data_class")
+    tag, about = data.get("data_class"), data.get("content_class")
+    if isinstance(about, str) and about != tag:
+        # V-UB-01: a memory entry ends with the period of memory and names the class of what it says beside it. That class is
+        # admitted or refused as before, when it was the record's own
+        from asmh.core.data_admission import store_class_refusal
+        from asmh.core.enablement import RUNTIME_PHASE
+        store_class_refusal(about, RUNTIME_PHASE, f"{draft.subject_type} write")
     if isinstance(tag, str):
         from asmh.core.data_admission import (phase_profile_problem, rewrite_allowed, stop_audit_allowed,
                                               store_class_refusal)
