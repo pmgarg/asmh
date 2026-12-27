@@ -43,7 +43,7 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
-from asmh.core.api import bounded, hand_back
+from asmh.core.api import bounded, hand_back, holes
 from asmh.verify import leftovers
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
@@ -469,7 +469,7 @@ class ProductSandbox:
         dist = self._work / "artifact"
         dist.mkdir()
         self.artifact_path = dist / art.name
-        shutil.copy2(art, self.artifact_path)
+        holes.copy_file(art, self.artifact_path)
         self.artifact = file_digest(self.artifact_path)
         return {"status": "PASS", "artifact": self.artifact}
 

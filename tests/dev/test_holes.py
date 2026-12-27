@@ -1,10 +1,12 @@
 """Files made of holes cost nothing until a copy writes them out (asmh/core/holes.py; V-ZF-03, V-YEE-03)."""
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -133,3 +135,48 @@ def test_a_folder_the_agent_closed_hides_no_holes(tmp_path, mode):
     os.chmod(ws / "d", mode)
     assert "together" in AR.drop_holes(ws)
     assert (ws / "d/big").stat().st_size == 0
+
+
+def test_a_product_module_of_holes_costs_the_harness_nothing(tmp_path):
+    (tmp_path / "big.py").write_bytes(b"X = 1\n")
+    os.truncate(tmp_path / "big.py", 200 * MB)
+    AR._copy_product(tmp_path / "big.py", tmp_path / "to.py", "big.py", [])
+    assert (tmp_path / "to.py").read_bytes()[:6] == b"X = 1\n" and (st := (tmp_path / "to.py").stat()).st_size == 200 * MB and holes.on_disk(st) < MB
+
+
+# every copy in the product that writes holes out, and why nothing an agent, a candidate or its product made can be in it (V-WDD-06)
+PLAIN_COPIES = {
+    "adapters/experiments.py:_place": "an admitted dependency, installed by the controller",
+    "core/holes.py:copy_file": "the copy itself, of links and of files without holes",
+    "evals/arm_isolation.py:__init__": "the harness's own guest program",
+    "evals/corpus.py": "the benchmark's own start and test files",
+    "evals/late_recovery.py": "the controller's own state files",
+    "evals/validity.py": "the benchmark's own start, hidden and reference files",
+    "policy/bundle.py": "the signed policy bundle",
+    "security/agent_vm.py": "the console of the VM, bounded; the owner's own files for the guest",
+    "security/dep_install.py": "admitted wheels",
+    "security/restore.py": "the owner's backup",
+    "verify/cli_runtime.py:_install": "a file of the frozen commit: git writes files without holes",
+    "verify/guest/product_agent.py": "the image store the VM was started with",
+    "verify/microvm.py": "the harness's own root file system",
+    "verify/microvm_selftest.py": "the harness's own artefacts",
+    "verify/product_deps.py:place": "admitted dependencies, installed by the controller",
+    "verify/qualification.py": "the harness's own seeded trees",
+    "verify/repository_commands.py:run_all": "a checkout of a commit: git writes files without holes",
+    "verify/service.py:candidate_view": "the frozen commit: git writes files without holes",
+}
+
+
+def test_every_copy_of_what_somebody_else_made_keeps_its_holes():
+    root, found = Path(holes.__file__).parents[1], set()
+    for f in sorted(root.rglob("*.py")):
+        tree = ast.parse(f.read_text("utf-8"))
+        for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.Module))]:
+            for c in ast.walk(fn):
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name) and c.func.value.id == "shutil" \
+                        and c.func.attr in ("copy", "copy2", "copyfile", "copyfileobj", "copytree") and "holes.copy_file" not in [ast.unparse(k.value) for k in c.keywords]:
+                    found.add((str(f.relative_to(root)), getattr(fn, "name", "")))
+    listed = {k.partition(":")[::2] for k in PLAIN_COPIES}
+    new = {f"{f}:{fn}" for f, fn in found if fn and (f, fn) not in listed and (f, "") not in listed}
+    assert not new, f"use holes.copy_file, or say here why the file cannot be made of holes: {sorted(new)}"
+    assert {k for k in listed if k not in found} == set(), "no longer there"

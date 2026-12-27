@@ -56,6 +56,7 @@ DEFINES = "defines or hands on what opens a gateway; calls nothing"
 CONFIGURED = "serves the gateway or route that its caller composed"
 NOT_A_START = {
     ("tests/dev/paid_gateway.py", "provider_key"): "where the key lies, for the starts below, which make their checks first",
+    ("tests/dev/paid_gateway.py", "LaterBroker.__init__"): "asks at USD 0 whether the service would; the session opens with the first call of the start that made it, under its signed protocol",
     ("tests/dev/paid_gateway.py", "gateway"): "the route a start opens after its checks",
     ("asmh/adapters/pi/adapter.py", "model_provenance"): "says of a finished gateway where it forwards to",
     ("asmh/evals/arm_runner.py", ""): DEFINES,
