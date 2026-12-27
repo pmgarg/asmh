@@ -33,6 +33,7 @@ No network interface exists in any mode (pci=off, no virtio-net device).
 import fcntl
 import json
 import os
+import select
 import socket
 import struct
 import subprocess
@@ -113,6 +114,58 @@ def mounts(job):
     run("mount", "-o", "remount,bind,ro", "/runner")
 
 
+class Printed:
+    """What a program of the unprivileged user prints: through a pipe that belongs to that user, as in a container, into a file that stays
+    root's. The program can so open /dev/stdout and /dev/stderr again (V-P1B-02); the file itself it could not open, and `>` would empty it."""
+
+    def __init__(self, path, uid):
+        self.log = open(path, "wb", buffering=0)
+        self.r, self.w = os.pipe()
+        os.fchown(self.w, uid, uid)
+        os.set_blocking(self.r, False)
+        self.lock, self.over = threading.Lock(), False
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def settle(self):
+        """What was printed until now is in the file. False: every writer has closed its end."""
+        with self.lock:
+            for _ in range(64):                    # more than a pipe holds; a program that prints without end does not keep this
+                if self.over:
+                    return False
+                try:
+                    data = os.read(self.r, 65536)
+                except BlockingIOError:
+                    return True
+                if not data:
+                    return False
+                try:
+                    self.log.write(data)
+                except OSError:                    # the drive is full: the rest is dropped, the program is not held up
+                    pass
+        return True
+
+    def _pump(self):
+        while not self.over:
+            try:
+                select.select([self.r], [], [], 0.2)
+            except (OSError, ValueError):
+                return
+            if not self.settle():
+                return
+
+    def started(self):
+        """The program has its own copy of the writing end."""
+        os.close(self.w)
+
+    def close(self):
+        """After the program's end: what it printed is kept, what a process it left behind prints from now on is not."""
+        self.settle()
+        with self.lock:
+            self.over = True
+            os.close(self.r)
+            self.log.close()
+
+
 def exit_status(rc):
     """Shell convention: a process ended by signal N reports 128+N. `timeout -s KILL` signals its whole process
     group, itself included, so a timed-out step comes back as -9 from subprocess; the host reads 137 (timed out)."""
@@ -124,10 +177,14 @@ def timed(argv, timeout_s, drop=True, cwd="/ws", extra_env=None, caps=None):
     pre = DROP if drop else (caps or [])
     cmd = [*pre, "timeout", "-s", "KILL", str(int(timeout_s)), *argv]
     started()
-    with open(os.path.join(OUT, "log"), "wb") as log:
-        os.chmod(os.path.join(OUT, "log"), 0o644)
-        r = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
-    return exit_status(r.returncode)
+    log = Printed(os.path.join(OUT, "log"), CAND_UID)
+    os.chmod(os.path.join(OUT, "log"), 0o644)
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log.w, stderr=subprocess.STDOUT)
+        log.started()
+        return exit_status(proc.wait())
+    finally:
+        log.close()
 
 
 def pump(a, b, answer=False):
@@ -221,7 +278,7 @@ def prepare_work(d):
     list_work(d, "disk_start.json")
 
 
-def last_request(proc, d, control):
+def last_request(proc, d, control, log):
     """Serve the host's single request on the control port, then return: "sync" puts what the service printed on the drive, "stop" (with a
     disk request) also stops the service and lists its working directory. The host ends this VM by killing it, and what is not on the drive
     by then is lost."""
@@ -230,6 +287,7 @@ def last_request(proc, d, control):
         c.settimeout(30)
         asked = c.recv(16).strip()
         if asked == b"sync":
+            log.settle()
             os.sync()
             c.sendall(b"done\n")
             return
@@ -245,6 +303,7 @@ def last_request(proc, d, control):
         subprocess.run(["pkill", "-KILL", "-u", str(CAND_UID)], capture_output=True)   # also any detached process
         proc.wait()
         list_work(d, "disk_end.json")
+        log.settle()
         os.sync()
         c.sendall(b"done\n")
     finally:
@@ -260,15 +319,17 @@ def service(job):
     control = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
     control.bind((socket.VMADDR_CID_ANY, DISK_CONTROL_PORT))      # bound before the candidate runs: it can never take the port
     control.listen(1)
-    log = open(os.path.join(OUT, "log"), "wb")
+    log = Printed(os.path.join(OUT, "log"), CAND_UID)
     started()
     proc = subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]],
-                            cwd=WORK if d is not None else "/ws", env=env, stdout=log, stderr=subprocess.STDOUT,
+                            cwd=WORK if d is not None else "/ws", env=env, stdout=log.w, stderr=subprocess.STDOUT,
                             start_new_session=True)
-    threading.Thread(target=last_request, args=(proc, d, control), daemon=True).start()
+    log.started()
+    threading.Thread(target=last_request, args=(proc, d, control, log), daemon=True).start()
     ready = wait_tcp(port, time.monotonic() + float(job.get("ready_s", 60)))
     write("ready", "1\n" if ready else "0\n")
     if not ready:
+        log.settle()
         return 3
     v = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
     v.bind((socket.VMADDR_CID_ANY, vport))

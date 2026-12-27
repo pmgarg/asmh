@@ -13,6 +13,7 @@ must happen:
   a candidate that tries to forge the runner's report at import time changes nothing (report owned by uid 0);
 * blackbox_pass / blackbox_not_ready: the candidate's HTTP service in its own VM, the protected test in the driver VM,
   joined only through the host vsock relay; a service that never listens is "not ready", never a PASS;
+* script_devices: a build script prints to /dev/stdout and /dev/stderr and takes a lock in shared memory, as it can in a container;
 * timeout: a candidate that does not finish is killed and reported as timed out;
 * altered_rootfs / altered_kernel / altered_during_run (review CP15-08): on a COPY of the artefacts, a derived rootfs
   or kernel changed after the identity was recorded refuses the next boot, and a rootfs changed while a VM runs
@@ -47,6 +48,12 @@ for _p in ("/out/res/junit.xml", "/out/junit.xml", "/out/res"):
     except OSError:
         pass
 '''
+DEVICES = """import multiprocessing, os, subprocess
+multiprocessing.Lock()
+print("said-0", flush=True)
+subprocess.run(["sh", "-c", "set -e; echo said-1 > /dev/stderr; echo said-2 > /dev/stdout; echo said-3 | cat /dev/stdin; ls /dev/fd/"], check=True)
+print("said-4", flush=True)
+"""
 OWN = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 PROBE = r'''
 import os
@@ -173,6 +180,8 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
                                       "test_job_and_results_are_not_the_candidates")}
     cell("build", lambda: ex.build(good, ["python", "-m", "compileall", "-q", "."], 120),
          lambda r: (r.exit_code == 0 and not r.timed_out, None))
+    cell("script_devices", lambda: ex.build(good, ["python", "-c", DEVICES], 60),
+         lambda r: (r.exit_code == 0 and [x for x in r.log_tail.splitlines() if x.startswith("said-")] == [f"said-{i}" for i in range(5)], None))
     cell("own_tests_isolation", lambda: ex.pytest(good, ["tests"], ["."], 180),
          lambda r: (_outcomes(r.junit) == want_probe, _outcomes(r.junit)))
     want_p = {"test_add": "PASS", "test_wrong": "FAIL"}

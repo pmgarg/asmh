@@ -82,7 +82,12 @@ def test_the_change_is_reviewed_by_another_person_approved_by_the_owner_and_then
     w.untouched()
     old_spec = [a.entity_id for a in p.listing("approval") if a.state == "GRANTED" and a.data.get("kind") == "SPEC"]
     p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    told, derive = [], p.cp.capabilities.on_evidence
+    p.cp.capabilities.on_evidence = lambda pid, **kw: (told.append(pid), derive(pid, **kw))[1]
+    p.cp.capabilities.define(p.prj, [{"id": "CAP-1", "name": "the changed rule", "requirement_refs": [{"id": w.old, "version": 1}]}], actor=IF.OWNER,
+                             idempotency_key="cap") if p.cp.capabilities.register(p.prj) is None else None
     fired = p.cp.triggers.advance(p.prj)
+    assert told == [p.prj]                                              # V-P1B-04: what the register says is derived again
     assert [t for _, _, t in fired][:3] == ["Q02", "Q04", "P06"] or {"Q02", "Q04", "P06"} <= {t for _, _, t in fired}
     assert p.state("requirement", new.entity_id) == "APPROVED" and p.state("requirement", w.old) == "SUPERSEDED"
     after = thaw(p.proj("requirement", w.old).data)                     # the old version stays readable, unchanged

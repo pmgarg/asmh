@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, AsmhError, ValidationError
+from asmh.core.api import RUNTIME_PHASE, AsmhError, ValidationError, says_none
 
 CONTROLLER = "CONTROLLER_OBSERVED"
 CANDIDATE = "CANDIDATE_REPORTED"
@@ -133,8 +133,9 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
                             # CR-0020: the settings its tests launch the candidate with (B's currency check reads it)
                             **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {}),
                             # CR-0022: side-effecting obligations (B's T12 guard needs the disk observation for them)
-                            **({"side_effects": sorted(map(str, se))} if (se := ((o.get("contract") or {}).get(
-                                "expected") or {}).get("side_effects")) else {})}
+                            **({"side_effects": sorted(map(str, se))} if (se := [
+                                x for x in ((o.get("contract") or {}).get("expected") or {}).get("side_effects") or ()
+                                if not says_none(x)]) else {})}
     for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
         cur = out.get(f["id"])
         if cur is None:

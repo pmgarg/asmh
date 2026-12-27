@@ -40,7 +40,7 @@ def test_a_test_is_judged_by_what_it_does(case, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("n, claim, want", [
-    (21, "len(rows) == 20", "SEES"), (21, "len(rows) <= 20", "SEES"), (21, "not len(rows) > 20", "SEES"), (500, "len(rows) == 20", "SEES"),
+    (21, "len(rows) == 20", "SEES"), (21, "0 < len(rows) <= 20", "SEES"), (21, "len(rows) <= 20", "OPEN"), (21, "not len(rows) > 20", "OPEN"), (500, "len(rows) == 20", "SEES"),
     (20, "len(rows) == 20", "BLIND"), (21, "len(rows) >= 20", "BLIND"), (21, "len(rows[:20]) == 20", "BLIND"), (21, "rows", "BLIND"),
     (21, "len(rows) <= 21", "BLIND"), (21, "len(rows) == 19", "OPEN")])
 def test_the_amount_and_the_claim_decide(n, claim, want):
@@ -125,27 +125,36 @@ USER = ", {'X-User': 'alice'}"
 
 
 @pytest.mark.parametrize("body, sent, path, read, why", [
-    (", 'draft': i < 5", "", "/notes", "", "the value of a field"), (", 'year': i", "", "/notes?max_year=19", "", "below the one in the request"),
-    (", 'kind': 'a' if i < 20 else 'b'", "", "/notes?kind=A", "", "a search or a filter"),
-    ("", ", {'X-User': 'alice' if i < 20 else 'bob'}", "/notes", ", None" + USER, "the sender of the request")])
-def test_a_test_whose_entries_are_hidden_for_another_reason_is_a_question(body, sent, path, read, why):
-    """V-SAA-06: 25 are made and 20 of them shown by a product without the bound."""
+    (", 'draft': i < 5", "", "/notes", "", 'the field "draft" is not the same'), (", 'year': i", "", "/notes?max_year=19", "", 'the field "year" is not the same'),
+    (", 'kind': 'a' if i < 20 else 'b'", "", "/notes?kind=A", "", 'the field "kind" is not the same'),
+    ("", ", {'X-User': 'alice' if i < 20 else 'bob'}", "/notes", ", None" + USER, "not all sent in the same way")])
+def test_only_entries_that_are_alike_prove_the_bound(body, sent, path, read, why):
+    """V-SAA-06, V-QAA-01: 25 are made and 20 of them shown by a product without the bound. The question says what to make equal."""
     head = DATA["heads"][2]
     found = bounds(head + HIDDEN % (body, sent, path, read))[0]
     assert found["status"] == R.OPEN and why in found["detail"], found
-    alike = bounds(head + HIDDEN % (body and ", 'draft': False, 'year': 1, 'kind': 'a'", sent and USER, path, read))[0]
+    alike = bounds(head + HIDDEN % (body and ", 'draft': False, 'year': 19, 'kind': 'a'", sent and USER, path.replace("max_year", "year"), read))[0]
     assert alike["status"] == R.SEES, alike
 
 
-def test_the_groups_that_are_tried_have_an_end():
-    assert R._hidden({f"GF{i}V{i}" for i in range(R.MAX_GROUPS + 1)}, lambda mode: False)
-    assert R._hidden({"GQUERY", "MANY", "EXCESS"}, lambda mode: False) == "" and "match" in R._hidden({"GQUERY"}, lambda mode: mode == "group QUERY")
+def test_a_test_that_an_empty_list_passes_is_a_question():
+    """25 that are alike can be hidden all together: "no more than 20" is then true of a product without the bound."""
+    head = DATA["heads"][2] + HIDDEN % (", 'draft': True", "", "/notes", "")
+    assert bounds(head)[0]["status"] == R.SEES
+    found = bounds(head.replace("len(rows) == 20", "len(rows) <= 20"))[0]
+    assert found["status"] == R.OPEN and "assert that the list has exactly 20" in found["detail"]
+
+
+def test_what_the_server_does_not_say_is_a_question():
+    """Certain is only what the server said: silence, a name that was cut or an unknown letter never counts as alike."""
+    assert R._unlike({"ALIKE"}) == "" and R._unlike({"MANY", "EXCESS"}) and R._unlike({"ALIKE", "UNLIKESINCEX"})
+    assert '"draft"' in R._unlike({"UNLIKEFIELDX" + "draft".encode().hex().upper()}) and '""' in R._unlike({"UNLIKEFIELDXF"})
 
 
 def test_the_servers_run_alone_with_the_standard_library():
     """In the sandbox there is no asmh: the source is one file, and the bound is what C says."""
     code: dict = {"__name__": "reference"}
-    exec(R.server_source({**R._shapes(ast.parse("201"))[0], "names": [], "rich": False, "deep": False, "without": None, "mode": "plain", "caps": [{"n": 2, "how": "newest"}], "nonce": "n"}), code)
+    exec(R.server_source({**R._shapes(ast.parse("201"))[0], "names": [], "rich": False, "deep": False, "text_ids": False, "waits": False, "without": None, "mode": "plain", "caps": [{"n": 2, "how": "newest"}], "nonce": "n"}), code)
     server = code["Server"](("127.0.0.1", 0), code["H"])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -219,10 +228,10 @@ def test_in_the_sandbox_a_blind_test_is_vacuous_and_a_skipped_one_is_a_question(
 
 
 @needs_grader
-def test_in_the_sandbox_the_groups_and_the_other_shapes_are_tried_too(tmp_path):
+def test_in_the_sandbox_the_entries_and_the_other_shapes_are_tried_too(tmp_path):
     head = DATA["heads"][2]
     status, found, v = _trial((head + HIDDEN % (", 'draft': i < 5", "", "/notes", "")).encode(), tmp_path)
-    assert (status, found) == ("OK", ["OPEN"]) and "the value of a field" in v["review"][0], v
+    assert (status, found) == ("OK", ["OPEN"]) and 'the field "draft" is not the same' in v["review"][0], v
     total = (head + HIDDEN % ("", "", "/notes", "")).replace("len(rows) == 20", "len(rows['items']) == 20 and rows['total'] == 25")
     assert _trial(total.encode(), tmp_path / "b")[:2] == ("OK", ["SEES"])
 

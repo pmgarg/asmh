@@ -14,6 +14,7 @@ reboots, which ends Firecracker. The spec comes from the read-only spec drive (v
 """
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -97,11 +98,72 @@ def ended(p):
         return os.waitstatus_to_exitcode(status)
 
 
+class Printed:
+    """What a program of the unprivileged user prints: through a pipe that belongs to that user, as in a container, into a file that stays
+    root's. The program can so open /dev/stdout and /dev/stderr again (V-P1B-02); the file itself it could not open, and `>` would empty it."""
+
+    def __init__(self, path, uid):
+        self.log = open(path, "wb", buffering=0)
+        self.r, self.w = os.pipe()
+        os.fchown(self.w, uid, uid)
+        os.set_blocking(self.r, False)
+        self.lock, self.over = threading.Lock(), False
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def settle(self):
+        """What was printed until now is in the file. False: every writer has closed its end."""
+        with self.lock:
+            for _ in range(64):                    # more than a pipe holds; a program that prints without end does not keep this
+                if self.over:
+                    return False
+                try:
+                    data = os.read(self.r, 65536)
+                except BlockingIOError:
+                    return True
+                if not data:
+                    return False
+                try:
+                    self.log.write(data)
+                except OSError:                    # the drive is full: the rest is dropped, the program is not held up
+                    pass
+        return True
+
+    def _pump(self):
+        while not self.over:
+            try:
+                select.select([self.r], [], [], 0.2)
+            except (OSError, ValueError):
+                return
+            if not self.settle():
+                return
+
+    def started(self):
+        """The program has its own copy of the writing end."""
+        os.close(self.w)
+
+    def close(self):
+        """After the program's end: what it printed is kept, what a process it left behind prints from now on is not."""
+        self.settle()
+        with self.lock:
+            self.over = True
+            os.close(self.r)
+            self.log.close()
+
+
+def devices():
+    """The names of the open files, which a container has in /dev and the kernel's own device file system lacks. (Shared memory and
+    terminals are lacking too: the run gets no place to write that its specification does not name.)"""
+    for name, to in (("fd", "/proc/self/fd"), ("stdin", "fd/0"), ("stdout", "fd/1"), ("stderr", "fd/2")):
+        if not os.path.lexists("/dev/" + name):
+            os.symlink(to, "/dev/" + name)
+
+
 def main():
     os.makedirs("/proc", exist_ok=True)
     sh("mount", "-t", "proc", "proc", "/proc")
     sh("mount", "-t", "sysfs", "sys", "/sys")
     subprocess.run(["mount", "-t", "devtmpfs", "dev", "/dev"])
+    devices()
     sh("mount", "-t", "ext4", "-o", "ro,noload", "/dev/vdb", "/spec")
     sh("mount", "-t", "ext4", "-o", "rw", "/dev/vdc", "/status")
     spec = json.load(open("/spec/spec.json"))
@@ -122,7 +184,7 @@ def main():
     loopback_up()
     for s in spec["sockets"]:
         bridge(s["guest"], s["port"], uid, gid)
-    out = open("/status/output.log", "wb")
+    out = Printed("/status/output.log", uid)
     env = dict(spec["env"])
 
     def drop():
@@ -130,10 +192,12 @@ def main():
         os.setgid(gid)
         os.setuid(uid)
     try:
-        code = ended(subprocess.Popen(spec["argv"], cwd=spec["workdir"], env=env, stdout=out, stderr=subprocess.STDOUT,
-                                      stdin=subprocess.DEVNULL, preexec_fn=drop))
+        proc = subprocess.Popen(spec["argv"], cwd=spec["workdir"], env=env, stdout=out.w, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, preexec_fn=drop)
+        out.started()
+        code = ended(proc)
     except OSError as e:
-        out.write(f"asmh-agent-init: cannot run {spec['argv'][:1]}: {e}\n".encode())
+        out.log.write(f"asmh-agent-init: cannot run {spec['argv'][:1]}: {e}\n".encode())
         code = 127
     out.close()
     with open("/status/exit_code", "w") as f:
