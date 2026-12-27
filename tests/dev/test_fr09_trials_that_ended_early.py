@@ -44,7 +44,8 @@ def _resolved(p, of, state, body):  # noqa: F811
     """The problems the resolution of a whole batch names for one F trial; ``of``: how it ended."""
     pre = R.verify_preregistration(TTR.prereg(p), trust(), p)
     trial = next(e["trial_id"] for e in pre.inventory if e["arm"] == "F")
-    how = {"no product": dict(no_product={trial}), "outage": dict(grade=lambda e: None if e["trial_id"] == trial else TTR.passed(e)), "done": {}}[of]
+    how = {"no product": dict(no_product={trial}), "outage": dict(grade=lambda e: None if e["trial_id"] == trial else TTR.passed(e)), "done": {},
+           "stopped after a product": dict(grade=lambda e: 1 if e["trial_id"] == trial else TTR.passed(e))}[of]
     w = TTR.World(p, body_edit=lambda b: b.update(body) if b["trial_id"] == trial else None, **how)
     pid = next(k for k, s in w.state.items() if s["evaluation"]["trial_id"] == trial)
     w.state[pid].update(state)
@@ -69,6 +70,7 @@ def test_a_trial_that_ended_early_has_no_provenance_problem(p, of, state, body):
     ("done", dict(isolation=["MICROVM", "NO_VERIFICATION_JOB"]), SIGNED_NOT_VERIFIED, "isolation"),
     ("done", dict(isolation=["MICROVM", "NO_AGENT_RUN"], model_provenance={}, model_ids={}),
      {**NO_RUN, "isolation": "MIXED:MICROVM,NO_AGENT_RUN"}, "model provenance"),
+    ("stopped after a product", dict(NOT_VERIFIED, candidate=TTR.CANDIDATE), SIGNED_NOT_VERIFIED, "arm F requires MICROVM"),
     ("no product", dict(NOT_VERIFIED, isolation=["CONTAINER_NOT_MICROVM", "NO_VERIFICATION_JOB"]), {"isolation": "MIXED:CONTAINER_NOT_MICROVM,NO_VERIFICATION_JOB"}, "isolation"),
     ("no product", dict(NOT_VERIFIED, isolation=["CONTAINER_NOT_MICROVM", "NO_VERIFICATION_JOB"]), SIGNED_NOT_VERIFIED, "isolation"),
     ("no product", dict(NOT_VERIFIED, isolation=["MICROVM"]), SIGNED_NOT_VERIFIED, "isolation"),                       # a verification it does not speak of
