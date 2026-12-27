@@ -21,6 +21,8 @@ that sees the failure records `retry_backoff` {attempt, delay_s, not_before (epo
 drawn delay survives restarts and replays; `attempt.increment` (T14) and `attempt.reset` (T17) clear it. The guards of
 T14-T16 (attempts_remaining, recovery_allows_retry, replan_class, attempts_exhausted) still decide; the scheduler only
 chooses when to ask.
+
+A task whose work was accepted before its run was lost is not leased again (`_ends`, asmh.sched.accepted_work).
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ import yaml
 
 from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
                            ReadView, TransitionEngine, budget_account, budget_amounts, refusal, thaw)
+from asmh.sched.accepted_work import accepted_work
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
 _LOG = logging.getLogger(__name__)
@@ -413,8 +416,9 @@ class Scheduler:
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and not t.data.get("cancel_requested")]
+        ended = {t.entity_id for t in tasks if t.state in ("PENDING", "BLOCKED", "READY", "FAILED_TERMINAL") and self._ends(t, moved)}
         for t in tasks:
-            if t.state not in ("PENDING", "BLOCKED", "READY"):
+            if t.state not in ("PENDING", "BLOCKED", "READY") or t.entity_id in ended:
                 continue
             ready = self._cmd(t, "T01", f"T01:{t.entity_id}:{t.version}")
             if t.state != "READY" and not self.engine.check(ready):
@@ -431,7 +435,7 @@ class Scheduler:
         for t in ready:
             with self.engine.store.read() as u:
                 t = u.projections.get("task", t.entity_id)
-            if t.state != "READY" or t.data.get("cancel_requested"):
+            if t.state != "READY" or t.data.get("cancel_requested") or t.entity_id in ended:
                 continue
             if self.before_lease is not None:
                 self._port(self.before_lease, t.entity_id)
@@ -498,9 +502,27 @@ class Scheduler:
         except Conflict:
             pass                                           # another pass recorded it first; the next tick re-checks
 
+    def _ends(self, t, moved: dict[str, list[str]]) -> bool:
+        """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it."""
+        with self.engine.store.read() as u:
+            why = accepted_work(ReadView(u), t)
+        if why is None:
+            return False
+        try:
+            t = self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": why}, expected_version=t.version,
+                                        project_id=self.project_id, actor=SCHEDULER, note=f"no further run: {why}")
+        except Conflict:
+            return True                                    # changed underneath us; the next tick re-evaluates
+        cancel = self._cmd(t, "T18", f"T18:{t.entity_id}:{t.version}")
+        if not self.engine.check(cancel):
+            self._fire(cancel, moved)
+        return True
+
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""
         for tid in ("T16", "T15"):
+            if tid == "T15" and self._ends(t, moved):      # no question to the owner about repeating work that stands
+                return
             cmd = self._cmd(t, tid, f"{tid}:{t.entity_id}:{t.version}")
             if not self.engine.check(cmd):
                 self._fire(cmd, moved)

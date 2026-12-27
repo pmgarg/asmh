@@ -104,14 +104,14 @@ class _Derives:
     fixed, changing, left = FIXED, CHANGING, None
 
     def base_of(self, cls):
-        """(standard type, changed attributes), or None: no such type, or a class with a == of its own, whose values are no data."""
+        """(standard type, changed attributes), or None: no such type. A class with a `__getattribute__` of its own changed
+        every one that is asked by name (an operator is not)."""
         known = self.__dict__.setdefault("_bases", {})
         if id(cls) not in known:
             of = next((c for c in cls.__mro__ if any(c is b for b in (*self.changing, *self.fixed))), None)
-            if of is not None and not (all(_owner(cls, n) is _owner(of, n) for n in ("__eq__", "__ne__")) and isinstance(
-                    vars(_owner(cls, "__getattribute__"))["__getattribute__"], types.WrapperDescriptorType)):
-                of = None
-            known[id(cls)] = (cls, of and (of, sorted(n for n in {*dir(of), *_OPERATORS} if _owner(cls, n) is not _owner(of, n))))
+            every = of and not isinstance(vars(_owner(cls, "__getattribute__"))["__getattribute__"], types.WrapperDescriptorType)
+            own = of and sorted(n for n in {*dir(of), *_OPERATORS} if _owner(cls, n) is not _owner(of, n) or every and not n.startswith("__"))
+            known[id(cls)] = (cls, of and (of, own))
         return known[id(cls)][1]
 
     def derived(self, obj, depth):
@@ -367,6 +367,7 @@ class RemoteObject:
 _QUIET = frozenset("__new__ __init__ __doc__ __module__ __dict__ __class__ __init_subclass__ __subclasshook__ __reduce__ __reduce_ex__ "
                    "__getattribute__ __getnewargs__ __getstate__ __setattr__ __delattr__ __dir__ __sizeof__ __class_getitem__".split())
 _YES_OR_NO = ("startswith", "endswith", "same_quantum")             # and every `is...`: what they say decides a test
+_ITEM = ("get", "pop", "setdefault")
 # what is read of a list, dict or set is answered from its data; what changes one is asked
 _READS = frozenset("keys values items get count index union intersection difference symmetric_difference issubset issuperset isdisjoint "
                    "most_common elements total".split())
@@ -386,21 +387,54 @@ def _defined(handle, name):
     return next((vars(c)[name] for c in handle.__mro__[:-1] if name in vars(c)), None)
 
 
-def _own(name):
-    """An attribute of the standard type that the class made its own. Its method may answer with data, which the test compares, and never with
-    yes or no (V-QAA-02: a `startswith` that says True to everything)."""
-    def ask(self):
-        out = self.__getattr__(name)
-        if not isinstance(out, RemoteObject) or object.__getattribute__(out, "_kind") != "callable":
-            return out
-        if name.startswith("is") or name in _YES_OR_NO:
-            return _refuse
+def _yes_or_no(name):
+    return name in _YES_OR_NO or name.startswith("is") and not name.startswith("iso")               # isoformat() is text
 
-        def call(*args, **kwargs):
-            got = out(*args, **kwargs)
-            return _refuse() if isinstance(got, bool) else got
-        return call
+
+def _word(got, name):
+    """What a method that the class made its own answered: data. A yes, a no or a class is refused, whatever the method was (V-QAA-02, V-PAA-01).
+    A method that gives an item of a dict or list may give an object of the candidate's; from any other such an object can only be gone through,
+    since what it says of itself would be the product's word again."""
+    if isinstance(got, (bool, type, types.ModuleType)):
+        _refuse()
+    if name in _ITEM or not isinstance(got, RemoteObject) or hasattr(type(got), "_of"):
+        return got
+
+    def none(self, attr):
+        raise AttributeError(attr)
+    return _made(got, "__getattr__", none, {"__call__": _refuse, "__getitem__": _refuse, "__contains__": lambda self, x: x in list(self)})
+
+
+def _made(handle, name, f, more=()):
+    """The same object of the candidate's, on whose handle `name` is `f`."""
+    kind = type(type(handle).__name__, (type(handle),), {"__slots__": (), "__module__": "candidate", name: f, **dict(more)})
+    return kind(*(object.__getattribute__(handle, n) for n in RemoteObject.__slots__))
+
+
+def _own(name, getattr_):
+    """An attribute of the standard type that the class made its own. One that answers yes or no is refused without a look at what it is: the
+    candidate says what it is. Any other is asked, and whatever comes back can be called for a `_word` only, not for more."""
+    if _yes_or_no(name):
+        return _refuse
+
+    def ask(self):
+        out = getattr_(self, name)
+        if not callable(out):
+            return out
+        call = type(out).__call__
+        if isinstance(out, RemoteObject):
+            return _made(out, "__call__", lambda self, *args, **kwargs: _word(call(self, *args, **kwargs), name))
+        return lambda *args, **kwargs: _word(call(out, *args, **kwargs), name)
     return property(ask)
+
+
+def _others(own, getattr_):
+    """`__getattr__` of a derived value: never a second way to a name that the class made its own, after an AttributeError of the first."""
+    def get(self, name):
+        if name in own:
+            raise AttributeError(name)
+        return getattr_(self, name)
+    return get
 
 
 class Value:
@@ -418,7 +452,8 @@ class Value:
 
 
 def _value_type(handle, of, own, name):
-    space = {"__module__": "candidate", "__getattr__": _defined(handle, "__getattr__"), "__doc__": property(lambda self: self.__getattr__("__doc__"))}
+    getattr_ = _defined(handle, "__getattr__")
+    space = {"__module__": "candidate", "__getattr__": _others(own, getattr_), "__doc__": property(lambda self: getattr_(self, "__doc__"))}
     ask = _defined(handle, "__setattr__") or Value.__setattr__
     # a standard type written in Python (Fraction) sets its own while it is made
     space["__setattr__"] = lambda self, n, v: ask(self, n, v) if "_rid" in vars(self) else object.__setattr__(self, n, v)
@@ -432,7 +467,9 @@ def _value_type(handle, of, own, name):
         elif n not in _QUIET and n.startswith("__"):
             space[n] = _refuse                                   # an order, a sum ... of the candidate's
         elif n not in _QUIET:
-            space[n] = _own(n)
+            space[n] = _own(n, getattr_)
+    if "__len__" in own and not hasattr(of, "__bool__"):
+        space["__bool__"] = _refuse                              # Python would take the truth from the class's own length
     return type(name, (Value, of), space)
 
 
@@ -465,12 +502,14 @@ def _shared_type(handle, of, own, name):
         if type(key) is slice and "__getitem__" not in own:
             return data(self)[key]
         return at(self, key)
+    getattr_ = _defined(handle, "__getattr__")
     at = _defined(handle, "__getitem__") or _asked("__getitem__")
     space = {"__slots__": (), "__module__": "candidate", "_of": of, "__class__": property(lambda self: of), "__hash__": _refuse, "__getitem__": item,
              **{n: compare(n) for n in _ORDER}, **{n: _asked(n) for n in ("__str__", "__repr__")},
-             "__bool__": _refuse if "__bool__" in own else lambda self: len(self) > 0,
+             "__bool__": _refuse if own & {"__bool__", "__len__"} else lambda self: len(data(self)) > 0,
+             "__getattr__": _others(own, getattr_),
              "__contains__": _refuse if "__contains__" in own else lambda self, x: x in data(self),
-             **{n: _own(n) if n in own else read(n) for n in dir(of) if not n.startswith("__") and (n in own or n in _READS)},
+             **{n: _own(n, getattr_) if n in own else read(n) for n in dir(of) if not n.startswith("__") and (n in own or n in _READS)},
              **{n: join(n) for n in _SUMS if hasattr(of, n) or n == "__radd__" and of is list},
              **{n: _refuse for n in dir(of) if n.startswith("__i") and n[3:-2] in ("add", "sub", "mul", "and", "or", "xor")}}
     return type(name, (handle,), space)
