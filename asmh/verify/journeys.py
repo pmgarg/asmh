@@ -841,6 +841,7 @@ class Explorer:
                     if self.M.apply(name, {}, e) not in (None, "NO_ID"):
                         self._check(ent, name)
         self.refused = sorted(waiting)
+        self.M.shown.refused = set(waiting)
         if self.stateful and self._wents:
             self._restart_check(wrote_by)
         for page in served + declared_only:

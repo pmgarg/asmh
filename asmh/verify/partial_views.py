@@ -148,6 +148,7 @@ class ShownSoFar:
         approved = [o for o in approved if isinstance(o, Mapping) and o.get("name")]
         self.declared = {str(o["name"]): takes_out_of(o) for o in approved if o.get(TAKES) is not None}
         self.returns = {str(o["name"]): puts for o in approved if (puts := takes_out_of(o, PUTS))}
+        self.refused: set[str] = set()                                # operations the product allowed on no record of this exploration
         self._made: dict[str, set[str]] = {}
         self._changes: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}      # (entity, record) -> per change: the operation and its values
         self._shown: dict[tuple[str, str], dict[str, int]] = {}       # (entity, view) -> record -> its changes when last shown
@@ -242,9 +243,9 @@ class ShownSoFar:
 
     def explains(self, ent: str, view: str, rid: Any, changed: bool) -> bool:
         """Whether what the view showed until now explains that it leaves the record out, which was ``changed`` by then or not. Of a record from
-        before this exploration nobody here knows the steps: where the approved interface lets an operation take records out of the view, one may
-        have done so."""
-        may = self.old(ent, rid) and any(v == view for said in self.declared.values() for v, _when in said)
+        before this exploration nobody here knows the steps: where the approved interface lets an operation take records out of the view that the
+        product allowed here on no record (``refused``), nobody saw whether that is why it is missing."""
+        may = self.old(ent, rid) and any(v == view for op in self.refused for v, _when in self.declared.get(op, ()))
         only_changed = any(self._shown.get((ent, view), {}).values()) and not self.seen_unchanged(ent, view)
         drops = self.old(ent, rid) and any(self.left(ent, view, r) for r in self._gone.get((ent, view), ()))
         return self.left(ent, view, rid) or may or drops or (not changed and only_changed)
