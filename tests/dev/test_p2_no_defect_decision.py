@@ -476,3 +476,33 @@ def test_a_decision_the_service_did_not_count_is_asked_again(plane, monkeypatch)
     d2.step()
     new = {k: e.status for k, e in d2.phase2.suite(p.prj).entries.items() if k not in old}
     assert "OPEN" in {t["status"] for t in d2.tickets().values()} and set(new.values()) == {"PROPOSED"} and not d2.not_dismissible(next(iter(new)))
+
+
+def test_a_new_decision_counts_although_an_ended_one_covers_the_same(plane, monkeypatch):
+    """V-WDD-01 on the composed plane: the first decision is of session 9 and its key is revoked; the new one is of session 10, a name that sorts before."""
+    p, _versions = plane
+    commits = [f"{i:040x}" for i in range(1, 12)]
+    for i in range(8):
+        _judge(_svc(p, {}, register=not i), commits[i])
+
+    def answer(d, status="PROPOSED"):
+        d.step()
+        for sid in (asked := [k for k, e in d.phase2.suite(p.prj).entries.items() if e.status == status]):
+            d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="disabled until filled in", basis="req_x.AC1", signed=SIGNED)
+        d.step()
+        return asked
+
+    def judged(commit, ended=()):
+        s = _svc(p, {commit: ()}, register=False)
+        whole = s.phase2.plan
+
+        def plan(*a):                                                                      # what the service makes of the plan (test above)
+            said = whole(*a)
+            counts = {o: [x for x in sids if x not in ended] for o, sids in said["no_defects"].items()}
+            return {**said, "no_defects": {o: sids for o, sids in counts.items() if sids}, "not_counted": {x: "the key is revoked" for x in ended}}
+        monkeypatch.setattr(s.phase2, "plan", plan)
+        return _judge(s, commit).verdict
+    assert judged(commits[8]) == "FAIL"
+    first = answer(PP.ProductDefects(p.cp, p.prj))
+    assert first == ["RT-pvs-9-1"] and judged(commits[9], first) == "FAIL"
+    assert answer(PP.ProductDefects(p.cp, p.prj)) == ["RT-pvs-10-1"] and judged(commits[10], first) == "PASS"

@@ -278,6 +278,17 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     row = [e for e in zone.controller.entries(PRJ) if e["kind"] == "PRODUCT"][-1]
     assert list(row["decisions_not_counted"]) == ["RT-1"] and "no_defects" not in row
     assert row["environment"] == digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
+    # V-WDD-02: a decision counts for the requirements the manifest of the session is signed for, and for no others
+    where = {"class": "CONTROL_NO_EFFECT", "where": "save", "steps": [{"op": "ui"}]}
+    signed = {"covers": [where], "for_versions": {"requirements_digest": product.record["requirements_digest"]}}
+    monkeypatch.setattr(C2, "signers", lambda session: object())
+    monkeypatch.setattr("asmh.evals.api.no_defect_decision", lambda *_a, **_k: (signed, "OWNER_APPROVER"))
+    claimed = {**PLAN, "no_defects": {C2.seen("CONTROL_NO_EFFECT", "save", [{"op": "ui"}]): ["RT-1"]}, "decisions": {"RT-1": {}}}
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == claimed["no_defects"]
+    signed["for_versions"] = {"requirements_digest": "sha256:" + "0" * 64}
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == {} and "for other requirements" in seen[-1][0].plan["not_counted"]["RT-1"]
 
 
 def test_an_answer_that_fails_ends_the_job(zone, product):  # noqa: F811

@@ -191,7 +191,7 @@ def signers(session: Any) -> Any:
         raise Unavailable(f"the reviewer register of the verification service cannot be read ({type(e).__name__})") from None
 
 
-def decisions(session: Any, plan: Mapping, requirements_digest: str) -> Mapping:
+def decisions(session: Any, plan: Mapping, requirements_digest: str | None) -> Mapping:
     """``plan`` with the decisions that a finding is no defect which count here (CR-0077): signed by somebody in this service's own register, in the role
     the finding asks for, for the observations that were signed and for the requirements of ``requirements_digest``: those the QA person signed the
     manifest of this session for (asmh.verify.controller_product.signed_use). The others are named and count for nothing. What the service cannot
@@ -209,7 +209,7 @@ def decisions(session: Any, plan: Mapping, requirements_digest: str) -> Mapping:
             for o in said["covers"]:
                 if o["class"] not in DECIDABLE_FINDINGS or o["class"] in OWNERS_FINDINGS and role != OWNER_APPROVER:
                     raise PolicyDenied(f"a {role} key does not decide on {o['class']}")
-            if said["for_versions"].get("requirements_digest") != requirements_digest:
+            if not requirements_digest or said["for_versions"].get("requirements_digest") != requirements_digest:
                 raise PolicyDenied("it was decided for other requirements than the manifest of this session is signed for")
             for o in said["covers"]:
                 shown.setdefault(seen(o["class"], o["where"], o["steps"]), []).append(sid)
