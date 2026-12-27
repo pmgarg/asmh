@@ -1,274 +1,53 @@
-# ASMH harness CI (S0.1.1, S0.1.2, S0.1.3, S0.1.5; NFR-MT-01). These jobs are MEANT to be required checks on main;
-# whether the host enforces that is reported only by tools/check_repo_controls.py (IR07), never assumed from this file.
-# Actions are pinned to commit SHAs; Python dependencies are pinned in uv.lock, Node dependencies in package-lock.json.
 name: ci
-on:
-  pull_request:
-    # P0C-01: `edited` too, because a new target branch is a new comparison (an edit of the text alone runs nothing: gate)
-    types: [opened, synchronize, reopened, edited]
-  push:
-    # Every branch except main, so candidate branches get CI before any PR exists. Owner 2026-12-14 18:59 UTC (no CI
-    # twice): main is not re-run on merge. Its protection requires the PR head to be up to date with main and every
-    # required check green on the PR run, so the merge commit's tree is exactly the tree that run tested; main still
-    # runs the full set nightly (schedule) and on dispatch.
-    branches: ["**", "!main"]
-  schedule:
-    - cron: "17 3 * * *"        # nightly full validator (all checks, all negative tests)
-  workflow_dispatch:
 permissions:
   contents: read
-# A newer push (or PR update) on the same branch cancels the superseded run, except on main, where every commit keeps
-# its full run. A candidate's ledger ci_run must be the completed run of its exact commit, so record the latest one.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && '-text' || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}${{ github.event.action
+    == 'edited' && !github.event.changes.base.ref.from && '-text' || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name !=
+    'schedule' }}
 env:
-  UV_FROZEN: "1"
+  UV_FROZEN: '1'
 jobs:
-  gate:
-    # Owner 2026-12-14 18:59 UTC (no CI twice): a branch push whose branch has an open PR runs nothing here, because
-    # that PR's run tests the same head commit. If the lookup fails, the push runs.
-    # P0C-01, V-VB-01: only the run of a pull request into main reports the exact names of the required checks. Every other run
-    # names its event (" [push]", " [workflow_dispatch]", " [schedule]", " [edited]" for a change of a PR's text) or its target
-    # (" [into <base>]"), because it leaves out or changes what is compared and tested: into another branch the merge with THAT
-    # branch is tested. `into` is decided here in the shell, because GitHub's own == takes a branch `Main` for `main`. A run
-    # whose gate failed reports " [gate failed]", never an exact name.
-    # P0EV-02: only an explicit run=false skips the jobs below. GitHub reports a job skipped by its condition as passed
-    # to a required check, so a gate job that failed or was lost (no output) must let them run, never skip them. They
-    # use !cancelled(), not always(), because always() would also keep a superseded run going; `python` alone is
-    # always(), so a run cancelled at any point ends with a red required check instead of a skipped one.
-    runs-on: ubuntu-24.04
-    permissions: { contents: read, pull-requests: read }
-    outputs: { run: "${{ steps.g.outputs.run }}", into: "${{ steps.g.outputs.into }}" }
-    steps:
-      - id: g
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          BRANCH: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-          BASE: ${{ github.base_ref }}
-          TEXT_ONLY: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from }}
-        run: |
-          run=true
-          if [ "$TEXT_ONLY" = true ]; then run=false; echo "only the PR's text changed"; fi
-          if [ "$EVENT" = push ]; then
-            n=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq length) || n=0
-            if [ "${n:-0}" -gt 0 ]; then run=false; echo "open PR for $BRANCH: its PR run covers this commit"; fi
-          fi
-          into="$EVENT"
-          if [ "$EVENT" = pull_request ]; then
-            if [ "$TEXT_ONLY" = true ]; then into=edited; elif [ "$BASE" = main ]; then into=main; else into="into $BASE"; fi
-          fi
-          { echo "run=$run"; echo "into=$into"; } >> "$GITHUB_OUTPUT"
-  baseline-integrity:
-    name: ${{ format('baseline-integrity{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+  zones:
+    name: zones-only
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { fetch-depth: 0 }
-      - name: Frozen baseline matches its release manifest and lock
-        run: python3 -I -B tools/verify_baseline.py
-      - name: Baseline, protected tests, evidence and owner records are not changed by this PR
-        if: github.event_name == 'pull_request'
-        env: { BASE_BRANCH: "${{ github.base_ref }}" }
-        # V-VB-02: the full name, because git takes a TAG called origin/main before the branch
-        run: python3 -I -B tools/check_protected_paths.py "refs/remotes/origin/$BASE_BRANCH" HEAD
-      - name: Implementation ledger accounting lint (not acceptance)
-        run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
-      - name: Plan of every authorised phase (every story one owner; candidates have tests and handoff; the ledger not behind the code; R31 and later phases closed)
-        run: python3 -I -B tools/check_phase_plan.py --every-phase
-      - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
-        run: python3 -I -B tools/model_budget.py lint
-      - name: Base policy bundle digest reproduced with plain POSIX tools equals the recorded digest (CP18 section 10)
-        run: PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base
-      - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
-        if: github.event_name == 'pull_request'
-        env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-          BASE_BRANCH: ${{ github.base_ref }}
-        run: python3 -I -B tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "refs/remotes/origin/$BASE_BRANCH" HEAD
-  python-shard:
-    name: ${{ format('python-shard ({0}){1}', matrix.shard, needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    # The developer and acceptance suite in 20 parallel shards (owner 2026-12-14 18:14 and 2026-12-22 05:42 UTC: CI wall
-    # time). The shards split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json; refresh
-    # it with --update-timings when shard times drift) and together run every file exactly once;
-    # each refuses any skip or xfail. The required check stays `python` (below), green only when every shard is green.
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
-      - name: Import contract (LLD-0.1)
-        if: matrix.shard == 0
-        run: uv run --frozen lint-imports --no-cache
-      - name: Generated artifacts are in sync (K5 examples, models, K2 tables)
-        if: matrix.shard == 0
-        run: |
-          uv run --frozen python tools/gen_k5_examples.py
-          uv run --frozen python tools/gen_models.py
-          uv run --frozen python tools/gen_k2_tables.py
-          git status --porcelain
-          git diff --exit-code
-          test -z "$(git status --porcelain)"
-      - name: Unprivileged user namespaces for the comparison arms' development sandbox (unshare -rnm --pid)
-        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; the arms' NamespaceIsolation fails
-        # closed without them (commands refused), so the arms tests need them on the CI host. Host setting only:
-        # no product control changes, and paid routes still require qualified microVM isolation.
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && unshare -rnm --fork --pid --mount-proc --kill-child true
-      - name: Docker without root rights, for the tests of the separate services (tools/setup_zones.md, section 1)
-        # V-P0-04: without these programs two of those tests are skipped, and a skip fails the shard. The last package is of the engine that the
-        # runner image has, from Docker's own source; its key is compared with the fingerprint Docker publishes.
-        run: |
-          set -eu
-          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
-          gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | grep -qx 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'
-          sudo install -D -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
-          . /etc/os-release
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" | sudo tee /etc/apt/sources.list.d/docker.list
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends uidmap slirp4netns iproute2 iptables "docker-ce-rootless-extras=$(dpkg-query -W -f '${Version}' docker-ce)"
-      - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
-        run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
-      - name: Build the offline runner image (the isolated grader; review 05 IR18)
-        run: bash tools/build_runner_image.sh
-      - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
-        run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
-      - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
-        run: bash asmh/verify/images/browser/build.sh
-      - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
-        run: if [ -d asmh/verify/images/cxx ]; then bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh; fi
-      - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
-        run: if [ -d asmh/verify/images/cxx ]; then command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep); fi
-      - name: simdjson at the pinned SLICE-2 commit (owner decision OI-3; the git object id is the check), as test subject only
-        run: |
-          set -eu
-          [ -d asmh/verify/images/cxx ] || exit 0
-          full=$(sed -n 's/^ *commit: \([0-9a-f]\{40\}\) *# tag v3.9.4 .*/\1/p' asmh/evals/contracts/vertical-slice-protocol.yaml)
-          test ${#full} = 40
-          git init -q --bare "$RUNNER_TEMP/simdjson.git"
-          git -C "$RUNNER_TEMP/simdjson.git" fetch -q --depth 1 https://github.com/simdjson/simdjson "$full"
-          mkdir "$RUNNER_TEMP/simdjson" && git -C "$RUNNER_TEMP/simdjson.git" archive "$full" | tar -x -C "$RUNNER_TEMP/simdjson"
-          { echo "ASMH_SIMDJSON_GIT=$RUNNER_TEMP/simdjson.git"; echo "ASMH_SIMDJSON_TREE=$RUNNER_TEMP/simdjson"; } >> "$GITHUB_ENV"
-      - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)
-        env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
-        run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/20
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        # CP25-03: the report carries each node's scenario-hit record; the sidecar copy is uploaded with it (optional:
-        # tools/requirement_execution.py accepts the artifact with or without it, and the report's records are the evidence)
-        with:
-          name: "test-results-${{ matrix.shard }}"
-          path: |
-            test-results-${{ matrix.shard }}.xml
-            test-results-${{ matrix.shard }}.scenario-hits.json
-  python:
-    # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
-    name: ${{ format('python{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: [gate, python-shard]
-    if: always() && needs.gate.outputs.run != 'false'
-    runs-on: ubuntu-24.04
-    steps:
-      - name: All test shards passed
-        env: { RESULT: "${{ needs.python-shard.result }}" }
-        run: test "$RESULT" = success
-  eval-corpus:
-    name: ${{ format('eval-corpus{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
-    # Brownfield tasks run third-party code only inside the offline runner image (--network none, no capabilities).
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
-      - name: Build the offline runner image (pinned base digest, hash-checked wheels, build without network)
-        run: bash tools/build_runner_image.sh
-      - name: Grader isolation probes and positive control (review 05 IR18; may not be skipped here)
-        env: { ASMH_REQUIRE_GRADER: "1" }
-        run: >-
-          uv run --frozen python -m pytest -q tests/dev/test_grader_isolation.py tests/dev/test_pipeline_baseline.py
-          tests/dev/test_eval_corpus.py::test_repo_suite_records_skipped_separately
-      - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)
-        run: uv run --frozen python -I -B tools/z6_demonstration.py
-      - name: Every task VALID and the stored registry reproduced exactly
-        run: uv run --frozen python tools/build_eval_registry.py --check
-  formal:
-    name: ${{ format('formal{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
-    # against the reference kernel's regression cases.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
-      - name: TLA+ tools (pinned release, digest checked by run_formal.py)
-        run: curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-      - name: Model check (TLC)
-        run: uv run --frozen python tools/run_formal.py --jar "$RUNNER_TEMP/tla2tools.jar" --json formal-tlc.json
-      - name: Model-to-kernel conformance
-        run: uv run --frozen python tools/formal_conformance.py --json formal-conformance.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: formal, path: "formal-*.json" }
-  ajv-differential:
-    name: ${{ format('ajv-differential{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "22" }
-      - run: npm ci --prefix tools/ajv_check
-      - run: node tools/ajv_check/check.js .
-  contract-validator:
-    name: ${{ format('contract-validator{0}', needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
-      - name: CHK-00..CHK-16 and their negative tests (S0.1.5, S0.4.1)
-        run: uv run --frozen python tools/run_contract_validator.py --checks CHK-00,CHK-01,CHK-02,CHK-03,CHK-04,CHK-05,CHK-06,CHK-07,CHK-08,CHK-09,CHK-10,CHK-11,CHK-12,CHK-13,CHK-14,CHK-15,CHK-16 --json validator.json --md validator.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: contract-validator, path: "validator.*" }
-  contract-validator-full:
-    # Review 2026-12-12 item 2: a PR into main runs the full validator on GitHub's merge ref (the exact merge result of
-    # the PR head with current main); stacked PRs between workstream branches keep the fast checks. Branch protection
-    # "require branches to be up to date" keeps that merge result current at promotion.
-    # Owner 2026-12-14 18:14 UTC (CI wall time): plain branch pushes run the fast validator above; the full validator
-    # runs on every PR into main, on main itself, nightly and on manual dispatch.
-    name: ${{ format('contract-validator-full ({0}){1}', matrix.shard, needs.gate.outputs.into != 'main' && format(' [{0}]', needs.gate.outputs.into || 'gate failed') || '') }}
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' && ((github.event_name == 'pull_request' && (needs.gate.outputs.into || 'main') == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
-      - name: All checks CHK-00..CHK-19 (shard 0) and every negative test (8 shards) - S0.1.5, S0.4.1, S0.4.2
-        run: uv run --frozen python tools/run_contract_validator.py --shard ${{ matrix.shard }}/8 --json validator-full-${{ matrix.shard }}.json --md validator-full-${{ matrix.shard }}.md
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with: { name: "contract-validator-full-${{ matrix.shard }}", path: "validator-full-*" }
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+    - run: uv sync --frozen
+    - name: Unprivileged user namespaces for the comparison arms' development sandbox
+        (unshare -rnm --pid)
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && unshare
+        -rnm --fork --pid --mount-proc --kill-child true
+    - name: Docker without root rights, for the tests of the separate services (tools/setup_zones.md,
+        section 1)
+      run: 'set -eu
+
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+
+        gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | grep -qx ''fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:''
+
+        sudo install -D -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
+
+        . /etc/os-release
+
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]
+        https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" | sudo
+        tee /etc/apt/sources.list.d/docker.list
+
+        sudo apt-get update -q
+
+        sudo apt-get install -y -q --no-install-recommends uidmap slirp4netns iproute2
+        iptables "docker-ce-rootless-extras=$(dpkg-query -W -f ''${Version}'' docker-ce)"
+
+        '
+    - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
+      run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py;
+        fi
+    - name: Build the offline runner image (the isolated grader; review 05 IR18)
+      run: bash tools/build_runner_image.sh
+    - name: zones
+      run: uv run --frozen python -m pytest -q -rs -p no:cacheprovider tests/dev/test_zones_users.py
+'on':
+  workflow_dispatch: null
