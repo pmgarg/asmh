@@ -35,6 +35,7 @@ import subprocess
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 from html.parser import HTMLParser
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +47,7 @@ from asmh.core.api import bounded, hand_back, holes
 from asmh.verify import leftovers
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
-from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
+from asmh.verify.oracles import AWAITING_REVIEW, UNDECIDED, pending_review_reasons
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
@@ -592,7 +593,8 @@ class ProductSandbox:
             if not isinstance(items, list) or not all(isinstance(r, dict) and idf in r for r in items):
                 return {"code": code, "error": "list answer has no records"}
             recs = {str(r[idf]): r for r in items}
-            return {"code": code, "items": sorted(recs), "records": recs}
+            twice = sorted(i for i, n in Counter(str(r[idf]) for r in items).items() if n > 1)
+            return {"code": code, "items": sorted(recs), "records": recs, **({"twice": twice} if twice else {})}
         if kind in ("get", "read"):
             rec = _dig(b, h.get("record_field")) if h.get("record_field") else b
             return {"code": code, "record": rec} if isinstance(rec, dict) else {"code": code, "error": "detail answer has no record"}
@@ -620,6 +622,7 @@ class ProductSandbox:
             return None, {"status": "FAIL", "error": f"page {page!r} is larger than {MAX_BODY} bytes: not parsed"}
         doc = _HtmlPage()
         doc.feed(raw.get("text") or "")
+        doc.close()
         return doc, None
 
     def _page(self, a) -> dict:
@@ -636,6 +639,8 @@ class ProductSandbox:
                                               for f in doc.forms if f.get("id")]}
         if doc.rows:
             out["rows"] = list(doc.rows)
+        if doc.twice:
+            out["twice"] = sorted(doc.twice)
         return out
 
     def _op_for(self, form) -> str | None:
@@ -749,7 +754,7 @@ try:
     tbl = q["table"]
     if not tbl.replace("_", "").isalnum(): raise ValueError("table name")
     rows = [dict(r) for r in db.execute(f'SELECT * FROM "{tbl}"')]
-    print(json.dumps({"records": {str(r[q["id"]]): r for r in rows}}))
+    print(json.dumps({"records": {str(r[q["id"]]): r for r in rows}}, default=lambda b: "hex:" + b.hex()))
 except Exception as e:
     print(json.dumps({"error": type(e).__name__}))
 """
@@ -770,16 +775,34 @@ def _dig(obj, path):
 
 
 class _HtmlPage(HTMLParser):
-    """Forms (id, action, method, input/select/textarea names) and displayed record ids (data-record-id) of a rendered page."""
+    """Forms (id, action, method, input/select/textarea names) and displayed record ids (data-record-id) of a rendered page.
+
+    ``twice``: the records of which the page shows the same row again, that is a second element of :data:`ROW_TAGS` beside the first, with the same
+    attributes and the same text. An id alone proves nothing: a row, its buttons and its cells may all carry it."""
+
+    ROW_TAGS = ("tr", "li", "article", "section", "div")
+    DEEPEST = 200               # a page nested deeper is searched for rows no further: the work stays in proportion to its length
+    VOID = ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
+    ENDED_BY = {"tr": ("td", "th", "tr"), "td": ("td", "th"), "th": ("td", "th"), "li": ("li",)}         # an end tag may be left out
 
     def __init__(self):
         super().__init__()
+        self.twice: set[str] = set()
+        self._too_deep = False
+        self._open: list[dict] = [{"tag": "", "row": None, "text": [], "seen": set()}]
         self.forms: list[dict] = []
         self.rows: list[str] = []
         self._form: dict | None = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        while self._open[-1]["tag"] in self.ENDED_BY.get(tag, ()):
+            self._shut()
+        if len(self._open) > self.DEEPEST:
+            self._too_deep = True
+        if tag not in self.VOID and not self._too_deep:
+            row = (tag, tuple(sorted(attrs, key=str))) if a.get("data-record-id") is not None and tag in self.ROW_TAGS else None
+            self._open.append({"tag": tag, "row": row, "id": str(a.get("data-record-id")), "text": [], "seen": set()})
         if a.get("data-record-id") is not None:
             self.rows.append(str(a["data-record-id"]))
         if tag == "form":
@@ -792,6 +815,29 @@ class _HtmlPage(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "form":
             self._form = None
+        if not self._too_deep and any(e["tag"] == tag for e in self._open[1:]):
+            while self._shut() != tag:
+                pass
+
+    def handle_data(self, data):
+        for e in () if self._too_deep else self._open:
+            if e["row"]:
+                e["text"].append(data)
+
+    def _shut(self) -> str:
+        e = self._open.pop()
+        text = " ".join("".join(e["text"]).split())
+        if e["row"] and text:
+            seen = self._open[-1]["seen"]
+            if (e["row"], text) in seen:
+                self.twice.add(e["id"])
+            seen.add((e["row"], text))
+        return e["tag"]
+
+    def close(self):
+        super().close()
+        while len(self._open) > 1 and not self._too_deep:
+            self._shut()
 
 
 def _q(s) -> str:
@@ -847,11 +893,12 @@ def runtime_verdict(obs: Mapping, manifest: Mapping) -> dict:
     """Verdict over the parts of a session this module runs (lifecycle and checks): PASS only if every phase PASSED and every
     mandatory check of the manifest ran and PASSED; a definite failure is FAIL; anything missing or not run is UNVERIFIABLE. The
     full session verdict (journeys and exploration, S1.18.3) adds to these reasons and never removes one."""
-    reasons = []
+    reasons, definite = [], False
     ph = obs.get("phases") or {}
     for p in PHASES:
         if ph.get(p) != "PASS":
             reasons.append(f"phase {p}: {ph.get(p, 'MISSING')}")
+            definite |= ph.get(p, "MISSING") not in UNDECIDED             # from the verdicts, never from a reason's text (FR-06-2)
     ran = {c.get("id"): c for c in obs.get("checks") or []}
     for c in manifest.get("checks") or []:
         if not c.get("mandatory", True):
@@ -860,9 +907,9 @@ def runtime_verdict(obs: Mapping, manifest: Mapping) -> dict:
         if r is None:
             reasons.append(f"check {c.get('id')}: MISSING")
         elif r.get("verdict") != "PASS":
+            definite |= r.get("verdict") not in UNDECIDED
             reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} "
                            f"{r.get('reason', '')}")
-    definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
     pending = pending_review_reasons(obs.get("checks"), reasons)
     return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons,
             **({AWAITING_REVIEW: pending} if pending else {})}
