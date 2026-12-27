@@ -1,11 +1,13 @@
 """One start of the paid pipeline baseline as a process of its own, for tests/dev/test_ir2_vc_paid_restart.py: the real executor, paid gateway,
 governed ledger and reservation registry. Stand-ins: the provider's transport and key, the identity and replay gates, the owner's two
-signatures (tests/dev/test_p2_owner_paid_tool.py has those), the microVM session and the grade. No network, no cost. argv: JSON {work, reservation, die: [trial, "during the call" | "after the call"] | null, key, leak, price}."""
+signatures (tests/dev/test_p2_owner_paid_tool.py has those), the microVM session and the grade. No network, no cost. argv: JSON {work, reservation, die: [trial, "during the call" | "after the call"] | null, key, leak, price, provider: [first call, last call, what it answers],
+silent: the agent makes no call, no_grader, env}."""
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
@@ -21,10 +23,13 @@ from asmh.security import reservation_registry  # noqa: E402
 from asmh.security.gateway import Price  # noqa: E402
 from tests.dev import owner_paid_tool  # noqa: E402
 
-M, ENV, T = "claude-haiku-5-5", "sha256:" + "e" * 64, "md-table-injection"
+M, ENV, T = "claude-haiku-5-5", "sha256:" + HOW.get("env", "e") * 64, "md-table-injection"
 ANSWER = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": M, "content": [{"type": "text", "text": "hi"}],
                      "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 3000, "output_tokens": 200}}).encode()
-at = [""]
+at, sent = [""], [0]
+FAULTS = {"key": (401, "authentication_error", "invalid x-api-key"), "busy": (529, "overloaded_error", "Overloaded"),
+          "credit": (400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API."),
+          "long": (400, "invalid_request_error", "messages.3.content: field too long")}
 
 
 def dies(when):
@@ -40,6 +45,13 @@ class Upstream(pb._Upstream):
         with open(W / "provider.log", "a") as f:
             f.write("call\n")
         dies("during the call")
+        sent[0] += 1
+        first, last, what = HOW.get("provider") or (0, -1, "")
+        if first <= sent[0] <= last:
+            if what == "network":
+                raise OSError("network is unreachable")
+            status, kind, said = FAULTS[what]
+            return status, "application/json", json.dumps({"type": "error", "error": {"type": kind, "message": said}}).encode()
         return 200, "application/json", ANSWER
 
 
@@ -47,6 +59,8 @@ def session(artefacts, rootfs, out, slot, seed, gw, timeout_s, workspace_size="2
     at[0] = "/".join(out.parts[-5:-2])
     out.mkdir(parents=True, exist_ok=True)
     (out / "console.log").write_text(HOW.get("key", "k") if HOW.get("leak") == at[0] else "")
+    if HOW.get("silent"):
+        gw = SimpleNamespace(handle=lambda *a: (502,))
     try:
         status = gw.handle("/v1/messages", {}, json.dumps({"model": M, "max_tokens": 300, "messages": [
             {"role": "user", "content": "hi"}]}).encode())[0]
@@ -70,6 +84,10 @@ def grade(task, snaps, start, admitted):
                     "REPO_INTEGRATION": None, "COMPLETE_PRODUCT_SUCCESS": good, "required_obligations": []}}
 
 
+def no_grader():
+    raise pb.GraderUnavailable("no container engine")
+
+
 def main():
     reservation_registry.WITNESS_ROOT = W / "wit"
     replay_gate.require_gate_pass = lambda **k: {"stand-in": 1}
@@ -77,7 +95,7 @@ def main():
     execution_identity._VERIFIED = ({"stand-in": 1}, {})
     pb._Upstream, pb.grade_attempt, pb.visible_score = Upstream, grade, lambda *a: 0
     pb.file_secret, pb.read_secret_file = (lambda f: lambda: HOW.get("key", "k")), (lambda f: HOW.get("key", "k"))
-    pb.require_grader, pb.be.agent_vm_session = (lambda: {"grader": "t"}), session
+    pb.require_grader, pb.be.agent_vm_session = no_grader if HOW.get("no_grader") else lambda: {"grader": "t"}, session
     r = HOW["reservation"]
     (W / "gov.json").write_text(json.dumps({"cap_usd": 60.0, "cap_decision": "test", "entries": [
         {"run": r, "purpose": "CR-0006 pipeline baseline (workflow kvm-bench-env.yml)", "workstream": "A", "reserved_usd": 4.0, "usd": None}]}))

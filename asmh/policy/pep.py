@@ -7,7 +7,7 @@ under the current policy bundle (FR-POL-08). Otherwise:
 
 * ASK without a grant: an ASK approval request is created for the authorised human the decision names (once per
   scope) and `ApprovalRequired` is raised with its id; the caller suspends the run if it cannot continue (FR-POL-05).
-  A request for this scope that was DENIED or EXPIRED makes the action denied (expiry counts as deny).
+  A request for this scope that was DENIED or EXPIRED, or whose grant was REVOKED, makes the action denied (expiry counts as deny).
 * DEFER raises `Deferred`; DENY raises `PolicyDenied`, or `RejectionLimitReached` (with `suspend_run`) once the run has
   `rejection_limit` denials (default 3, FR-POL-08). The control plane counts the run's DENYs in the decision log itself
   and suspends the run (asmh.sched RejectionLimitSuspension on the composed run endpoints: K2 T07 with R05, reason
@@ -223,7 +223,7 @@ class PolicyEnforcementPoint:
                                              asker(inp.get("subject") or {}))
         if prior and prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
             self._ask_again(prior[0], inp, d)
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
             # cp22 Fpolicy-03: the refusal is a DENY of this run's action: logged as its own policy.decided DENY so it
             # counts toward the run's rejection limit and the same parameters are not retried (FR-POL-08)
             denied = self.engine.derived_deny(inp, d, f"ask_approval_{prior[1].lower()}")
@@ -239,7 +239,7 @@ class PolicyEnforcementPoint:
 
     def known_ask_outcome(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> tuple[str, str] | None:
         """CR-0033 / CP27-03 (the run permission decider's `ask_outcome` for PolicyEngine.decide): the known outcome of
-        this ASK's exact scope under the bundle it is asked under: ("GRANTED", grant id), ("DENIED" | "EXPIRED",
+        this ASK's exact scope under the bundle it is asked under: ("GRANTED", grant id), ("DENIED" | "REVOKED" | "EXPIRED",
         approval id), or None (no approval service, nothing asked yet, or still waiting). The same lookups as `_ask`."""
         if self.approvals is None:
             return None
@@ -251,7 +251,7 @@ class PolicyEnforcementPoint:
             return "GRANTED", gid
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current,
                                              asker(inp.get("subject") or {}))
-        if prior and prior[1] in ("DENIED", "EXPIRED"):
+        if prior and prior[1] in ("DENIED", "REVOKED", "EXPIRED"):
             if prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
                 return None                          # CR-0081: another run's expiry: this run's ASK is asked again
             return prior[1], prior[0]

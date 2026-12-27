@@ -23,7 +23,10 @@ review in one consolidated packet, the way :mod:`asmh.evals.source_review` carri
   qualifying reader, not here.
 
 The packet holds the project's own protected tests, which a TEST_REVIEW reviewer may read (FR-VR-06). It never holds
-held-out grading material.
+held-out grading material. Where the tests lie with the verification controller's service (owner decision I of
+2026-12-27), the packet here has no body: that service writes the one the person reads into a folder of its own
+(asmh/verify/controller_bodies.py). Both have one digest, which covers each body by ``body_digest``, and the person's tool
+compares the two before it shows a body (:func:`check_bodies`).
 """
 from __future__ import annotations
 
@@ -31,13 +34,13 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, record_digest, thaw
 from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
 from asmh.sched.api import vacuity_run
 
-PACKET_FORMAT = "asmh-test-review-packet/1"
+PACKET_FORMAT = "asmh-test-review-packet/2"        # /2: signed over each body's digest, not the body
 DECISION_FORMAT = "asmh-test-review/1"
 VERDICTS = ("APPROVE", "DENY")
 HUMAN = "HUMAN"
@@ -132,7 +135,7 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
     Checkpoint 24 round 3 (FR-GT-05): ``record_evidence(handle, ids, candidate=, evidence_problems=, purpose=)`` is the
     control plane's route for D's write (ControlPlane.record_qualification_evidence: the approvals bound to the test's
     earlier evidence go STALE in the same transaction); without it the store's own call is made (a bare store)."""
-    from asmh.verify.api import vacuity_verdict
+    from asmh.verify.api import body_text, packet_test, vacuity_verdict
     if not candidate:
         raise ValidationError("a qualification packet names the candidate it is for")
     if product is not None:
@@ -177,14 +180,8 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
         if not ok:
             unverified.append(f"{h}: {why}")
             continue
-        tests.append({
-            "handle": h, "obligation_id": row["obligation_id"], "mode": row["mode"], "interface": row["interface"],
-            "criterion": {"id": row["criterion"], **{k: str(crit.get(k, "")) for k in ("given", "when", "then")}},
-            "requirement": dict(facts["requirement"]), "body_digest": facts["body_digest"],
-            "body": store.read_body(controller, h, purpose=PURPOSE).decode("utf-8", errors="replace"),
-            "binds": facts["binds"], "semantic_review": row.get("semantic_review") or "NOT_REVIEWED",
-            "analysis": facts.get("analysis"), "vacuity": facts.get("vacuity"),
-            **{k: facts[k] for k in ("launch", "disk") if k in facts}, "evidence_ids": evidence})
+        tests.append({**packet_test(row, facts, crit, evidence),
+                      **({} if hasattr(store, "review_packet") else {"body": body_text(store, h)})})
     if unverified:
         raise PolicyDenied("no qualification packet while a test's vacuity is not verified (CP19-02): "
                            + "; ".join(unverified))
@@ -261,7 +258,20 @@ def _product_summary(product: Mapping[str, Any], rows: Iterable[Mapping[str, Any
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
-    return record_digest(dict(packet))
+    """The same with and without the bodies: each is covered by its ``body_digest``."""
+    if "tests" not in packet:
+        return record_digest(dict(packet))
+    return record_digest({**packet, "tests": [{k: v for k, v in dict(t).items() if k != "body"} for t in packet["tests"]]})
+
+
+def check_bodies(packet: Mapping[str, Any]) -> None:
+    """The person reads, and signs, the very bodies the packet's digest covers; refused otherwise."""
+    for t in packet.get("tests") or ():
+        if not isinstance(t.get("body"), str):
+            raise ValidationError(f"the packet has no body for test {t.get('handle')}: this is the control plane's copy. Fetch the one that "
+                                  "the verification controller's service wrote (the runner's log names the file)")
+        if bytes_digest(t["body"].encode()) != t.get("body_digest"):
+            raise PolicyDenied(f"the body of test {t.get('handle')} is not the one its digest names: the packet was changed")
 
 
 def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:
@@ -279,6 +289,7 @@ def decision_body(packet: Mapping[str, Any], items: Mapping[str, str], *, identi
     """The unsigned decision: one verdict per test, bound to the packet digest, candidate and suite."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a test review packet")
+    check_bodies(packet)
     why = _items_problem(packet, items)
     if why:
         raise ValidationError(why)
@@ -980,10 +991,17 @@ class QualificationTestReview:
         open_ = {a.entity_id for a in self._approvals(project_id, ("REQUESTED",))}
         if not open_ & set((gen.get("requests") or {}).values()):
             return
-        self._announced.add(key)
         d = self._gen_dir(project_id, gen)
+        write, packet_at = getattr(self.store_of(project_id), "review_packet", None), PACKET_FILE
+        if write is not None:                               # owner decision I: the bodies are the service's to write
+            try:
+                packet_at = f"{write(packet=self.packet(project_id, gen))} (the verification controller's, read with sudo)"
+            except (PolicyDenied, ValidationError) as e:
+                self._refuse_packet(project_id, f"{type(e).__name__}: {e}")
+                return
+        self._announced.add(key)
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
-                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {PACKET_FILE} to your own signing "
+                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {packet_at} to your own signing "
                  f"machine (never put your key on this runner; checkpoint 24 CP23-05), sign there with "
                  f"tools/reviewer_cli.py test-review --packet {PACKET_FILE} --credential-file <your key> --out "
                  f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d}")
@@ -1275,5 +1293,5 @@ class QualificationTestReview:
 __all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "PartialBatch",
            "QUALIFICATION_SUBJECT",
            "QualificationTestReview", "VERDICTS",
-           "approval_binds", "build_packet", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
+           "approval_binds", "build_packet", "check_bodies", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
            "product_evidence_check", "sign_decision", "verify_decision"]

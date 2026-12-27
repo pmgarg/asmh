@@ -182,7 +182,7 @@ def _(tmp, mp):
 @row("deployment of signer and broker", "security/zones:deployment")
 def _(tmp, mp):
     from asmh.security import zones
-    f = put(tmp / "zones.json", {"format": zones.FORMAT, "runner_uid": 1, "signer": {}, "broker": {}})
+    f = put(tmp / "zones.json", {"format": zones.FORMAT, "runner_uid": 1, **{s: {} for s in zones.SERVICES}})
     return f, lambda: zones.deployment(f)
 
 
@@ -193,6 +193,19 @@ def _(tmp, mp):
     mp.setattr(S, "project_evidence_path", lambda *a, **k: "path")
     f = put(tmp / "client.json", {"format": CLIENT_FORMAT, "projects": ["prj_a"], "address": ["h", 1], "server_name": "h", "identity": "i", "key_register": "k"})
     return f, lambda: S.evidence_path_from_client("prj_a", tmp, store_path=tmp / "e.db", trust_policy={}, cipher=None)
+
+
+# a line without its end was never acknowledged, so a ledger cut inside its first line has no entry
+@row("ledger of the verification controller", "verify/controller_service:ControllerService.entries", absent="nothing", other="x", names="ledger of prj_a",
+     quiet=("empty", "cut off"))
+def _(tmp, mp):
+    from asmh.verify.controller_service import ControllerService
+    s = ControllerService.__new__(ControllerService)
+    s.state = tmp
+    f = s._ledger_file("prj_a")
+    f.parent.mkdir()
+    f.write_text('{"kind": "EVIDENCE"}\n')
+    return f, lambda: s.entries("prj_a")
 
 
 # ------------------------------------------------------------------------------------------------ money
@@ -637,6 +650,24 @@ def _(tmp, mp):
         said.clear()
         out = ch.step(pv, "prj_a")
         return told([x for x in [*said, *out] if "refused" in x or "cannot be read" in x], out)
+    return f, read
+
+
+@row("another person's approval of a QA replacement", "evals/qa_review:QaManifestChannel._approval", absent="nothing", names="")
+def _(tmp, mp):
+    from asmh.evals import qa_review as Q
+    from asmh.evals import review_files as RF
+    RF._SAID.clear()
+    said: list[str] = []
+    ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
+    ch.log = said.append
+    f = put(tmp / Q.APPROVAL_FILE, {"body": {}})
+
+    def read():
+        said.clear()
+        _old(f)
+        got = ch._approval(tmp)
+        return told(said or ([] if got or not f.exists() else ["it is no approval"]), got)       # {} is refused by what verifies it
     return f, read
 
 

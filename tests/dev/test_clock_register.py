@@ -54,6 +54,8 @@ CLOCKS: dict[str, dict[str, int]] = {
         # certificates and credentials between processes, both ends in real time
         "asmh/security/signer_server.py:SignerCa.__init__": 1, "asmh/security/signer_server.py:SignerCa.issue": 1,
         "asmh/evals/sealed.py:HmacAuthenticator.__init__": 1,
+        # the verification controller is a service of its own user; its ledger and stores keep its own time
+        "asmh/verify/controller_service.py:now_iso": 1,
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
         # the probes of a sandbox hold a real run's endpoints to real time

@@ -13,6 +13,8 @@ from asmh.verify.manifest import RequirementsView
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_product_validation import AGENT, C1, ENV, QA, REQV, SIM_MANIFEST, Snap, service
 
+QB = {"kind": "human", "id": "qa-2"}         # another QA person: the author of a replacement never approves it (CR-0091)
+TPV.ROLES.setdefault("qa-2", {"qa"})
 ADD = {"do": "ui", "control": "add-expense", "body": {"amount": 12, "payer": "alice"}}
 LISTED = {"do": "expect_listed", "op": "list_expenses"}
 
@@ -36,7 +38,7 @@ def session(s, tree):
     return s.validate(Snap(tree), "MERGE_CANDIDATE", REQV, environment=ENV, candidate_alone=Snap(tree + "-alone"))
 
 
-def replace(s, right, by="J-right", decided_by=QA):
+def replace(s, right, by="J-right", decided_by=QB):
     m = manifest(right, replacements=[{"obligation": "J-wrong", "by": [by], "reason": "wrong control"}])
     s.registry.attest_obligations(m["journeys"], QA)
     s.registry.register(m, REQV, produced_by=AGENT, decided_by=decided_by, reason="J-wrong used a control outside the design")
@@ -66,7 +68,7 @@ def test_a_wrong_journey_that_was_replaced_waits_for_a_person_and_then_blocks_no
     assert again.verdict == "PASS", again.record["reasons"]
     rt = s.tickets[tid].record["regression_test"]
     did = again.record["comparisons"]["replaced_obligations"][rt]
-    assert did == {"obligation": "J-wrong", "of_manifest": 1, "by": [name], "manifest": 2, "decided_by": QA, "reason": "wrong control",
+    assert did == {"obligation": "J-wrong", "of_manifest": 1, "by": [name], "manifest": 2, "decided_by": QB, "reason": "wrong control",
                    "replacement": "PASS", "original": "FAIL", "shown": False}
     assert again.record["regressions"][rt] == "RECURRED" and tid in s.open_mandatory_defects(tree) and not s.merge_check(REQV, ENV)("t", tree)[0]
     history = copy.deepcopy(s.tickets[tid].record)
@@ -99,7 +101,7 @@ def test_the_ticket_closes_by_a_replacement_that_found_the_defect_when_the_old_j
     fixed = session(s, "T2")
     r = s.tickets[tid].record
     assert fixed.verdict == "PASS" and s.tickets[tid].status == "CLOSED" and tid not in {t.id for t, _ in s.closable_tickets()}
-    assert r["closed_by"] == fixed.id and r["closed_by_human"] == QA and r["close_reason"] == "OBLIGATION_REPLACED by J-right: wrong control"
+    assert r["closed_by"] == fixed.id and r["closed_by_human"] == QB and r["close_reason"] == "OBLIGATION_REPLACED by J-right: wrong control"
     assert r["verified_fixed_in"] == ["T2"] and {k: r[k] for k in ("occurrences", "affected", "reproduction", "session")} == \
         {k: before[k] for k in ("occurrences", "affected", "reproduction", "session")}
     assert s.merge_check(REQV, ENV)("t", "T2")[0]
@@ -146,7 +148,7 @@ def test_another_definition_of_the_replacement_shows_nothing_for_the_one_in_forc
     assert session(s, "T").verdict == "FAIL"
     m = manifest(journey("J-right"), replacements=[{"obligation": x, "by": ["J-right"], "reason": "easier"} for x in ("J-wrong", "J-right")])
     s.registry.attest_obligations(m["journeys"], QA)
-    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QA, reason="easier")
+    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QB, reason="easier")
     waits_for_a_person(s, tid, "T2")
 
 
@@ -202,7 +204,7 @@ def test_a_journey_with_an_open_ticket_never_leaves_with_its_criterion():
     with pytest.raises(TPV.ValidationError, match="J-wrong of v1 without a listed replacement"):
         register(manifest())
     register(manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "criterion withdrawn"}]),
-             decided_by=QA, reason="criterion withdrawn")
+             decided_by=QB, reason="criterion withdrawn")
     assert session(s, "T2").verdict == "PASS" and session(s, "T").verdict == "PASS"
     close(s, "T")
     assert s.open_mandatory_defects() == [] and s.merge_check(REQV, ENV)("t", "T")[0]
@@ -219,7 +221,7 @@ def test_a_journey_already_dropped_is_still_answered_by_a_later_replacement():
     assert session(s, "T2").verdict == "UNVERIFIABLE"
     m = manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "r"}])
     s.registry.attest_obligations(m["journeys"], QA)
-    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QA, reason="r", open_defect_obligations=s.open_defect_obligations())
+    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QB, reason="r", open_defect_obligations=s.open_defect_obligations())
     assert session(s, "T3").verdict == "PASS" and session(s, "T").verdict == "PASS"
     close(s, "T")
     assert s.open_mandatory_defects() == []
@@ -234,7 +236,7 @@ def test_a_corrected_operation_leaves_its_tickets_to_a_persons_decision():
     assert session(s, "T").verdict == "FAIL" and s.closable_tickets() == []
     m = manifest()
     s.registry.attest_obligations(m["journeys"], QA)
-    s.registry.register(m, REQV, produced_by=AGENT, open_defect_obligations=s.open_defect_obligations(), decided_by=QA, reason="r")
+    s.registry.register(m, REQV, produced_by=AGENT, open_defect_obligations=s.open_defect_obligations(), decided_by=QB, reason="r")
     again = session(s, "T")
     assert again.verdict == "PASS" and not s.merge_check(REQV, ENV)("t", "T")[0]
     waiting = s.closable_tickets()

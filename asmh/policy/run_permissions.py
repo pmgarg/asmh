@@ -19,8 +19,8 @@ logged as a `policy.decided` event (decide(), never recheck()).
   DENY write_outside_workspace; a `workspace_root` in the tool params is DENY untrusted_workspace_root. A request for another run, lease or fencing token is refused
   before anything is decided.
 * ASK: with the PEP's approval lookups. A GRANTED approval for this (tool.call, tool, params digest) under the current
-  bundle answers ALLOW (reason `ask_approval_granted`); a DENIED or EXPIRED approval answers DENY (reasons
-  `ask_approval_denied|expired`, `ask_approval_denied_or_expired`); otherwise an ASK approval is requested once per
+  bundle answers ALLOW (reason `ask_approval_granted`); a DENIED, REVOKED or EXPIRED approval answers DENY (reasons
+  `ask_approval_denied|revoked|expired`, `ask_approval_denied_or_expired`); otherwise an ASK approval is requested once per
   scope and the ASK decision is returned (the control plane suspends the run on it, T07). CR-0033 / CP27-03: a known
   outcome is decided IN the engine's decision (`ask_outcome`), so the request has ONE logged decision and it is the
   answer (was: the ASK was logged and the answer ALLOW was in no log, or a second DENY record followed it).

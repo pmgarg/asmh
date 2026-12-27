@@ -475,8 +475,8 @@ def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tm
     with tempfile.TemporaryDirectory(prefix="dj-") as d:                            # short: Unix sockets
         path = Z.deployment(Path(d))
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
-        with T._signer(a) as (s, bad):
-            assert s is None and "does not run" in bad[0]                           # said, and the job fails with it; the job goes on, and deletes nothing
+        with T._signer(a) as (s, bad):                                              # said; the job goes on, and deletes nothing
+            assert s is None and "does not run" in " ".join([*bad, capsys.readouterr().err])
         service = Z.start_signer(path)
         try:
             with T._signer(a) as (s, bad):

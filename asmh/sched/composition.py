@@ -839,6 +839,9 @@ class ControlPlane:
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
     protected_root: Any = None
+    # owner decision I of 2026-12-27: the session with the verification controller's own process (asmh.verify.api.VerificationService of this
+    # plane's project), which holds the protected tests; this process then has no `protected_root` and no test's body
+    verification_service: Any = None
     # checkpoint 24 round 3 (FR-VR-17, S1.9.8). OWNER HOOK: (project_id, rubric family) -> the owner-approved K5
     # verification-rubric the verification controller assigns to that family's judge jobs. The items of the
     # derivation_scope rubric (and of every other family) are an OWNER decision, not code: no rubric composed (the
@@ -906,7 +909,9 @@ class ControlPlane:
         if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
             # the state store's lock taken inside a protected store call is an inversion (N4-06)
             self.store._lock = OrderCheckedLock(self.store._lock, self._protected_held, self.mutations)
-        if self.protected_store_of is None and self.protected_root is not None:
+        if self.verification_service is not None and (self.protected_root is not None or self.protected_store_of is not None):
+            raise ValidationError("the protected tests lie with the verification controller's service or here, never both")
+        if self.protected_store_of is None and (self.protected_root is not None or self.verification_service is not None):
             self._persistent_stores: dict[str, Any] = {}
             self._persistent_lock = threading.Lock()         # two threads never load the same file twice
             self.protected_store_of = self._persistent_store
@@ -1502,7 +1507,9 @@ class ControlPlane:
 
     def _recorded_owners(self, project_id: str) -> list[str]:
         """The project's human owners from its own record. While its key is revoked or shredded nobody can read that record: then the
-        owners its newest key status kept (a sealed record of the operations project), so its owner can still reinstate the key."""
+        owners its newest key status kept (a sealed record of the operations project), so its owner can still reinstate the key.
+        V-XB-03: a status from before the owners were kept has no such field (an empty one names nobody). Nothing readable names the
+        owners then, so it is the owners who signed this project's earlier key and hold decisions, under the rule in force then."""
         from asmh.security.api import KeyUnavailable
         try:
             with self.store.read() as u:
@@ -1512,7 +1519,11 @@ class ControlPlane:
         if project is not None:
             return sorted(self._project_owner_ids(project))
         rows = [r for r in self._key_status_rows() if r.get("subject_project") == project_id]
-        return list(rows[-1].get("project_owners") or ()) if rows else []
+        kept = next((r["project_owners"] for r in reversed(rows) if r.get("project_owners") is not None), None)
+        if kept is not None or not rows:
+            return list(kept or ())
+        rows += [r for r in self._security_rows("legal_hold", "legal hold") if r["subject_project"] == project_id]
+        return sorted({str(r["by"]["id"]) for r in rows if (r.get("by") or {}).get("kind") == "human" and r["by"].get("id")})
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None, *, owners: list[str] | None = None) -> str:
@@ -4332,7 +4343,10 @@ class ControlPlane:
             if project_id not in self._persistent_stores:
                 # N4-06: the operator check is decided before each call, never inside it (OperatorDecision)
                 operator = OperatorDecision(project_id, self.operator_allowed)
-                self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
+                if self.verification_service is not None and self.verification_service.project != project_id:
+                    raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
+                self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
+                    operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
                     seal_key=self.protected_seal_key, cipher=cipher), operator=operator)

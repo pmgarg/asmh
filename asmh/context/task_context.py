@@ -455,10 +455,17 @@ _TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
 _STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 _COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
 # V-UC-07: the HTTP answers nearly every web test holds ("200 lines" says nothing of a test). A status that states a decision
-# of its own (409, 422, 429) is not among them. V-WC-03: such a number is common only as a status: where each protected line that holds
-# it speaks of one. `total == 500` is a value like any other.
+# of its own (409, 422, 429) is not among them. V-WC-03, V-XC-05: such a number is common only as a status: wherever the protected text holds
+# it, it is itself compared with one, or handed to a function that names one. `total == 500` is a value like any other, also beside a status.
 _COMMON_NUMBERS = frozenset("200 201 204 301 302 304 400 401 403 404 500 502 503 504".split())
-_SPEAKS_OF_A_STATUS = re.compile(r"status|(?<![a-z])code|http(?!s?://)|abort", re.I)
+_STATUS = r"(?<![A-Za-z0-9_])(?:(?:http|response|resp|res)_?)?(?:status(?:_?code)?|(?:http|response)_?code|(?<!_)code)(?![A-Za-z0-9_])"
+_NUMBER = r"""['"]?(?<![\w.])\d{3}(?![\w.])['"]?"""
+_NUMBERS = rf"""(?:[(\[{{]\s*{_NUMBER}(?:\s*,\s*{_NUMBER})*(?:\s*,)?\s*[)\]}}]|{_NUMBER})"""            # one, or a list of nothing else
+_A_STATUS = re.compile(
+    rf"""{_STATUS}['")\]]*\s*(?:(?:[=!<>]=?=?|:|,|-eq|-ne|(?:not\s+)?in\b|is\b(?:\s+not\b)?)\s*|\.to\w+\(\s*){_NUMBERS}"""   # status == 200, in (200, 201)
+    rf"""|(?<![\w.]){_NUMBERS}\s*(?:[=!]==?|,)\s*[^\s,=<>]*{_STATUS}"""                                           # 200 == r.status
+    rf"""|(?<![A-Za-z0-9])(?:\w*status(?:_?codes?)?|abort|HTTP\w*)\(\s*(?:[\w.]+\s*,\s*)?{_NUMBERS}"""         # abort(404), assertStatus(r, 404)
+    r"""|HTTP/\d(?:\.\d)?\s+\d{3}(?!\w)""", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
 WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
@@ -475,17 +482,18 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
 
     def grams(ts: list[str]) -> set[tuple]:
         return {tuple(ts[i:i + QUOTED_TOKENS]) for i in range(len(ts) - QUOTED_TOKENS + 1)}
+    words = "\n".join(words.splitlines())                                        # whatever ends a line: "\r\n" split a value unseen
     joined = re.sub(r"(?<=[\w-])[ \t]*\n[ \t]*(?=[\w-])", "", words)          # a value may run over the end of a line
     said, pub = tokens(words), "\n".join(public)
     known, open_text = set(tokens(pub)), pub.lower()
-    low, quoted = f"{words}\n{joined}".lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
+    low = f"{words}\n{joined}".lower()
+    quoted = {q.lower() for x in (words, re.sub(r"\s*\n\s*", " ", words)) for _, q in _STRING.findall(x.replace("`", '"'))}
     about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
     mine, open_grams = grams(said), grams(tokens(pub))
     said = [*said, *tokens(joined)]
 
     def common(text: str) -> set[str]:
-        return {n for n in _COMMON_NUMBERS if all(_SPEAKS_OF_A_STATUS.search(line) for line in text.splitlines()
-                                                if n in _TOKEN.findall(line))}
+        return _COMMON_NUMBERS - set(_TOKEN.findall(_A_STATUS.sub(" ", text)))
     for item in protected:
         text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
         for line in text.splitlines():
@@ -554,7 +562,7 @@ class ProtectedSources:
         return [n for n, v in (("protected_tests", self.store_of), ("qa_reference_criteria", self.qa_reference_of),
                                ("grader_material", self.grader_material_of)) if v is None]
 
-    def sources(self, pid: str) -> dict[str, list[str | bytes]]:
+    def _store_of(self, pid: str) -> Any:
         gaps = self.missing()
         if gaps:
             raise PolicyDenied(f"protected-input inventory incomplete for project {pid}: {gaps} not composed (C4)")
@@ -562,6 +570,10 @@ class ProtectedSources:
         if ps is None:
             raise PolicyDenied(f"no protected test store for project {pid}: the protected-input inventory is "
                                "incomplete (C4)")
+        return ps
+
+    def _tests(self, ps: Any, pid: str) -> list[bytes]:
+        """The bodies of a store that is in this process."""
         with self.store.read() as u:
             crits = sorted({c if isinstance(c, str) else c.get("id") for p in u.projections.list("requirement")
                             if p.data.get("project_id") == pid for c in thaw(p.data).get("criteria") or ()} - {None})
@@ -569,14 +581,39 @@ class ProtectedSources:
         for c in crits:
             bodies.update(ps.criterion_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
             bodies.update(ps.blackbox_subset(self.principal, c, purpose="CONTEXT_LEAK_SCAN"))
-        manifest = self._manifest(ps, pid)
-        for t in manifest.get("tests", ()):       # every live test, whatever criterion it was admitted under
+        for t in self._manifest(ps, pid).get("tests", ()):       # every live test, whatever criterion it was admitted under
             h = t["handle"]
             if h not in bodies:
                 bodies[h] = ps.read_body(self.principal, h, purpose="CONTEXT_LEAK_SCAN")
             if _one(bodies[h]) != t["file_digest"]:
                 raise PolicyDenied(f"protected test {h} of project {pid} does not match its manifest digest (C4)")
-        out: dict[str, list[str | bytes]] = {"protected_tests": [bodies[h] for h in sorted(bodies)]}
+        return [bodies[h] for h in sorted(bodies)]
+
+    def read(self, pid: str) -> "ProtectedMaterial":
+        """What a context of the project is compared with now, and the record of it. Owner decision I: a store whose bodies lie with the
+        verification controller's service is asked there; a body never comes here."""
+        ps = self._store_of(pid)
+        if hasattr(ps, "context_leaks"):
+            at, tests, there = ps.context_inventory(), [], ps
+        else:
+            tests, there = self._tests(ps, pid), None
+            at = {"count": len(tests), "digest": material_digest(tests), "suite_digest": ps.suite_digest()}
+        others = self._others(pid, at)
+        inventory = {"protected_tests": {k: at[k] for k in ("count", "digest")},
+                     **{k: {"count": len(v), "digest": material_digest(v)} for k, v in others.items()}}
+        return ProtectedMaterial([*tests, *(x for v in others.values() for x in v)], there, inventory)
+
+    def sources(self, pid: str) -> dict[str, list[str | bytes]]:
+        """Every text itself, for a composition whose store is in this process."""
+        ps = self._store_of(pid)
+        if hasattr(ps, "context_leaks"):
+            raise PolicyDenied(f"the protected tests of project {pid} lie with the verification controller's service: no body leaves it")
+        tests = self._tests(ps, pid)
+        return {"protected_tests": tests, **self._others(pid, {"count": len(tests), "suite_digest": ps.suite_digest()})}
+
+    def _others(self, pid: str, tests: Mapping[str, Any]) -> dict[str, list[str | bytes]]:
+        """The material that is no protected test, compared with the project's declaration; `binding` says what was read."""
+        out: dict[str, list[str | bytes]] = {}
         decl = self.declaration(pid)
         if decl is None and self.require_declaration:
             raise PolicyDenied(f"evaluation project {pid} has no protected-input declaration (record:protected_inputs):"
@@ -595,11 +632,11 @@ class ProtectedSources:
                 raise PolicyDenied(f"protected-input source {name} answered nothing for project {pid} (C4): a "
                                    "source holding no material answers an empty list")
             got = list(got)
-            if decl is not None and dict(decl["data"].get(name) or {}) != {"count": len(got), "digest": _digest(got)}:
+            if decl is not None and dict(decl["data"].get(name) or {}) != {"count": len(got), "digest": material_digest(got)}:
                 raise PolicyDenied(f"protected-input source {name} of project {pid} is not the material the project "
                                    f"declared (record:protected_inputs v{decl['version']}) (C4)")
             out[name] = got
-        self.binding[pid] = {"suite_digest": ps.suite_digest(), "manifest_tests": len(manifest.get("tests", ())),
+        self.binding[pid] = {"suite_digest": tests["suite_digest"], "manifest_tests": tests["count"],
                              "declaration": None if decl is None else {
                                  "id": pid, "version": decl["version"],
                                  "digest": decl["data"].get("declaration_digest"),
@@ -624,10 +661,33 @@ class ProtectedSources:
         return None if p is None else {"version": p.version, "data": thaw(p.data)}
 
     def inventory(self, pid: str) -> dict[str, dict[str, Any]]:
-        return {k: {"count": len(v), "digest": _digest(v)} for k, v in self.sources(pid).items()}
+        return self.read(pid).inventory
 
     def __call__(self, pid: str) -> list[str | bytes]:
         return [x for v in self.sources(pid).values() for x in v]
+
+
+@dataclasses.dataclass(frozen=True)
+class ProtectedMaterial:
+    """Protected texts of a project to compare words with: those held here and, for tests that lie with the verification controller's
+    service, the store that asks it. `inventory`: count and digest per source."""
+    held: Sequence[str | bytes]
+    there: Any = None
+    inventory: Mapping[str, Any] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.held) or self.there is not None
+
+    def leaks(self, texts: Mapping[str, str], public: Sequence[str] = ()) -> list[str]:
+        out = set(protected_leaks(texts, self.held, public))
+        if self.there is not None:
+            out |= set(self.there.context_leaks(texts=dict(texts), public=list(public)))
+        return [ref for ref in texts if ref in out]
+
+    def reveals(self, words: str, public: Sequence[str] = (), *, of: str = "") -> bool:
+        """Whether a person's words quote the material or tell something of it (``words_reveal``)."""
+        return bool(self.leaks({"": words})) or words_reveal(words, self.held, public, of=of) or (
+            self.there is not None and self.there.context_words(words=words, public=list(public), of=of) is not False)
 
 
 PROTECTED_DECLARATION = "protected_inputs"
@@ -647,7 +707,7 @@ def declare_protected_inputs(engine: Any, project_id: str, *, qa_reference: Sequ
     if prj is not None and thaw(prj.data).get("evaluation"):
         raise PolicyDenied(f"evaluation project {project_id}: protected inputs are declared only from authenticated "
                            "records (declare_protected_inputs_from_records), never from a caller's collection (CP17-05)")
-    data = {name: {"count": len(list(v)), "digest": _digest(list(v))}
+    data = {name: {"count": len(list(v)), "digest": material_digest(list(v))}
             for name, v in (("qa_reference_criteria", qa_reference), ("grader_material", grader_material))}
     return engine.put_record(PROTECTED_DECLARATION, project_id, data, project_id=project_id, actor=dict(actor),
                              idempotency_key=idempotency_key, expected_version=0 if p is None else p.version)
@@ -657,7 +717,7 @@ def _one(b: str | bytes) -> str:
     return "sha256:" + hashlib.sha256(b if isinstance(b, (bytes, bytearray)) else str(b).encode()).hexdigest()
 
 
-def _digest(items: Sequence[str | bytes]) -> str:
+def material_digest(items: Sequence[str | bytes]) -> str:
     h = hashlib.sha256()
     for x in items:
         b = x if isinstance(x, (bytes, bytearray)) else str(x).encode()
@@ -856,17 +916,16 @@ class TaskContext:
         return [_json({k: thaw(p.data).get(k) for k in keys if p.data.get(k)}) for p in u.projections.list("requirement")
                 if p.data.get("project_id") == pid and p.state == "APPROVED"]
 
-    def _protected(self, pid: str) -> list[str | bytes]:
-        """Every protected text of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""
-        srcs = getattr(self.protected_of, "sources", None)
-        if srcs is None:
+    def _protected(self, pid: str) -> ProtectedMaterial:
+        """The protected material of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""
+        read = getattr(self.protected_of, "read", None)
+        if read is None:
             self.last_scan = {"project_id": pid, "inventory": None}
-            return list(self.protected_of(pid) or ())
-        got = srcs(pid)                          # the plane's inventory: one read, and a record of what was checked
-        self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
-                                                           for k, v in got.items()},
+            return ProtectedMaterial(list(self.protected_of(pid) or ()))
+        got = read(pid)                          # the plane's inventory: one read, and a record of what was checked
+        self.last_scan = {"project_id": pid, "inventory": got.inventory,
                           "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
-        return [x for v in got.values() for x in v]
+        return got
 
     def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
         """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
@@ -883,7 +942,7 @@ class TaskContext:
         # or a DRAFT, which anyone could have written to launder protected text into a context (checkpoint 13 C4)
         public = [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
                   and "[state: APPROVED]" in i.text.split("\n", 1)[0]]
-        leaks = protected_leaks({i.ref: i.text for i in items}, protected, public)
+        leaks = protected.leaks({i.ref: i.text for i in items}, public)
         if leaks:
             raise PolicyDenied(f"context for project {pid} would carry protected test, reference-criterion or grader "
                                f"material in {leaks} (C4, SR-15): refused")
@@ -1337,7 +1396,7 @@ class TaskContext:
                     protected = None                                         # nothing to compare with: withheld
 
                 def reveals(words: str) -> bool:
-                    return bool(protected_leaks({"": words}, protected)) or words_reveal(words, protected, public, of=said)
+                    return protected.reveals(words, public, of=said)
                 if protected is None or reveals(said):
                     rest = None if protected is None else without_revealing(said, reveals)
                     i = dataclasses.replace(i, text=f"{head}\n{rest}" if rest is not None else

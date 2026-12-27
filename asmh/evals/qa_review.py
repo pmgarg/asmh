@@ -11,12 +11,17 @@ CP33-IR04), in the pattern of the requirement and source reviews (files on the r
    packet and requirements recomputed from committed state, and every check of the suite present and unchanged.
    The suite supplements the product's build, installation, port and source checks (the manifest holds the packaging journey and
    the source review of every prohibition; the protected tests stay as they are); it replaces none of them.
+   A manifest that changes or drops an obligation of an earlier one is registered only when a person who did not write it approved
+   that (FR-POL-06, CR-0091). The signed answer then stays and ``replacement-request.json`` lies beside it: another QA reviewer
+   checks and answers it on their own machine (:func:`approve`) with ``replacement-approval.json``, or an owner signs the owner
+   operation QA_REPLACEMENT / approve. The protected registers must say that the two keys belong to two people.
 3. **QA verdict.** After the run :func:`verdict_packet` names exactly what was delivered and what proves it; the QA person signs
    PASS or FAIL for that packet, and :func:`verdict_problems` checks it. No verdict is ever derived from a green run.
 
 A refused answer is moved aside with its reason and the project keeps waiting for a person. Nothing here holds or makes a key.
 
   python -m asmh.evals.qa_review answer  --packet P --suite S --identity ID --key K --use USE --out decision.json
+  python -m asmh.evals.qa_review approve --packet replacement-request.json --identity ID --key K --use USE --out replacement-approval.json
   python -m asmh.evals.qa_review verdict --packet V --identity ID --key K --use USE --out verdict.json
   python -m asmh.evals.qa_review check-verdict --packet V --verdict F --register qa-signers.json
 """
@@ -32,14 +37,16 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
-from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, write_json_atomic
-from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
-                             replaced_obligations, sign_attestation, verdict_body, verify_attestation)
+from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic
+from asmh.verify.api import (CONTROLLER, REPLACEMENT_REQUEST_FORMAT, VERDICT_FORMAT, QaSignerRegister, ReplacementApprovalNeeded,
+                             manifest_obligations, parse_public_key, project_attestation_body, replaced_obligations,
+                             replacement_approval_body, sign_attestation, template_digest, verdict_body, verify_attestation)
 
 SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
 CORRECTION_FILE = "correction-packet.json"
+REPLACEMENT_FILE, APPROVAL_FILE, APPROVAL_REFUSAL_FILE = "replacement-request.json", "replacement-approval.json", "approval-refused.txt"
 VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
 CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)\Z")
@@ -254,16 +261,44 @@ class QaManifestChannel:
             if why:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
-                                   require_use=self.require_use)
+                                   require_use=self.require_use, approval=self._approval(d))
+        except ReplacementApprovalNeeded as exc:                 # the person's answer is in order: it stays until another one approves
+            return out + self._wait_for_approval(d, exc)
         except Unavailable:                 # an outage is no fault of the person's answer: it stays and is read next round
             raise
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
+            (d / REPLACEMENT_FILE).unlink(missing_ok=True)       # its approval is not asked for any more
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
-        if (asked := placed(pf, self.log)) is not None:
-            move_aside(pf, asked[0], "answered")          # nothing is asked any more; a changed design asks again
+        for x in (REPLACEMENT_FILE, APPROVAL_FILE, PACKET_FILE):       # nothing is asked any more; a changed design asks again
+            if (there := placed(d / x, self.log)) is not None:
+                move_aside(d / x, there[0], "answered")
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
+
+    def _approval(self, d: Path) -> Any:
+        """The approval file as it lies there: something that is no JSON object is refused like any other that proves nothing, once it is
+        not being copied any more. One that cannot be read is said and waits."""
+        got = placed(d / APPROVAL_FILE, self.log)
+        if got is None:
+            return None
+        try:
+            return json.loads(got[0].decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None if settling(d / APPROVAL_FILE, *got) else {}
+
+    def _wait_for_approval(self, d: Path, exc: ReplacementApprovalNeeded) -> list[str]:
+        out, rf, af = [], d / REPLACEMENT_FILE, d / APPROVAL_FILE
+        if exc.refused:
+            refuse_aside(af, af.read_bytes(), "; ".join(exc.refused)[:2000], d / APPROVAL_REFUSAL_FILE)
+            out.append(f"the approval of the QA replacement was refused; the reason is in {APPROVAL_REFUSAL_FILE} beside it")
+        if not holds(rf, exc.request):
+            write_json_atomic(rf, exc.request)
+            self.log(f"APPROVAL NEEDED: {rf}: another person than {exc.request['author']['identity']} approves what the signed QA manifest "
+                     f"replaces (asmh.evals.qa_review approve, or the owner operation QA_REPLACEMENT approve, target "
+                     f"signed={exc.request['signed_manifest']})")
+            out.append(f"the signed QA manifest waits for an independent approval of {len(exc.request['replaced'])} replacements")
+        return out
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
         if pv.qa_packet(project_id) is None:
@@ -275,6 +310,9 @@ class QaManifestChannel:
         outage = pv.signers_outage()
         if outage is not None:
             return [{"kind": "QA_SIGNER_REGISTER", "action": f"nothing to sign: the run waits for the register ({outage})"}]
+        d = self.folder(project_id)
+        if (d / DECISION_FILE).is_file() and (d / REPLACEMENT_FILE).is_file():
+            return [{"kind": "QA_REPLACEMENT", "action": f"a person who did not write the QA manifest approves what it replaces ({REPLACEMENT_FILE})"}]
         if not open_:
             return []
         return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
@@ -415,11 +453,67 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
                                                 "checks": [c["id"] for c in checks]})
     changed = "".join(f"  {r['obligation']} is replaced by {', '.join(r['by'])}: {r['reason']}\n"
                       for r in manifest.get("replacements") or [])
-    _confirm(body, ask, (f"Changed since your earlier manifest, and replaced by your decision:\n{changed}" if changed else "")
+    _confirm(body, ask, ("Changed since the earlier manifest. Another person than you must approve these replacements before the "
+                         f"manifest is registered:\n{changed}" if changed else "")
                         + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
                         f"source review), {len(cli)} packaging criteria by the build and install journey, "
                         f"{len(packet['prohibitions'])} prohibitions by the source review.")
     return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}
+
+
+def request_problems(request: Mapping) -> list[str]:
+    """Why the runner's replacement request does not show what its QA author signed (checked on the approver's own machine: the
+    approver signs the digest of that body, so every shown obligation must follow from it)."""
+    if request.get("format") != REPLACEMENT_REQUEST_FORMAT:
+        return ["not a replacement request"]
+    body, m, packet, rows = request["signed_body"], request["manifest"], request["packet"], request["replaced"]
+    out = []
+    if record_digest(body) != request["signed_manifest"] or body["project_id"] != request["project_id"]:
+        out.append("the signed body is not the one the approval would name")
+    if template_digest(m) != body["manifest_digest"]:
+        out.append("the manifest shown is not the one its author signed")
+    if record_digest(packet) != body["packet_digest"]:
+        out.append("the packet shown is not the one its author answered")
+    if body["qa"] != request["author"]:
+        out.append("it names another author than the signature")
+    new, old = {o["id"]: o for o in [*m["journeys"], *(m.get("checks") or [])]}, {}
+    for p in packet.get("previous") or []:
+        old.setdefault(p["id"], []).append((p["version"], p["content"]))
+    if not rows:                 # one left out here is refused by the plane: the approval names exactly what is shown
+        out.append("it shows no replacement")
+    for r in rows:
+        shown = sorted((b["version"], next(o["content"] for o in manifest_obligations({"checks": [b["obligation"]]}, 0))) for b in r["before"])
+        if shown != sorted(old.get(r["obligation"], [])):
+            out.append(f"{r['obligation']} is not shown as it was")
+        listed = [(sorted(x["by"]), str(x.get("reason") or "")) for x in m["replacements"] if x["obligation"] == r["obligation"]]
+        if listed != [(r["by"], r["reason"])] or r["after"] != [new.get(b) for b in r["by"]]:
+            out.append(f"{r['obligation']} is not shown with what replaces it")
+    return out
+
+
+def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
+            ask: Callable[[str], str] = _tty) -> dict:
+    """Another QA reviewer's signed approval of what a colleague's signed manifest replaces (CR-0091)."""
+    try:
+        why = request_problems(request)
+    except (KeyError, TypeError, AttributeError, StopIteration) as e:
+        why = [f"the request is malformed ({type(e).__name__})"]
+    if not why and request["author"]["identity"] == identity:
+        why = [f"{identity} wrote the replacement: its author never approves it"]
+    if why:
+        raise PolicyDenied("not to be approved: " + "; ".join(why))
+    text = "".join(f"\n{r['obligation']} is replaced by {', '.join(r['by'])}\n  the author's reason: {r['reason']}\n"
+                   + "".join(f"  as it was (v{b['version']}): {json.dumps(b['obligation'], ensure_ascii=False, sort_keys=True)}\n" for b in r["before"])
+                   + "".join(f"  now: {json.dumps(o, ensure_ascii=False, sort_keys=True)}\n" for o in r["after"]) for r in request["replaced"])
+    note = ""
+    while not (reason := ask(f"{note}{text}\nYou did not write this manifest; {request['author']['identity']} did. If each new check still shows "
+                             "what the old one had to show, say why the replacement is right (Ctrl-C signs nothing) ").strip()):
+        note = "\n>>> Not taken: an approval states its reason.\n"
+    body = replacement_approval_body(project_id=request["project_id"], signed_manifest=request["signed_manifest"],
+                                     replaced=[r["obligation"] for r in request["replaced"]], reason=reason, qa_identity=identity,
+                                     key_id=key_id, approved_at=_now(), use=use)
+    _confirm(body, ask, f"You approve {len(body['replaced'])} replacements in the manifest {request['author']['identity']} signed.")
+    return dict(sign(body))
 
 
 def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
@@ -465,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m asmh.evals.qa_review", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("answer", "verdict"):
+    for name in ("answer", "approve", "verdict"):
         p = sub.add_parser(name)
         for x in ("--packet", "--identity", "--key", "--use", "--out", *(("--suite",) if name == "answer" else ())):
             p.add_argument(x, required=True)
@@ -484,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if why else 0
         key = Path(a.key).expanduser()
         who = {"identity": a.identity, "key_id": key_id_of(key), "use": a.use, "sign": lambda body: signed_with(body, key)}
-        got = decide(packet, **who) if a.cmd == "verdict" else answer(
+        got = decide(packet, **who) if a.cmd == "verdict" else approve(packet, **who) if a.cmd == "approve" else answer(
             packet, load_suite(a.suite), **who, replaced=json.loads(Path(a.replacements).read_text(encoding="utf-8")) if a.replacements else ())
         write_json_atomic(Path(a.out), got)
         print(f"signed: {a.out}")
@@ -498,5 +592,5 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["QaManifestChannel", "answer", "build_manifest", "decide", "key_id_of", "load_suite", "readiness_problems", "signed_with",
+__all__ = ["QaManifestChannel", "answer", "approve", "build_manifest", "decide", "key_id_of", "load_suite", "readiness_problems", "request_problems", "signed_with",
            "suite_checks", "suite_problems", "verdict_packet", "verdict_problems"]
