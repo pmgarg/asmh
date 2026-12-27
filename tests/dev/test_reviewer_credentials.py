@@ -211,6 +211,24 @@ def test_register_rules(env):
         ReviewerTrust(env["register"], [load_credential(stranger)])
 
 
+def test_the_register_both_phases_read_may_hold_a_security_approver(env):
+    """FR-09-2: phase 1 refused the whole file, and with it every signature of the owner. The role still has its separation."""
+    from asmh.evals.reviewers import EVALUATION_SERVICE, OWNER_APPROVER, SECURITY_APPROVER
+    def entry(n, role, who):
+        return {**env["rev_e"], "identity": who, "role": role, "key_id": "hmac-sha256:" + n * 32}
+    mine = entry("b", SECURITY_APPROVER, "second-person")
+    path = env["tmp"] / "both.json"
+    path.write_text(json.dumps(ReviewerRegister([entry("a", OWNER_APPROVER, "the-owner"), mine]).dump()))
+    assert ReviewerRegister.load(path).active("the-owner", OWNER_APPROVER)
+    for role in (OWNER_APPROVER, EVALUATION_SERVICE):
+        with pytest.raises(ValidationError, match="separate signers"):
+            ReviewerRegister([mine, entry("c", role, "Second-Person")])
+    with pytest.raises(PolicyDenied, match="security approver is a human"):
+        ReviewerRegister([entry("d", SECURITY_APPROVER, "asmh-eval-operator")])
+    with pytest.raises(ValidationError, match="role must be one of"):
+        ReviewerRegister([entry("e", "SOME_NEW_ROLE", "somebody")])
+
+
 def test_non_relevant_verdict_is_signed_but_admits_nothing(env):
     s = signed(env, verdict="CHANGES_REQUIRED")
     att = verify_record(s, registry(), env["trust"])
