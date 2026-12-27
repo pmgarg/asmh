@@ -418,12 +418,13 @@ def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
     files = {name: Path(doc["signer"]["state"]).parent / f for name, f in WRAPPING_KEYS.items()}
     nexts, renewed = {name: p.with_name(p.name + STAGED) for name, p in files.items()}, ETC / RENEWED
     whose = {name: _owner_of_key(p) for name, p in files.items()}
-    if not renewed.exists() and set(whose.values()) == {signer.pw_uid} and (left := [p for p in nexts.values() if os.path.lexists(p)]):
-        # a renewal that did not end, then the old keys put back: what is stored may be under these, under the new ones, or in part under each (V-OBB-04)
-        both = " ".join(map(str, files.values()))
-        raise Refused(f"an earlier renewal of the keys did not come to its end ({' and '.join(map(str, left))} still wait), and what is stored may be "
-                      f"partly under the new keys: nothing was changed. Do not remove a file. Run `sudo chown {runner.pw_name} {both}`, then this "
-                      "command again: the renewal goes on where it stopped, and the new keys take their place")
+    if not renewed.exists() and set(whose.values()) == {signer.pw_uid} and any(os.path.lexists(p) for p in nexts.values()):
+        # A renewal that did not end, then the old keys put back (`recover-keys`): what is stored may be under them, under the new ones, or in part
+        # under each. So it goes on to its end, which leaves what is under the new keys as it is (V-OBB-04). It reads the old keys as the runner's
+        # user, who had them before, and they are replaced below.
+        for p in files.values():
+            _hand_back(p, signer.pw_uid, runner)
+        whose = dict.fromkeys(files, runner.pw_uid)
     if not renewed.exists() and set(whose.values()) != {signer.pw_uid}:
         master, custodian = whose["kms_master_key_file"], whose["kms_custodian_key_file"]
         used = Path(doc["controller"]["state"]).parent / "data/kms.sqlite"
@@ -451,6 +452,18 @@ def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
     renewed.unlink(missing_ok=True)
     print(f"the wrapping keys are {signer.pw_name}'s alone; restart the services: {Path(__file__).name} start\n"
           "Now make the copy of the keys (tools/restore.md, \"Before a paid run\"). A copy from before this step does not open what is written now.")
+
+
+def _hand_back(path: Path, owner: int, to: pwd.struct_passwd) -> None:
+    """The very file that was looked at, never what a link or another name in its place leads to: the runner's user can write beside it."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_uid, st.st_size, st.st_nlink) != (owner, KEY_BYTES, 1):
+            raise Refused(f"{path} is not the key file it was a moment ago: look who changed it, then run this again")
+        os.fchown(fd, to.pw_uid, to.pw_gid)
+    finally:
+        os.close(fd)
 
 
 def _owner_of_key(path: Path) -> int | None:
