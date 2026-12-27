@@ -620,6 +620,11 @@ def is_resume(ledger_run: str) -> bool:
     return TR.continuation_of(ledger_run)[1] > 0
 
 
+def whole_budget(ledger_run: str, dispatch_usd: float) -> float:
+    """The whole trial's budget: ASMH_MODEL_BUDGET_USD is only what this generation may spend (V-P1B-01)."""
+    return TR.whole_budget(run_state(ledger_run), reservation_id=ledger_run, dispatch_budget_usd=dispatch_usd)
+
+
 def run_state(ledger_run: str) -> Path:
     """Checkpoint 19 review CP19-01: the whole state of one real-model trial stays on the runner, keyed by its BASE
     ledger reservation, so a trial that waits for a person can be resumed by a later job: the SQLite state store, B's
@@ -932,7 +937,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     owner_trust, owner_bundle, activation = owner_signed_policy()
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
-    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), budget, "tests/dev/kvm_real_model_trial.py" if acceptance is None
+    whole = whole_budget(ledger_run, budget)
+    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), whole, "tests/dev/kvm_real_model_trial.py" if acceptance is None
                                              else "tests/dev/kvm_real_e07_trial.py", MODEL_ID,
                                              {"request": request_variant()}))
     PC.with_deployed_keys(require_protected_runner)
@@ -940,7 +946,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     prechecks = None
     if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
         PC.require_qualified_verifier(PC.ServiceExecutor())
-        prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=budget, prices=model_prices(),
+        prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=whole, allowance_usd=budget, prices=model_prices(),
                                            protocol=protocol)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:

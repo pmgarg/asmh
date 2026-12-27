@@ -22,6 +22,7 @@ trial's state. No program of that account can have a result signed that the serv
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -432,11 +433,13 @@ def _controller_answers(session: Any) -> None:
         raise PolicyDenied(f"it runs candidates as {ran}, not in microVMs")
 
 
-def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None) -> dict:
+def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None,
+                  allowance_usd: float | None = None) -> dict:
     """USD 0, before a protected trial opens: signer, verification controller and broker run this checkout's code under users of their own, this account cannot
     reach their keys, has none of the known ways to root and holds no provider key itself; the broker would take these prices, this
     budget and the owner's protocol, and has the rest of the budget left; the controller runs candidates in microVMs; and all three answer
-    over their real connections."""
+    over their real connections. `budget_usd` is the whole trial's, as the broker keeps it over all generations (V-P1B-01); `allowance_usd`
+    what this one may spend, which must be left there too."""
     from asmh.security import zones
     from asmh.security.broker_zone import open_broker
     problems = zones.separation_problems(zones.DEPLOYMENT, checkout=ROOT)
@@ -458,6 +461,9 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
             uids[name] = session.uid
             if name == "broker" and not session.answer["upstream"]:
                 problems.append("the broker service does not speak with the provider: a stand-in answers")
+            if name == "broker" and (left := session.answer["limit_usd"] - session.answer["spent_usd"]) < (allowance_usd or 0.0) - 1e-4:
+                problems.append(f"the broker's books leave USD {left:.4f} of this trial's budget, and this generation wants USD {allowance_usd}: "
+                                f"start it again with a budget of at most USD {math.floor(left * 100 + 1e-6) / 100:.2f}")
             try:
                 answers(session)
             except (AsmhError, OSError) as e:
@@ -496,10 +502,10 @@ def _github(url: str) -> Any:
         return json.loads(r.read(20_000_000))
 
 
-def protected_prechecks(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol: Any) -> dict:
-    """Everything of decision 12 that is asked before a protected trial opens, cheapest first; for the trial's report."""
+def protected_prechecks(*, reservation: str, budget_usd: float, allowance_usd: float, prices: Mapping[str, Any], protocol: Any) -> dict:
+    """Everything of decision 12 that is asked before a protected trial opens, cheapest first; for the trial's report. The two amounts: require_zones."""
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
-    return {"separation": require_zones(reservation=reservation, budget_usd=budget_usd, prices=prices,
+    return {"separation": require_zones(reservation=reservation, budget_usd=budget_usd, allowance_usd=allowance_usd, prices=prices,
                                         protocol_review=getattr(protocol, "record", None)),
             "sandbox_proof": require_sandbox_proof(commit), "security_boundaries": demonstrate_boundaries()}
 

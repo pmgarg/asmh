@@ -61,9 +61,10 @@ REPORT: dict[str, Any] = {"stages": {}, "boundaries": {}}
 
 
 def paid_model() -> tuple[str, float]:
-    """The model and budget of the paid run this preflight guards (the paid step's own environment names)."""
+    """The model of the paid run this preflight guards and the budget of its whole TRIAL, of which a task has its share in every
+    generation (V-P1B-05); without that one, what this generation may spend (the paid step's own ASMH_MODEL_BUDGET_USD)."""
     return (os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5",
-            float(os.environ.get("ASMH_MODEL_BUDGET_USD") or 10.0))
+            float(os.environ.get("ASMH_TRIAL_BUDGET_USD") or os.environ.get("ASMH_MODEL_BUDGET_USD") or 10.0))
 
 
 def paid_route(budget_usd: float):
@@ -874,7 +875,7 @@ def test_the_first_call_of_every_stage_fits_the_paid_task_budget(project):
             table[m][stage] = round(reservation_usd(size, max_tokens, m, rec.get("write_factor")), 4)
     out = table[model]
     REPORT["boundaries"]["first_call_reservation"] = {
-        "model": model, "budget_usd": budget, "task_budget_usd": round(TASK_SHARE * budget, 2),
+        "model": model, "budget_usd": budget, "allowance_usd": float(os.environ.get("ASMH_MODEL_BUDGET_USD") or budget), "task_budget_usd": round(TASK_SHARE * budget, 2),
         "max_usd": max(out.values()), "by_model_max_usd": {m: max(v.values()) for m, v in table.items()},
         "min_budget_usd_by_model": {m: round(max(v.values()) / TASK_SHARE, 2) for m, v in table.items()}}
     too_big = {s: u for s, u in out.items() if u > TASK_SHARE * budget}
@@ -906,3 +907,36 @@ def test_the_strict_gate_needs_the_dispatchs_model_and_budget_and_judges_only_th
     (f,) = T.findings(report("claude-opus-5-5", 3.0))
     assert f.startswith("first_call_reservation: claude-opus-5-5 needs a budget of at least USD 4.95")
     assert T.findings(report("claude-opus-5-5", 10.0)) == []
+
+
+@pytest.mark.parametrize("spent", [0, 1.5, 2.5, 4, 4.9])
+def test_a_resumed_trial_is_measured_by_its_whole_budget_and_told_what_is_left(monkeypatch, capsys, tmp_path, spent):
+    """V-P1B-05: a USD 5 trial whose dearest first call reserves USD 2.05 (a task has 60% of 5) goes on whatever it has spent; a rest
+    below that call is a note, because a trial that only waited for a person needs no agent run."""
+    import tools.scale_preflight as T
+    for k, v in {"ASMH_MODEL_ID": "claude-sonnet-5-5", "ASMH_MODEL_BUDGET_USD": str(5 - spent), "ASMH_TRIAL_BUDGET_USD": "5"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setitem(REPORT, "stages", {s: {"first_gateway_bytes": 1000, "write_factor": 1.0} for s in STAGES})
+    monkeypatch.setitem(REPORT, "boundaries", {})
+    monkeypatch.setitem(globals(), "reservation_usd", lambda *a: 2.05)
+    test_the_first_call_of_every_stage_fits_the_paid_task_budget({"bundles": {}})
+    path = tmp_path / "r.json"
+
+    def run(cmd, **kw):
+        path.write_text(json.dumps({"stages": {}, "boundaries": REPORT["boundaries"]}))
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(T.subprocess, "run", run)
+    assert T.main(["--strict", "--report", str(path)]) == 0
+    assert ("NOTE: " in capsys.readouterr().out) is (5 - spent < 2.05)
+    monkeypatch.setenv("ASMH_TRIAL_BUDGET_USD", "3")                      # a trial that is too small from the start stays refused
+    with pytest.raises(AssertionError, match="reserves more than the task budget"):
+        test_the_first_call_of_every_stage_fits_the_paid_task_budget({"bundles": {}})
+
+
+@pytest.mark.parametrize("whole", ["1", "nan", "inf", "x", "0"])
+def test_a_trial_budget_below_this_generations_allowance_stops_the_strict_gate(monkeypatch, capsys, whole):
+    import tools.scale_preflight as T
+    for k, v in {"ASMH_MODEL_ID": "claude-sonnet-5-5", "ASMH_MODEL_BUDGET_USD": "3", "ASMH_TRIAL_BUDGET_USD": whole}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(T.subprocess, "run", lambda *a, **kw: pytest.fail("measured with a wrong budget"))
+    assert T.main(["--strict"]) == 2 and "ASMH_TRIAL_BUDGET_USD" in capsys.readouterr().out
