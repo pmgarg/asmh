@@ -26,6 +26,8 @@ Usage: python -P -s /runner/inproc_runner.py <pythonpath colon list relative to 
 """
 import builtins
 import collections
+import contextlib
+import dis
 import importlib.abc
 import importlib.machinery
 import json
@@ -94,8 +96,11 @@ _OPERATORS = frozenset(n for t in (*FIXED, *CHANGING, complex, memoryview) for n
     *(f"__i{n}__" for n in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "lshift", "rshift", "and", "or", "xor"))}
 
 
+_order_of, _space_of = type.__dict__["__mro__"].__get__, type.__dict__["__dict__"].__get__          # as Python reads them, past a metaclass
+
+
 def _owner(cls, name):
-    return next((c for c in cls.__mro__ if name in vars(c)), None)
+    return next((c for c in _order_of(cls) if name in _space_of(c)), None)
 
 
 class _Derives:
@@ -108,8 +113,8 @@ class _Derives:
         every one that is asked by name (an operator is not)."""
         known = self.__dict__.setdefault("_bases", {})
         if id(cls) not in known:
-            of = next((c for c in cls.__mro__ if any(c is b for b in (*self.changing, *self.fixed))), None)
-            every = of and not isinstance(vars(_owner(cls, "__getattribute__"))["__getattribute__"], types.WrapperDescriptorType)
+            of = next((c for c in _order_of(cls) if any(c is b for b in (*self.changing, *self.fixed))), None)
+            every = of and not isinstance(_space_of(_owner(cls, "__getattribute__"))["__getattribute__"], types.WrapperDescriptorType)
             own = of and sorted(n for n in {*dir(of), *_OPERATORS} if _owner(cls, n) is not _owner(of, n) or every and not n.startswith("__"))
             known[id(cls)] = (cls, of and (of, own))
         return known[id(cls)][1]
@@ -119,6 +124,8 @@ class _Derives:
         found = None if isinstance(obj, type) else self.base_of(type(obj))
         if found is None:
             return {}
+        with contextlib.suppress(AttributeError):                # what stands on the object itself hides the class's
+            found = found[0], sorted({*found[1], *(n for n in object.__getattribute__(obj, "__dict__") if n in dir(found[0]) and not n.startswith("__"))})
         out = {"base": found[0].__name__, "own": found[1]}
         if found[0] in self.changing:
             return out
@@ -279,9 +286,9 @@ class _Remote:
                        and isinstance(getattr(builtins, b, None), type)) or (Exception,)
             bs = tuple(b for b in bs if not any(b is not o and issubclass(o, b) for o in bs)) or (Exception,)
             try:
-                self.exc_types[name] = type(qual or "CandidateError", bs, {"__module__": mod or "candidate"})
+                self.exc_types[name] = type(qual or "CandidateError", bs, {"__module__": mod or "candidate", "__getattr__": no_field})
             except TypeError:
-                self.exc_types[name] = type(qual or "CandidateError", (Exception,), {"__module__": mod or "candidate"})
+                self.exc_types[name] = type(qual or "CandidateError", (Exception,), {"__module__": mod or "candidate", "__getattr__": no_field})
         return self.exc_types[name]
 
     def enc(self, v, depth=0):
@@ -307,7 +314,7 @@ class _Remote:
             return {"$t": t.__name__, "v": [self.enc(x, depth + 1) for x in v]}
         if t is dict:
             return {"$t": "dict", "v": [[self.enc(k, depth + 1), self.enc(x, depth + 1)] for k, x in v.items()]}
-        raise TypeError(f"cannot pass a {t.__name__} to candidate code (plain data only)")
+        raise TypeError(f"cannot pass a {t.__name__} to candidate code (plain data only; a path as str(path))")
 
     def dec(self, v):
         if isinstance(v, list):
@@ -327,8 +334,29 @@ class _Remote:
         return self.ask({"op": "value", "ref": rid})
 
 
-def _refuse(*_a, **_k):
-    raise TypeError("a candidate object is not a value: compare its plain attributes or return values instead")
+def no_field(error, name):
+    """`__getattr__` of an exception of the candidate's: only its type and its text are known here."""
+    raise AttributeError(f"{type(error).__name__!r} object has no attribute {name!r} here: of an exception that the product raised, compare the type and "
+                         "the text (str(e.value)), or let the product return the field")
+
+
+def _refusal(why):
+    def refuse(*_a, **_k):
+        raise TypeError(why)
+    return refuse
+
+
+_refuse = _refusal("an object of the product's is not a value: compare its plain fields (`x.name == ...`, `.value` of an enum member) or what its "
+                   "methods return")
+
+
+def _refused(name):
+    """The refusal of `name` where the class of a derived value made it its own."""
+    if name.startswith("__"):
+        return _refusal(f"the product's class has a `{name}` of its own, which decides no test: compare plain data taken from the value "
+                        "(`str(x)`, `int(x)`, `list(x)`, `dict(x)`, `x[key]`, `len(x)`)")
+    return _refusal(f"the product's own `{name}` answers yes or no, or with an object, which decides no test: compare the value "
+                    "itself (`x == ...`) or an item (`x[key]`)")
 
 
 class RemoteObject:
@@ -361,6 +389,7 @@ class RemoteObject:
         return f"<candidate {object.__getattribute__(self, '_kind')} {object.__getattribute__(self, '_name')}>"
 
     __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __bool__ = __hash__ = __contains__ = _refuse
+    __copy__ = __deepcopy__ = _refusal("an object of the product's is not copied in a test: copy plain data taken from it (`dict(x)`, `list(x)`)")
 
 
 # ------------------------------------------------------------------ parent side: values of a derived type (V-P0-01)
@@ -391,40 +420,90 @@ def _yes_or_no(name):
     return name in _YES_OR_NO or name.startswith("is") and not name.startswith("iso")               # isoformat() is text
 
 
-def _word(got, name):
-    """What a method that the class made its own answered: data. A yes, a no or a class is refused, whatever the method was (V-QAA-02, V-PAA-01).
-    A method that gives an item of a dict or list may give an object of the candidate's; from any other such an object can only be gone through,
-    since what it says of itself would be the product's word again."""
+def _data(got, no, inside=True):
+    """What the class of a text, a number or a date answers itself: data, at any depth. Such a value holds no yes, no class and no object of the
+    candidate's, so an answer that brings one is the product's word (V-QAA-02, V-PAA-01, V-RCB-01). An answer that is itself an object can be gone
+    through, for data."""
     if isinstance(got, (bool, type, types.ModuleType)):
-        _refuse()
-    if name in _ITEM or not isinstance(got, RemoteObject) or hasattr(type(got), "_of"):
+        no()
+    if isinstance(got, (list, tuple, set, frozenset, dict)) and not isinstance(got, (RemoteObject, Value)):
+        kind = type(got)
+        return {_data(k, no): _data(v, no) for k, v in got.items()} if kind is dict else kind(_data(v, no) for v in got)
+    if hasattr(type(got), "_of") or isinstance(got, (tuple, frozenset)):                 # a derived list, dict, tuple ...
+        plain = _data(type(got)._plain(got), no)
+        return plain if type(got)._speaks else got
+    if not isinstance(got, RemoteObject):
         return got
-
-    def none(self, attr):
-        raise AttributeError(attr)
-    return _made(got, "__getattr__", none, {"__call__": _refuse, "__getitem__": _refuse, "__contains__": lambda self, x: x in list(self)})
+    return no() if inside else _through(got, no, no)
 
 
-def _made(handle, name, f, more=()):
-    """The same object of the candidate's, on whose handle `name` is `f`."""
-    kind = type(type(handle).__name__, (type(handle),), {"__slots__": (), "__module__": "candidate", name: f, **dict(more)})
+def _through(handle, no, call, inner=None):
+    """An object that a method answered with: it can be gone through, and nothing else is asked of it, since what it says of itself would be the
+    product's word again. With `inner`, for what comes out of it."""
+    each = inner or (lambda x: _data(x, no))
+    of = type(handle)
+
+    def none(self, name):
+        raise AttributeError(f"{name}: a method of the standard type that the product's class made its own answered with an object of the product's, "
+                             "which decides no test: compare the value itself (`x == ...`)")
+    return _made(handle, {"__getattr__": none, "__call__": call, "__iter__": lambda self: map(each, of.__iter__(self)),
+                          "__contains__": lambda self, x: x in list(self), **{n: no for n in ("__getitem__", "__len__", "__enter__")},
+                          **({"__next__": lambda self: each(of.__next__(self))} if hasattr(of, "__next__") else {})})
+
+
+def _made(handle, space):
+    """The same object of the candidate's, whose handle has the methods of `space`."""
+    kind = type(type(handle).__name__, (type(handle),), {"__slots__": (), "__module__": "candidate", **space})
     return kind(*(object.__getattribute__(handle, n) for n in RemoteObject.__slots__))
 
 
-def _own(name, getattr_):
+def _dropped():
+    """Whether the test goes on without the answer of the call that led here (`tags.add("b")` as a line of its own)."""
+    frame = sys._getframe(3)
+    code, at = frame.f_code.co_code, frame.f_lasti + 2
+    while at < len(code) and code[at] == 0:                       # the room Python keeps after a call for itself
+        at += 2
+    return at < len(code) and code[at] == dis.opmap["POP_TOP"]
+
+
+class _Unread:
+    """The place of an answer that nobody reads."""
+
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __bool__ = __hash__ = __getattr__ = _refusal("an answer of the product's own method that decides no test")
+
+
+def _word(got, name, single):
+    """What a method that the class made its own answered. Of a `single` value (a text, a number, a date) it is data. A list, dict, set or tuple
+    hands on what it holds, as its `[]` does: `get`, `pop` and `setdefault` give an item, whatever it is, and what stands inside an answer is the
+    product's own. Any other yes, no or class is refused, but not where nobody reads it (V-RCB-02)."""
+    no = _refused(name)
+    if not single and name in _ITEM:
+        return got
+    if isinstance(got, (bool, type, types.ModuleType)):
+        return _Unread() if _dropped() else no()
+    if single:
+        return _data(got, no, False)
+    return got if not isinstance(got, RemoteObject) or hasattr(type(got), "_of") else _through(got, no, no, lambda x: x)
+
+
+def _own(name, getattr_, single=False):
     """An attribute of the standard type that the class made its own. One that answers yes or no is refused without a look at what it is: the
     candidate says what it is. Any other is asked, and whatever comes back can be called for a `_word` only, not for more."""
+    no = _refused(name)
     if _yes_or_no(name):
-        return _refuse
+        return no
 
     def ask(self):
         out = getattr_(self, name)
         if not callable(out):
-            return out
+            return _data(out, no, False) if single else out
         call = type(out).__call__
-        if isinstance(out, RemoteObject):
-            return _made(out, "__call__", lambda self, *args, **kwargs: _word(call(self, *args, **kwargs), name))
-        return lambda *args, **kwargs: _word(call(out, *args, **kwargs), name)
+        if not isinstance(out, RemoteObject):
+            return lambda *args, **kwargs: _word(call(out, *args, **kwargs), name, single)
+
+        def answer(self, *args, **kwargs):
+            return _word(call(self, *args, **kwargs), name, single)
+        return _through(out, no, answer) if single else _made(out, {"__call__": answer})
     return property(ask)
 
 
@@ -451,9 +530,15 @@ class Value:
         raise AttributeError(name)
 
 
+def _speaks(own):
+    """Whether a list, dict, set or tuple of the class answers for itself what else its data answers."""
+    return any(n in ("__getitem__", "__iter__", "__len__") or n not in _QUIET and not n.startswith("__") for n in own)
+
+
 def _value_type(handle, of, own, name):
-    getattr_ = _defined(handle, "__getattr__")
-    space = {"__module__": "candidate", "__getattr__": _others(own, getattr_), "__doc__": property(lambda self: getattr_(self, "__doc__"))}
+    getattr_, single = _defined(handle, "__getattr__"), not issubclass(of, (tuple, frozenset))
+    space = {"__module__": "candidate", "_speaks": _speaks(own), "_plain": lambda self: of(of.__iter__(self)),
+             "__getattr__": _others(own, getattr_), "__doc__": property(lambda self: getattr_(self, "__doc__"))}
     ask = _defined(handle, "__setattr__") or Value.__setattr__
     # a standard type written in Python (Fraction) sets its own while it is made
     space["__setattr__"] = lambda self, n, v: ask(self, n, v) if "_rid" in vars(self) else object.__setattr__(self, n, v)
@@ -462,14 +547,18 @@ def _value_type(handle, of, own, name):
     for n in own:
         if n in _ASKED:
             space[n] = _asked(n)
+            if single and n == "__getitem__":
+                space[n] = lambda self, key, get=space[n]: _data(get(self, key), _refused("[]"))
+        elif n == "__iter__" and single:
+            space[n] = lambda self: map(lambda x: _data(x, _refused("__iter__")), _defined(handle, "__iter__")(self))
         elif n in _PASSED_ON:
             space[n] = _defined(handle, n) or _refuse
         elif n not in _QUIET and n.startswith("__"):
-            space[n] = _refuse                                   # an order, a sum ... of the candidate's
+            space[n] = _refused(n)                               # an order, a sum ... of the candidate's
         elif n not in _QUIET:
-            space[n] = _own(n, getattr_)
+            space[n] = _own(n, getattr_, single)
     if "__len__" in own and not hasattr(of, "__bool__"):
-        space["__bool__"] = _refuse                              # Python would take the truth from the class's own length
+        space["__bool__"] = _refused("__len__")                  # Python would take the truth from the class's own length
     return type(name, (Value, of), space)
 
 
@@ -485,7 +574,7 @@ def _shared_type(handle, of, own, name):
         return kind(None, now) if kind is collections.defaultdict else kind(now)
 
     def compare(n):
-        return _refuse if n in own else lambda self, other: getattr(operator, n)(data(self), data(other))
+        return _refused(n) if n in own else lambda self, other: getattr(operator, n)(data(self), data(other))
 
     def read(n):
         return lambda self, *args, **more: getattr(data(self), n)(*map(data, args), **more)
@@ -493,7 +582,7 @@ def _shared_type(handle, of, own, name):
     def join(n):
         """`cart + [3]` and `[3] + cart`: a value of the standard type, as without the class."""
         if n in own:
-            return _refuse
+            return _refused(n)
         if n == "__radd__":
             return lambda self, other: data(other) + data(self)
         return lambda self, other: getattr(data(self), n)(data(other))
@@ -504,14 +593,16 @@ def _shared_type(handle, of, own, name):
         return at(self, key)
     getattr_ = _defined(handle, "__getattr__")
     at = _defined(handle, "__getitem__") or _asked("__getitem__")
-    space = {"__slots__": (), "__module__": "candidate", "_of": of, "__class__": property(lambda self: of), "__hash__": _refuse, "__getitem__": item,
+    space = {"__slots__": (), "__module__": "candidate", "_of": of, "_speaks": _speaks(own), "_plain": data,
+             "__class__": property(lambda self: of), "__hash__": _refuse, "__getitem__": item,
              **{n: compare(n) for n in _ORDER}, **{n: _asked(n) for n in ("__str__", "__repr__")},
-             "__bool__": _refuse if own & {"__bool__", "__len__"} else lambda self: len(data(self)) > 0,
+             "__bool__": _refused("__bool__" if "__bool__" in own else "__len__") if own & {"__bool__", "__len__"} else lambda self: len(data(self)) > 0,
              "__getattr__": _others(own, getattr_),
-             "__contains__": _refuse if "__contains__" in own else lambda self, x: x in data(self),
+             "__contains__": _refused("__contains__") if "__contains__" in own else lambda self, x: x in data(self),
              **{n: _own(n, getattr_) if n in own else read(n) for n in dir(of) if not n.startswith("__") and (n in own or n in _READS)},
              **{n: join(n) for n in _SUMS if hasattr(of, n) or n == "__radd__" and of is list},
-             **{n: _refuse for n in dir(of) if n.startswith("__i") and n[3:-2] in ("add", "sub", "mul", "and", "or", "xor")}}
+             **{n: _refusal("a list, dict or set of the product's class is not changed in place in a test: `x + ...`, `x | ...` or its own methods")
+                for n in dir(of) if n.startswith("__i") and n[3:-2] in ("add", "sub", "mul", "and", "or", "xor")}}
     return type(name, (handle,), space)
 
 
