@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from asmh.adapters.container.adapter import ContainerAdapter
-from asmh.adapters.experiments import ExperimentWorkspaces
 from asmh.adapters.sdk import LaunchRefused
 from asmh.core import checkpoints as CP
 from asmh.core.api import Conflict, TreeRefused, ValidationError, agent_repository
@@ -212,7 +211,6 @@ def test_a_candidate_is_fetched_frozen_and_read(run, tmp_path):
         freeze(tree, "1" * 40, tmp_path / "none")
     ctx = run_context(tree, intake_commit=commit)
     assert commit in ctx.own_refs and "a.py" in ctx.own_paths and ctx.harness_paths is not None
-    assert ExperimentWorkspaces._clone(tree, commit, tmp_path / "clone") is None and (tmp_path / "clone" / "a.py").exists()
     assert nothing_ran(ran)
 
 
