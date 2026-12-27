@@ -21,7 +21,9 @@ jobs:
       - name: Frozen baseline matches its release manifest and lock
         run: python3 -I -B tools/verify_baseline.py
       - name: Baseline, protected tests, evidence and owner verdicts are not changed by this PR
-        run: python3 -I -B tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
+        env: { BASE_REF: "${{ github.base_ref }}" }
+        # V-VB-02: the full name, because git takes a TAG called origin/... before the branch
+        run: python3 -I -B tools/check_protected_paths.py "refs/remotes/origin/$BASE_REF" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
         run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
       - name: Phase 1 workstream plan
@@ -32,4 +34,4 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.md"
-          python3 -I -B tools/check_governance_record.py "origin/$BASE_REF" "$HEAD_SHA" --body-file "$RUNNER_TEMP/pr-body.md"
+          python3 -I -B tools/check_governance_record.py "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" --body-file "$RUNNER_TEMP/pr-body.md"
