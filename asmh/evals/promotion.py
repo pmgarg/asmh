@@ -16,7 +16,8 @@ PROMOTE only when ALL of these hold; anything missing or failing is REJECT with 
    optimiser (C17.6, a later phase), so they cannot be shown free of mandatory controls here.
 4. The statistical rule: the three matched-budget baselines (BEST_OF_N, SEQUENTIAL_REFINEMENT, HARNESS_SCALING)
    within 5% of the candidate's budget; at least 10 paired tasks; against each, the Bonferroni-corrected 95% lower
-   bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower).
+   bound of the mean paired difference >= the minimum meaningful improvement (a policy may raise it, never lower). It holds as well with
+   the trials that the infrastructure lost for that baseline counted as passed (V-WAA-02): their zero is no merit of the candidate.
 
 This module decides; it installs nothing. CR-0006's baseline is DESCRIPTIVE and never promotes."""
 from __future__ import annotations
@@ -27,7 +28,7 @@ from typing import Any, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, config_model, record_digest, validate_config
 from asmh.evals.admission import _mac
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
-from asmh.evals.runner import grading_problem, verify_report_digest
+from asmh.evals.runner import grading_problem, lost_as_passed, verify_report_digest
 from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, paired_lower_bound_t
 
 SR23_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
@@ -168,6 +169,12 @@ def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None 
         if not lo >= mmi:
             errors.append(f"SR-23: paired difference vs {role} has lower bound {lo:.4f}, below the minimum "
                           f"meaningful improvement {mmi}")
+        elif b.get("infra_failures") or any(t["status"] == "INFRA_FAILURE" for t in b.get("trials", ())):
+            high = lost_as_passed(b.get("trials", ()))
+            at = paired_lower_bound_t([per_c[t] - high.get(t, 1.0) for t in sorted(per_c)], comparisons=len(SR23_BASELINES))
+            if not at >= mmi:
+                errors.append(f"SR-23: the difference vs {role} rests on trials of {role} that the infrastructure lost: counted as passed they "
+                              f"give the lower bound {at:.4f}, below {mmi}, so it is not established (measure again)")
     out = _out("REJECT" if errors else "PROMOTE", errors, bounds, mmi)
     out["changed_keys"] = changed
     return out

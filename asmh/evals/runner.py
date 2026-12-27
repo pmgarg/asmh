@@ -33,7 +33,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from statistics import fmean
-from typing import Any, Mapping, Protocol
+from typing import Any, Iterable, Mapping, Protocol
 
 from asmh.core.api import (SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
@@ -497,7 +497,8 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
         cand = results[spec.candidate]
         comps = compare_paired(spec.candidate, cand.per_task,
                                {cid: r.per_task for cid, r in results.items() if cid != spec.candidate},
-                               mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose)
+                               mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose,
+                               if_passed={cid: lost_as_passed(r.trials) for cid, r in results.items() if r.infra_failures})
         report["comparisons"] = [{**asdict(x), "corrected_interval": asdict(x.corrected_interval)} for x in comps]
     for c in spec.configurations:
         r = results[c.id]
@@ -527,6 +528,14 @@ def lost_trials(trials: list[dict]) -> list[str]:
                 why = t["detail"]
             out.append(f"{t['task']}/trial-{t['trial']}: {str(why)[:300]}")
     return out
+
+
+def lost_as_passed(trials: Iterable[Mapping]) -> dict[str, float]:
+    """task -> its mean score if every trial that the infrastructure lost had passed: the most that nobody can rule out (V-WAA-02)."""
+    by: dict[str, list[float]] = {}
+    for t in trials:
+        by.setdefault(t["task"], []).append(1.0 if t["status"] == "INFRA_FAILURE" else t["score"])
+    return {task: fmean(xs) for task, xs in by.items()}
 
 
 _RATE_KEYS = ("strict_sequence_success", "final_state_success", "recovered")
@@ -659,6 +668,9 @@ def render_markdown(report: dict) -> str:
         lines.append(f"| {x['candidate']} | {x['baseline']} | {x['mean_difference']:+.4f} | "
                      f"[{ci['low']:+.4f}, {ci['high']:+.4f}] | {x['p_value']:.4f} | {x['p_holm']:.4f} | "
                      f"{x['verdict']} |")
+    if any(x["verdict"] == "NOT_ESTABLISHED" for x in report["comparisons"]):
+        lines += ["", "NOT_ESTABLISHED: the difference is claimed for neither side, because it does not hold when the trials that the infrastructure "
+                      "lost are counted as passed."]
     if not report["comparisons"]:
         lines.append("| - | - | - | - | - | - | no verdicts (comparison not complete) |")
     return "\n".join(lines) + "\n"

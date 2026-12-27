@@ -97,6 +97,33 @@ class Table:
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
 
 
+EQUAL = dict.fromkeys(("asmh", "plain", "bon", "seq"), 0.6)
+
+
+def _verdicts(rates, infra=()):
+    rep = run(spec(purpose="ACCEPTANCE"), Table(rates, infra=infra))
+    return rep, {x["baseline"]: x["verdict"] for x in rep["comparisons"]}
+
+
+def test_no_configuration_is_better_because_the_other_ones_trials_were_lost():
+    """V-WAA-02: two equal configurations, one of five trials of the baseline lost in each task: it said BETTER, +0.20."""
+    assert set(_verdicts(EQUAL)[1].values()) == {"NO_DIFFERENCE"}
+    rep, said = _verdicts(EQUAL, {("plain", t, 1) for t in TASKS})
+    assert said == {"plain": "NOT_ESTABLISHED", "bon": "NO_DIFFERENCE", "seq": "NO_DIFFERENCE"}
+    (x,) = [x for x in rep["comparisons"] if x["baseline"] == "plain"]
+    assert x["mean_difference"] > 0.1 and x["p_holm"] < 0.05                 # the zeros stay in the numbers (C17.3)
+    assert "NOT_ESTABLISHED: the difference is claimed for neither side" in render_markdown(rep)
+    # the other direction: the candidate lost them, and no baseline is better for it
+    rep, said = _verdicts(EQUAL, {("asmh", t, 1) for t in TASKS})
+    assert set(said.values()) == {"NOT_ESTABLISHED"}
+
+
+def test_a_difference_that_lost_trials_cannot_explain_is_still_claimed():
+    assert _verdicts({**EQUAL, "plain": 0.0}, {("plain", TASKS[0], 1)})[1]["plain"] == "BETTER"
+    assert _verdicts({**EQUAL, "asmh": 0.0}, {("asmh", TASKS[0], 1)})[1]["plain"] == "WORSE"
+    assert _verdicts({**EQUAL, "asmh": 1.0, "plain": 0.4}, {("asmh", t, 1) for t in TASKS})[1]["plain"] == "BETTER"   # its own losses only hurt it
+
+
 def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     ex = Table(RATES, infra={("asmh", "task-00", 1)})
     rep = run(spec(purpose="ACCEPTANCE"), ex)
