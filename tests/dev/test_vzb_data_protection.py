@@ -5,7 +5,9 @@ trial's job deleted, the kernel's word for the time. Synthetic data only."""
 from __future__ import annotations
 
 import multiprocessing as mp
+import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -144,6 +146,17 @@ def test_a_project_that_was_used_with_a_wrong_clock_was_in_use_until_the_clock_w
     assert expiry.last()[t.trial] == right and (t.trial, "SPEC/state-1") not in expiry.due()
 
 
+def test_the_plane_goes_by_the_later_of_its_own_date_and_the_verification_services(tmp_path, lifecycle_signer, inventory, opened):  # noqa: F811
+    t = _waiting(tmp_path, lifecycle_signer, inventory)
+    expiry = opened(t).data_protection.expiry
+    kms, now = expiry.dp.kms, expiry.dp.cipher.today()
+    a, b, c = (f"TEST_DATA/d2020-01-0{n}" for n in (1, 2, 3))
+    kms.note_undated(t.trial, a), kms.note_undated(t.trial, b)
+    expiry.service = SimpleNamespace(project=t.trial, holdings=lambda: {"items": [], "keys": [], "undated": {a: now + 50, b: None, c: 7.0}})
+    got = expiry._undated()
+    assert (got[(t.trial, a)], got[(t.trial, b)], got[(t.trial, c)]) == (now + 50, None, 7.0)
+
+
 def _kms(tmp_path, name="kms.sqlite", at=1e9, check=lambda: None):
     k = Kms(tmp_path / name, clock=lambda: at)
     k.clock_check = check
@@ -213,8 +226,75 @@ def test_jobs_at_once_end_a_shared_key_without_a_loss(tmp_path, lifecycle_signer
     [p.start() for p in ps]
     said = [q.get(timeout=200) for _ in ps]
     [p.join() for p in ps]
+    assert said == [[], [], []]
     assert SM.problems(_run(dep, ts[0], lifecycle_signer, at + timedelta(hours=1))) == [], said
     assert Kms(dep.enc / "data" / "kms.sqlite", master=dep.wrapping_key.read_bytes()).key_losses() == []
+
+
+def _makes_keys(path, day_scopes, go, q):
+    kms = Kms(path, master=b"m" * 32)
+    go.wait(30)
+    said = []
+    try:
+        said = [kms.project_content_key("prj_ops", create=True)[1], *(kms.scope_key("prj_ops", s, create=True)[1] for s in day_scopes)]
+    except Exception as e:                                                               # noqa: BLE001 - what the test asserts
+        said = [repr(e)]
+    q.put(said)
+
+
+def test_processes_that_make_the_same_keys_at_once_get_the_same_keys(tmp_path):
+    """The jobs of several trials write to the operations project's day at the same time: one makes the key, all use it."""
+    Kms(tmp_path / "kms.sqlite", master=b"m" * 32)
+    ctx = mp.get_context("fork")
+    go, q = ctx.Event(), ctx.Queue()
+    scopes = [f"PROMPT_TRACE/d2001-09-{d:02}" for d in range(1, 29)]
+    ps = [ctx.Process(target=_makes_keys, args=(tmp_path / "kms.sqlite", scopes, go, q)) for _ in range(4)]
+    [p.start() for p in ps]
+    go.set()
+    said = [q.get(timeout=100) for _ in ps]
+    [p.join() for p in ps]
+    assert len(said[0]) == 29 and said[1:] == [said[0]] * 3
+    assert Kms(tmp_path / "kms.sqlite", master=b"m" * 32).key_losses() == []
+
+
+def test_a_custodian_copy_rotated_away_between_two_looks_is_gone_not_a_failure(tmp_path):
+    from asmh.security.api import KmsCustody
+    kms = _kms(tmp_path)
+    ours, other = (KmsCustody(tmp_path / "custody", b"c" * 32, clock=lambda: 1e9) for _ in range(2))
+    kms.custody = ours
+    kms.scope_key("prj_ops", "PROMPT_TRACE/d2001-09-09", create=True)
+    old, new = ours.export(kms), ours.export(kms)
+    listed = ours.backups
+    ours.backups = lambda: [old, *(n for n in listed() if n != old)]                    # the list from before it was rotated away
+    (tmp_path / "custody" / old).unlink()
+    assert ours.unreadable() == [] and [n for n, _b in ours.bodies()] == [new] and ours.content_keys(old) == set()
+    with ours._alone():                                                                 # a change of a copy waits for the other's
+        done = threading.Event()
+        th = threading.Thread(target=lambda: (other.purge_project("prj_ops"), done.set()))
+        th.start()
+        assert not done.wait(0.3)
+    th.join(10)
+    assert done.is_set()
+
+
+def test_a_shared_scope_is_ended_by_one_job_at_a_time(tmp_path):
+    from asmh.sched.content_expiry import ContentExpiry
+    ends, seen = [], []
+    dp = SimpleNamespace(project="prj_ops", kms=_kms(tmp_path))
+    first, second = (ContentExpiry(SimpleNamespace(data_protection=dp)) for _ in range(2))
+
+    def other():
+        with second._alone("prj_ops"):
+            seen.append(list(ends))
+    with first._alone("prj_ops"):
+        th = threading.Thread(target=other)
+        th.start()
+        with second._alone("prj_a"):                                                 # a trial's own project waits for nobody
+            pass
+        th.join(0.3)
+        ends.append("first")
+    th.join(10)
+    assert seen == [["first"]]
 
 
 def test_a_key_another_job_destroyed_while_this_one_reads_is_no_loss(tmp_path):

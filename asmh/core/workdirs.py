@@ -98,6 +98,8 @@ def remove_tree(path: str | os.PathLike) -> bool:
                             with suppress(OSError):                  # the others go all the same; the folder then stays
                                 if stat.S_ISDIR(os.stat(inner, dir_fd=here, follow_symlinks=False).st_mode):
                                     number += 1
+                                    with suppress(OSError):          # a closed folder is not moved either, except by root
+                                        os.chmod(inner, 0o700, dir_fd=here)
                                     os.rename(inner, f".asmh-gone-{number}", src_dir_fd=here, dst_dir_fd=top)
                                 else:
                                     os.unlink(inner, dir_fd=here)

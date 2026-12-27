@@ -109,6 +109,17 @@ def scope_due(scope: str, last_event: float | None, days: int) -> float | None:
     return max(begin + (days - 1) * DAY_S, begin + DAY_S if day is not None else begin)
 
 
+def undated_due(scope: str, since: float | None, last_event: float | None, now: float, days: int) -> float | None:
+    """`scope_due` for a scope that was written to while the time could not be believed (V-ZB-03): the day in its name says nothing. `since`:
+    from when it counts (Kms.undated). A project's state counts from its last use after that, a use dated later than now not. None: not
+    to be said yet."""
+    if since is None:
+        return None
+    if _day_of(scope) is None and last_event is not None and last_event <= now:
+        since = max(since, last_event)
+    return since + (days - 1) * DAY_S
+
+
 def list_digest(idents: Iterable[str]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(sorted(set(idents)))).hexdigest()
 

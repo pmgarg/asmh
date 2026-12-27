@@ -51,8 +51,8 @@ The copy of the keys holds the two wrapping keys only, no project key.
 
 ### Once: the keys move to the signer's user
 
-Before `tools/setup_zones.md` gives the keys to the signer's user, with no trial running:
-`.venv/bin/python tools/data_protection_job.py update-keys`. It wraps every project key so that it names its project. The service
+`tools/setup_zones.md`, section 4, gives the keys to the signer's user, with no trial running. Before that its command runs
+`tools/data_protection_job.py update-keys` as the runner's user. It wraps every project key so that it names its project. The service
 refuses a KMS file that did not go through this, and says so.
 
 ### The custody volume is lost
@@ -60,7 +60,8 @@ refuses a KMS file that did not go through this, and says so.
 1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
    `sudo tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
 2. `sudo .venv/bin/python tools/data_protection_job.py recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
-   never replaced. Then give them to the signer's user again (`tools/setup_zones.md`).
+   never replaced. Then give them to the signer's user again (`tools/setup_zones.md`, section 4), and put the
+   controller's `seal.key` back from your drive (same guide, "Later").
 3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
 4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new
    signing key; the old proofs of deletion stay bound in the logs, but their signature can no longer be checked. The KMS copies on the lost volume are
@@ -153,6 +154,9 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
 * Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
   of the timer's command: the job then uses that service. If the signing service does not start, nothing is deleted; the backups, drills and
   checks still run, and the job ends with a failure that says why.
+* The verification controller keeps protected tests, product copies and outcomes in a store of its own. Once it is set up
+  (`tools/setup_zones.md`), the job asks it to end the same periods there and binds its receipt in the signed proof. If that service does not
+  run, the job fails and says so; the next run does it. The service ends nothing before the period is over by its own clock.
 
 ## The clock
 
