@@ -119,12 +119,91 @@ def refused_outcome(then: Any, about: Any = "") -> list[str]:
     return [n for n, on in (("ERROR", error), ("REFUSAL", refusal)) if on]
 
 
+# SW1-01 (owner, Dec 27 2026): "at most 20 notes" in a Then is a cap on what the product gives out. It is not a refusal (that is a
+# Then that says so) and not the range of an input: "for a total up to 100", "a title of up to 80 characters is accepted".
+_CUT_TO = re.compile(r"\b(?:limited|capped|cut|shortened|truncated|trimmed|restricted|clipped)(?: off| down)? (?:to|at|after)(?: the)?"
+                     r"(?: (?:first|last|newest|latest|top))?\W*$", re.IGNORECASE)
+_INPUT_RANGE = re.compile(r"\b(?:when|if|where|whose|unless|once|while|for(?! (?:each|every|all|any)\b))\b", re.IGNORECASE)
+# "a total of up to 100 costs 5", "an order of at most 3 items ships free": the bound names the input and the verb follows it
+_SAID = re.compile(r"\b(?:is|are|be|been|has|have|having|with|had|holds?|contains?|shows?|lists?|returns?|gives?|includes?|displays?|prints?|"
+                   r"carr(?:y|ies)|outputs?|reports?|sends?|sees?|gets?|receives?|answers?|stays?|remains?|costs?|exceeds?|keeps?|names?|"
+                   r"writes?|adds?|(?:lists?|pages?|array|table|set|feed|body|answer|response|results?|maximum|limit) of|there)\b", re.IGNORECASE)
+_VERB_NEXT = re.compile(r"^\s+(?!(?:in|on|at|of|for|per|and|or|but|long|each|every|from|to|by|with|as|than|when|if|even|altogether|total)\b)[a-z]", re.IGNORECASE)
+_TAKEN_IN = re.compile(r"\b(?:accept\w*|valid|allow\w*|permit\w*|support\w*)\b", re.IGNORECASE)
+_MAY_UP_TO = re.compile(r"\b(?:can|may|able)\b.*\bup to\W*$", re.IGNORECASE)
+# what the product itself uses or does, which no input of a test pushes over the bound: a time, its memory, its own retries
+_OWN_USE = re.compile(r"\b(?:memory|ram|cpu|latency|duration|delay|time|took|takes?|fast|status(?:es)?|https?)\b", re.IGNORECASE)
+_OWN_UNIT = re.compile(r"^\s*-?(?:ms|s|h|d|(?:milli|micro)?sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?|months?|years?|(?:re)?tr(?:y|ies)|attempts?|"
+                       r"times|redirects?|threads?|process(?:es)?|workers?|connections?)\b", re.IGNORECASE)
+_SIZE_UNIT = re.compile(r"^\s*-?(?P<u>char(?:acter)?s?|letters?|digits?|bytes?|[kmg]i?b|(?:kilo|mega|giga)bytes?)\b", re.IGNORECASE)
+_SCALE = {"k": 1000, "m": 1000 ** 2, "g": 1000 ** 3}
+_AMOUNT_UNIT = re.compile(r"^\s*(?:[%$€£]|(?:percent|eur|euros?|usd|dollars?|gbp|pounds?|inr|rupees?|cents?|points?|degrees?|km|kg|cm|mm|m|g|"
+                          r"miles?|meters?|metres?|litres?|liters?)\b)", re.IGNORECASE)
+_THINGS = re.compile(r"^\s+(?!(?:is|was|has|as|this|its|does|less|plus|across|unless)\b)(?:(?!and\b|or\b|in\b|on\b|at\b|of\b|for\b|per\b|is\b|are\b)[a-z-]+ ){0,2}?"
+                     r"(?:(?!(?:is|was|has|as|this|its|does|less|plus|across|unless)\b)[a-z-]+s|people|children|data|media|entry)\b", re.IGNORECASE)
+
+
+def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
+    """The caps a Then puts on an output: [{"limit": number, "strict": bool (the limit itself is over it), "kind": "THINGS" ("at
+    most 20 notes") | "SIZE" (characters, bytes) | "AMOUNT" ("the discount is at most 50"), "text"}]. A test of one creates
+    what would exceed it and looks at the answer; no refusal is asked for. [] for a Then that shows a refusal (its negative
+    case sends the refused input) and for the range of an input. Read from the words of the approved criterion, so a sentence
+    may be read wrongly. Not read, a reviewer's question: a bound on what the product itself uses or does (time, memory, its
+    retries), a lower bound ("at least 1"), an exact number ("the 20 newest notes"), a limit that is not a number."""
+    from asmh.req import coverage as C
+    text = " ".join(_observed(str(then or "")).split())
+    if refused_outcome(text, about):
+        return []
+    statuses = set(named_statuses(text, about))
+    out: list[dict[str, Any]] = []
+    for clause, negated in C._clauses(C._QUOTE.sub(lambda m: "_" * len(m[0]), text)):
+        t = C._digits(clause)
+        for m in C._ANY_NUMBER.finditer(t):
+            num, before, after = m.group(1), t[:m.start(1)], t[m.end(1):]
+            side = C._limit_side(t, m.span(1)) or (("max", False) if _CUT_TO.search(before) else None)
+            if side is None or num in statuses:
+                continue
+            if side[0] == "above" and negated:
+                side = ("max", False)                       # "never shows more than 20"
+            if side[0] not in ("max", "below") or (side[0] == "below" and negated):
+                continue
+            if _INPUT_RANGE.search(before) or _TAKEN_IN.search(t) or _MAY_UP_TO.search(before) or _OWN_USE.search(t) \
+                    or _OWN_UNIT.match(after):
+                continue
+            try:
+                limit = float(num.replace(",", ""))
+            except ValueError:
+                continue
+            after = re.sub(r"^\W*(?:or|and) (?:less|fewer|shorter|smaller|lower|under)\b", "", after, flags=re.IGNORECASE)
+            size = _SIZE_UNIT.match(after)
+            if size:
+                kind, unit = "SIZE", size["u"].lower()
+                limit *= _SCALE.get(unit[0], 1) if re.fullmatch(r"[kmg]i?b|(?:kilo|mega|giga)bytes?", unit) else 1
+            elif not _AMOUNT_UNIT.match(after) and not re.search(r"[$€£]\s*$", before) and (_THINGS.match(after) or limit == 1):
+                kind = "THINGS"
+            else:
+                kind = "AMOUNT"
+            u = size or (_THINGS if kind == "THINGS" else _AMOUNT_UNIT).match(after)
+            start = re.search(r"(?:at most|up to|(?:no|not) (?:more|over)[\w ]*?|(?:fewer|less) than|under|below|a? ?max\w*(?: of)?)\W*$", before, re.IGNORECASE)
+            named = before[:start.start()] if start else before
+            if named.strip() and not _SAID.search(named) and not _CUT_TO.search(before) and _VERB_NEXT.match(after[u.end() if u else 0:]):
+                continue
+            if limit <= 0 or (kind == "AMOUNT" and limit == 100 and re.match(r"\s*(?:%|percent)", after)):
+                continue                                    # nothing is over 100 %
+            cap = {"limit": int(limit) if limit == int(limit) else limit, "strict": side[0] == "below", "kind": kind,
+                   "text": clause.strip(" ,;.")}
+            if cap not in out:
+                out.append(cap)
+    return out
+
+
 def criterion_facets(criterion: Any) -> dict[str, Any]:
     """The explicit values and polarity of a criterion (a Given/When/Then mapping, or its text), with the CR-0021
     extractor: {values: [...], then_values: [...], negative, conditional, polarity: [ERROR|REFUSAL|LIMIT|NEGATED]}.
     `polarity` is from the Then (what must be observed); `values` from the whole criterion. A test of a criterion
     whose polarity holds ERROR or REFUSAL needs a negative case: it sends the refused input and asserts the refusal.
-    LIMIT ("at most 20 notes", "over 100 EUR") alone is a bound on a value, which the test compares like any other."""
+    LIMIT alone demands no refusal; `capacity` holds the bounds of it that cap an output (:func:`output_capacities`), whose
+    test creates what would exceed them."""
     from asmh.req import coverage as C
     if isinstance(criterion, Mapping):
         gw = f"{criterion.get('given', '')} {criterion.get('when', '')}"
@@ -138,7 +217,8 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     if C._negative(then):
         pol.append("NEGATED")
     return {"values": C.statement_values(text), "then_values": C.statement_values(then),
-            "negative": C._negative(then), "conditional": bool(C._CONDITION.search(gw or text)), "polarity": pol}
+            "negative": C._negative(then), "conditional": bool(C._CONDITION.search(gw or text)), "polarity": pol,
+            "capacity": output_capacities(then, text)}
 
 
 def semantic_findings(statement: str, rewrite: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -323,6 +403,6 @@ def _get(view: Any, entity_type: str, entity_id: str) -> Any:
 
 
 __all__ = ["BLOCKING_FINDINGS", "LOCATOR_KIND", "REFUSED_RECORD", "SOURCE_ID", "STATES", "cited_constraints",
-           "criterion_facets", "decided", "escalation_key", "escalation_update", "escalations", "named_statuses",
+           "criterion_facets", "decided", "escalation_key", "escalation_update", "escalations", "named_statuses", "output_capacities",
            "open_findings", "refused_constraints", "refused_outcome", "sent_back", "unsettled",
            "refused_record", "rewrite_check", "rewrites_of", "rewritten", "semantic_findings"]

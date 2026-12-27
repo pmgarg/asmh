@@ -4001,7 +4001,7 @@ class ControlPlane:
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
                           catalogue_of=catalogue_of,
-                          checks={HIGH_RESIDUAL_CHECK: high_residual_check})
+                          checks={HIGH_RESIDUAL_CHECK: lambda view, pid, now: high_residual_check(view, pid, now, threat_model.requirements_digest)})
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         evidence_store.on_revocation(lambda eid: self.evidence_revoked(project_id, eid))       # SW4-02: capabilities
         self._gates[project_id] = svc
@@ -5070,7 +5070,8 @@ class ControlPlane:
         """The project's risk register on this plane (FR-POL-13): its records go through the plane's engine and its
         owners are humans of the plane's directory. An acceptance is `request_acceptance(self.approvals, ...)`, the
         owner's ordinary approval decision (K4), then `accept`."""
-        return RiskRegister(self.engine, project_id=project_id, now=self.clock.iso, directory=self.directory)
+        return RiskRegister(self.engine, project_id=project_id, now=self.clock.iso, directory=self.directory,
+                            requirements_of=threat_model.requirements_digest)
 
     def threat_model_desk(self):
         """D's K4 threat-model component (asmh.verify threat_model.ThreatModelDesk) on this plane: records through the

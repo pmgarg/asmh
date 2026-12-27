@@ -44,7 +44,7 @@ def test_a_test_that_calls_the_operation_and_asserts_its_answer_passes_every_che
     a = _a(values=["201"])
     assert a["version"] == TA.ANALYSIS_VERSION and a["ok"] is True, a
     assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True, "request": True,
-                                                             "negative_case": None, "route": True}
+                                                             "negative_case": None, "capacity": None, "route": True}
 
 
 @pytest.mark.parametrize("body", [

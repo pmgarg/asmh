@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length, provider_refusal
+from asmh.core.api import PolicyDenied, ValidationError, body_length, cost_nothing, provider_refusal
 from asmh.security.connect import connect_checked, resolve as resolve_name
 from asmh.security.egress import EgressPolicy
 
@@ -1397,6 +1397,8 @@ class ModelGateway:
                               usage_problem=verdict.reason, uncertain_usd=round(uncertain, 12), basis=basis,
                               usage_protocol=PROTOCOL.version, settlement_problem=problem,
                               price_table_digest=price_table_digest(model, price), **figures), sink)
+        if basis == MAXIMUM and cost_nothing(status, ctype, rbody):          # V-SBB-02: the provider's words in the shape of our own "not sent"
+            rbody = json.dumps({"type": "error", "error": {"type": "gateway_upstream_error", "message": verdict.reason[:300]}}).encode()
         return status, ctype, rbody
 
     def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float,

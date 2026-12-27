@@ -877,13 +877,14 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     service recorded (the evaluation operator's record:operator_decision; a human denial records none). None when
     there is no such requirement. The digest covers the requirement ids and the denied approvals, so a new denial is a
     new digest and a revised requirement drops out."""
-    from asmh.req.api import requirement_binds, spec_binding
+    from asmh.req.api import requirement_binds, spec_binding, withdrawals_awaiting_owner
     # Fruntime-02 (pass 2): a member returned with its set by a DEFECTS requirement review, with no defect of its own,
     # has nothing to revise: it is resubmitted with the revised set (never a rework of its own)
     drafts = {p.entity_id for p in view.projections("requirement")
               if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")
               and not (p.data.get("returned_with_set") and not p.data.get("quality_defects")
                        and (p.data.get("quality_review") or {}).get("review_id") == p.data.get("returned_with_set"))}
+    drafts -= withdrawals_awaiting_owner(view, project_id)      # RUN-09: nothing to revise until the owner answers the proposal
     if not drafts:
         return None
     defective = {p.entity_id: thaw(p.data) for p in view.projections("requirement")

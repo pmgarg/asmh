@@ -11,7 +11,7 @@ import pytest
 
 from asmh.context.api import TaskContext
 from asmh.core.api import AsmhError, new_id, thaw
-from asmh.evals.conductor import Conductor, TrialRecord
+from asmh.evals.conductor import Conductor, TrialRecord, completion_facts
 from asmh.sched.api import OwnerOperations
 from tests.dev import test_runflow as RF
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
@@ -173,3 +173,27 @@ def test_a_failure_a_retry_has_replaced_does_not_end_a_wait_for_a_person(plat): 
     plat.fire("task", impl, "T14", SCHED)
     assert plat.proj("task", impl).data["last_failure_class"] == "INFRASTRUCTURE"
     assert c.no_progress_reason(TrialRecord(plat.prj)) == "AWAITING_HUMAN"
+
+
+def test_one_question_is_one_need_and_leaves_nothing_open_behind_it(asked):
+    """V-SEE-03: its ASK and the escalation of its suspended task were named as pending approvals too: a no to the first ended the question
+    for good, a yes to the second resumed nothing, and the escalation kept the finished product from DONE after the answer."""
+    p = asked.p  # noqa: F811
+    p.cp.triggers.advance(p.prj)
+    assert {(a.data["kind"], a.state) for a in p.listing("approval")} >= {("ASK", "REQUESTED"), ("ESCALATION", "REQUESTED")}
+    c = Conductor.__new__(Conductor)
+    c.cp, c.project_id, c.human_dependencies = p.cp, p.prj, {}
+    assert [n["kind"] for n in c.pending_human()] == ["OWNER_QUESTION"]
+    asked.answer()
+    p.cp.triggers.advance(p.prj)
+    assert p.state("task", asked.task) != "SUSPENDED" and c.pending_human() == []
+    (left,) = [a for a in p.listing("approval") if a.state == "REQUESTED"]
+    assert left.data["kind"] == "ESCALATION" and left.entity_id not in completion_facts(p.cp, p.prj)["no_open_approvals"]
+
+
+def test_a_denied_question_says_what_is_left_to_do(asked):
+    p = asked.p  # noqa: F811
+    ((_, rec),) = asked.records().items()
+    p.cp.approvals.deny(rec["approval"], OWNER)
+    (row,) = p.req.denied_questions(p.prj)
+    assert row["kind"] == "OWNER_DENIED_QUESTION" and "cancel the task" in row["action"]
