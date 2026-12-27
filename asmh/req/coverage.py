@@ -124,6 +124,10 @@ _MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:\w+\s+)?(?:(?:is|are
                        r"with (?:no|neither)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
                        r"(?<!must )(?<!may )(?<!can )(?<!should )(?<!shall )(?<!will )(?<!has )(?<!have )(?<!and )(?<!but )(?<!, )"
                        r"not (?=\w+(?:ed|in|ing|able|own|sent|set)\b))\b", re.IGNORECASE)
+# a clause that says which subject is meant, with a negation somewhere in it: "whose a is missing, empty or not a number" (V-TB-06)
+_WHICH = re.compile(r"\b(?:that|which|who|whose)\s+(?:[^\s,;:(]+\s+){0,4}?(?P<verb>" + _AUX + r")\b(?:\s+(?:not|never|no))?(?:\s+[^\s,;:(]+)?", re.IGNORECASE)
+_ASKS = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b(?=\s*(?:/|\u00a4))")        # "A GET /add whose ...": no verb
+_GOES_ON = re.compile(r"\b(?:and|or|nor|but|(?:that|which|who|whose)(?:\s+[^\s,]+)?(?:\s+or\s+[^\s,]+)?)\s*$", re.IGNORECASE)
 _IMPERATIVE = re.compile(r"^\W*(?:" + _DO + r"|build|make|provide|support|let|allow|include|put|render|export|play|track|"
                          r"record|calculate|convert)\b", re.IGNORECASE)
 # limits: a comparator before the number ("shorter than 12", "at most 10") or after it ("12 or more")
@@ -317,10 +321,22 @@ def _reading(text: str) -> _Reading:
     if not re.search(r"\w", main):
         main = "" if conds else m
     mods = []
+    x = _WHICH.search(main)
+    before = _ASKS.sub("", main[:x.start()]) if x else ""
+    if before.strip() and not _FINITE.search(before) and not _IMPERATIVE.match(before):
+        then = _FINITE.search(main, x.end())               # the verb of the main clause: not one after "and", "or", "that"
+        while then and _GOES_ON.search(main[x.start("verb"):then.start()]):
+            then = _FINITE.search(main, then.end())
+        clause = main[x.start():then.start()] if then else ""
+        if _NEGATION.search(_plain_limits(clause)) and not re.search(r"[:;(|]", clause):
+            mods.append(main[x.start():then.start()])
+            main = main[:x.start()] + " " + main[then.start():]
     while (x := _MODIFIER.search(main)) is not None:
         before, own = main[:x.start()], re.compile(r"\s*\w+").match(main, x.end())
         subject = before.strip() and not _FINITE.search(before) and not _IMPERATIVE.match(before)
         then = _FINITE.search(main, own.end() if own else x.end())
+        if then and (stop := re.compile(r"[:;]\s").search(main, x.end(), then.start())):
+            then = stop                                    # "a login without a password: the user gets a link": the clause ends there
         comma = re.compile(r",\s").search(main, x.end())
         if not before.strip(" ,"):                         # "Without a token, the service answers 401"
             cut = comma.start() if comma else then.start() if then else None
@@ -709,13 +725,28 @@ def _condition_check(part: Mapping[str, Any]):
 
 
 def _modifier_check(part: Mapping[str, Any]):
-    """For a negated modifier of the subject ("a request without a token"): is it in the Given/When (one of its words)?"""
+    """For a negated modifier of the subject ("a request without a token"): is it in the Given/When (one of its words)? A
+    modifier of one item of a list of refused inputs belongs to that item's criterion only (_refused_items)."""
+    if _refused_items(part):
+        return (lambda c: True), ""
     want = [words for m in _reading(str(part["text"])).modifiers if (words := _content_words(re.sub(r"^\W*\w+", "", m)))]
     if not want:
         return (lambda c: True), ""
     mods = _reading(str(part["text"])).modifiers
-    return (lambda c: all(w & _all_words(c["gw"]) for w in want) and not any(_opposite_words(m, c["given_when"]) for m in mods)), \
+    # "no key or a key that is not known": two cases, and a criterion is the opposite only when it is that of both
+    either = [[m] if len(_DENIES.findall(m)) < 2 else re.split(r"\s+or\s+", m) for m in mods]
+    return (lambda c: all(w & _all_words(c["gw"]) for w in want) and not any(all(_opposite_words(a, c["given_when"]) for a in m) for m in either)), \
         "it must use the request's words for it (" + "; ".join(f"one of: {', '.join(sorted(w))}" for w in want) + ")"
+
+
+def _refused_items(part: Mapping[str, Any]) -> list[str]:
+    """The negated modifiers of a list of refused inputs ("refuses with 400 a body that is not JSON, a body without `name` and a
+    name longer than 80 characters"), or none when the part is no such list. Every item is a case of its own: each modifier
+    needs a criterion, and the criterion of another item does not state it."""
+    r = _reading(str(part["text"]))
+    verb = _REFUSING.search(r.main)
+    items = re.split(r",\s+(?:and\s+|or\s+)?|\s+(?:and|or)\s+", r.main[verb.end():]) if verb and r.modifiers else []
+    return list(r.modifiers) if sum(bool(re.search(r"(?:^|\s)(?:an?|the|any|every|each)\s", f" {x} ")) for x in items) > 1 else []
 
 
 def _negates(part: Mapping[str, Any], c: Mapping[str, Any]) -> bool:
@@ -895,17 +926,22 @@ def _named(text: str, family: Mapping[str, re.Pattern[str]]) -> set[str]:
 
 def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str] | None:
     """(what the part names, what a citing requirement names in its place, its ref), or None. In its place: no citing
-    criterion (then: no statement) names what the part does, and the request names the other one nowhere."""
+    criterion (then: no statement) names what the part does, and the request names the other one nowhere. A criterion names it
+    with its Then: a Given or When may bring the other one on purpose, and a Then that refuses it ("an XML body: HTTP 415") is
+    the request's own rule (V-TA-01). LIMIT: a Given that keeps the data in another store is the reviewer's to see."""
+    from asmh.req.constraints import refused_outcome
     for family in _FAMILY_RES:
         wanted = _named(str(part["text"]), family)
         if not wanted:
             continue
         asked = _named(request_text, family)
         for says in ("text", "statement"):                   # what the criteria say counts before what the statement claims
-            named = [(c, _named(str(c[says]), family)) for c in carriers]
-            if any(wanted & names for _c, names in named):
+            if any(wanted & _named(str(c[says]), family) for c in carriers):
                 break
-            for c, names in named:
+            for c in carriers:
+                if says == "text" and c["kind"] == "criterion" and refused_outcome(c["then"], c["text"]):
+                    continue
+                names = _named(str(c["then" if says == "text" else says]), family)
                 if other := names - asked:
                     return " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"])
     return None
@@ -978,6 +1014,12 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
         n0 = len(findings)
         cond_ok, cond_ask = _condition_check(p) if p["conditional"] else (lambda c: True, "")
         mods_ok, mods_ask = _modifier_check(p)
+        for m in _refused_items(p):
+            words = _content_words(re.sub(r"^\W*\w+", "", m)) or {_stem(v.lower()) for v in statement_values(m)}
+            if words and not any(c["kind"] != "criterion" or words & _all_words(c["gw"]) | {w for w in words if _carries(c["gw"], w)}
+                                 for c in carriers):
+                find("MISSING", pid, f"{pid} lists a refused input that no citing criterion has in its Given/When: \"{m.strip()}\" (one of: "
+                     f"{', '.join(sorted(words))}): \"{text}\"")
         limits = _limits(text)
         for v in p["values"]:
             holders = [c for c in carriers if _carries(c["text"], v)]
@@ -1040,7 +1082,7 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
                          f"\"{text}\"")
         if not p["negative"] and (choice := _other_choice(p, carriers, request_text)):
             find("CHANGED_VALUE", pid, f"{pid} says {choice[0]} and a citing requirement says {choice[1]} in its place ({choice[2]}): name "
-                 f"{choice[0]} in a criterion or in the requirement's statement: \"{text}\"")
+                 f"{choice[0]} in the Then of a criterion: \"{text}\"")
         if p["conditional"] and _OTHERWISE.search(_mask(text)):
             row["undecided"] = ("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
                                 "Given/When say that; the check does not")
