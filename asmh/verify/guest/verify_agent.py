@@ -23,6 +23,7 @@ Modes (job["mode"]):
                      the HOST asks on the privileged vsock port DISK_CONTROL_PORT (bound before the candidate
                      runs; the host relay never forwards it), stops every candidate process (SIGTERM, 5 s, KILL)
                      and lists it again to out/disk_end.json
+                     Without a ``disk`` the host asks there for "sync" before it ends the VM, so that out/log is whole
   driver             the controller's black-box driver (protected tests, no candidate code) as uid 10001; "candidate"
                      resolves to 127.0.0.1, where the agent forwards each connection to the host on vsock CID 2
                      <vsock_port> (the host relays it to the candidate VM). It listens only once the host relay answers.
@@ -49,7 +50,7 @@ ENV = {"PATH": f"{VENV}:/usr/local/bin:/usr/bin:/bin", "PYTHONHASHSEED": "0", "P
 DROP = ["setpriv", f"--reuid={CAND_UID}", f"--regid={CAND_UID}", "--clear-groups", "--inh-caps=-all",
         "--bounding-set=-all", "--no-new-privs"]
 RUNNER_CAPS = ["setpriv", "--inh-caps=-all", "--bounding-set=-all,+setuid,+setgid", "--no-new-privs"]
-DISK_CONTROL_PORT = 1022            # < 1024: only the root agent can bind it (CR-0022 stop-and-list request)
+DISK_CONTROL_PORT = 1022            # < 1024: only the root agent can bind it (the host's last request: stop and list, CR-0022, or sync)
 DISK_LIST = "/opt/asmh/disk_list.py"
 WORK = "/mnt/work"                  # the rootfs is read-only: under the agent's /mnt tmpfs
 # owner decision 8: the build's separate output folder (on the job drive, read back by the host) and Python's bytecode
@@ -220,12 +221,19 @@ def prepare_work(d):
     list_work(d, "disk_start.json")
 
 
-def stop_and_list(proc, d, control):
-    """Serve the host's single stop-and-list request on the control port, then return."""
+def last_request(proc, d, control):
+    """Serve the host's single request on the control port, then return: "sync" puts what the service printed on the drive, "stop" (with a
+    disk request) also stops the service and lists its working directory. The host ends this VM by killing it, and what is not on the drive
+    by then is lost."""
     c, _ = control.accept()
     try:
         c.settimeout(30)
-        if c.recv(16).strip() != b"stop":
+        asked = c.recv(16).strip()
+        if asked == b"sync":
+            os.sync()
+            c.sendall(b"done\n")
+            return
+        if asked != b"stop" or d is None:
             return
         try:
             os.killpg(proc.pid, 15)
@@ -249,18 +257,15 @@ def service(job):
         prepare_work(d)
     port, vport = int(job["port"]), int(job["vsock_port"])
     env = service_env(job)
-    control = None
-    if d is not None:                                 # bound before the candidate runs: it can never take the port
-        control = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-        control.bind((socket.VMADDR_CID_ANY, DISK_CONTROL_PORT))
-        control.listen(1)
+    control = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    control.bind((socket.VMADDR_CID_ANY, DISK_CONTROL_PORT))      # bound before the candidate runs: it can never take the port
+    control.listen(1)
     log = open(os.path.join(OUT, "log"), "wb")
     started()
     proc = subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]],
                             cwd=WORK if d is not None else "/ws", env=env, stdout=log, stderr=subprocess.STDOUT,
                             start_new_session=True)
-    if control is not None:
-        threading.Thread(target=stop_and_list, args=(proc, d, control), daemon=True).start()
+    threading.Thread(target=last_request, args=(proc, d, control), daemon=True).start()
     ready = wait_tcp(port, time.monotonic() + float(job.get("ready_s", 60)))
     write("ready", "1\n" if ready else "0\n")
     if not ready:
