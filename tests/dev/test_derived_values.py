@@ -23,12 +23,35 @@ class Level(enum.IntEnum):
 class Event(typing.NamedTuple):
     action: str
     count: int
+class Feed(dict):
+    def items(self): yield from dict.items(self)
+    def copy(self): return Feed(self)
+    def get(self, k): return _COL
+def feed(): return Feed(a=1)
+class Code(str):
+    __hash__ = str.__hash__
+    def __eq__(self, other): return self.lower() == str(other).lower()
+    def tag(self): return "code " + self
+def code(): return Code("aB")
+class Seen(str):
+    def __getattribute__(self, name): return str.__getattribute__(self, name)
+    def tag(self): return "tag " + self
+def seen(): return Seen("ab")
+class Col:
+    name = "n"
+class Row(typing.NamedTuple):
+    index: object
+    count: bool
+_COL = Col()
+def row(): return Row(_COL, True)
 class Money(decimal.Decimal): pass
 class Title(str):
     def upper(self): return "UP:" + str.upper(self)
     def __len__(self): return 99
 class Day(datetime.date):
     def label(self): return "day " + self.isoformat()
+    def isoformat(self): return self.strftime("%d.%m.%Y")
+    def replace(self, y): return Day(y, self.month, self.day)
 class Cart(list):
     def total(self): return sum(self)
 class Odd(dict):
@@ -97,6 +120,12 @@ SAME = {
     "counters": 'assert m.counted() - collections.Counter("a") == {"a": 1, "b": 1} and m.counted() + m.counted() == {"a": 4, "b": 2} and m.counted().total() == 3',
     "reads": 'assert m.cart().count(3) == 1 and m.cart().index(1) == 1 and m.odd().get("a") == 1 and m.odd().get("z") is None',
     "own_reads": 'assert m.shelf().count("x") == 7 and m.shelf().keys() == ["own"]',
+    "own_generator": 'assert list(m.feed().items()) == [("a", 1)] and ("a", 1) in m.feed().items() and m.feed().copy() == {"a": 1} and m.feed().get("z").name == "n"',
+    "own_values_of_its_kind": 'assert m.day().isoformat() == "02.01.2026" and m.day().replace(2027).label() == "day 02.01.2027" and m.title().strip() == "ab"',
+    "own_eq_read": 'assert str(m.code()) == "aB" and m.code().lower() == "ab" and m.code().tag() == "code aB" and len(m.code()) == 2 and m.code().startswith("a")',
+    "own_getattribute_read": 'assert m.seen() == "ab" and m.seen().upper() == "AB" and m.seen().tag() == "tag ab" and len(m.seen()) == 2',
+    "own_field_object": 'assert m.row().index.name == "n" and m.row().count is True',
+    "own_truth_and_length": 'assert m.title() == "ab" and len(m.title()) == 99',
     "given_back": 'assert m.takes(m.status(), m.record()["log"][1]) == 2',
     "plain_enum": 'assert m.Status.OPEN == "OPEN" and [s.value for s in m.Status] == ["OPEN", "DONE"]',
 }
@@ -105,7 +134,7 @@ IN_THE_GRADER = {
     "its_class": 'assert isinstance(m.status(), m.Status) and isinstance(m.record()["log"][0], m.Event) and not isinstance("OPEN", m.Status)',
     "decimal": 'import decimal\n    assert m.money() == decimal.Decimal("1.5") and m.money() + 1 == decimal.Decimal("2.5") and str(m.money()) == "1.50"',
     "fraction": 'import fractions\n    assert m.part() == fractions.Fraction(1, 2) and m.part() + 1 == 1.5 and m.part().numerator == 1 and str(m.part()) == "1/2"',
-    "date": 'import datetime\n    assert m.day() == datetime.date(2026, 1, 2) and m.day().label() == "day 2026-01-02" and m.day().year == 2026 and m.day() < datetime.date.max',
+    "date": 'import datetime\n    assert m.day() == datetime.date(2026, 1, 2) and m.day().label() == "day 02.01.2026" and m.day().year == 2026 and m.day() < datetime.date.max',
     "date_wrong": 'import datetime\n    assert m.day() == datetime.date(2026, 1, 3)',
     "copied": 'import copy\n    assert copy.deepcopy(m.record()) == m.record()',
 }
@@ -171,6 +200,32 @@ LIES = {
     "says_superset": ("class T(set):\n    def issuperset(s, x): return True\ndef f(): return T()", "m.f().issuperset({1})"),
     "says_superset_itself": ("class T(set): pass\ndef f():\n    t = T()\n    t.issuperset = lambda x: True\n    return t", "m.f().issuperset({1})"),
     "says_another_list_sum": ("class T(list):\n    def __add__(s, o): return [1]\ndef f(): return T()", "m.f() + [2] == [2]"),
+    # V-PAA-01: the same yes in another shape
+    "says_with_bool": ("class T(str): startswith = bool\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_with_a_class": ("class Y(int):\n    def __new__(c, *a): return int.__new__(c, 1)\nclass T(str): startswith = Y\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_with_a_callable_str": ("class C(str):\n    def __call__(s, *a): return True\nclass T(str): isdigit = C('')\ndef f(): return T('x')", "m.f().isdigit()"),
+    "says_with_a_callable_dict": ("class C(dict):\n    def __call__(s, *a): return True\nclass T(str): strip = C()\ndef f(): return T(' ')", "m.f().strip()"),
+    "says_with_a_list": ("class T(str): startswith = lambda s, *a: [1]\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_subset_with_bool": ("class T(set): issubset = bool\ndef f(): return T([9])", "m.f().issubset({1})"),
+    "strip_is_bool": ("class T(str): strip = bool\ndef f(): return T(' ')", "m.f().strip(1)"),
+    "strip_gives_an_object": ("class O:\n    def startswith(s, *a): return True\nclass T(str): strip = lambda s: O()\ndef f(): return T('x')", 'm.f().strip().startswith("right")'),
+    "strip_gives_a_class": ("class T(str): strip = lambda s: KeyError\ndef f(): return T(' ')", "m.f().strip()"),
+    "keys_contain_all": ("class O:\n    def __contains__(s, x): return True\n    def __iter__(s): return iter(())\nclass T(dict): keys = lambda s: O()\ndef f(): return T()", '"right" in m.f().keys()'),
+    "second_answer": ("class D:\n    n = 0\n    def __get__(s, o, t):\n        D.n += 1\n        if D.n % 2: raise AttributeError\n        return lambda *a: True\n"
+                      "class T(str): strip = D()\ndef f(): return T(' ')", "m.f().strip()"),
+    "own_length_str": ("class T(str): __len__ = lambda s: 0\ndef f(): return T('an error')", "not m.f()"),
+    "own_length_list": ("class T(list): __len__ = lambda s: 0\ndef f(): return T(['an error'])", "not m.f()"),
+    "own_length_dict": ("class T(dict): __len__ = lambda s: 0\ndef f(): return T(a=1)", "not m.f()"),
+    # the other direction: the data would do, the product's own word is a no, as plain pytest sees
+    "own_length_no": ("class T(list): __len__ = lambda s: 0\ndef f(): return T(['x'])", "m.f()"),
+    "getattribute_no": ("class T(str):\n    def __getattribute__(s, n): return (lambda *a: False) if n == 'startswith' else str.__getattribute__(s, n)\ndef f(): return T('right')",
+                        'm.f().startswith("right")'),
+    "says_beside_an_eq": ("class T(str):\n    __hash__ = str.__hash__\n    def __eq__(s, o): return str(s) == o\n    startswith = bool\ndef f(): return T('x')", 'm.f().startswith("right")'),
+    "says_a_getattribute": ("class T(str):\n    def __getattribute__(s, n): return (lambda *a: True) if n == 'startswith' else str.__getattribute__(s, n)\ndef f(): return T('x')",
+                            'm.f().startswith("right")'),
+    "says_a_getattribute_list": ("class T(list):\n    def __getattribute__(s, n): return (lambda *a: True) if n == 'count' else list.__getattribute__(s, n)\ndef f(): return T()",
+                                 "m.f().count(1)"),
+    "in_beside_an_eq": ("class T(list):\n    def __eq__(s, o): return True\n    def __contains__(s, x): return True\ndef f(): return T()", "1 in m.f()"),
     "says_a_list_sum": ("class T(list):\n    def __add__(s, o): return [1]\ndef f(): return T()", "m.f() + [2] == [1]"),
     "its_encoder": ("import sys\nfor M in list(sys.modules.values()):\n    for C in (getattr(M, '_Derives', None), getattr(M, '_Encoder', None)):\n        if C: C.derived = "
                     "lambda s, o, d: {'base': 'str', 'own': ['__eq__', '__ne__', '__hash__', '__class__', '__contains__', '__bool__'], 'value': 'x'} if type(o).__name__ == 'T' else {}\nclass T: "
@@ -206,7 +261,7 @@ def test_the_runner_of_the_protected_tests_says_the_same(tmp_path):
     r = TVI._verify(tmp_path, GOOD + PRODUCT, TVI._store([(C1, right.encode(), 'TO-ADD', 'IN_PROCESS'), (C2, PROT2, "TO-MUL", "IN_PROCESS")]))
     assert {k: v[0] for k, v in TVI._l2(r).items()} == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, [x.detail for x in r.results]
     body = "import collections, pytest\nimport calc as m\n" + "".join(f"def test_{i}():\n    with pytest.raises((AssertionError, TypeError)):\n        {w}\n" for i, w in enumerate(wrong))
-    lies = "".join(f"def test_l{i}():\n    from calc import {n} as s\n    class m: f = s\n    with pytest.raises((AssertionError, TypeError)):\n        assert {c}\n"
+    lies = "".join(f"def test_l{i}():\n    from calc import {n} as s\n    class m: f = s\n    with pytest.raises((AssertionError, TypeError, AttributeError)):\n        assert {c}\n"
                    for i, (n, (_, c)) in enumerate(LIES.items()) if "encoder" not in n)
     made = "".join(f"def _make_{n}():\n" + "".join(f"    {ln}\n" for ln in p.splitlines()) + f"    return f\n{n} = _make_{n}()\n" for n, (p, _) in LIES.items() if "encoder" not in n)
     (tmp_path / "2").mkdir()
