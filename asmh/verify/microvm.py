@@ -663,10 +663,12 @@ class FirecrackerExecutor:
                 raise ExecutorUnavailable(f"the candidate's microVM {cand.dir.name} ended with {cand.proc.returncode} during its test")
             peak = peak_memory_of(cand.proc) if observe else None
             listing = self._stop_and_list(cand) if dreq else None
+            if not dreq:
+                self._ask(cand, b"sync", SYNC_S)             # killed below: what the service printed is on the drive before that
             self._end(cand)
             with self._lock:
                 self._check_booted()
-            clog = guest_log(cand.job)[-600:]
+            clog = guest_log(cand.job)[-1200:]               # a reference server's whole account (reference_run.say) fits
             tail = (res.log_tail + "\n" + clog)[-2000:]
             not_ready = res.exit_code == 3 and res.junit is None
             if not_ready:
@@ -682,24 +684,27 @@ class FirecrackerExecutor:
             self._end(cand)
             self._cleanup(cand)
 
-    def _stop_and_list(self, cand: _Vm) -> dict:
-        """CR-0022: ask the candidate VM's agent to stop the service and list its working directory, wait for the VM to
-        settle, then read both listings from its job drive (written by the root agent, never by the candidate)."""
+    @staticmethod
+    def _ask(cand: _Vm, what: bytes, limit_s: float) -> str:
+        """The one request the candidate VM's agent takes before the VM is ended (verify_agent.last_request); "" once it is done, else why
+        not."""
         try:
             c = candidate_connect(str(cand.dir / "v.sock"), DISK_CONTROL_PORT, 10.0)
             try:
-                c.settimeout(DISK_STOP_S)
-                c.sendall(b"stop\n")
-                ack = c.recv(16)
+                c.settimeout(limit_s)
+                c.sendall(what + b"\n")
+                return "" if c.recv(16).strip() == b"done" else "no acknowledgement"
             finally:
                 c.close()
         except OSError as e:
-            ack = b""
-            why = f"{type(e).__name__}: {e}"
-        else:
-            why = "no acknowledgement"
+            return f"{type(e).__name__}: {e}"
+
+    def _stop_and_list(self, cand: _Vm) -> dict:
+        """CR-0022: ask the candidate VM's agent to stop the service and list its working directory, wait for the VM to
+        settle, then read both listings from its job drive (written by the root agent, never by the candidate)."""
+        why = self._ask(cand, b"stop", DISK_STOP_S)
         self._end(cand)
-        if ack.strip() != b"done":
+        if why:
             return {"error": f"the candidate VM did not stop and list its working directory ({why})"[:300]}
         out: dict = {"source": "microvm_guest_agent"}
         for k, f in (("start", "disk_start.json"), ("end", "disk_end.json")):
@@ -735,8 +740,9 @@ GUEST_ENV_NAMES = frozenset({"PATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE"
                              "HOME", "LANG"})
 
 
-DISK_CONTROL_PORT = 1022            # the guest agent's stop-and-list port (verify_agent.DISK_CONTROL_PORT), never relayed
+DISK_CONTROL_PORT = 1022            # the guest agent's control port (verify_agent.DISK_CONTROL_PORT), never relayed
 DISK_STOP_S = 120
+SYNC_S = 30
 
 
 def guest_disk(disk: Mapping | None) -> dict | None:
