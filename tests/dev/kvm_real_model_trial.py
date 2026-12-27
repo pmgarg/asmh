@@ -426,6 +426,11 @@ def _diagnostics(p, op) -> dict:
     return out
 
 
+def _left_to_people(rec) -> dict:
+    """V-TCA-01: what a person still has to answer, with the words they are asked, and which tests stand on the owner's yes to an open question."""
+    return {"pending_human": [dict(x) for x in rec.pending_human], "accepted_questions": [dict(x) for x in rec.accepted_questions]}
+
+
 def _protected_tests(p) -> dict:
     """CR-0024 C1 (owner 2026-12-17): every protected test of the run, whether a human reviewed it semantically, and
     the verification controller's deterministic analysis and null-candidate results (no bodies). A development run's
@@ -435,6 +440,8 @@ def _protected_tests(p) -> dict:
     store = p.cp.protected_store_of(p.prj) if getattr(p.cp, "protected_store_of", None) else None
     if store is None:
         return {"tests": [], "without_human_semantic_review": [], "note": "no protected test store"}
+    from asmh.evals.conductor import Conductor
+    yes = {q["test"]: q for q in Conductor(p.cp, p.prj, human=None).accepted_questions()}
     rows = []
     for t in store.inventory(CONTROLLER, purpose="real-model trial report (CR-0024 C1)"):
         f = store.review_facts(CONTROLLER, t["handle"], purpose="real-model trial report (CR-0024 C1)")
@@ -444,8 +451,12 @@ def _protected_tests(p) -> dict:
                      "analysis_ok": a.get("ok") if a else None,
                      "analysis_failed": {k: str((c or {}).get("detail"))[:200] for k, c in (a.get("checks") or {}).items()
                                          if isinstance(c, dict) and c.get("ok") is False},
-                     "vacuity": v.get("status") or "NOT_RUN"})
+                     "vacuity": v.get("status") or "NOT_RUN",
+                     # V-TCA-01: a check that passed with a question passed only for a person who answers it
+                     "open_questions": [str(q)[:1000] for q in (*(a.get("review") or ()), *(v.get("review") or ()))],
+                     "accepted_by": {k: yes[t["handle"]].get(k) for k in ("person", "approval")} if t["handle"] in yes else None})
     return {"tests": rows,
+            "on_the_owners_yes": [f"{r['obligation']} ({r['criterion']}): {r['accepted_by']['person']}" for r in rows if r["accepted_by"]],
             "without_human_semantic_review": [f"{r['obligation']} ({r['criterion']}): {r['semantic_review']}"
                                               for r in rows if r["semantic_review"] != "HUMAN"],
             "note": "CR-0024: tests without a HUMAN semantic review are development evidence only; never qualifying"}
@@ -1296,7 +1307,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         raise
     else:
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
-                      blockers=list(rec.blockers)[:20], rounds=rec.rounds,
+                      blockers=list(rec.blockers)[:20], rounds=rec.rounds, **_left_to_people(rec),
                       # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
                       # report of the workers and triggers, in order (what verification said when it ran)
                       actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions

@@ -367,7 +367,7 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "(EXPIRED/STALE/REVOKED, missing, or GRANTED/DENIED without or by another reviewer) is reopened and the earlier "
         "verdict superseded; it only invalidates (nothing is granted or denied; a decision counts only through "
         "_decided, which compares the approval's binding)"),
-    "asmh/verify/test_jobs.py::bind_reviews": (
+    "asmh/verify/test_jobs.py::_bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
     "asmh/verify/test_jobs.py::accepted_test": (

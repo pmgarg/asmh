@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest, manual_design_reviewed
@@ -53,10 +54,12 @@ import hashlib
 
 from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, named_in, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
+from asmh.verify.controller_bodies import write_questions
 from asmh.verify.failure_route import DISPUTE_RECORD
 from asmh.verify import launch as LAUNCH
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
+from asmh.verify.test_analysis import _QUESTION
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
@@ -154,6 +157,7 @@ ORDER_KEY = "test_order"
 REWORK_RECORD = "test_rework"
 MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner
 ACCEPTED = "ACCEPTED"   # rework slot: the owner said yes to the open questions of its test (CR-0024 amendment 1)
+MAX_WORDS = 1000            # what a wait keeps of the words of its ask
 MAX_ESCALATION_ASKS = 3     # TBC (owner-tunable): asks of one rework escalation through the bare approval port
 LIVE_ASK = ("REQUESTED", "GRANTED", "DENIED")
 
@@ -192,6 +196,19 @@ def open_questions(view: Any, approval_id: str) -> list[str]:
     operator denied it only because the controller's checks left these questions open. Any failed check beside them: empty."""
     rec = view.projection("record:operator_decision", approval_id)
     return [str(q) for q in rec.data.get("questions") or ()] if rec is not None and decision_checks(view, approval_id) else []
+
+
+def question_words(body: Mapping, criterion: Mapping | None, *, short: int | None = None) -> tuple[str, str]:
+    """What the owner is asked about the test of a rework record: (the sentence of its criterion and what a yes and a no do, the question
+    itself without the names the analysis gives its checks; it says what would make another answer unnecessary)."""
+    c = criterion or {}
+    said = " ".join(f"{k.upper()} {str(c[k]).strip().rstrip('.')}" for k in ("given", "when", "then") if str(c.get(k) or "").strip()) or "not approved any more"
+    if short and len(said) > short:
+        said = said[:short] + " ..."
+    return (f"May this test stand although a question about it is open? Protected test {body.get('handle')} is about the criterion \"{said}\" "
+            f"({body.get('criterion')}) and was written {body.get('attempt')} times. YES accepts exactly this test, once: the question stays in "
+            f"the result of the trial, and later only the review of the test can be taken back. NO ends the work on it, and the criterion "
+            f"stays without a test. ", " ".join(str(q).split(f"{_QUESTION}: ", 1)[-1] for q in body.get("questions") or ()))
 
 
 def owner_answer(escalation: Mapping | None) -> dict:
@@ -286,6 +303,7 @@ class ProtectedTestJobs:
     approvals: Any = None                         # B's ApprovalService (bind_reviews re-requests through it)
     waits: Any = None                             # the plane's WaitBounds: a spent bound's escalation is a bounded wait
     review_role: str = "reviewer"
+    owner_folder: Any = None                      # where the owner reads a test they are asked about, when its body is in this process
     # FR-SM-07: (project, requirement) pairs whose tests this worker already retired (in memory: after a restart the
     # idempotent call runs once more)
     _retired: set = field(default_factory=set, repr=False, compare=False)
@@ -465,6 +483,16 @@ class ProtectedTestJobs:
         return out
 
     def bind_reviews(self, project_id: str) -> list[dict]:
+        """:meth:`_bind_reviews`; then the text of a test that nobody is asked about any more goes from the owner's folder."""
+        out = self._bind_reviews(project_id)
+        if self.waits is not None:
+            try:
+                self._lay_out(project_id, {})
+            except AsmhError as e:                                    # keys revoked, the service away: their own rules take the files
+                out.append({"action": "OWNER_FILES_LEFT", "reason": f"{type(e).__name__}: {e.detail}"[:300]})
+        return out
+
+    def _bind_reviews(self, project_id: str) -> list[dict]:
         """Worker step for critical tests awaiting their TEST_REVIEW: bind a GRANTED review into the store (BOUND; the store
         re-checks binds and the human decision and may refuse: REFUSED), keep waiting on a live REQUESTED one bound to the
         test as it is now (REQUESTED), report a DENIED one (DENIED, never asked again for the same binding), and otherwise
@@ -734,6 +762,7 @@ class ProtectedTestJobs:
         asked about that test instead; the yes accepts it (slot ACCEPTED, one new review of the same body), the no is the durable DENY."""
         key = rework_wait_key(body["key"])
         questions = [str(q) for q in body.get("questions") or ()]
+        words = self._question(project_id, body) if questions else ""
         dec = self.waits.owner_decision(project_id, key)
         if dec is not None and dec[0] == "GRANTED":
             mine = ((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}
@@ -752,9 +781,7 @@ class ProtectedTestJobs:
             project_id, key,
             f"the rework bound of protected-test obligation {body.get('obligation_id')} is spent ({body.get('attempt')} "
             f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)" if not questions else
-            f"May this test stand although a question about it is open? Protected test {body.get('handle')} of criterion {body.get('criterion')}, "
-            f"written {body.get('attempt')} times. YES accepts exactly this test, and the question stays in the result of the trial. NO ends the "
-            f"work on it, and the criterion stays without a test. The question: {' '.join(questions)}",
+            words,
             details={"rework": body["id"], "obligation": body.get("obligation_id"), "key": body["key"],
                      "handle": body.get("handle"), "digest": body.get("digest"),
                      **({k: body.get(k) for k in ("criterion", "requirement", "questions")} if questions else {})},
@@ -764,6 +791,42 @@ class ProtectedTestJobs:
                     "reason": "the owner denied more rework of this obligation (durable; only the owner re-opens it)"}
         return {"action": "REWORK_ESCALATED", "escalation": r.get("escalation"),
                 **({"asked_again": True} if r["action"] == "ESCALATION_REASKED" else {})}
+
+    def _question(self, project_id: str, body: Mapping) -> str:
+        """The words of the ask, and the text of the test where only the owner reads it (V-TCA-02)."""
+        from asmh.verify.product_loop import criteria_texts
+        with self.engine.store.read() as u:
+            criterion = criteria_texts(ReadView(u), project_id).get(str(body.get("criterion")))
+        handle, where = str(body["handle"]), ""
+        if self.waits.owner_decision(project_id, rework_wait_key(body["key"])) is None:             # asked, or about to be
+            try:
+                where = self._lay_out(project_id, {handle: "The question: ".join(question_words(body, criterion))}).get(handle, "")
+            except AsmhError as e:
+                where = f"it cannot be laid out now ({type(e).__name__}: {e.detail[:120]})"
+        head, asked = question_words(body, criterion, short=300)
+        head += f"READ THE TEST FIRST: {where or 'this run has no folder for the owner, ask for the text'}. The question: "
+        room = MAX_WORDS - len(head)
+        return head + (asked if len(asked) <= room else asked[:max(room - 30, 0)] + " ... (all of it in that file)")
+
+    def _lay_out(self, project_id: str, asked: Mapping[str, str]) -> dict[str, str]:
+        """Puts the tests in ``asked`` where the owner reads them, and takes those away that nobody is asked about any more. The
+        verification controller's service writes into its own folder; a store with its bodies in this process into the owner's."""
+        store = self.protected_store_of(project_id)
+        keep = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for p in view.projections(f"record:{REWORK_RECORD}"):
+                if p.data.get("project_id") == project_id and p.data.get("status") == "ESCALATED" and p.data.get("questions"):
+                    esc = (self.waits.record(project_id, rework_wait_key(p.data["key"])) or {}).get("escalation") or {}
+                    ask = view.projection("approval", str(esc.get("approval")))
+                    if ask is not None and ask.state == "REQUESTED" and (esc.get("details") or {}).get("rework") == p.entity_id:
+                        keep.append(str(p.data.get("handle")))
+        if callable(getattr(store, "owner_questions", None)):
+            got = store.owner_questions(asked=dict(asked), keep=keep)
+            return {h: f"{path} (the verification controller's, read with sudo)" for h, path in got.items()}
+        if store is None or self.owner_folder is None:
+            return {}
+        return write_questions(Path(self.owner_folder) / project_id / "test-questions", store, asked, keep)
 
     def _release_slot(self, project_id: str, rid: str, approval: str, *, accepted: Any = None) -> bool:
         """The owner's yes used once: RELEASED (another bounded round), or ACCEPTED with the words of the ask when it was about a question."""
