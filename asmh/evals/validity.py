@@ -784,14 +784,14 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
       because a negative signal can only lower admission.
     Returns {"status": ABSENT | INVALID | UNSIGNED | SIGNED_UNVERIFIED | CONFIRMED | REJECTED, "problems": [...]};
     only CONFIRMED makes a VALID task eligible for acceptance-grade use."""
-    from asmh.core.api import PolicyDenied, ValidationError
+    from asmh.core.api import PolicyDenied, ValidationError, documents
     signed = task.root / RELEVANCE_RECORD_FILE
     tests = sorted(admitted if admitted is not None else (t.id for t in task.tests))
     if signed.exists():
         try:
-            rec = json.loads(signed.read_text(encoding="utf-8"))
-        except ValueError:
-            return {"status": "INVALID", "problems": ["signed relevance record is not JSON"]}
+            rec = documents.read(signed, "the signed relevance record")
+        except ValidationError as e:
+            return {"status": "INVALID", "problems": [str(e)]}
         if rec.get("task_id") != task.id:
             return {"status": "INVALID", "problems": ["signed record names another task"]}
         if trust is None:
@@ -809,9 +809,9 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
     if not path.exists():
         return {"status": "ABSENT", "problems": []}
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return {"status": "INVALID", "problems": ["relevance review is not JSON"]}
+        rec = documents.read(path, "the relevance review")
+    except ValidationError as e:
+        return {"status": "INVALID", "problems": [str(e)]}
     p = []
     if rec.get("task_id") != task.id:
         p.append("review names another task")

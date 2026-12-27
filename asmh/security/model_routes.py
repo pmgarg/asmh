@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_refusal, phase_profile_problem
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_refusal, documents, phase_profile_problem
 from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport, reaches_provider
 from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, allowance, evaluate
@@ -303,7 +303,7 @@ def require_paid_composition(reservation: Any, what: str) -> None:
 
 
 def load_ledger(path: str | Path) -> dict[str, Any]:
-    return json.loads(Path(path).read_text("utf-8"))
+    return documents.read(path, "[LEDGER] the model-spend ledger", refuse=PolicyDenied)
 
 
 # CP20-06 / cold review cp21 P1-2: the reservation a PAID model path spends under, by the same rules as the workflow
@@ -420,11 +420,7 @@ class RoutedGateway:
             raise PolicyDenied("[PURPOSE] a paid route needs the reservation purpose composed by the caller "
                                "(reservation_purpose); there is no default (fail closed)")
         path = Path(self.ledger_path)
-        try:
-            current = load_ledger(path)
-        except (OSError, ValueError) as e:
-            raise PolicyDenied(f"[LEDGER] the model-spend ledger {path} cannot be read: {type(e).__name__} "
-                               f"(fail closed)") from e
+        current = load_ledger(path)
         reservation_cover(current, self.run, self.route.gateway.budget_usd, self.reservation_purpose)
         v, limit = allowance(current, self.run, self.reservation_purpose)
         if not v.ok:                         # unreachable after reservation_cover; kept fail closed

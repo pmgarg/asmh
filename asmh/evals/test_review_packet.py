@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
-from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, refuse_aside, write_json_atomic, write_text_atomic
+from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
 from asmh.sched.api import vacuity_run
@@ -777,12 +777,15 @@ class QualificationTestReview:
 
     def _give_packet(self, project_id: str, gen: Mapping[str, Any]) -> None:
         """The packet the person signs is given (``test-review-packet.json``) only once its generation is recorded,
-        from the copy held under its digest; one already there is left as it is (:meth:`packet` checks it against the
-        record before any decision is read)."""
+        from the copy held under its digest; a whole one already there is left as it is (:meth:`packet` checks it against
+        the record before any decision is read), one that was cut off is given again."""
         import json
         d = self._gen_dir(project_id, gen)
-        if (d / PACKET_FILE).exists():
+        try:
+            json.loads((d / PACKET_FILE).read_bytes().decode("utf-8"))
             return
+        except (OSError, ValueError):
+            pass
         held = d / _held_name(str(gen["packet_digest"]))
         try:
             packet = json.loads(held.read_text(encoding="utf-8"))
@@ -1022,10 +1025,10 @@ class QualificationTestReview:
         f = self._gen_dir(pid, gen) / DECISION_FILE
         import json
         import time
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except FileNotFoundError:
+        got = placed(f, self.log)
+        if got is None:
             return None                                     # open: the conductor waits for the person
+        raw, mtime = got
         try:
             signed = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):

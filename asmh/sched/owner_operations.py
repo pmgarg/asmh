@@ -135,7 +135,10 @@ class OwnerOperations:
         from asmh.evals.api import move_aside, refuse_aside
         if f.is_symlink() or not f.is_file():
             return True, f"{f.name}: ignored: not a file"
-        raw = f.read_bytes()
+        try:
+            raw = f.read_bytes()
+        except OSError as e:                                    # one file never stops the owner's other files
+            return True, f"{f.name}: waits: it cannot be read ({type(e).__name__}): make it readable for the account of the plane"
         if not _whole(raw):
             return True, f"{f.name}: waits: not JSON, or only a part of it: is it still being copied? Put the whole file there, or take it away"
         try:

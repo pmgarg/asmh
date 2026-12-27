@@ -50,7 +50,7 @@ from asmh.security.retention_scan import items as content_items  # noqa: F401,E4
 from asmh.security.event_shipping import logged_projects, shipped_events, shipped_path  # noqa: F401,E402
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, make_private, restore_backup, restore_drill  # noqa: F401,E402
 from asmh.security.privacy import KeyUnavailable  # noqa: F401,E402
-from asmh.security.machine_clock import clock_problem  # noqa: F401,E402  (V-XE-03)
+from asmh.security.machine_clock import clock_problem, dated_ahead  # noqa: F401,E402  (V-XE-03)
 from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
                                           is_sealed_bytes, list_digest, scope_begins, scope_class, scope_due, unsealed_files)
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -35,7 +36,10 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
 
 from asmh.core.api import NotFound, PolicyDenied, SharedConnection, Unavailable, ValidationError, canonical_json, listing, new_id
 from asmh.security.dsse import IN_TOTO_PAYLOAD_TYPE
+from asmh.security.machine_clock import dated_ahead
 from asmh.security.wrapping import LEGACY_BYTES, WRAPPED, NotWrapped, RemoteWrappingKeys, WrappingKeys
+
+log = logging.getLogger("asmh.privacy")
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
                 "EVIDENCE_AUDIT")
@@ -554,6 +558,12 @@ class Kms:
                         self.custody is not None and self.custody.older_than(old):
                     raise Unavailable(f"no old key copy was deleted: {why}")
                 return 0
+            # a copy made while the clock was ahead would be kept until that date has come: from now on its time counts from now
+            now = self.clock()
+            for (at,) in self._c.execute("SELECT DISTINCT taken_at FROM backups").fetchall():
+                if dated_ahead(at, now):
+                    log.warning("a snapshot of the KMS was dated %.0f s ahead: its retention counts from now", at - now)
+                    self._c.execute("UPDATE backups SET taken_at = ? WHERE taken_at = ?", (now, at))
             n = self._c.execute("DELETE FROM backups WHERE taken_at < ?", (old,)).rowcount
             if n:
                 self._scrub_journal()
@@ -732,7 +742,13 @@ class KmsCustody:
     def rotate(self, window_s: float, kms: "Kms | None" = None) -> int:
         """Delete the copies older than the window. When one of them alone holds the key of a project that `kms` still has (another
         plane's, on another clock), a new copy is taken first: its backups and shipped events need it (V-SA-03)."""
-        old = self.older_than(self.clock() - window_s)
+        now = self.clock()
+        for name in [*self.readable()]:                                  # made while the clock was ahead: counts from now, or it stays too long
+            body = self._open(name)
+            if dated_ahead(body["taken_at"], now):
+                log.warning("the custodian's copy %s was dated %.0f s ahead: its retention counts from now", name, body["taken_at"] - now)
+                self._rewrite(name, {**body, "taken_at": now})
+        old = self.older_than(now - window_s)
         if old and kms is not None:
             kept = set().union(*(self.content_keys(n) for n in self.readable() if n not in old))
             if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:

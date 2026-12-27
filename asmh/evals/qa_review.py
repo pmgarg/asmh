@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
+from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
                              replaced_obligations, sign_attestation, verdict_body, verify_attestation)
 
@@ -227,22 +227,22 @@ class QaManifestChannel:
             return []
         ready = not pv.manifest_problems(project_id)    # EV2-01: raises Unavailable in an outage: nobody is asked for anything
         cf = d / CORRECTION_FILE
-        if ready and packet.get("open_defects") and (not cf.exists() or json.loads(cf.read_text(encoding="utf-8")) != packet):
+        if ready and packet.get("open_defects") and not holds(cf, packet):
             d.mkdir(parents=True, exist_ok=True)        # VER-04: nothing is asked, but a QA who finds their manifest wrong needs it
             write_json_atomic(cf, packet)
             self.log(f"A defect ticket is about {packet['open_defects']}. If the manifest and not the product is wrong, the QA person "
                      f"answers {cf} (asmh.evals.qa_review answer)")
-        if ready and not f.is_file():
+        got = placed(f, self.log)
+        if ready and got is None:
             return []
         d.mkdir(parents=True, exist_ok=True)
-        if not ready and (not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet):
+        if not ready and not holds(pf, packet):
             write_json_atomic(pf, packet)
             self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
             out.append(f"QA packet written for {len(packet['criteria'])} criteria")
-        try:
-            raw = f.read_bytes()
-        except (FileNotFoundError, IsADirectoryError):
+        if got is None:
             return out
+        raw, _ = got
         try:
             a = json.loads(raw.decode("utf-8"))
             if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict):
@@ -261,8 +261,8 @@ class QaManifestChannel:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
-        if pf.exists():
-            move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
+        if (asked := placed(pf, self.log)) is not None:
+            move_aside(pf, asked[0], "answered")          # nothing is asked any more; a changed design asks again
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
