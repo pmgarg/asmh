@@ -234,6 +234,41 @@ def test_keys_of_a_copy_from_before_come_back_as_the_runners_and_are_replaced(ru
 
 
 @needs_root
+def test_after_a_cut_off_renewal_recover_keys_names_the_way_that_works(runners):  # noqa: F811
+    """V-RCA-03: the KMS file is under the new keys, `RENEWED` is not written: first with the old files there, then moved away."""
+    d = runners
+    _copy(d)
+    paths = D.signers_key_paths(d.zoned)
+    recover = lambda: KR.recover_keys(d.config, d.copy, PASS, checkout=ROOT, encryption_status=d.status)  # noqa: E731
+    for n in KR.KEY_FILES:
+        os.chown(d.doc[n], 65534, 65534)
+    with pytest.raises(PolicyDenied, match="move both away"):                                 # no renewal: as before
+        recover()
+    for n in KR.KEY_FILES:
+        new = Path(paths[n] + D.STAGED)
+        new.write_bytes(NEW[n])
+        new.chmod(0o600)
+        os.chown(new, DAEMON, 0)
+    named = d.zoned["signer"].pop("key_files")
+    assert d.fork(lambda: KR.renew_keys(d.config, D.leave_root(d.config, KR.staged_keys), checkout=ROOT)["kms"])[1] == ("ok", "renewed")
+    d.zoned["signer"]["key_files"] = named
+    way = r"\.next show that a renewal of the keys was cut off: leave .* or put back what you moved away, and run `setup_zones.py wrapping-keys` again"
+    with pytest.raises(PolicyDenied, match=way) as e:
+        recover()
+    assert "move both away" not in str(e.value)
+    for n in KR.KEY_FILES:
+        Path(d.doc[n]).unlink()
+    with pytest.raises(PolicyDenied, match=way):
+        recover()
+    assert not any(Path(d.doc[n]).exists() for n in KR.KEY_FILES)
+    for n in NEW:                                                                             # a file of the runner's under that name says nothing
+        os.chown(paths[n] + D.STAGED, 65534, 65534)
+    with pytest.raises(PolicyDenied, match="does not open") as e:
+        recover()
+    assert "cut off" not in str(e.value) and not str(e.value).endswith(". ")
+
+
+@needs_root
 def test_after_a_loss_the_keys_come_back_as_the_signers(runners, monkeypatch):  # noqa: F811
     d = runners
     _signers_copy(d)

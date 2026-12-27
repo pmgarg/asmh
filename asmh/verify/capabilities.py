@@ -142,7 +142,8 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
-    # V-P1B-03: an effect or event whose words do not say for certain what it is: said again by the design's author, never put to the owner
+    # V-P1B-03: an effect or event whose words do not say for certain what it is: said again by the design's author; the owner is asked
+    # only when the author was asked twice (V-RCA-01, design_stage.unsaid_too_often)
     **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT", "NEED_EFFECT_SAID",
                                   "NEED_EVENT_SAID")},
 }
@@ -1512,7 +1513,8 @@ def _effect_needs(route: str, oid: Any, obligation: Mapping) -> list[Reason | No
         out.append(_r("NEED_EFFECT_SAID", f"{oid}: side effects {unsure} read as if they need {view}. Name each file it must find as "
                                           f"{FILE_EFFECT_FORM}, and leave out what no criterion asks for. If a criterion does ask that a "
                                           "file goes or that no other file appears, write exactly `removes PATH in the working directory` "
-                                          "or `no other file is written to the working directory`; the owner is then asked"))
+                                          "or `no other file is written to the working directory`, and a database, lock or temporary file with its class in "
+                                          "front (`TRANSIENT: app.lock goes when it ends`); the owner is then asked"))
     out.append(_r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in sure]} need {view}") if sure else None)
     return out
 

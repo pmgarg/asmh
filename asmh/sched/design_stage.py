@@ -808,17 +808,91 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
             if route is None and why and not verify_api.design_defect(why)]
 
 
+def open_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[Any]:
+    """The reasons (asmh.verify.reason, with their code) of the obligations that `contract_slips` tells."""
+    if not compilation:
+        return []
+    from asmh.verify import api as verify_api
+    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items())
+            if route is None and why and verify_api.route_reason_kind(why) == "CONTRACT_SLIP"]
+
+
 def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
     """E2E-05: the obligations a route could verify if their contract were written the way the route performs it (a build
     script's obligation triggered by CALL instead of CLI, a trigger ref naming none of its interfaces, no assertion): the
     design author's to correct, by the reason's CODE (CONTRACT_SLIP). design_compilation.submit refuses them in run, so that
     such a slip never reaches the owner as a verifier capability gap whose only answers change the requirements."""
-    if not compilation:
-        return []
-    from asmh.verify import api as verify_api
     return [f"{why} (correct this obligation's contract in the design and submit it again)"
-            for _, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items())
-            if route is None and why and verify_api.route_reason_kind(why) == "CONTRACT_SLIP"]
+            for why in open_slips(compilation, criteria_texts=criteria_texts)]
+
+
+# V-RCA-01, V-RCA-02: what was said in a design that the submission refused (one record per refused submission). The refused design itself
+# is kept nowhere, so without this record nobody could tell how often the author was asked, or that an effect was said and then left out.
+DESIGN_REFUSAL = "design_refusal"
+MAX_UNSAID_REFUSALS = 2     # refusals of one design version for an effect or event not said for certain; then the owner is asked about it
+UNSAID = frozenset({"NEED_EFFECT_SAID", "NEED_EVENT_SAID"})
+SAID_FIELDS = ("side_effects", "events_emitted")
+
+
+def _said(compilation: Any) -> list[dict[str, str]]:
+    """Every expected side effect and event that the design's obligations say: {obligation, field, said}."""
+    from asmh.core.api import says_none
+    out = []
+    for o in (compilation.get("test_obligations") or () if isinstance(compilation, Mapping) else ()):
+        e = ((o.get("contract") or {}).get("expected") or {}) if isinstance(o, Mapping) and isinstance(o.get("contract"), Mapping) else {}
+        for field in SAID_FIELDS if isinstance(e, Mapping) else ():
+            v = e.get(field)
+            out += [{"obligation": str(o.get("id")), "field": field, "said": str(x)}
+                    for x in (v if isinstance(v, (list, tuple)) else ()) if not says_none(x)]
+    return out
+
+
+def _design_base(view, project_id: str) -> str:
+    """The design version a submission would follow: each accepted version starts the count of its refusals again."""
+    cur = current_design_record(view, project_id)
+    n = sum(1 for p in view.projections("record:design_compilation") if p.data.get("project_id") == project_id)
+    return f"{cur.entity_id}@{cur.version}" if cur is not None else f"none-after-{n}"
+
+
+def _refusals(view, project_id: str) -> list:
+    return sorted((p for p in view.projections(f"record:{DESIGN_REFUSAL}") if p.data.get("project_id") == project_id),
+                  key=lambda p: p.last_seq)
+
+
+def unsaid_too_often(view, project_id: str, refusal_id: str) -> bool:
+    """V-RCA-01: the author was asked MAX_UNSAID_REFUSALS times to say the effects or events of this design version for certain, so
+    nobody knows them and it is the owner's question (capability_gaps reads the recorded design). `refusal_id`: this submission's own."""
+    base = _design_base(view, project_id)
+    return sum(1 for p in _refusals(view, project_id)
+               if p.entity_id != refusal_id and p.data.get("base") == base and p.data.get("unsaid")) >= MAX_UNSAID_REFUSALS
+
+
+def record_design_refusal(engine, project_id: str, refusal_id: str, compilation: Any, why: list[str], *, unsaid: bool, run_id: str,
+                          actor: Mapping[str, str]) -> None:
+    from asmh.core.api import ReadView
+    with engine.store.read() as u:
+        view = ReadView(u)
+        if view.projection(f"record:{DESIGN_REFUSAL}", refusal_id) is not None:       # refused before a stop lost the answer
+            return
+        base = _design_base(view, project_id)
+    engine.put_record(DESIGN_REFUSAL, refusal_id, {"project_id": project_id, "run_id": run_id, "base": base, "unsaid": bool(unsaid),
+                                                   "why": [str(w)[:2000] for w in why], "said": _said(compilation)},
+                      project_id=project_id, actor=actor, idempotency_key=f"design-refusal:{refusal_id}")
+
+
+def said_then_withdrawn(view, project_id: str, compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """V-RCA-02: the effects and events that a refused version of this design said and this one does not say, each with what its
+    obligation says now. A fact for the reviewer, never a judgement: a better wording of the same effect is listed too."""
+    now, there = _said(compilation), {str(o.get("id")) for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
+    word = lambda e: (e["field"], " ".join(e["said"].lower().split()))
+    out: dict[tuple, dict[str, Any]] = {}
+    for p in _refusals(view, project_id):
+        for e in thaw(p.data).get("said") or ():
+            same = [n for n in now if n["obligation"] == e["obligation"]] if e["obligation"] in there else now
+            if not any(word(n) == word(e) for n in same):
+                out[(e["obligation"], *word(e))] = {**e, "now": [n["said"] for n in same if n["field"] == e["field"]]
+                                                    if e["obligation"] in there else "the design has no such obligation any more"}
+    return list(out.values())
 
 
 def stage_wait_key(kind: str) -> str:
@@ -1099,6 +1173,7 @@ class DesignStageController:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
                                  "version": design.version, "gaps": gaps, "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
+            undelivered = self._undelivered_design(view, project_id, design) if pstate == "DESIGN" else None
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -1130,6 +1205,8 @@ class DesignStageController:
                                         details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
                 if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
                     done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
+        if undelivered is not None:
+            done += self._ask_for_design(project_id, *undelivered)
         done += self._gap_dispositions(project_id)
         if gap is not None:
             done.append(self._capability_gap(project_id, *gap))
@@ -1137,6 +1214,46 @@ class DesignStageController:
             register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
         return done
+
+    @classmethod
+    def _undelivered_design(cls, view, project_id: str, design) -> tuple[str, int, list[str]] | None:
+        """V-RCA-01: (task, its version, why its last design was refused) when the project's design work has ended and
+        there is no design to go on with: none was accepted, or only one for requirements that have changed since. Nothing would move the
+        project any more and nobody would know. A task that ended FAILED_TERMINAL has its own question to the owner (K2 T15)."""
+        from asmh.adapters.api import refused_deliverable
+        tasks = [t for t in view.projections("task") if t.data.get("project_id") == project_id and t.data.get("kind") == "DESIGN"]
+        if not tasks or any(t.state not in TASK_ENDED for t in tasks):
+            return None
+        last = max(tasks, key=lambda t: t.last_seq)
+        if last.state != "SUCCEEDED":
+            return None
+        if design is not None:
+            comp, _ = compilation_of(design)
+            if comp is None or not requirement_version_problems(view, project_id, comp):
+                return None
+        why = refused_deliverable(view, last)
+        return None if why is None else (last.entity_id, last.version, why)
+
+    def _ask_for_design(self, project_id: str, task: str, version: int, why: list[str]) -> list[str]:
+        """One named question to the owner. GRANT: one more design task; DENY: the project stays held (the owner reopens the wait)."""
+        from asmh.core.api import ReadView
+        gen, held = self._generation(project_id, "DESIGN")
+        if self.waits is None or held:
+            return []
+        with self.engine.store.read() as u:
+            n = self._attempts(ReadView(u), project_id, "DESIGN", gen)
+        findings, digest = {"refused": why}, content_digest({"design_task": task, "refused": why})
+        if gen and not n:
+            try:
+                return [self._rework(project_id, "DESIGN", task, digest, version, None, findings, n, "DESIGN_NOT_ACCEPTED", gen)]
+            except Conflict:
+                return []
+        b = self.waits.escalate(project_id, stage_wait_key("DESIGN"),
+                                f"stage DESIGN: task {task} ended and no design was accepted; the last refusal said: "
+                                f"{'; '.join(why)[:1500] or 'nothing (no design was submitted in a readable form)'}. The owner decides (GRANT: "
+                                "one more design task; DENY: it stays held; or change the requirement behind it)",
+                                details={"kind": "DESIGN", "record": task, "digest": digest, "cause": "DESIGN_NOT_ACCEPTED"})
+        return ["stage DESIGN escalated to the owner: no design was accepted"] if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED") else []
 
     @staticmethod
     def _reviews(view, project_id: str, now: datetime) -> set[tuple[str, str]]:
@@ -1252,6 +1369,7 @@ class DesignStageController:
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",
+               "DESIGN_NOT_ACCEPTED": f"no design was accepted from task {rid}",
                "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
                 else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
@@ -1430,6 +1548,25 @@ class DesignStageController:
                                           "then)"})
             return out
 
+    def refused_work(self, project_id: str) -> list[dict]:
+        """V-RCA-01: what the owner's question about a FAILED_TERMINAL stage task is about: the last refusal of its deliverable. The
+        escalation itself (K2 T15) names only the task."""
+        from asmh.adapters.api import refused_deliverable
+        from asmh.core.api import ReadView
+        from asmh.sched.accepted_work import STAGES
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for t in view.projections("task"):
+                if t.data.get("project_id") != project_id or t.state != "FAILED_TERMINAL" or t.data.get("kind") not in STAGES \
+                        or self._live_task(view, project_id, t.data["kind"]):
+                    continue
+                if why := refused_deliverable(view, t):
+                    out.append({"kind": "STAGE_WORK_REFUSED", "stage": t.data["kind"], "task": t.entity_id, "refused": why,
+                                "action": "answer the task's escalation (GRANT: the task runs again; DENY: it stays stopped), or change the "
+                                          "requirement behind the refusal"})
+        return sorted(out, key=lambda x: x["task"])
+
     @staticmethod
     def _author(u, rec) -> str | None:
         """The submitter stamped on the record by the controller (`submitted_by`; never taken from the content)."""
@@ -1441,7 +1578,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "criterion_setting_refs", "cli_only_criteria",
+           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "open_slips", "said_then_withdrawn", "DESIGN_REFUSAL", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",

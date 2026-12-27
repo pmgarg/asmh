@@ -488,7 +488,8 @@ def _design(p) -> dict:
     from asmh.sched.design_stage import approved_criterion_texts, compilation_of
     from asmh.verify.api import design_routes
     with p.store.read() as u:
-        comp, why = compilation_of(current_design_record(ReadView(u), p.prj))
+        rec = current_design_record(ReadView(u), p.prj)
+        comp, why = compilation_of(rec)
         texts = approved_criterion_texts(ReadView(u), p.prj)
     if comp is None:
         return {"problem": why}
@@ -507,6 +508,7 @@ def _design(p) -> dict:
     return {"interfaces": [{"id": i.get("id"), "kind": i.get("kind")} for i in comp.get("interfaces") or ()],
             "configuration": [{k: e.get(k) for k in ("name", "type", "default", "required", "criteria")}
                               for e in comp.get("configuration") or () if isinstance(e, dict)],
+            "said_then_withdrawn": thaw(rec.data).get("said_then_withdrawn") or [],       # V-RCA-02
             "obligations": obls}
 
 

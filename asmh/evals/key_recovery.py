@@ -460,18 +460,24 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
         return {n: _put_key(Path(doc[n]), keys[n], None) for n in KEY_FILES}
     signer, paths = pwd.getpwnam(zoned["signer"]["user"]), signers_key_paths(zoned)
     there = {**zoned, "signer": {**zoned["signer"], "key_files": paths}}
+    cut_off = _cut_off(paths, signer)
     try:
         held = {path: key for path, key in keys_of_the_signer(there, lost=True).values()}
     except PolicyDenied as e:
-        raise PolicyDenied(f"nothing was written: {e}. A key file that is not the signer's is never completed: move both away, then this command "
-                           "again, then `setup_zones.py wrapping-keys`") from None
+        raise PolicyDenied(f"nothing was written: {e}. " + (cut_off or "A key file that is not the signer's is never completed: move both away, then "
+                                                            "this command again, then `setup_zones.py wrapping-keys`")) from None
     if held and not theirs:
         raise PolicyDenied("nothing was written: the copy is from before `setup_zones.py wrapping-keys`, when the runner's user had the keys, and "
                            f"{' and '.join(held)} is the signer's. Take a newer copy")
 
     def look(_out: Any) -> None:
         deployment._held.update(held)
-        doc = _to_recover(config, keys, checkout, encryption_status)
+        try:
+            doc = _to_recover(config, keys, checkout, encryption_status)
+        except PolicyDenied as e:
+            if cut_off:
+                raise PolicyDenied(f"{e}. {cut_off}") from None
+            raise
         if {n: doc[n] for n in KEY_FILES} != paths:
             raise PolicyDenied(f"OWNER: nothing was written: {config} names other key files than the signer's ({', '.join(paths.values())})")
         if not theirs:
@@ -482,6 +488,14 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     if not theirs:
         return dict.fromkeys(KEY_FILES, OLD_KEYS)
     return {n: _put_key(Path(paths[n]), keys[n], signer) for n in KEY_FILES}
+
+
+def _cut_off(paths: Mapping[str, str], signer: pwd.struct_passwd) -> str:
+    """V-RCA-03: the way on when new keys of the signer wait beside the two files: the KMS may be under them already, so no copy fits, and only
+    `wrapping-keys`, with the two old files in their places, ends it. Empty: no such files."""
+    new = [p + STAGED for p in paths.values() if os.path.lexists(p + STAGED) and os.lstat(p + STAGED).st_uid == signer.pw_uid]
+    return f"{' and '.join(new)} show that a renewal of the keys was cut off: leave {' and '.join(paths.values())} where they are, or put back what " \
+           "you moved away, and run `setup_zones.py wrapping-keys` again: it ends the renewal" if new else ""
 
 
 OLD_KEYS = ("written as a file of the runner's user, who had this key before: nothing uses it like this. Put the KMS file or its copies back first, then "

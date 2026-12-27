@@ -293,6 +293,29 @@ def test_a_renewal_goes_on_after_the_old_keys_were_put_back(custody, again):
 
 
 @needs_root
+@pytest.mark.parametrize("gone", [2, 1])
+def test_a_cut_off_renewal_whose_old_keys_were_moved_away_names_the_way_that_works(custody, tmp_path, gone):
+    """V-RCA-03: the KMS file is under the new keys already, so neither a copy nor new keys help; the moved files, put back, do."""
+    custody.runners()
+    (custody.root / "data/data").mkdir(parents=True)
+    (custody.root / "data/data/kms.sqlite").touch()
+    with pytest.raises(S.Refused, match="cut off"):
+        custody.take(Steps(dies=True))
+    away = [(custody.dir / f, tmp_path / f) for f in list(S.WRAPPING_KEYS.values())[-gone:]]
+    for f, to in away:
+        f.rename(to)
+    before, do = {p: p.read_bytes() for p in custody.dir.iterdir()}, Steps()
+    with pytest.raises(S.Refused, match=r"\.next show that a renewal of the keys was cut off.*back as they were.*run this again"):
+        custody.take(do)
+    assert do.ran == [] and {p: p.read_bytes() for p in custody.dir.iterdir()} == before
+    for f, to in away:
+        to.rename(f)
+    custody.take(do)
+    _the_signers(custody)
+    assert len(do.ran) == 1
+
+
+@needs_root
 def test_a_file_that_the_runner_puts_there_gives_it_no_key(custody, capsys):
     """V-OBB-04: the runner's user can make files on the custody volume, so a `.next` file never changes whose the keys are."""
     custody.take(Steps())
