@@ -70,9 +70,9 @@ The copy of the keys holds the two wrapping keys only, no project key.
 ### Keys from before the services
 
 Until 27 December 2026 the setup made the two keys as the runner's user. Such keys are not used any more: `tools/setup_zones.md`, section 4,
-makes new ones for the signer's user, with no trial running, and puts every project key and every key copy under them. A copy of the old keys
-opens none of that. So make the copy of the keys, the backup, the try-out and the signature again afterwards, and then delete the old
-copy and the old backup. Until the new copy exists, the custody volume is the only place of the new keys: make it at once.
+makes new ones for the signer's user, with no trial and no daily job running, and puts every project key and every key copy under them. A copy of the old keys
+opens none of that. So make the copy of the keys, the backup, the try-out and the signature again afterwards, and then delete every old
+copy and every old backup. Until the new copy exists, the custody volume is the only place of the new keys: make it at once.
 
 ### The custody volume is lost
 
@@ -80,6 +80,9 @@ copy and the old backup. Until the new copy exists, the custody volume is the on
    `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and says that the keys are missing.
 2. `sudo $JOB recover-keys --config CONFIG --copy FILE` writes the two keys, as files of the signer's user. A key that is there is
    never replaced. Do not run `setup_zones.py wrapping-keys` before this: new keys would open nothing (it refuses while it sees the KMS file).
+   When the answer says that the keys are files of the runner's user, the copy is from before `wrapping-keys`: that user had these keys once, so
+   they are not used as they are. After the loss of the whole disk put the KMS copies back first (the last section below, steps 2 and 3).
+   Then run `wrapping-keys`, which makes new keys and puts everything under them, and make a new copy of the keys and a new backup.
 3. The signer's records, the broker's books and the controller's `seal.key` were on that volume too: put them back as the next section says,
    then name the two keys (`tools/setup_zones.md`, section 4). Then `tools/setup_data_protection.sh verify`.
 4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new

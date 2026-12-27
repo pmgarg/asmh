@@ -44,7 +44,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import (AsmhError, Conflict, EffectContext, PolicyDenied, ReadView, Unavailable, ValidationError, is_id,
                            thaw)
 from asmh.schemas.registry import k5
-from asmh.sched.planning import (GROWTH_FLOOR, check_candidates, derive_priorities, derived_class, mix_of,
+from asmh.sched.planning import (GROWTH_FLOOR, check_candidates, current_requirements, derive_priorities, derived_class, mix_of,
                                  repair_streak, score_candidate, weights_digest)
 
 RECORD = "capability_register"
@@ -147,20 +147,18 @@ class ProjectCapabilities:
         return None if p is None else thaw(p.data)
 
     @staticmethod
-    def _criteria(view, refs: Iterable[Mapping[str, Any]]) -> list[str]:
-        out: list[str] = []
-        for ref in refs:
-            r = view.projection("requirement", ref["id"])
-            if r is None or r.state != "APPROVED" or str(r.data.get("version", r.version)) != str(ref["version"]):
-                continue                                   # a superseded version's criteria cannot verify it
-            out.extend(c for c in r.data.get("criteria") or [] if isinstance(c, str))
-        return sorted(set(out))
+    def _criteria(view, refs: Iterable[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
+        """(the criteria that verify the capability now, its refs without an approved requirement): a superseded version's criteria cannot
+        verify it, those of the version that replaced it must (V-P1B-04)."""
+        now, missing = current_requirements(view, refs)
+        return sorted({c for r in now for c in r.data.get("criteria") or [] if isinstance(c, str)}), missing
 
     # ------------------------------------------------------------------------------------------------ define
     def define(self, project_id: str, capabilities: list[Mapping[str, Any]], *, actor: Mapping[str, str],
                idempotency_key: str) -> dict:
         """The planner's admitted capability list. Statuses are never taken from it."""
         cur = self.register(project_id)
+        self._requirements_named(project_id, capabilities)
         old = {c["id"]: c for c in (cur or {}).get("capabilities", [])}
         caps = []
         for c in capabilities:
@@ -183,6 +181,37 @@ class ProjectCapabilities:
         data.setdefault("convergence", {"state": "PROGRESSING", "stalled_cycles": 0, "rule": RULE})
         data.setdefault("_cycle_statuses", {})
         return self._put(project_id, data, actor, idempotency_key)
+
+    def _requirements_named(self, project_id: str, capabilities: Iterable[Mapping[str, Any]]) -> None:
+        """Refused in the planner's run: a capability in scope that names a requirement nobody approved, or none that still holds, could
+        never be verified."""
+        errs = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for c in capabilities:
+                refs = [r for r in c.get("requirement_refs") or () if isinstance(r, Mapping) and "id" in r and "version" in r]
+                if c.get("status") == "DESCOPED" or not refs:
+                    continue
+                now, missing = current_requirements(view, refs)
+                if missing:
+                    errs.append(f"{c.get('id')}: {missing} is no approved requirement; name the approved requirements with their versions")
+                elif not now:
+                    errs.append(f"{c.get('id')}: the owner withdrew every requirement it names; send it with status DESCOPED")
+        if errs:
+            raise ValidationError("; ".join(errs), reasons=errs)
+
+    def _derived_now(self, project_id: str) -> dict | None:
+        """The register with every status derived from what is committed now: a planning cycle is not planned or closed on a status that a
+        new requirement version has made out of date since the last evidence event. While the evidence cannot be read the recorded
+        statuses stand, as before: nothing is completed on them (P10 derives its own and refuses)."""
+        cur = self.register(project_id)
+        if cur is None or self.criterion_results is None or all(c["status"] in ("NOT_STARTED", "DESCOPED") for c in cur["capabilities"]):
+            return cur                                     # nothing that a new version could have made out of date
+        try:
+            with self.engine.store.read() as u:
+                return self._derive(ReadView(u), project_id, cur)
+        except Unavailable:
+            return cur
 
     # ------------------------------------------------------------------------------------------------ evidence events
     def update_effect(self, ctx: EffectContext) -> None:
@@ -212,9 +241,9 @@ class ProjectCapabilities:
             raise Unavailable("capability register: no evidence source wired (fail closed)")
         caps = []
         for c in data["capabilities"]:
-            criteria = self._criteria(view, c["requirement_refs"])
+            criteria, missing = self._criteria(view, c["requirement_refs"])
             res = dict(self.criterion_results(view, project_id, criteria)) if criteria else {}
-            res = {k: res.get(k, (None, [])) for k in criteria}
+            res = {k: res.get(k, (None, [])) for k in criteria} | {ref: (None, []) for ref in missing}
             was = bool(c.get("_verified"))
             st = derive_status(c["status"], res, was)
             c = {**c, "status": st, "evidence_ids": sorted({e for r in res.values() for e in r[1]})}
@@ -231,7 +260,7 @@ class ProjectCapabilities:
         """SR-24 (S1.16.6): derive this cycle's priorities from the planner's candidates and store them in the
         register's `planning` block. The planner's `selected` and `score` are ignored; the repair streak comes from
         the cycle history. Returns the selected objectives in priority order."""
-        cur = self.register(project_id)
+        cur = self._derived_now(project_id)
         if cur is None or not cur.get("capabilities"):
             raise Conflict(f"project {project_id} has no capability register: SR-24 needs it before the first "
                            f"planning cycle")
@@ -277,7 +306,7 @@ class ProjectCapabilities:
     # ------------------------------------------------------------------------------------------------ cycles
     def close_cycle(self, project_id: str, *, objectives: list[str], open_defects: int, spend_usd: float,
                     mix: Mapping[str, int] | None = None, idempotency_key: str) -> dict:
-        cur = self.register(project_id)
+        cur = self._derived_now(project_id)
         if cur is None:
             raise Conflict(f"project {project_id} has no capability register")
         if len(objectives) > 3:

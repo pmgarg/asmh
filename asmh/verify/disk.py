@@ -52,7 +52,7 @@ import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import record_digest
+from asmh.core.api import record_digest, says_none
 
 CR = "CR-0022"
 SCOPES = ("working_directory",)
@@ -78,11 +78,11 @@ DISK_SCHEMA = {
 
 
 def side_effects(obligation: Mapping | None) -> list[str]:
-    """The ``contract.expected.side_effects`` a design obligation declares (empty: none)."""
+    """The ``contract.expected.side_effects`` a design obligation declares (empty: none; an entry that only says "none" is left out)."""
     c = obligation.get("contract") if isinstance(obligation, Mapping) else None
     e = c.get("expected") if isinstance(c, Mapping) else None
     v = e.get("side_effects") if isinstance(e, Mapping) else None
-    return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
+    return [str(x) for x in v if not says_none(x)] if isinstance(v, (list, tuple)) else []
 
 
 # Checkpoint 19 CP19-03: what kind of effect a declared side effect is. Only WORKING_DIRECTORY effects are observed by
@@ -134,11 +134,34 @@ def _file_effect(t: str) -> str:
     return _CONTENT.sub("named-file ", _OBJECT.sub(r"\1 it ", named)) if "named-file" in named else t
 
 
+# V-P1B-03: the two ways to say an effect for certain. A file effect: `creates|changes|removes PATH in the working directory`, whatever the
+# path is called (not a database, lock or temporary file, whose final state shows too little). Any other effect: its class in front
+# (`DATABASE: one row is added to notes`). Every other sentence is judged by its words, and the words alone never ask the owner.
+OTHER_EFFECTS = tuple(c for c in SIDE_EFFECT_CLASSES if c not in ("WORKING_DIRECTORY", "UNCLASSIFIED"))
+_FILE_EFFECT = re.compile(r"(?:creates|changes|removes) (?![/~])(\S+) in the working directory\.?")
+_SHOWS_TOO_LITTLE = re.compile(r"\.(?:db|db3|sqlite3?|mdb|lock|tmp|temp|part)$")
+FILE_EFFECT_FORM = "`creates PATH in the working directory` (or `changes`, `removes`; PATH relative, `<name>` for a part that varies)"
+
+
+def file_effect(text: str) -> bool:
+    """The entry is a file effect in the certain form."""
+    m = _FILE_EFFECT.fullmatch(" ".join(str(text).split()))
+    return m is not None and not _ESCAPES.search(m.group(1)) and "://" not in m.group(1) and not _SHOWS_TOO_LITTLE.search(m.group(1).lower())
+
+
+def declared_class(text: str) -> str | None:
+    """The class an entry names in front of its text (`DATABASE: ...`); None: it names none."""
+    name, colon, what = str(text).strip().partition(":")
+    return name if colon and what.strip() and name in OTHER_EFFECTS else None
+
+
 def side_effect_class(text: str) -> str:
     """The class of one declared side effect (``SIDE_EFFECT_CLASSES``). WORKING_DIRECTORY needs the effect to name the
     working directory or a relative file path, and no word of another class (a "data.db" in the working directory is a
     DATABASE effect: a final file listing does not observe its rows). The words are looked for outside the name and the
-    content of a named file (_file_effect)."""
+    content of a named file (_file_effect). What an entry says in a certain form (file_effect, declared_class) is taken as it is said."""
+    if said := declared_class(text) or ("WORKING_DIRECTORY" if file_effect(text) else None):
+        return said
     t = " " + " ".join(str(text).lower().split()) + " "
     about = _file_effect(t)
     for cls in ("DATABASE", "NETWORK", "TRANSIENT", "PROCESS_STATE"):
@@ -155,14 +178,15 @@ def side_effect_class(text: str) -> str:
     return "UNCLASSIFIED"
 
 
-def side_effect_problems(obligation: Mapping | None) -> list[str]:
+def side_effect_problems(obligation: Mapping | None, *, declared: bool | None = None) -> list[str]:
     """Why the controller's working-directory view cannot verify each declared side effect (empty: every one is a
-    WORKING_DIRECTORY effect). One entry per unsupported effect, naming its class: the capability gap to escalate."""
+    WORKING_DIRECTORY effect). One entry per unsupported effect, naming its class. `declared`: only the effects whose class the entry names
+    itself (True: the capability gap to escalate), or only those judged by their words (False: the design's author says it for certain)."""
     out = []
     for e in side_effects(obligation):
         c = side_effect_class(e)
-        if c != "WORKING_DIRECTORY":
-            out.append(f"side effect {e[:120]!r} is a {c} effect; phase 1 observes only files in the candidate's working "
+        if c != "WORKING_DIRECTORY" and declared in (None, declared_class(e) is not None):
+            out.append(f"side effect {e[:120]!r} {'is' if declared_class(e) else 'reads as'} a {c} effect; phase 1 observes only files in the candidate's working "
                        "directory (final state, CR-0022), so it needs a verification route phase 1 does not have")
     return out
 
