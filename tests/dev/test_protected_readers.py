@@ -1079,7 +1079,7 @@ def test_a_packet_that_was_cut_off_is_written_again(tmp_path, monkeypatch):
     f = packet.with_name(Q.PACKET_FILE)
     f.write_text('{"crit')
     ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
-    ch.dir, ch.log = tmp_path, lambda line: None
+    ch.dir, ch.log, ch.answers = tmp_path, lambda line: None, None
     said = ch.step(SimpleNamespace(qa_packet=lambda p: {"criteria": [], "open_defects": []}, manifest_problems=lambda p: ["none"]), "prj_a")
     assert json.loads(f.read_text()) == {"criteria": [], "open_defects": []} and "packet written" in said[0]
 
