@@ -57,7 +57,7 @@ def trace_report(links: Iterable[Mapping[str, Any]], criteria: Iterable[str],
                    and lk["validation"]["assurance"].get("behavioural") == "PASS"}
     ifs_for: dict[str, set[str]] = defaultdict(set)
     for lk in L:
-        if lk["edge"] == "realises":
+        if lk["edge"] == "realises" and lk["from"]["type"] == "INTERFACE":              # no code implements a DECISION
             ifs_for[lk["to"]["id"]].add(lk["from"]["id"])
     unreal = [c for c in crit if c not in realised]
     unimpl = sorted({i for c in crit for i in ifs_for[c] if i not in implemented})

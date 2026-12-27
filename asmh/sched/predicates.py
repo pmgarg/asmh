@@ -84,11 +84,13 @@ def _human_session(ctx: GuardContext, directory: Any) -> tuple[str | None, str]:
 
 # ------------------------------------------------------------------------------------------------ depth selector
 def research_depth(view: ReadView, project_id: str, *, discovery_approved: Callable[[], bool],
-                   brownfield_verified: Callable[[Mapping[str, Any]], bool] | None = None) -> tuple[int, str]:
+                   brownfield_verified: Callable[[Mapping[str, Any]], bool] | None = None,
+                   owner_tags: frozenset[str] = frozenset()) -> tuple[int, str]:
     """C09.1, first matching rule wins, from controller-held records only (never an agent field):
-    3: an APPROVED requirement is paper-based (a source locator of kind EQUATION or ALGORITHM);
+    3: an APPROVED requirement is paper-based (a source locator of kind EQUATION or ALGORITHM) or
+       the owner tagged one NOVEL_ALGORITHM (`owner_tags`: the tags of the owner's signed research decision);
     2: new product (no verified brownfield baseline in the DISCOVERY-approved report), technical feasibility RISKY or
-       UNKNOWN, or research_needed non-empty;
+       UNKNOWN, research_needed non-empty, or the owner tagged one MAJOR;
     1: an APPROVED requirement depends on an approved-stack gap (not modelled by the reference kernel either);
     0: otherwise.
     The discovery report counts only while the owner's DISCOVERY approval of it is current; without one, the
@@ -99,6 +101,8 @@ def research_depth(view: ReadView, project_id: str, *, discovery_approved: Calla
         for sr in r.data.get("source_refs") or ():
             if isinstance(sr, Mapping) and sr.get("kind") in ("EQUATION", "ALGORITHM"):
                 return 3, "paper_based_requirement"
+    if "NOVEL_ALGORITHM" in owner_tags:
+        return 3, "novel_algorithm"
     pj = view.projection("project", project_id)
     report = thaw(pj.data.get("discovery_report")) if pj is not None else None
     if not isinstance(report, Mapping) or not discovery_approved():
@@ -110,6 +114,8 @@ def research_depth(view: ReadView, project_id: str, *, discovery_approved: Calla
     feas = report.get("feasibility") or {}
     if feas.get("technical") in ("RISKY", "UNKNOWN") or feas.get("research_needed"):
         return 2, "feasibility"
+    if "MAJOR" in owner_tags:
+        return 2, "major_decision"
     return 0, "otherwise"
 
 
@@ -121,6 +127,7 @@ class ControlPredicates:
     system_evidence      (view, project_id) -> list of outcomes of CURRENT system-level evidence
     runtime_manifest     (view, project_id) -> bool | (bool, why): an ACTIVE manifest bound to current requirements
     retirement_evidence  (view, project_id, task_ids) -> set of steps with CURRENT signed PASS evidence
+    research_tags        (view, project_id) -> the owner's tags {requirement id: tags} on the project's APPROVED requirements
     system_failure       (view, project_id) -> D's system_failure: the latest FAIL of the current system request with
                          its diagnosed repairable class, or None (P11, CP20-02 residual)"""
 
@@ -129,7 +136,9 @@ class ControlPredicates:
                  system_evidence: Callable[[ReadView, str], Iterable[str]] | None = None,
                  runtime_manifest: Callable[[ReadView, str], Any] | None = None,
                  retirement_evidence: Callable[[ReadView, str, set], Iterable[str]] | None = None,
-                 system_failure: Callable[[ReadView, str], Mapping[str, Any] | None] | None = None):
+                 system_failure: Callable[[ReadView, str], Mapping[str, Any] | None] | None = None,
+                 research_tags: Callable[[ReadView, str], Mapping[str, Iterable[str]]] | None = None):
+        self.research_tags = research_tags or (lambda view, project_id: {})
         self.directory, self.approval_ok, self.brownfield_verified = directory, approval_ok, brownfield_verified
         self.system_evidence, self.runtime_manifest = system_evidence, runtime_manifest
         self.retirement_evidence = retirement_evidence
@@ -210,7 +219,8 @@ class ControlPredicates:
         verified = self.brownfield_verified
         if getattr(verified, "needs_view", False):       # phase 2: the repository index record, read in this view
             verified = (lambda bb, port=verified: port(ctx.view, pid, bb))
-        return research_depth(ctx.view, pid, discovery_approved=approved, brownfield_verified=verified)
+        return research_depth(ctx.view, pid, discovery_approved=approved, brownfield_verified=verified,
+                              owner_tags=frozenset(t for ts in self.research_tags(ctx.view, pid).values() for t in ts))
 
     def depth(self, ctx: GuardContext) -> tuple[int, str]:
         """The project-level depth P03/P04 decide with, for the phase 2 task-level selector (asmh.sched.phase2_research)."""

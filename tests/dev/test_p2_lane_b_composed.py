@@ -406,6 +406,32 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     assert f.host.head("main") == main
 
 
+@needs_grader
+def test_a_product_file_in_the_way_of_the_package_is_told_once_and_renaming_it_is_enough(flow, monkeypatch):
+    """V-P2-04: git refused the package of a product with a FILE named `specs` for ever, and nobody was told."""
+    f = flow(extra={"specs": "x\n"})
+    f.verify()
+    f.merge()
+    asks = lambda: [a for a in f.p.listing("approval") if a.data["kind"] == "ESCALATION" and a.state == "REQUESTED"]        # noqa: E731
+    acts = f.worker("phase2")
+    (said,) = [a for a in acts if a["action"] == "PACKAGE_REFUSED"]
+    assert "a file 'specs'" in said["reason"] and "Rename it" in said["reason"] and len(asks()) == 1
+    assert not [a for a in f.worker("phase2") if a["action"] in ("PACKAGE_REFUSED", "PACKAGE", "WAITING", "ERROR")] and len(asks()) == 1
+    assert f.host.head(BRANCH) is None and "specs" in f.host.tree_paths(f.host.tree_of(f.host.head("main")))    # never replaced
+    git(f.wc, "fetch", "-q", str(f.host.repo), "main")
+    git(f.wc, "checkout", "-q", "-B", "renamed", "FETCH_HEAD")
+    git(f.wc, "mv", "specs", "specs.txt")
+    git(f.wc, "commit", "-qm", "rename")
+    git(f.wc, "push", "-q", str(f.host.repo), "renamed:refs/heads/renamed")
+    now = f.host.head("renamed")
+    monkeypatch.setattr(f.p.cp.phase2.trace, "_baseline", lambda _v, _p: {"commit": now, "tree": f.host.tree_of(now)})
+    (made,) = [a for a in f.p.cp.phase2.package.step(f.p.prj) if a["action"] == "PACKAGE"]
+    assert {"specs.txt", f"specs/{f.rid}.md"} <= set(f.host.tree_paths(f.host.tree_of(made["commit"])))
+    with f.p.store.read() as u:
+        waits = [p.data["status"] for p in u.projections.list("record:persistent_wait") if p.data.get("key") == "product-package-paths"]
+    assert waits == ["CLEARED"]
+
+
 def p10_foreign(p, view):
     return p.cp.phase2.trace.p10_problems(view, new_id("prj"))
 

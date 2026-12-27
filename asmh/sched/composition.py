@@ -72,6 +72,7 @@ from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_resolved
 from asmh.sched.phase2_research import compose_research
+from asmh.sched.research_decisions import requirement_tags
 
 RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a recovery consultation (as an ESCALATION)
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
@@ -1027,7 +1028,8 @@ class ControlPlane:
                                          system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence,
-                                         system_failure=system_failure).predicates()),
+                                         system_failure=system_failure,
+                                         research_tags=lambda view, pid: requirement_tags(self, pid, view)).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,

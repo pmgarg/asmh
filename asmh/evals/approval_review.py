@@ -29,6 +29,7 @@ so this module carries each of those decisions in and out, in the pattern of :mo
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -208,8 +209,9 @@ def no_defect_decision(proof: Any, trust: ReviewerTrust, *, project_id: str, sce
         raise ValidationError("there is no signed decision with its packet")
     packet = thaw(dict(proof["packet"]))
     body = verify_decision(proof.get("decision"), packet, trust)
-    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], body["approval_id"]) != (
-            "NOT_A_DEFECT", "REGRESSION_SCENARIO", project_id, scenario):
+    asked = re.sub(r"-again-[0-9]+\Z", "", str(body["approval_id"]))        # asked again after its binding left: the same finding (V-P2-02)
+    if (body["verdict"], packet["approval"].get("kind"), body["project_id"], asked, packet["content"].get("id")) != (
+            "NOT_A_DEFECT", "REGRESSION_SCENARIO", project_id, scenario, scenario):
         raise PolicyDenied("the signed decision is about something else")
     return dict(packet["content"]["no_defect"]), str(body["reviewer"]["role"])
 

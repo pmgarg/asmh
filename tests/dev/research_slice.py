@@ -20,6 +20,7 @@ a synthetic owner key."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -164,9 +165,9 @@ class Baseline:
     `python`: the interpreter of the session's sandbox (its image's own, where the isolation boots an image)."""
 
     def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path, Any], Mapping[str, Any]],
-                 python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None):
+                 python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None, reservation: str = ""):
         root.mkdir(mode=0o700)
-        self.python, self.case, self.owner, self.protection = python, case, owner, None
+        self.python, self.case, self.owner, self.protection, self.reservation = python, case, owner, None, reservation
         self.root, self.store, self.prj = root, SqliteStateStore(root / "baseline.db"), new_id("prj")
         self.ends: list[Callable[[], Any]] = []
         try:
@@ -234,6 +235,10 @@ class Baseline:
                         {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
                         product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
+        with (self.root / STARTED).open("x") as f:                 # from here on this reservation is used, whatever becomes of the process
+            f.write(json.dumps({"reservation": self.reservation or self.controls.ledger_run, "budget_usd": budget}))
+            f.flush()
+            os.fsync(f.fileno())
         out = ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
                                             protocol=PROTOCOL if self.owner is None else self.owner.protocol.protocol,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
@@ -244,7 +249,7 @@ class Baseline:
             except Exception as e:  # noqa: BLE001 - the answer is missing, and that is what the result says
                 books = {"agrees": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
             out = {**out, "broker": books}
-        return out
+        return {**out, "paid": self.controls.paid()}
 
     def _brokers(self) -> list[tuple[str, LaterBroker]]:
         """The baseline's own sessions with the broker service: none where this account has the provider's key, or a script answers."""
@@ -283,7 +288,7 @@ def keep_planes(monkeypatch) -> list[Any]:
 
 
 def full_record(state: Path, plane: Any) -> tuple[bytes, bytes]:
-    """(records, events) of the finished full run, read again from its closed store: opened where data protection seals it."""
+    """(records, events) of the full run, read again from its store: opened where data protection seals it."""
     full = SqliteStateStore(state / "trial.db")
     try:
         full.content_cipher = getattr(plane.store, "content_cipher", None)
@@ -304,69 +309,173 @@ def _bundle(repo: Path, commit: str | None) -> bytes:
         return out.read_bytes()
 
 
+def _graded(case: Case, bundle: bytes, commit: str | None) -> dict[str, Any]:
+    """The grade of the very bytes that are archived."""
+    with tempfile.TemporaryDirectory() as t:
+        repo = Path(t) / "product.git"
+        if commit:
+            (Path(t) / "product.bundle").write_bytes(bundle)
+            subprocess.run(["git", "clone", "-q", "--bare", str(Path(t) / "product.bundle"), str(repo)], check=True)
+        return case.grade(repo, commit)
+
+
 def _merged(records: Mapping[str, Any]) -> str | None:
     done = [r["data"]["reconciliation"].get("merge_commit") for r in records.get("record:merge_request") or ()
             if r["data"].get("status") == "MERGED" and r["data"].get("reconciliation")]
     return done[-1] if done else None
 
 
-def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, provenance: str, baseline_controls, plane, policy_bundle,
-          monkeypatch, research: ResearchSettings, script=None, extra_workers=None, baseline_python: str = sys.executable,
-          baseline_owner: BaselineOwner | None = None, **drive_kw: Any) -> tuple[Path | None, dict]:
-    """The slice: the baseline's controls are checked and its data admitted, the full run is driven, and once it has ended for good the
-    baseline runs and both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on
-    its continuation reservation, and the baseline is not run yet)."""
-    base = Baseline(state.parent / f"{state.name}-baseline-{TRN(ledger_run)}", policy_bundle, baseline_controls, baseline_python, owner=baseline_owner)
+# The full arm is paid and takes hours; the baseline comes after it in the same job. Whatever ends the job in between, the pair goes on: each
+# arm is kept in the archive's place as it ends, and a dispatch on the baseline's own reservation runs what is missing and nothing else.
+ALONE = re.compile(r"(?P<trial>.+?)-baseline(?:-(?:[2-9]|[1-9][0-9]+))?")
+STARTED = "started.json"                        # in a baseline's root: its first model call may have been made
+
+
+def trial_of(ledger_run: str) -> str:
+    """The full arm's reservation, whichever of the pair's reservations was dispatched."""
+    alone = ALONE.fullmatch(ledger_run)
+    return alone["trial"] if alone else K.base_reservation(ledger_run)
+
+
+def baseline_run(ledger_run: str) -> str:
+    """The baseline's own reservation: one per trial, whichever generation finishes it, or the dispatched one where it is a baseline's."""
+    return ledger_run if ALONE.fullmatch(ledger_run) else f"{K.base_reservation(ledger_run)}-baseline"
+
+
+def _baselines(state: Path) -> dict[int, Path]:
+    """number -> root of every baseline this trial has begun; tools/owner_round.py asks for the signatures of the newest one."""
+    name = f"{state.name}-baseline-"
+    return {int(d.name[len(name):]): d for d in state.parent.glob(f"{name}*") if d.name[len(name):].isdecimal()}
+
+
+def _spent(state: Path, reservation: str) -> str:
+    """Why no baseline can begin on this reservation any more ('' = one can)."""
+    began = [json.loads((d / STARTED).read_text()) for _n, d in sorted(_baselines(state).items()) if (d / STARTED).exists()]
+    if reservation not in {b["reservation"] for b in began}:
+        return ""
+    return (f"the baseline on {reservation} began and its process ended before it did: it counts as wholly spent. A new one needs a reservation of its "
+            f"own, {trial_of(reservation)}-baseline-{len(began) + 1}, and is dispatched on that")
+
+
+def _ended(state: Path, trial: str, parts: Mapping[str, bytes] | None) -> dict[str, Any]:
+    """The report of the full arm that ended in an earlier job."""
+    rec = K.TR.read_record(state)
+    if rec["reservation"] != trial or rec["status"] != K.TR.FINISHED:
+        raise RuntimeError(f"the full arm of {trial} has not ended ({rec['reservation']}: {rec['status']}): its baseline comes after it")
+    if parts is None:
+        raise RuntimeError(f"nothing was kept of the full arm of {trial}: the pair cannot be completed from {state}")
+    # a job that was killed before it wrote its report: what the runner's own signed record says, and nothing about the model's provenance
+    return json.loads(parts["report.json"]) if "report.json" in parts else {
+        "outcome": rec["process"].get("outcome"), "trial_budget_usd": rec["budget_usd"], "charged_usd_cumulative": rec["charged_usd"],
+        "model": rec["model_id"], "resumable": False, "qualification": "DEVELOPMENT (the job ended before it wrote its report)"}
+
+
+def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_root: Path, baseline_controls, baseline_python: str, policy_bundle, monkeypatch,
+         baseline_owner: BaselineOwner | None, compose: Callable[[], None], facts: Callable[[dict, dict], dict], suite: Mapping[str, bytes],
+         time_left: Callable[[], float] | None = None, baseline_s: float = 1800.0, carry_of=None, **drive_kw: Any) -> tuple[Path | None, dict]:
+    """The baseline's controls are checked and its data admitted, the full run is driven, and once it has ended for good the baseline runs and
+    both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on its continuation
+    reservation, and the baseline is not run yet) or when the job has less than `baseline_s` left (`report["baseline_left"]` says how it goes on).
+    `ledger_run` a baseline's reservation (`baseline_run`): only what is missing of a pair whose full arm has ended."""
+    trial, mine = trial_of(ledger_run), baseline_run(ledger_run)
+    alone, name = mine == ledger_run, archive_name(trial)
+    if (Path(archive_root) / f"slice-{name}").exists():
+        SA.forget(archive_root, name)
+        raise RuntimeError(f"the pair of {trial} is archived already in {archive_root}: nothing is left to run")
+    rep = _ended(state, trial, SA.kept(archive_root, name, "full")) if alone else None
+    base = None
     try:
-        # a continuation's own budget is what the trial has left; the baseline is matched to the trial's
-        kept = K.TR.read_record(state) if K.is_resume(ledger_run) else None
-        refused = base.problems(float(kept["budget_usd"]) if kept else budget, archive_root)
-        if refused:
-            raise RuntimeError("the paired baseline cannot run, so the full run is not started: " + "; ".join(refused))
-        base.admit()
-        planes = keep_planes(monkeypatch)
+        if SA.kept(archive_root, name, "baseline") is None:
+            if why := _spent(state, mine):
+                raise RuntimeError(why)
+            # a continuation's own budget is what the trial has left; the baseline is matched to the trial's
+            whole = float(K.TR.read_record(state)["budget_usd"]) if alone or K.is_resume(ledger_run) else budget
+            if alone and budget != whole:
+                raise RuntimeError(f"the baseline has the full arm's budget, USD {whole}: dispatch it with that")
+            base = Baseline(state.parent / f"{state.name}-baseline-{max(_baselines(state), default=0) + 1}", policy_bundle, baseline_controls,
+                            baseline_python, case, owner=baseline_owner, reservation=mine)
+            refused = base.problems(whole, archive_root)
+            if refused:
+                raise RuntimeError("the paired baseline cannot run" + ("" if alone else ", so the full run is not started") + ": " + "; ".join(refused))
+            base.admit()
+        if rep is None:
+            planes = keep_planes(monkeypatch)
+            compose()
+
+            def kept_full(plane, **more: bytes) -> None:
+                records, events = full_record(state, plane)
+                SA.keep(archive_root, name, "full", {
+                    "records.json": records, "events.jsonl": events, "product.bundle": _bundle(state / "w" / "product.git", _merged(json.loads(records))),
+                    **{f"evidence/{f.name}": f.read_bytes() for f in (state / "evidence").iterdir() if f.is_file()}, **more})
+
+            def carried(plane, agents):                         # called just before the record says that the trial ended
+                if agents is not None:
+                    try:
+                        kept_full(plane)
+                    except Exception as e:  # noqa: BLE001 - tried again below; it never costs the trial its own end
+                        print(f"the full arm is not archived yet: {type(e).__name__}: {str(e)[:300]}", flush=True)
+                return carry_of(plane, agents)
+            rep = K.drive_trial(ledger_run=ledger_run, budget=budget, state=state, report_path=state.parent / f"report-{ledger_run}.json",
+                                policy_bundle=policy_bundle, monkeypatch=monkeypatch, carry_of=carried, **drive_kw)
+            if rep.get("resumable") is True:
+                return None, rep
+            kept_full(planes[-1], **{"report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode()})
+        if base is not None:
+            if time_left is not None and time_left() < baseline_s:
+                left = (f"the full arm has ended and is kept; the baseline needs up to {baseline_s / 60:.0f} minutes and this job has fewer left. "
+                        f"Dispatch {mine} with USD {rep['trial_budget_usd']}: it runs the baseline alone")
+                print(f"THE PAIR IS NOT COMPLETE: {left}", flush=True)
+                return None, {**rep, "baseline_left": left}
+            arm = base.run(float(rep["trial_budget_usd"]))
+            SA.keep(archive_root, name, "baseline", {
+                "arm.json": json.dumps(arm, indent=1, sort_keys=True, default=str).encode(), "events.jsonl": SA.events_of(base.store, base.prj),
+                "records.json": SA.records_of(base.store, base.prj), "product.bundle": _bundle(base.candidates, arm["candidate"])})
+    finally:
+        if base is not None:
+            base.close()
+    full, second = SA.kept(archive_root, name, "full"), SA.kept(archive_root, name, "baseline")
+    arm = json.loads(second.pop("arm.json"))
+    full.pop("report.json", None)
+    said = {**facts(rep, arm), "outcome": rep["outcome"], "budget_usd": float(rep["trial_budget_usd"]),
+            "cost_usd": {"full": rep.get("charged_usd_cumulative"), "baseline": arm["spend"]["model_usd"]},
+            "grading": {"full": _graded(case, full["product.bundle"], _merged(json.loads(full["records.json"]))),
+                        "baseline": arm["grading"] or _graded(case, b"", None)}}
+    parts = {"slice.json": json.dumps(said, indent=1, sort_keys=True, default=str).encode(),
+             "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(), **suite,
+             **{f"full/{k}": v for k, v in full.items()}, **{f"baseline/{k}": v for k, v in second.items()}}
+    archive = SA.write(archive_root, name, parts)
+    SA.forget(archive_root, name)
+    return archive, {**rep, "slice": said, "baseline": arm}
+
+
+def drive(*, ledger_run: str, provenance: str, baseline_controls, plane, monkeypatch, research: ResearchSettings, script=None, extra_workers=None,
+          baseline_python: str = sys.executable, baseline_owner: BaselineOwner | None = None, **kw: Any) -> tuple[Path | None, dict]:
+    """The research-to-code slice as a `pair`."""
+    def compose() -> None:
         monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": REQUEST})
         if script is not None:
             real = F.trial
-            monkeypatch.setattr(F, "trial", lambda store, **kw: real(store, **{"script": script, **kw}))
+            monkeypatch.setattr(F, "trial", lambda store, **k: real(store, **{"script": script, **k}))
 
-        def composed(allowance, trial_budget, gateways):
-            return {**plane(allowance, trial_budget, gateways), "plane_kw": {"research_settings": research},
-                    **({"extra_workers": extra_workers} if extra_workers is not None else {})}
-        rep = K.drive_trial(ledger_run=ledger_run, budget=budget, state=state, report_path=state.parent / f"report-{ledger_run}.json",
-                            policy_bundle=policy_bundle, monkeypatch=monkeypatch, plane=composed, **drive_kw)
-        if rep.get("resumable") is True:
-            return None, rep
-        full_budget = float(rep["trial_budget_usd"])
-        arm = base.run(full_budget)
-        records, events = full_record(state, planes[-1])
-        commit, repo = _merged(json.loads(records)), state / "w" / "product.git"
-        facts = {"story": "S2.7.6", "qualification": rep["qualification"], "request": REQUEST, "question": QUESTION, "outcome": rep["outcome"],
-                 "model": rep["model"] if provenance == "PROVIDER" else "scripted", "budget_usd": full_budget,
-                 # the runtime's own record of each run's provenance where there is one; the scripted double has none
-                 "provenance": {"full": provenance if provenance != "PROVIDER" or set((rep.get("model_provenance") or {}).values()) == {"PROVIDER"}
-                                else "UNRECORDED", "baseline": "PROVIDER" if base.controls.paid() else "SCRIPTED"},
-                 "cost_usd": {"full": rep.get("charged_usd_cumulative"), "baseline": arm["spend"]["model_usd"]},
-                 "grading": {"full": grade(repo, commit), "baseline": arm["grading"] or grade(base.candidates, None)}}
-        parts = {"slice.json": json.dumps(facts, indent=1, sort_keys=True, default=str).encode(),
-                 "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(),
-                 "suite.py": (G.PRELUDE + SUITE).encode(), "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": _bundle(repo, commit),
-                 "baseline/events.jsonl": SA.events_of(base.store, base.prj), "baseline/records.json": SA.records_of(base.store, base.prj),
-                 "baseline/product.bundle": _bundle(base.candidates, arm["candidate"])}
-        parts.update({f"full/evidence/{f.name}": f.read_bytes() for f in (state / "evidence").iterdir() if f.is_file()})
-        return SA.write(archive_root, archive_name(ledger_run), parts), {**rep, "slice": facts, "baseline": arm}
-    finally:
-        base.close()
+    def composed(allowance, trial_budget, gateways):
+        return {**plane(allowance, trial_budget, gateways), "plane_kw": {"research_settings": research},
+                **({"extra_workers": extra_workers} if extra_workers is not None else {})}
+
+    def facts(rep: dict, arm: dict) -> dict:
+        # the runtime's own record of each run's provenance where there is one; the scripted double has none
+        of_full = set((rep.get("model_provenance") or {}).values())
+        return {"story": "S2.7.6", "qualification": rep["qualification"], "request": REQUEST, "question": QUESTION,
+                "model": rep["model"] if provenance == "PROVIDER" else "scripted",
+                "provenance": {"full": provenance if provenance != "PROVIDER" or of_full == {"PROVIDER"} else "UNRECORDED",
+                               "baseline": "PROVIDER" if arm["paid"] else "SCRIPTED"}}
+    return pair(case=CASE, ledger_run=ledger_run, baseline_controls=baseline_controls, baseline_python=baseline_python, baseline_owner=baseline_owner,
+                monkeypatch=monkeypatch, compose=compose, plane=composed, facts=facts, suite={"suite.py": (G.PRELUDE + SUITE).encode()}, **kw)
 
 
 def archive_name(ledger_run: str) -> str:
     """Reservations are named like `reservation:exit-...`; an archive's name takes no colon (it was refused only after both arms
     had spent)."""
     return re.sub(r"[^A-Za-z0-9._-]", "-", ledger_run)
-
-
-def TRN(ledger_run: str) -> str:
-    return str(K.TR.continuation_of(ledger_run)[1])          # one baseline directory per generation; only the last one runs
 
 
 def settings(**kw: Any) -> ResearchSettings:

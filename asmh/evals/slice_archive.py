@@ -14,6 +14,8 @@ is needed before the research-to-code path may be called runtime-verified; a scr
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -27,24 +29,66 @@ REVIEW_KEYS = {"run", "manifest_digest", "verdict", "notes", "minutes", "reviewe
 MATCH = 0.05                                    # CP15-04: the baseline's allocation is within 5% of the full run's
 
 
-def write(root: Path, run: str, parts: Mapping[str, bytes]) -> Path:
-    """A new private archive directory `root/slice-<run>`; an archive that exists is never replaced."""
+def _filled(d: Path, run: str, parts: Mapping[str, bytes]) -> Path:
+    """A private directory beside `d` with the parts and their manifest: it takes d's place whole or not at all."""
     if not run or not all(c.isalnum() or c in "._-" for c in run) or run.startswith("."):
         raise ValidationError("a slice run name is letters, digits, '.', '_' or '-'")
-    d = Path(root) / f"slice-{run}"
-    d.mkdir(mode=0o700, parents=True)
+    d.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for old in d.parent.glob(f".{d.name}.*.tmp"):                    # of a process that was killed while it wrote
+        shutil.rmtree(old)
+    new = Path(tempfile.mkdtemp(prefix=f".{d.name}.", suffix=".tmp", dir=d.parent))
     for rel, data in sorted(parts.items()):
-        f = d / rel
-        if not f.resolve().is_relative_to(d.resolve()) or rel in (MANIFEST, REVIEW):
+        f = new / rel
+        if not f.resolve().is_relative_to(new.resolve()) or rel in (MANIFEST, REVIEW):
+            shutil.rmtree(new)
             raise ValidationError(f"archive part {rel!r} is not a path of its own inside the archive")
         f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         f.write_bytes(data)
         f.chmod(0o600)
-    m = d / MANIFEST
+    m = new / MANIFEST
     m.write_text(json.dumps({"format": FORMAT, "run": run, "files": {k: bytes_digest(v) for k, v in sorted(parts.items())}},
                             indent=1, sort_keys=True), encoding="utf-8")
     m.chmod(0o600)
+    return new
+
+
+def write(root: Path, run: str, parts: Mapping[str, bytes]) -> Path:
+    """A new private archive directory `root/slice-<run>`; an archive that exists is never replaced."""
+    d = Path(root) / f"slice-{run}"
+    if d.exists():
+        raise FileExistsError(f"{d} is there already")
+    _filled(d, run, parts).rename(d)
     return d
+
+
+def keep(root: Path, run: str, arm: str, parts: Mapping[str, bytes]) -> None:
+    """One arm of a pair whose other arm has not ended: `root/arm-<run>-<arm>`, in the place of what an earlier process kept of it."""
+    d = Path(root) / f"arm-{run}-{arm}"
+    new = _filled(d, run, parts)
+    if d.exists():
+        shutil.rmtree(d)
+    new.rename(d)
+
+
+def kept(root: Path, run: str, arm: str) -> dict[str, bytes] | None:
+    """What `keep` wrote, or None where there is nothing; a copy that is not whole is an error, never nothing."""
+    d = Path(root) / f"arm-{run}-{arm}"
+    if not d.exists():
+        return None
+    try:
+        files = dict(json.loads((d / MANIFEST).read_bytes())["files"])
+        parts = {rel: (d / rel).read_bytes() for rel in files}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        raise ValidationError(f"what was kept of the {arm} arm in {d} cannot be read ({type(e).__name__})") from None
+    if bad := [rel for rel, data in parts.items() if bytes_digest(data) != files[rel]]:
+        raise ValidationError(f"what was kept of the {arm} arm in {d} was changed: {', '.join(bad)[:200]}")
+    return parts
+
+
+def forget(root: Path, run: str) -> None:
+    """The pair is archived: its two halves go."""
+    for d in Path(root).glob(f"arm-{run}-*"):
+        shutil.rmtree(d)
 
 
 def _manifest_problems(d: Path) -> tuple[list[str], str]:
@@ -182,5 +226,5 @@ def events_of(store: Any, project_id: str) -> bytes:
                     for e in store.iter_events() if e.project_id == project_id)
 
 
-__all__ = ["FORMAT", "MANIFEST", "REVIEW", "REVIEW_FORMAT", "events_of", "records_of", "review_body",
+__all__ = ["FORMAT", "MANIFEST", "REVIEW", "REVIEW_FORMAT", "events_of", "forget", "keep", "kept", "records_of", "review_body",
            "slice_problems", "thread_problems", "write"]

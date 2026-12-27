@@ -123,8 +123,8 @@ class SourceReader:
             return _keep(key, time.monotonic() + RETRY_SECONDS, 0, SourceFile(Reading(None, (TOO_MUCH,)), spec_doubts=(TOO_MUCH,)))
         finally:
             _slots.release()
-        if r.returncode:
-            return _keep(key, None, 0, SourceFile(Reading(None, (TOO_MUCH,)), spec_doubts=(TOO_MUCH,)))
+        if r.returncode:                                     # 3: its own word on this file; any other end may be the machine's, so it is read again
+            return _keep(key, None if r.returncode == 3 else time.monotonic() + RETRY_SECONDS, 0, SourceFile(Reading(None, (TOO_MUCH,)), spec_doubts=(TOO_MUCH,)))
         d = json.loads(r.stdout)
         return _keep(key, None, len(r.stdout), SourceFile(
             Reading(d["text"], tuple(d["doubts"]), tuple(map(tuple, d["lines"])), tuple(map(tuple, d["spots"]))),

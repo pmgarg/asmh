@@ -330,8 +330,8 @@ def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):
 
 
 # ------------------------------------------------------------------------ the verification service checks each decision itself (clause 7)
-@pytest.fixture
-def signed_no_defect(tmp_path):
+@pytest.fixture(params=["first question"])
+def signed_no_defect(tmp_path, request):
     """A finding of the exploration that the owner decided in the signing round, and what the plane hands a verification service about it."""
     from asmh.core.api import InMemoryStateStore
     from asmh.evals import approval_review as AR
@@ -343,14 +343,19 @@ def signed_no_defect(tmp_path):
     r = R.Round(p, tmp_path)
     _judge(_svc(p, {V1: ()}), V1)
     PP.ProductDefects(p.cp, p.prj).step()
+    if request.param == "asked again":                              # a test was accepted for it, and what that named left the design (V-P2-02)
+        suite = PP.ProductDefects(p.cp, p.prj).phase2.suite(p.prj)
+        for e in list(suite.entries.values()):
+            suite._change(e, lapsed=[{"review": {"decision": "ACCEPTED"}, "why": "its obligation is gone", "at": 0}])
     p.cp.phase2.statements.step(p.prj)
     r.turn()
     packets = [json.loads(f.read_text()) for f in sorted((r.reviews / "approvals").glob("*/packet.json"))]
     packet = next(k for k in packets if (k["content"].get("no_defect") or {}).get("possible"))
-    sid, cred = packet["approval_id"], load_credential(r.cred)
+    asked, sid, cred = packet["approval_id"], packet["content"]["id"], load_credential(r.cred)
+    assert asked == sid + ("-again-1" if request.param == "asked again" else "")
     body = AR.decision_body(packet, "NOT_A_DEFECT", identity=cred.identity, role=cred.role, key_id=cred.key_id,
                             statement={"reason": "it is disabled until the form is complete", "basis": packet["content"]["no_defect"]["bases"][0]["ref"]})
-    (r.reviews / "approvals" / sid / "decision.json").write_text(json.dumps(AR.sign_decision(body, cred, RR._confirm)))
+    (r.reviews / "approvals" / asked / "decision.json").write_text(json.dumps(AR.sign_decision(body, cred, RR._confirm)))
     r.turn()
     assert PP.ProductDefects(p.cp, p.prj).phase2.suite(p.prj).entries[sid].review["decision"] == "NOT_A_DEFECT"
     plan = json.loads(json.dumps(PP.ProductDefects(p.cp, p.prj).phase2.plan(p.prj, ())))
@@ -370,6 +375,7 @@ def _decisions(w, s, plan):
         return C2.decisions(s, plan, requirements_view(ReadView(u), w.p.prj).digest)
 
 
+@pytest.mark.parametrize("signed_no_defect", ["first question", "asked again"], indirect=True)
 def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     w = signed_no_defect
     entries = list(w.r.port.trust.register.entries)
@@ -393,6 +399,7 @@ def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     refused(changed(lambda d: cover(d).update({"where": "delete-everything"})))            # another finding than the one that was signed
     refused(changed(lambda d: d["packet"].update({"content": {"no_defect": {}}})))
     refused(changed(lambda d: d["decision"]["body"].update({"verdict": "ACCEPT"})))
+    refused(changed(lambda d: d["packet"]["content"].update({"id": "RT-pvs-99-1"})))
     refused(changed(lambda d: d["decision"].update({"signature": "x"})))
     refused(changed(lambda d: d.update({"decision": None})))
     other = SimpleNamespace(**{**vars(s), "project": new_id("prj")})

@@ -13,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,6 +170,75 @@ def test_a_removed_control_leaves_the_admitted_test_open_and_the_reason_names_wh
     (why,) = [r for r in v["reasons"] if r.startswith("regression replay")]
     assert v["verdict"] == "UNVERIFIABLE" and "add-expense" in why and "A person must act" in why and "under the recorded name" in why
     assert d.phase2.regressions({sid: "NOT_CHECKED"}, {"replays": replays}) == {sid: "NOT_CHECKED"}
+
+
+@pytest.mark.parametrize("left", ["obligation", "criterion of the obligation", "criterion", "requirement version"])
+def test_an_acceptance_whose_binding_left_is_put_to_a_person_again_and_keeps_no_other_waiting(sq, monkeypatch, left):
+    """V-P2-02: it could not be submitted, reviewed again or withdrawn; a criterion that left ended the round for every scenario."""
+    p = world(sq)
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense", "DUPLICATE_EFFECT:create_expense"], V3: []})
+    assert s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV).verdict == "FAIL"
+    d = ProductDefects(p.cp, p.prj)
+    sid, other = sorted(d.phase2.suite(p.prj).entries)[:2]
+    status = lambda i: d.phase2.suite(p.prj).entries[i].status  # noqa: E731
+    b, statements = binding(p), p.cp.phase2.statements
+    for i in (sid, other):
+        d.review(i, RITA, decision="ACCEPT", reason="real", **b)
+    with monkeypatch.context() as m:
+        m.setattr(p.cp, "_compilation", lambda _pid: None)                       # a redesign is under way: nothing is decided on no design
+        d.step()
+        assert status(sid) == status(other) == "REVIEWED"
+    ob, criteria, real = p.cp._obligation, p.cp._approved_criteria, ReadView.projection
+    with monkeypatch.context() as m:
+        suite = d.phase2.suite(p.prj)
+        suite._change(suite.entries[other], review={**suite.entries[other].review, "obligation_id": "TO-OTHER"})         # only the other's still holds
+        good = dict(ob(p.prj, b["obligation_id"]), id="TO-OTHER")
+        if left == "obligation":
+            m.setattr(p.cp, "_obligation", lambda pid, o: good if o == "TO-OTHER" else None)
+        elif left == "criterion of the obligation":
+            m.setattr(p.cp, "_obligation", lambda pid, o: good if o == "TO-OTHER" else {**ob(pid, o), "criteria": []})
+        else:
+            m.setattr(p.cp, "_obligation", lambda pid, o: good if o == "TO-OTHER" else ob(pid, o))
+            if left == "criterion":
+                m.setattr(p.cp, "_approved_criteria", lambda pid: [c for c in criteria(pid) if c != b["criterion"]])
+            else:
+                rid = b["criterion"].partition(".")[0]
+
+                def newer(view, kind, i):
+                    q = real(view, kind, i)
+                    return SimpleNamespace(data={**thaw(q.data), "version": 9}, version=9, state=q.state) if (kind, i) == ("requirement", rid) else q
+                m.setattr(ReadView, "projection", newer)
+        out = d.step()
+        alone = left.startswith(("obligation", "criterion of"))                   # then the other's own binding holds, so it goes on
+        assert {a["scenario"] for a in out if a["action"] == "SCENARIO_ASKED_AGAIN"} == ({sid} if alone else {sid, other})
+        assert (status(sid), status(other)) == ("PROPOSED", "SUBMITTED" if alone else "PROPOSED")
+        (q,) = [q for q in statements.questions(p.prj) if q["content"]["id"] == sid]
+        assert q["id"] == f"{sid}-again-1" and q["content"]["lapsed"][0]["review"]["reason"] == "real" and "any more" in q["content"]["lapsed"][0]["why"]
+        d.step()                                                                  # asked once, not each round
+        assert status(sid) == "PROPOSED" and len(d.phase2.suite(p.prj).entries[sid].lapsed) == 1
+    statements.answer(p.prj, q, {"decision": "ACCEPT", "reason": "still real", **b}, RITA)       # the person binds it to what is in force now
+    d.step()
+    assert status(sid) == "SUBMITTED"
+
+
+def test_one_scenario_the_store_refuses_keeps_no_other_and_no_route_waiting(sq, monkeypatch):
+    p = world(sq)
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense", "DUPLICATE_EFFECT:create_expense"]})
+    s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
+    d = ProductDefects(p.cp, p.prj)
+    ids = sorted(d.phase2.suite(p.prj).entries)
+    for i in ids:
+        d.review(i, RITA, decision="ACCEPT", reason="real", **binding(p))
+    suite, real = type(d.phase2.suite(p.prj)), type(d.phase2.suite(p.prj)).submit
+
+    def submit(self, store, sid, **kw):
+        if sid == ids[0]:
+            raise ValidationError("the store refuses this one")
+        return real(self, store, sid, **kw)
+    monkeypatch.setattr(suite, "submit", submit)
+    out = d.step()
+    assert [a for a in out if a["action"] == "WAITING"] == [{"action": "WAITING", "scenario": ids[0], "reason": "ValidationError: the store refuses this one"}]
+    assert {d.phase2.suite(p.prj).entries[i].status for i in ids[1:]} == {"SUBMITTED"} and defect_tasks(p)
 
 
 def test_the_maintenance_round_runs_the_defect_work_and_the_task_is_scheduled(sq):

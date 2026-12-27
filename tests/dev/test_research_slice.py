@@ -141,8 +141,8 @@ def drive(tmp_path, producer, verifier, policy_trust, signed_base, monkeypatch):
     state = tmp_path / "s"
     state.mkdir(mode=0o700)
 
-    def go(controls=baseline_agent, plane=lambda *a: {}):
-        return S.drive(ledger_run="slice-0", budget=5.0, state=state, archive_root=tmp_path / "archive", provenance="SCRIPTED",
+    def go(controls=baseline_agent, plane=lambda *a: {}, run="slice-0"):
+        return S.drive(ledger_run=run, budget=5.0, state=state, archive_root=tmp_path / "archive", provenance="SCRIPTED",
                        baseline_controls=controls, plane=plane, policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch,
                        # DEVELOPMENT: no person in this one-process drive, so the proposed sources are read unsigned
                        # (test_p2_real_trial_people.py drives the same slice with the owner's signed decision)
@@ -160,7 +160,17 @@ SCRIPTED = ["full: the model was SCRIPTED, not a provider's", "baseline: the mod
 
 @needs_grader
 def test_the_scripted_slice_runs_both_arms_and_its_archive_claims_nothing_it_does_not_hold(drive, tmp_path):
-    archive, rep = drive()
+    """In two jobs (V-P2-01): the first ends between the arms, the second is dispatched on the baseline's reservation. In one job:
+    test_p2_attended_round.py."""
+    class JobEnded(BaseException):
+        pass
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(S.Baseline, "run", lambda *_a: (_ for _ in ()).throw(JobEnded()))
+        with pytest.raises(JobEnded):
+            drive()
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(S.K, "drive_trial", lambda **_kw: pytest.fail("the full arm ran again"))
+        archive, rep = drive(run="slice-0-baseline")
     assert rep["outcome"] == "DONE", (rep.get("exception"), rep.get("blockers"), rep.get("errors"), rep.get("actions", [])[-15:])
     facts = json.loads((archive / "slice.json").read_text())
     assert set(facts["grading"]["full"]["criteria"].values()) == {"PASS"}, facts["grading"]

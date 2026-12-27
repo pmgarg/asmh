@@ -16,7 +16,7 @@ protected store, or no integrated commit: no package.
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from asmh.core.api import workdirs
@@ -111,8 +111,8 @@ class PackageControl:
             files = {p: t for p, t in product_package.generate(src, prot).items() if p not in own}
             state = product_package.check({p: t for p, t in disk.items()}, src, prot)
         except PolicyDenied as e:                                   # protected material in an authoritative entity
-            self.cp.waits.escalate(project_id, "product-package", str(e)[:300], hold=False)
-            return [{"action": "PACKAGE_REFUSED", "reason": str(e)[:300]}]
+            return self._refused(project_id, "product-package", str(e)[:300])
+        self.cp.waits.settle(project_id, "product-package")
         for x in state["proposals"]:
             out += self._propose(project_id, base["commit"], x, disk[x["path"]])
         recorded = prior.data.get("commit") if prior is not None else None
@@ -124,6 +124,11 @@ class PackageControl:
         digest = record_digest({"files": {p: bytes_digest(t.encode()) for p, t in files.items()}, "base": base["commit"]})
         if head is not None and head == recorded and prior.data.get("digest") == digest:
             return out
+        if clash := self._clashes(host, base["tree"], files):       # the product's own files are never replaced (V-P2-04)
+            return [*out, *self._refused(project_id, "product-package-paths", (
+                f"the generated product package cannot be written: the product has {', '.join(clash)[:200]} where the package needs "
+                "a folder or a file of that name. Rename it in the product; until then this project has no current package"))]
+        self.cp.waits.settle(project_id, "product-package-paths")
         commit = self._commit(host, base["commit"], files)
         host.update_branch(BRANCH, commit, head or "0" * 40)
         v = prior.version if prior is not None else 0
@@ -133,6 +138,24 @@ class PackageControl:
             "stale": state["stale"], "missing": state["missing"], "extra": state["extra"]},
             project_id=project_id, actor=VERIFIER, idempotency_key=f"package:{v + 1}:{commit}", expected_version=v)
         return [*out, {"action": "PACKAGE", "commit": commit, "files": len(files)}]
+
+    def _refused(self, project_id: str, key: str, reason: str) -> list[dict]:
+        """The owner is told once why there is no package; the same standing reason is no new action of a later round."""
+        asked = self.cp.waits.escalate(project_id, key, reason, hold=False)["action"]
+        return [{"action": "PACKAGE_REFUSED", "reason": reason}] if asked in ("WAIT_ESCALATED", "ESCALATION_REASKED") else []
+
+    @staticmethod
+    def _clashes(host: Any, tree: str, files: Mapping[str, str]) -> list[str]:
+        """The product's entries that stand in the way: something other than a folder where a package path has a folder, or a folder
+        where it has a file."""
+        folders = {str(d) for p in files for d in PurePosixPath(p).parents} - {"."}
+        found = []
+        for row in host._git("ls-tree", "-r", "-t", "-z", tree).stdout.split("\0"):
+            meta, _, path = row.partition("\t")
+            kind = meta.split(" ")[1] if path else ""
+            if (path in folders and kind != "tree") or (path in files and kind != "blob"):
+                found.append(f"{'a folder' if kind == 'tree' else 'a file'} {path!r}")
+        return found
 
     def _propose(self, project_id: str, commit: str, x: Mapping[str, Any], text: str) -> list[dict]:
         rid = derived("art", PROPOSAL, project_id, x["path"], x["content_digest"])

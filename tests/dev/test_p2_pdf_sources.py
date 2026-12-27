@@ -865,3 +865,16 @@ def test_a_research_quote_over_bytes_nobody_could_read_quotes_nothing():
     from asmh.research.checker import quote_in_snapshot
     text = b"the limit is 5\xff0 EUR for all".decode("utf-8", "replace")            # what the broker stores of a page that is not UTF-8
     assert quote_in_snapshot(text, "EUR for all", None) and not quote_in_snapshot(text, "the limit is 5\ufffd0 EUR", None)
+
+
+@pytest.mark.parametrize("ended,again", [(3, False), (-9, True), (1, True)])
+def test_a_reading_the_machine_ended_is_tried_again_and_the_files_own_too_much_is_not(monkeypatch, ended, again):
+    """A process killed for want of memory was taken as "this file is too much" for as long as the plane ran."""
+    from asmh.arch import source_host as SH
+    monkeypatch.setattr(SH, "_cache", type(SH._cache)())
+    monkeypatch.setattr(SH, "RETRY_SECONDS", 0)
+    real = SH.subprocess.run
+    monkeypatch.setattr(SH.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=ended, stdout=b"", stderr=b""))
+    assert SH.SourceReader()("a.txt", b"plain words\n").reading.doubts == (SH.TOO_MUCH,)
+    monkeypatch.setattr(SH.subprocess, "run", real)
+    assert (SH.SourceReader()("a.txt", b"plain words\n").reading.text is not None) is again

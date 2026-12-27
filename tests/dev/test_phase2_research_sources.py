@@ -20,7 +20,10 @@ from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
 from asmh.research import shared_hosts
 from asmh.sched import research_decisions
 from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, ResearchSettings, depth_id, depth_request_id
-from asmh.sched.research_decisions import CATALOG_RECORD, catalog_content, catalog_id, owner_catalog
+from asmh.core.store import Projection, freeze
+from asmh.core.transitions import Command, GuardContext
+from asmh.sched.research_decisions import CATALOG_RECORD, catalog_content, catalog_id, owner_catalog, requirement_tags
+from asmh.security.dep_proposals import PROPOSAL_RECORD
 from tests.dev import test_integration_flow as IF
 from tests.dev.k5_fixtures import synthetic_owner_credential_file, trust_synthetic_owner, typed_phrase
 from tests.dev.phase2_research_world import PG_DOC, DictTransport, settings
@@ -164,10 +167,62 @@ def test_the_owners_decision_carries_the_approved_stack_and_the_experiment_grant
     assert f.research.granted(f.prj, "experiment_budget") is None and f.research.granted(f.prj, "approved_stack") is None
 
 
+def _new_version(f, rid):
+    """The approved requirement is replaced by another version with an id of its own."""
+    new = new_id("req")
+    old = f.p.proj("requirement", rid).data
+    with f.p.eng.store.transaction() as u:
+        for i, state, data in ((rid, "SUPERSEDED", old), (new, "APPROVED", {**thaw(old), "id": new, "supersedes": {"id": rid, "version": 1}})):
+            v = p.version if (p := u.projections.get("requirement", i)) is not None else 0
+            u.projections.put(Projection("requirement", i, state, v + 1, freeze(thaw(data)), 0), expected_version=v)
+    return new
+
+
+@pytest.mark.parametrize("tag,level,rule", [("NOVEL_ALGORITHM", 3, "novel_algorithm"), ("MAJOR", 2, "major_decision")])
+def test_the_owners_tag_on_a_requirement_deepens_the_research_of_a_known_product(desk, tag, level, rule):
+    """V-P2-05: C09.1 rows "novel algorithm" and "decision tagged MAJOR" from the owner's signed decision alone."""
+    f, res, d = desk()
+    rid = f.data(res)["requirement_refs"][0]["id"]
+    assert f.depth(res)["level"] == 1 and rid in {r["id"] for r in json.loads((d.dir / "packet.json").read_text())["requirements"]}
+    assert "has no requirement req_misspelt" in d.place(d.catalog({**OWN, "requirement_tags": {"req_misspelt": [tag]}}))[0]
+    f.step()
+    assert f.depth(res)["level"] == 1
+    assert d.place(d.catalog({**OWN, "requirement_tags": {rid: [tag]}}))[0] == "applied decision.json"
+    f.step()
+    assert (f.depth(res)["level"], f.depth(res)["rule"]) == (level, rule) and f.data(res)["route"] == "EXPERT_REVIEW"
+    with f.p.store.read() as u:                                                       # P03 and P04 decide with the same tag
+        ctx = GuardContext(ReadView(u), Command("project", f.prj, "P03", 1, IF.SVC, "k", f.prj), "project",
+                           u.projections.get("project", f.prj), f.p.eng.k2.transition("P03"), None)
+        assert f.p.eng.guards["research_required"](ctx)[0] and not f.p.eng.guards["no_research_required"](ctx)[0]
+        assert requirement_tags(f.cp, f.prj, ReadView(u)) == {rid: (tag,)}
+    new = _new_version(f, rid)                                                        # the tag stays with the requirement
+    with f.p.store.read() as u:
+        assert requirement_tags(f.cp, f.prj, ReadView(u)) == {new: (tag,)}
+    f.cp.reviewer_trust = None                                                        # a decision that does not verify tags nothing
+    with f.p.store.read() as u:
+        assert requirement_tags(f.cp, f.prj, ReadView(u)) == {}
+
+
+@pytest.mark.parametrize("change,level", [({}, 2), ({"direct": False, "status": "PROPOSED"}, 1), ({"direct": None, "scope": "SCRATCH"}, 1),
+                                          ({"task_id": "another project's"}, 1), ({"name": "PostgreSQL"}, 1)])
+def test_a_package_outside_the_approved_stack_deepens_the_research(desk, change, level):
+    """V-P2-05: C09.1 row "dependency outside the approved stack", from the controller's record of an admitted request."""
+    f, res, d = desk()
+    d.place(d.catalog({**OWN, "approved_stack": ["postgresql"]}))
+    rec = {"run_id": "run_1", "task_id": res, "name": "left-pad", "version": "1.0", "direct": True, "status": "ADMITTED", **change}
+    f.p.eng.put_record(PROPOSAL_RECORD, new_id("art"), rec, project_id=f.prj, actor={"id": "asmh-dependency-controller", "kind": "service"},
+                       idempotency_key="admitted")
+    f.step()
+    assert f.depth(res)["level"] == level
+    if level == 2:
+        assert f.depth(res)["rule"] == "dependency_outside_stack" and list(f.depth(res)["derived"]["detail"]) == ["left-pad"]
+
+
 @pytest.mark.parametrize("bad", [{"experiment_budget": {}}, {"experiment_budget": {**GRANT, "cost_usd": 0}},
                                  {"experiment_budget": {**GRANT, "cost_usd": float("nan")}},
                                  {"experiment_budget": {**GRANT, "tokens": True}}, {"experiment_budget": None},
-                                 {"approved_stack": "redis"}, {"approved_stack": [""]}])
+                                 {"approved_stack": "redis"}, {"approved_stack": [""]}, {"requirement_tags": ["MAJOR"]},
+                                 {"requirement_tags": {"req_1": []}}, {"requirement_tags": {"req_1": ["URGENT"]}}, {"requirement_tags": None}])
 def test_a_malformed_grant_is_refused(bad):
     with pytest.raises(ValidationError):
         catalog_content({"catalog": {}, **bad})

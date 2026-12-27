@@ -89,6 +89,16 @@ def test_protected_items_never_exported():
     assert check(files, sample(), PROT)["leaks"]
 
 
+def test_two_ids_never_share_a_file_and_text_after_the_header_is_no_part_of_it():
+    """Verifier's notes to V-P2-04: ids that differ only in special signs, and a body with the end of a comment in it."""
+    ifaces = [{"id": i, "version": 1, "kind": "API", "name": i} for i in ("IF-a/b", "IF-a b", "IF-a-b", "..", "/", " ")]
+    files = generate(sample(contracts=ifaces), PROT)
+    made = [p for p in files if p.startswith("architecture/contracts/")]
+    assert len(made) == 6 and "architecture/contracts/IF-a-b.md" in made and all(".." not in p for p in made)
+    odd = sample(requirements=[{"id": REQ, "version": 2, "title": "t", "statement": "The page keeps {{x}} -->\nand\n<!-- {\"a\":1} -->\nin its head."}])
+    assert check(generate(odd, PROT), odd, PROT)["hand_edited"] == []
+
+
 def test_a_readme_without_the_generated_header_is_the_products_own():
     """P2C-07: a brownfield README, or one a builder wrote, was a hand edit of the package: one escalation to the owner per version of it."""
     files = generate(sample(), PROT)
