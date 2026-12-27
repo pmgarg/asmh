@@ -14,7 +14,7 @@ import json
 import shutil
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +27,8 @@ from tests.dev.test_cp23_fix_data import _install_owner_authorizer, hold
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import SVC
 
-TRACE = "PROMPT_TRACE/state-1"
+NOW = datetime.now(timezone.utc)
+TRACE = f"PROMPT_TRACE/d{NOW:%Y-%m-%d}"                        # the traces of the day the tests begin on
 TEXT = "SYNTHETIC-PROMPT approve expense 42"
 
 
@@ -35,7 +36,7 @@ TEXT = "SYNTHETIC-PROMPT approve expense 42"
 def w(lived_in):  # noqa: F811
     """The lived-in plane, whose trial also has a prompt trace in its state, one as an artifact, and a note of another class."""
     w = lived_in
-    w.cp.clock.at = datetime.now(timezone.utc)
+    w.cp.clock.at = NOW
     w.cp.store._clock = w.cp.clock.dt                              # the events are stamped by the plane's clock
     w.p = SimpleNamespace(cp=w.cp, store=w.cp.store)
     _install_owner_authorizer(w)
@@ -101,7 +102,7 @@ def test_an_expired_class_is_gone_from_the_stores_and_from_an_older_backup_with_
     assert _open_of_backup(w, w.old["dir"], tmp_path / "r1", w.trial, "run_context", w.run)["prompt"] == TEXT      # the control
     w.cp.clock.advance(days=100)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN"
-    assert {k for k, s in _states(w).items() if s == "DONE"} == {(w.trial, TRACE), (w.trial, w.day)}
+    assert {k for k, s in _states(w).items() if s == "DONE"} == {(w.trial, TRACE)} and w.day == TRACE
     # the stores: a direct read says what happened, a list leaves it out, the other classes are as they were
     with pytest.raises(KeyUnavailable, match="deleted at the end of its retention period") as e:
         _get(w, "run_context", w.run)
@@ -124,7 +125,7 @@ def test_an_expired_class_is_gone_from_the_stores_and_from_an_older_backup_with_
     ver = verify_envelope(env, keys.keys())
     said = json.loads(ver.payload)["predicate"]["records"][0]
     assert {keys.identity(k) for k in ver.keyids} == {"asmh-lifecycle-manager"}
-    assert said["outcome"] == "CONTENT_CRYPTO_SHREDDED" and said["records_by_store"] == {"state": 1} and said["keys_left"]["kms"] == 0
+    assert said["outcome"] == "CONTENT_CRYPTO_SHREDDED" and said["records_by_store"] == {"artifacts": 1, "state": 1} and said["keys_left"]["kms"] == 0
     # the backups: the older one still holds the ciphertext, and nothing opens it any more
     assert w.dp.kms.scope_copies(w.trial, TRACE) == []
     with pytest.raises(KeyUnavailable, match="deleted at the end of its retention period"):
@@ -136,18 +137,87 @@ def test_an_expired_class_is_gone_from_the_stores_and_from_an_older_backup_with_
     assert _run(w) == "RAN" and len(_records(w)) == n                                     # done once
 
 
-def test_the_state_of_a_project_in_use_is_kept_and_its_artifacts_expire_by_their_day(w):
+def test_a_trace_ends_with_its_period_while_the_project_is_in_use(w, tmp_path):
+    """V-UB-01: a project written to every 60 days kept every prompt trace for good, and nothing said so."""
+    seen, old = {}, shutil.copytree(w.root("backups_root") / w.old["dir"], tmp_path / "old")         # a copy nobody told the plane of
+    for i in range(1, 12):
+        w.cp.clock.advance(days=60)
+        seen[i] = _put(w, "run_context", {"prompt": f"prompt {i}"}), w.dp.artifact_store(w.trial).put(f"trace {i}".encode(), data_class="PROMPT_TRACE")
+        memory = _put(w, "note", {"text": f"lesson {i}"})
+        assert w.jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.overdue_records() == []
+        for j, (rid, digest) in seen.items():                # the period is 90 days: this one and the one before are left
+            if j >= i - 1:
+                assert _get(w, "run_context", rid).data["prompt"] == f"prompt {j}" and w.dp.artifact_store(w.trial).get(digest)
+            else:
+                with pytest.raises(KeyUnavailable, match="deleted at the end of its retention period"):
+                    _get(w, "run_context", rid)
+                assert not w.dp.artifact_store(w.trial).exists(digest)
+    assert _get(w, "note", w.note).data["text"] == "SYNTHETIC-NOTE"                                 # memory: 730 days
+    w.cp.clock.advance(days=71)                                                                      # 731 after it was written
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _get(w, "note", memory).data["text"] == "lesson 11"
+    with pytest.raises(KeyUnavailable):
+        _get(w, "note", w.note)
+    with w.cp.store.read() as u:
+        before = u.projections.digest()
+    assert w.cp.store.verify_chain().ok and rebuild(w.cp.store) == before
+    assert w.b.backup() and w.b.drill()["verdict"] == "PASS" and w.cp.data_protection_problems() == []
+    with pytest.raises(KeyUnavailable):
+        _open_of_backup(w, old, tmp_path / "r", w.trial, "run_context", w.run)
+
+
+def test_a_period_is_never_exceeded(w):
+    """V-UB-08: content of a 90 day class was destroyed up to two days late. Now: before any of it is 90 days old, with the job daily."""
+    for day in range(1, 90):
+        w.cp.clock.at = NOW.replace(hour=0, minute=0, second=1) + timedelta(days=day)
+        due = (w.trial, TRACE) in w.dp.expiry.due()
+        assert due == (day >= 89), day
+    assert _get(w, "run_context", w.run).data["prompt"] == TEXT and w.cp.overdue_records() == []
+    w.dp.expiry.run()                                          # the first run of day 89, or any other time of that day
+    assert _states(w) == {(w.trial, TRACE): "DONE"}
+
+
+def test_what_is_kept_because_its_project_is_in_use_is_reported_and_is_no_failure(w):
+    w.cp.clock.advance(days=3650 + 30)
+    spec = _put(w, "spec_note", {"text": "still at work", "data_class": "SPEC"})
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.data_protection_problems() == []
+    kept = {(r["project_id"], r["data_class"]) for r in w.cp.kept_in_use()}
+    assert {(w.trial, "SPEC"), (w.trial, "EVIDENCE_AUDIT")} <= kept and all(t in ("SPEC", "EVIDENCE_AUDIT") for _p, t in kept)
+    assert any("SPEC records of " + w.trial in s for s in w.cp.data_protection_status()["kept_because_in_use"])
+    assert _get(w, "spec_note", spec).data["text"] == "still at work"
+
+
+@pytest.mark.parametrize("kind", ["run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning",
+                                  "memory_entry"])
+def test_every_record_with_what_a_model_saw_or_said_is_sealed_by_its_day(w, kind):
+    rid = _put(w, kind, {"text": "x"})
+    with closing(sqlite3.connect(w.cp.store.path)) as c:
+        (text,) = c.execute("SELECT data FROM projections WHERE entity_id=?", (rid,)).fetchone()
+    assert w.dp.cipher.scope_of(json.loads(text)["sealed"]).endswith(f"/d{NOW:%Y-%m-%d}")
+
+
+def test_state_sealed_before_v_ub_01_still_opens_and_ends_with_its_project(w, monkeypatch):
+    monkeypatch.setattr(w.dp.cipher, "state_scope", lambda project, tag: f"{tag}/state-1")
+    old = _put(w, "run_context", {"prompt": "older"})
+    monkeypatch.undo()
+    w.cp.clock.advance(days=60)
+    _put(w, "note", {"text": "at work"})
+    w.cp.clock.advance(days=60)
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _get(w, "run_context", old).data["prompt"] == "older"
+    w.cp.clock.advance(days=40)
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, "PROMPT_TRACE/state-1")] == "DONE"
+
+
+def test_an_artifact_written_again_is_kept_from_then_on(w):
     w.cp.clock.advance(days=80)
     _put(w, "note", {"text": "still at work"})
     assert w.dp.artifact_store(w.trial).put(TEXT.encode(), data_class="PROMPT_TRACE") == w.shot           # written again today
     w.cp.clock.advance(days=20)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN"
-    assert {s for (_p, s) in _states(w)} == {w.day}
-    assert _get(w, "run_context", w.run).data["prompt"] == TEXT and w.dp.artifact_store(w.trial).get(w.shot) == TEXT.encode()
-    for _ in range(4):                                       # the plane's own upkeep does not keep a project in use
+    assert {s for (_p, s) in _states(w)} == {w.day} and w.dp.artifact_store(w.trial).get(w.shot) == TEXT.encode()
+    for _ in range(4):
         w.cp.clock.advance(days=20)
         assert w.jobs.run_due()["data_lifecycle"] == "RAN"
-    assert _states(w)[(w.trial, TRACE)] == "DONE"
+    assert not w.dp.artifact_store(w.trial).exists(w.shot)
 
 
 def test_the_holds_and_the_proofs_outlive_every_period(w):
@@ -155,7 +225,8 @@ def test_the_holds_and_the_proofs_outlive_every_period(w):
     w.cp.clock.advance(days=365 * 11)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN" and w.cp.overdue_records() == []
     assert {p for p, _s in _states(w)} == {w.trial} and w.cp.legal_holds(w.trial)[0]["scope"] == w.note
-    assert _get(w, "note", w.note).data["text"] == "SYNTHETIC-NOTE" and _states(w)[(w.trial, "SPEC/state-1")] == "DONE"
+    assert _get(w, "note", w.note).data["text"] == "SYNTHETIC-NOTE"
+    assert _states(w)[(w.trial, "SPEC/state-1")] == "DONE"          # the plane's own upkeep does not keep a project in use
     assert w.cp.data_protection_problems() == []
 
 
@@ -164,7 +235,7 @@ def test_a_project_that_goes_on_writes_under_a_new_key(w):
     assert _run(w) == "RAN"
     new = _put(w, "run_context", {"prompt": "after the pause"})
     assert _get(w, "run_context", new).data["prompt"] == "after the pause"
-    assert "PROMPT_TRACE/state-2" in w.dp.kms.scopes(w.trial) and TRACE not in w.dp.kms.scopes(w.trial)
+    assert w.dp.cipher.day_scope("PROMPT_TRACE") in w.dp.kms.scopes(w.trial) and TRACE not in w.dp.kms.scopes(w.trial)
     assert w.cp.data_protection_problems() == [] and w.b.backup() and w.b.drill()["verdict"] == "PASS"
 
 
@@ -186,7 +257,7 @@ def test_a_stored_answer_and_an_effect_of_an_expired_class_are_gone_and_never_pe
     assert ProjectCipher.header(blob)["_end"] == len(blob)
 
 
-def test_protected_tests_expire_with_the_project_and_their_audit_stays(w, tmp_path):
+def test_protected_tests_out_of_use_expire_and_their_audit_stays(w, tmp_path):
     from tests.dev.test_at_production_root import _project
     from tests.dev.test_protected_store_persistent import PROJECT, populated
     root = tmp_path / "protected"
@@ -194,10 +265,10 @@ def test_protected_tests_expire_with_the_project_and_their_audit_stays(w, tmp_pa
     populated(root, cipher=w.dp.cipher)
     w.cp.protected_root = root
     path = root / f"{PROJECT}.protected-tests.sqlite"
-    assert {x.scope for x in content_items({"protected tests": root}, operations_project=w.dep.ops)} == {"TEST_DATA/state-1"}
+    assert {x.scope for x in content_items({"protected tests": root}, operations_project=w.dep.ops)} == {f"TEST_DATA/d{NOW:%Y-%m-%d}"}
     w.cp.clock.advance(days=370)
     assert _run(w) == "RAN" and not path.exists()
-    (kept,) = root.glob("*.expired-tests.state-1.sqlite")
+    (kept,) = root.glob("*.expired-tests.d*.sqlite")
     with closing(sqlite3.connect(kept)) as c:
         assert c.execute("SELECT DISTINCT record, body, authored_by FROM tests").fetchall() == [("", b"", None)]
         assert c.execute("SELECT COUNT(*) FROM access_log").fetchone()[0] > 0
@@ -210,6 +281,9 @@ def test_a_legal_hold_keeps_the_content_until_it_is_released(w, on):
     with w.cp.store.read() as u:
         event = next(e.id for e in u.events.since(0, project_id=w.trial) if e.subject_id == w.run)
     scope = {"run": w.run, "event": event}.get(on, on)
+    w.cp.clock.advance(days=1)
+    other = w.dp.cipher.day_scope("PROMPT_TRACE")
+    _put(w, "run_context", {"prompt": "of another day"})
     hold(w, "place", w.trial, scope, reason="incident 7")
     w.cp.clock.advance(days=100)
     assert w.jobs.run_due()["data_lifecycle"] == "RAN"
@@ -217,7 +291,7 @@ def test_a_legal_hold_keeps_the_content_until_it_is_released(w, on):
     assert [e["hold"] for e in w.dp.log.read(w.trial) if e.get("record") == f"content:{TRACE}"] == [scope]      # the conflict is logged
     assert w.cp.overdue_records() == []
     if on in ("run", "event"):                                              # a hold on one record keeps its key, not the others
-        assert _states(w)[(w.trial, w.day)] == "DONE"
+        assert _states(w)[(w.trial, other)] == "DONE"
     hold(w, "release", w.trial, scope, reason="closed")
     assert _run(w) == "RAN" and _states(w)[(w.trial, TRACE)] == "DONE"
 
@@ -410,7 +484,7 @@ def test_without_a_signing_service_nothing_is_destroyed(w):
     w.cp.clock.advance(days=100)
     signer, w.dp.lifecycle.signer = w.dp.lifecycle.signer, NoSigner()
     assert "nothing was deleted" in w.jobs.run_due()["data_lifecycle"]
-    assert _states(w) == {} and "PROMPT_TRACE/state-1" in w.dp.kms.scopes(w.trial)
+    assert _states(w) == {} and TRACE in w.dp.kms.scopes(w.trial)
     w.dp.lifecycle.signer = signer
     w.cp.clock.advance(days=1)
-    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, "PROMPT_TRACE/state-1")] == "DONE"
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, TRACE)] == "DONE"

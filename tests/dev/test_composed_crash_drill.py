@@ -238,7 +238,22 @@ def drill(tmp: Path, kill_at: int) -> dict:
         store.close()
 
 
-def test_composed_kill_9_drill_recovers_without_divergence(tmp_path):
+@pytest.fixture
+def no_process_left(tmp_path, monkeypatch):
+    """The stand-in runtime is a plain process of this host, so nothing ends it when its control plane is killed (an agent runs in a container or
+    microVM, which the lease reaper destroys). What the drill started ends with it."""
+    mark = f"ASMH_CRASH_DRILL={tmp_path}"
+    monkeypatch.setenv(*mark.split("=", 1))
+    yield
+    for pid in (int(x) for x in os.listdir("/proc") if x.isdigit() and int(x) != os.getpid()):
+        try:
+            if mark.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            continue
+
+
+def test_composed_kill_9_drill_recovers_without_divergence(tmp_path, no_process_left):
     ref = _spawn(tmp_path, "reference", 0)
     assert ref["returncode"] == 0, ref["stderr"]
     names = json.loads(ref["trace"].read_text())

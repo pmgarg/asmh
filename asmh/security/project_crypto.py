@@ -18,10 +18,13 @@ one scope's key, everywhere, so what it sealed is gone from the stores and from 
 stays. The scope is part of the associated data: a value cannot be moved to another scope or lose its own. A value without a
 scope (written before there were any) is under the project's content key and ends only with the whole project. Epochs:
 
-* `state-<n>`: the current state of a project (its event log and what is derived from it, its protected tests), which is in
-  use as long as the project lives. One key per class; its period counts from the project's last event. n grows when a
-  project goes on after such a scope was destroyed.
-* `d<YYYY-MM-DD>`: what is written once and kept (artifacts, evidence, logs), by the UTC day of writing.
+* `d<YYYY-MM-DD>`: the UTC day of writing. Artifacts, evidence, logs and stored answers, and in a project's event log and the state
+  derived from it every record of a class that is not in STATE_CLASSES (prompt traces, memory, test data): it ends with its period,
+  also while the project is in use. A record that is written again is under the day of its newest version.
+* `state-<n>`: the records of STATE_CLASSES in a project's log and state: its specification and its audit trail, which every decision
+  of the project rests on as long as it goes on. One key per class; its period counts from the project's last event. n grows
+  when a project goes on after such a scope was destroyed. What is kept beyond its period because of that is reported
+  (`retention_scan.in_use_beyond`), never silently.
 
 A scope is EXPIRED only because the plane's hash-chained log says so (`expire`, filled by the control plane) or, for a KMS restored
 from the custodian's sealed copy, because that copy does (`trust_destroyed`). A scope key that is missing for no recorded
@@ -44,13 +47,14 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import json
 import os
 import re
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -64,6 +68,7 @@ VERSION = "v1"
 ALG = "A256GCM"
 
 
+STATE_CLASSES = frozenset({"SPEC", "EVIDENCE_AUDIT"})      # module doc: kept as long as the project goes on
 _EPOCH = re.compile(r"state-[1-9][0-9]*|d[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HEAD = 1024                              # base64 characters that always hold a sealed value's clear header
 
@@ -72,12 +77,32 @@ def scope_class(scope: str) -> str:
     return scope.split("/", 1)[0]
 
 
-def scope_ends(scope: str, last_event: float | None) -> float | None:
-    """When the writing under a scope ended, in epoch seconds: the end of its day, or the project's last event (None: no event)."""
+DAY_S = 86400.0
+
+
+def _day_of(scope: str) -> float | None:
     epoch = scope.split("/", 1)[1]
-    if epoch.startswith("state-"):
-        return last_event
-    return (datetime.strptime(epoch, "d%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)).timestamp()
+    return None if epoch.startswith("state-") else datetime.strptime(epoch, "d%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def scope_begins(scope: str, last_event: float | None) -> float | None:
+    """When the retention period of a scope begins, in epoch seconds: the start of its day, so nothing written on that day is kept longer
+    than the period, or the project's last event (None: no event)."""
+    day = _day_of(scope)
+    return last_event if day is None else day
+
+
+def scope_due(scope: str, last_event: float | None, days: int) -> float | None:
+    """From when the daily job ends a scope: a day before its period is over, so that it is over on time (NFR-PR-02 "within the
+    configured period"), and never while its day still runs."""
+    begin, day = scope_begins(scope, last_event), _day_of(scope)
+    if begin is None:
+        return None
+    return max(begin + (days - 1) * DAY_S, begin + DAY_S if day is not None else begin)
+
+
+def list_digest(idents: Iterable[str]) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(sorted(set(idents)))).hexdigest()
 
 
 class SealRefused(PolicyDenied):
@@ -97,6 +122,7 @@ class ProjectCipher:
         """`trust_destroyed`: `kms` was restored from the custodian's sealed copy, so its own note of a destroyed scope key counts."""
         self.kms, self.trust_destroyed = kms, trust_destroyed
         self._expired: set[tuple[str, str]] = set()
+        self._lists: dict[tuple[str, str], dict[str, str] | None] = {}
         # the retention period in days of (project, data class): the control plane's configured ones
         self.days: Callable[[str, str], int] = lambda _project, tag: DEFAULT_RETENTION_DAYS[tag]
         self._blocked: dict[str, str] = {}
@@ -118,9 +144,11 @@ class ProjectCipher:
 
     # ------------------------------------------------------------------------------------------------ scopes
     def state_scope(self, project: str, data_class: Any) -> str | None:
-        """The scope the project's current state of a class is sealed in; None without a data class (content nothing classed)."""
+        """The scope a record of the project's log and state is sealed in; None without a data class (content nothing classed)."""
         if data_class not in DEFAULT_RETENTION_DAYS:
             return None
+        if data_class not in STATE_CLASSES:
+            return self.day_scope(data_class)
         n = 1
         while (project, f"{data_class}/state-{n}") in self._expired:
             n += 1
@@ -130,15 +158,24 @@ class ProjectCipher:
         """The scope of what is written now and kept as it is."""
         return f"{data_class}/d{datetime.fromtimestamp(self.kms.clock(), timezone.utc):%Y-%m-%d}"
 
-    def answer_scope(self, project: str) -> str | None:
+    def answer_scope(self, project: str) -> str:
         """The scope of a stored answer: a copy that may hold content of any class, so it goes with the shortest-lived one."""
-        return self.state_scope(project, min((c for c in DEFAULT_RETENTION_DAYS if c != "CUSTOMER_DATA"),
-                                             key=lambda c: (self.days(project, c), c)))
+        return self.day_scope(min((c for c in DEFAULT_RETENTION_DAYS if c != "CUSTOMER_DATA"), key=lambda c: (self.days(project, c), c)))
 
-    def expire(self, project: str, scope: str) -> None:
-        """Withhold a scope whose destruction the plane's log records: no read, and no further write under it."""
+    def expire(self, project: str, scope: str, lists: Mapping[str, str] | None = None) -> None:
+        """Withhold a scope whose destruction the plane's log records: no read, and no further write under it. `lists`: store -> the digest
+        of the list of what the scope held there (`list_digest`), as the log records it."""
         with self._lock:
             self._expired.add((project, scope))
+            self._lists[(project, scope)] = None if lists is None else dict(lists)
+
+    def require_listed(self, project: str, scope: str, store: str, idents: Iterable[str]) -> None:
+        """V-UB-03: the scope in a sealed header is only what whoever wrote the file says, and an expired scope opens nothing that could
+        prove it. So everything a store holds under an expired scope must be exactly what the log lists for it. No list known (an older backup's stores in a drill): not checked here."""
+        lists = self._lists.get((project, scope))
+        if lists is not None and lists.get(store) != list_digest(idents):
+            raise SealRefused(f"the {store} of {project} name {scope}, deleted at the end of its retention period, for other records than "
+                              f"the ones the log lists as deleted: altered, refused")
 
     def unexpire(self, project: str, scope: str) -> None:
         with self._lock:
@@ -209,6 +246,7 @@ class ProjectCipher:
         if self.expired(project, scope):
             raise KeyUnavailable(f"content of {project} ({scope}) was deleted at the end of its retention period: its key is "
                                  f"destroyed", status="EXPIRED")
+        unknown = create and self.kms.project_status(project) is None      # the KMS holds nothing of this project: a new one, or a loss
         if scope is None:
             key, kid = self.kms.project_content_key(project, create=create)
         else:
@@ -228,9 +266,24 @@ class ProjectCipher:
             # a KMS rolled back to before the project was keyed, or swapped): recorded, never silent (Fpolicy-05)
             self.kms.record_key_loss(project, f"content key {seen} (the plane's sealed content names it; the KMS "
                                               f"no longer holds it)")
+        elif unknown:
+            self._note_lost_keys(project)
         if create:
             self.note_kid(project, kid, scope)
         return key, kid
+
+    def _note_lost_keys(self, project: str) -> None:
+        """The KMS did not know a project that the plane sealed content of, and gave it a key just now. The write may be the first one of
+        a new day or class, whose own key was never seen, so every key that was seen is looked for (the custodian may have given it back)."""
+        with self._lock:
+            seen = {s: kid for (p, s), kid in self._seen.items() if p == project and (project, s) not in self._expired}
+        for s, kid in seen.items():
+            try:
+                now = (self.kms.project_content_key(project, create=False) if s is None else self.kms.scope_key(project, s, create=False))[1]
+            except KeyUnavailable:
+                now = None
+            if now != kid:
+                self.kms.record_key_loss(project, f"content key {kid} (the plane's sealed content names it; the KMS no longer holds it)")
 
     def ensure_key(self, project: str, scope: str | None) -> None:
         """Make the key exist now (before the custodian's copy is taken, for what is sealed right after it)."""
@@ -345,9 +398,12 @@ class SealedLog:
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
         """The lines that are not past their retention period."""
-        for n, line in enumerate(self._lines(project)):
-            blob = base64.b64decode(line, validate=True)
-            if not self.cipher.expired(project, self.cipher.scope_of(blob)):
+        lines = [base64.b64decode(line, validate=True) for line in self._lines(project)]
+        scopes = [self.cipher.scope_of(blob) for blob in lines]
+        for scope in {s for s in scopes if self.cipher.expired(project, s)}:
+            self.cipher.require_listed(project, scope, "logs", [f"{self.path(project).name}:{n}" for n, s in enumerate(scopes) if s == scope])
+        for n, blob in enumerate(lines):
+            if not self.cipher.expired(project, scopes[n]):
                 yield json.loads(self.cipher.open(project, {"store": "log", "log": self.name, "line": n}, blob))
 
 
