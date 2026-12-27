@@ -130,7 +130,34 @@ rm ~/.config/asmh/anthropic-api-key
 Revoke the old key in the console. From now on every paid run on this computer uses the broker, also the ordinary development trials.
 Tools that read the key file themselves (`tools/pi_smoke.py`, the benchmark tools) find none any more.
 
-## 4. Check
+## 4. The keys of data protection
+
+The two wrapping keys (`kms-wrapping.key`, `kms-custodian.key`) open every project key. Until here they are your user's, so every program of
+your user could use them. First make the copy of the keys on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys"): afterwards only root
+reads them. Then, with no trial running:
+
+```bash
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py wrapping-keys
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
+```
+
+The first command brings the project keys up to date as your user (`update-keys`), gives the two files to `asmh-signer` and names them in
+`/etc/asmh/zones.json`. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`. Later installs keep this.
+After a `recover-keys` run both commands again. Take `--signer-zone ...` out of the timer's command (`tools/restore.md`, "The standing job").
+
+## 5. The protected tests
+
+The service keeps the acceptance suite and the QA person's decisions itself; give it each file once, as root:
+
+```bash
+cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_acceptance /home/prateek/asmh-private/FILE
+rm ~/asmh-private/FILE
+```
+
+`FILE` is the suite, then the QA person's `decision.json`. A protected trial does not start while the suite still lies in `~/asmh-private`,
+because the trial's user could read it there. Keep your own copy away from this computer.
+
+## 6. Check
 
 ```bash
 sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
@@ -144,6 +171,14 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 
 ## Later
 
+* **The controller's key.** The install makes `/srv/asmh/custody/asmh-verification-controller/seal.key` once. The protected tests on the data
+  volume open only with it, and the recovery copy of the wrapping keys does not hold it. Keep one copy of it on the drive where that recovery copy is; the
+  key never changes, so one is enough. If it is lost, `install` says so; the protected tests are then given again (section 5), and the stored outcomes of
+  earlier trials cannot be opened any more.
+* **How long the controller keeps its content.** 365 days for tests and product copies, 2555 days for records. The daily job
+  (`tools/restore.md`) ends each day's content in the service too, so the service must run when the job does. To keep something longer, put
+  `"retention_days": {"TEST_DATA": 730}` into the `controller` part of `/etc/asmh/zones.json` and start the services again; a later
+  `install` keeps it. The service never ends anything before the longer of its own period and the job's.
 * **After a reboot:** `setup_data_protection.sh open`, then `setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
@@ -160,5 +195,10 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone" or "line N of the signature log cannot be read":** the signer stops rather than start again with new keys. Put
-  the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there.
+  the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there. Without a backup: the list of retired
+  projects (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. An
+  empty `signature-log.jsonl` is right only if nothing was ever signed; else a trial that was interrupted cannot be resumed, new ones can.
+* **"The broker's books are gone" or "cannot be counted":** the broker opens no session, because it would count what was spent as nothing.
+  Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
+  `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).

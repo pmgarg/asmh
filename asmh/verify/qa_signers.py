@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, named_in, key_counts, one_person, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, documents, key_counts, named_in, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -131,10 +131,10 @@ class QaSignerRegister:
 
     @classmethod
     def load(cls, path: Path) -> "QaSignerRegister":
-        body = json.loads(Path(path).read_text(encoding="utf-8"))
-        if body.get("format") != REGISTER_FORMAT:
+        body = documents.read(path, "the QA signer register")
+        if body.get("format") != REGISTER_FORMAT or not isinstance(body.get("entries"), list):
             raise ValidationError("not a QA signer register")
-        return cls(list(body.get("entries") or []))
+        return cls(body["entries"])
 
     def active(self, identity: str | None, key_id: str | None) -> Mapping[str, Any] | None:
         return next((e for e in self.entries if e["identity"] == identity and e["key_id"] == key_id

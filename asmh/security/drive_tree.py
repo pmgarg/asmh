@@ -20,8 +20,11 @@ _LINE = re.compile(rb"/(\d+)/(\d{6})/\d+/\d+/([^/]*)/(\d*)/\n|debugfs: ls -p <(\
 _HARMLESS = (b"while changing ownership of",)       # the caller is not root: the copy belongs to whoever runs it
 
 
+MAX_DEPTH, MAX_PATH = 200, 3000       # folders in folders, bytes of a path; no project comes near, and the host's tools end soon after
+
+
 class NoFolder(ValidationError):
-    """The drive was read and holds no such folder: what the guest left, no fault of the reader's."""
+    """The drive was read and holds no such folder, or none that can be a project's: what the guest left, no fault of the reader's."""
 
 
 def _debugfs(image: Path, *requests: str, timeout: float = 1200) -> bytes:
@@ -71,6 +74,9 @@ def listing(image: Path, path: str = "/") -> dict[bytes, tuple[str, int]]:
         for (_ino, at), found in zip(level, _entries(image, [i for i, _ in level])):
             for ino, mode, name, size in found:
                 rel = at + name
+                if rel.count(b"/") > MAX_DEPTH or len(rel) > MAX_PATH:                      # V-YC-03
+                    raise NoFolder(f"{path} on the drive {Path(image).name} holds more than {MAX_DEPTH} folders inside each other, "
+                                   f"or a path of more than {MAX_PATH} bytes")
                 if stat.S_ISDIR(mode):
                     if ino in seen:
                         raise ValidationError(f"the drive {Path(image).name} has a folder inside itself")
@@ -141,11 +147,12 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
         inner = dest / name
         if not inner.is_dir():
             raise ValidationError(f"{path} was not copied")
+        inner.chmod(0o700)                              # it goes; its mode on the drive may keep its owner from emptying it
         for p in list(inner.iterdir()):
-            p.rename(dest / p.name) if p.name != name else p.rename(dest / f"{name}.asmh-tmp")
+            move(p, dest / (p.name if p.name != name else f"{name}.asmh-tmp"))
         inner.rmdir()
         if (dest / f"{name}.asmh-tmp").exists():
-            (dest / f"{name}.asmh-tmp").rename(dest / name)
+            move(dest / f"{name}.asmh-tmp", dest / name)
     have = _on_host(dest)
     if have != want:
         wrong = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))

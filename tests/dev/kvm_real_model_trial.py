@@ -856,6 +856,9 @@ def _requirement_review_report(report: dict, channel, project: str | None, state
                  "expiry and single-use checks); then dispatch the resume (<reservation>-resume-<N>) or let the "
                  "waiting run take it:"]
         for s in steps:
+            if s.get("problem"):
+                lines.append(f"  [{s['step']}] nothing to sign yet: {s['problem']}")
+                continue
             lines += [f"  [{s['step']}] on the runner:        {s['export']}",
                       f"  [{s['step']}] transfer out:         {s['transfer_out']}",
                       f"  [{s['step']}] on your own machine:  {s['sign_offline']}",
@@ -1179,7 +1182,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                         "reservation_id": prev.get("reservation_id"), "ended": prev.get("ended"),
                                         "recovery": res.recovery, "charged_usd_before": res.charged_usd,
                                         "store_charged_usd": res.store_charged_usd,
-                                        "unaccounted_usd": res.unaccounted_usd, "reconciled": list(res.reconciled)},
+                                        "unaccounted_usd": res.unaccounted_usd, "unaccounted_is": TR.FORFEITED, "reconciled": list(res.reconciled)},
                           source_review_dir=(meta.get("carried") or {}).get("source_review_dir"))
         from asmh.verify.api import drop_protected_copies
         drop_protected_copies(state / TR.WORK_DIR / "verify")       # V-SA-06: of a generation that was killed

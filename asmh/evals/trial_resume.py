@@ -103,6 +103,7 @@ KEY_ENV = "ASMH_TRIAL_STATE_KEY_FILE"
 DEFAULT_KEY_FILE = "~/.config/asmh/trial-state-key"
 RESUME_MARK = "-resume"
 
+FORFEITED = "budget given up for a lost process, not measured spending (CR-0094)"
 RUNNING = "RUNNING"
 SUSPENDED = "SUSPENDED_AWAITING_HUMAN"
 STOPPED = "STOPPED"
@@ -313,9 +314,11 @@ def read_record(state_dir: Path) -> dict:
     except FileNotFoundError:
         raise TrialStateError(f"{path.parent.name}: no identity record ({IDENTITY_FILE}); the kept state cannot be "
                               "attributed to a reservation and is never loaded") from None
+    except OSError as exc:
+        raise TrialStateError(f"{path.parent.name}: the identity record is there but cannot be read ({type(exc).__name__})") from None
     try:
         rec = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise TrialStateError(f"{path.parent.name}: identity record is not valid JSON (partial or corrupt): "
                               f"{exc}") from None
     if not isinstance(rec, dict):
@@ -731,7 +734,7 @@ def reconciliation_summary(body: Mapping[str, Any]) -> str:
     if held is not None:
         stated = body.get("lost_process_charged_usd")
         lines += [f"  lost process: allowance USD {held}; charged USD "
-                  + (f"{stated} (LOWERED by this signature)" if stated is not None else f"{held} (its full allowance)")]
+                  + (f"{stated} (LOWERED by this signature)" if stated is not None else f"{held} (its full allowance: budget given up, not measured spending)")]
     lines += [f"  reason: {body['reason']}"]
     r = body.get("reviewer") or {}
     lines += [f"Signer {r.get('identity')} ({r.get('role')}, {r.get('key_id')})"]

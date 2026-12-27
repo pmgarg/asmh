@@ -46,8 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.security.drive_tree import MadeOfHoles, dump_tree, move
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
+from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree, move
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw, workdirs
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -392,7 +392,7 @@ class _Vm:
                 shutil.copyfile(con, self.keep_console)
             except OSError:
                 pass
-        shutil.rmtree(self.dir, ignore_errors=True)
+        workdirs.remove_tree(self.dir)
 
 
 class MicrovmRuntime:
@@ -452,10 +452,13 @@ class MicrovmRuntime:
         img, meta = d / "rootfs.ext4", d / "rootfs.json"
         with self._rootfs_lock:
             if img.is_file() and meta.is_file():
-                m = json.loads(meta.read_text())
+                try:
+                    m = documents.read(meta, "the record of the cached image")
+                except ValidationError:                       # cut off or altered: rebuilt below, like an altered image
+                    m = {}
                 if m.get("image_id") == image_id and sha256_file(img) == m.get("sha256"):
                     return img, m["sha256"], image_id
-            shutil.rmtree(d, ignore_errors=True)
+            workdirs.remove_tree(d)
             d.mkdir(parents=True)
             tree = d / "tree"
             tree.mkdir()
@@ -494,7 +497,7 @@ class MicrovmRuntime:
             for i in range(12):
                 in_tree(tree, f"/asmh-files/vd{chr(ord('d') + i)}", make=True)
             make_drive(img, tree, spare_mib=256)
-            shutil.rmtree(tree, ignore_errors=True)
+            workdirs.remove_tree(tree)
             digest = sha256_file(img)
             meta.write_text(json.dumps({"image_id": image_id, "sha256": digest}))
             return img, digest, image_id
@@ -794,7 +797,7 @@ class MicrovmRuntime:
                     if x["kind"] == "dir" and not x["read_only"]:
                         try:
                             _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
-                        except MadeOfHoles as e:
+                        except (MadeOfHoles, NoFolder) as e:
                             vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
                 self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))
@@ -914,13 +917,14 @@ def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
         for p in scratch.iterdir():
             move(p, incoming / p.name)
     except BaseException:
-        shutil.rmtree(incoming, ignore_errors=True)
+        workdirs.remove_tree(incoming)
         raise
     for p in list(host_dir.iterdir()):
         if p == incoming:
             continue
         if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p)
+            if not workdirs.remove_tree(p):                          # also what a run closed against its owner
+                raise OSError(f"the workspace's old folder {p.name!r} could not be removed; its new content is in {incoming}")
         else:
             p.unlink()
     for p in list(incoming.iterdir()):

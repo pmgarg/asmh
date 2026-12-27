@@ -21,7 +21,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 DECISION_SETTLE_S = 5.0     # a decision file that is still not complete JSON this long after its last change: refused
 
@@ -40,6 +40,37 @@ def settling(path: Any, raw: bytes, mtime: float) -> bool:
     if seen is None or seen[0] != raw:
         _SEEN[str(path)] = seen = (raw, time.monotonic())
     return time.monotonic() - seen[1] < DECISION_SETTLE_S
+
+
+_SAID: dict[str, str] = {}
+
+
+def placed(path: Any, log: Callable[[str], None]) -> tuple[bytes, float] | None:
+    """(bytes, date) of a file that a person puts here, or None: nothing there yet, or it is there and cannot be read (another account's
+    file, a folder of that name). The second is said once to `log`, and the file is asked for again at the next round: it neither stops the
+    trial nor looks like an answer that never came."""
+    f = Path(path)
+    try:
+        raw, mtime = f.read_bytes(), f.stat().st_mtime
+    except FileNotFoundError:
+        _SAID.pop(str(f), None)
+        return None
+    except OSError as e:
+        why = f"{f} is there but cannot be read ({type(e).__name__}): make it a file that the account of this process may read; until then it waits"
+        if _SAID.get(str(f)) != why:
+            _SAID[str(f)] = why
+            log(why)
+        return None
+    _SAID.pop(str(f), None)
+    return raw, mtime
+
+
+def holds(path: Any, document: Mapping[str, Any]) -> bool:
+    """Whether the file holds exactly this JSON document. One that is not there, cut off or not readable does not: it is written again."""
+    try:
+        return json.loads(Path(path).read_bytes().decode("utf-8")) == json.loads(json.dumps(dict(document)))
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def _fsync_dir(d: Path) -> None:

@@ -46,12 +46,11 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     if packet.get("project_id") != session.project:
         raise ValidationError("the QA packet is of another project than this session")
     file = session.service.acceptance / f"answer-{session.project}.json"
-    try:
-        raw = file.read_bytes()
-    except FileNotFoundError:                                      # asked again: the accepted one, whose first answer may have been lost
+    if not os.path.lexists(file):                                  # asked again: the accepted one, whose first answer may have been lost
         old = [e for e in session.service.qa.read(session.project) if e["signed"]["body"]["packet_digest"] == record_digest(thaw(dict(packet)))]
         return {"manifest": outline(old[-1]["manifest"]), "signed": old[-1]["signed"]} if old else None
     try:
+        raw = file.read_bytes()
         a = json.loads(raw)
         if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict) or not isinstance(a.get("signed"), dict):
             raise ValidationError("not a signed QA manifest answer")
@@ -68,12 +67,13 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
         if why:
             raise PolicyDenied("; ".join(why), issues=why)
         signed_use(session, {"project_id": session.project, "requirements_digest": body.get("requirements_digest"), "manifest": manifest}, signed)
-    except (AsmhError, ValueError, KeyError, TypeError, AttributeError) as e:
+    except (AsmhError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         if isinstance(e, (NotFound, Unavailable)):                 # nothing the person did: the answer stays
             raise
         os.replace(file, file.with_name(f"refused-{secrets.token_hex(6)}-{file.name}"))
         # what a parser says may quote the file: only this service's own words go out
-        raise PolicyDenied(f"the signed QA manifest was refused: {e.detail if isinstance(e, AsmhError) else 'it is damaged'}"[:2000]) from None
+        why = e.detail if isinstance(e, AsmhError) else f"it cannot be read ({type(e).__name__})" if isinstance(e, OSError) else "it is damaged"
+        raise PolicyDenied(f"the signed QA manifest was refused: {why}"[:2000]) from None
     signed = {"body": body, "signature": signed["signature"]}
     session.service.qa.append(session.project, {"manifest": manifest, "signed": signed})
     os.replace(file, file.with_name(f"taken-{hashlib.sha256(raw).hexdigest()[:12]}-{file.name}"))
