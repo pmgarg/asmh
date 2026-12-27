@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, record_digest, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, is_one_of, record_digest, thaw
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
@@ -88,7 +88,7 @@ class RuleCheck:
             return False, "the protocol review is not a verified owner-signed record (E07)"
         if r.decision != "APPROVED" or r.protocol_digest != want:
             return False, "the protocol digest is not owner-approved (CR-0012 C2)"
-        if not r.reviewer or r.reviewer == self.protocol.get("author"):
+        if not r.reviewer or is_one_of(r.reviewer, [self.protocol.get("author")]):
             return False, "the protocol review is not independent of its author"
         hs = self.protocol.get("human_steps") or {}
         if hs.get("operator_rule_digest") != rule_digest(self.rule):
@@ -550,8 +550,12 @@ def _analysis_problem(analysis: Any) -> str:
         asked = analysis.get("review")
         if not isinstance(asked, (list, tuple)):
             return "the analysis does not say whether it left a question for the review of the test"
-        return "" if not asked else (f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: assert each value "
-                                     "directly in the test function, `assert answer == value`, not through an object that collects results")
+        if not asked:
+            return ""
+        # V-YA-01: each question says how a test is written that leaves none
+        how = {"write the number in the test itself, for example `for i in range(21)`, so that the amount can be read" if str(q).startswith("capacity:") else
+               "assert each value directly in the test function, `assert answer == value`, not through an object that collects results": 0 for q in asked}
+        return f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: {'; and '.join(how)}"
     failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
               if isinstance(c, Mapping) and c.get("ok") is False]
     return "; ".join(failed) or "the controller analysis did not pass"

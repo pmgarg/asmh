@@ -40,6 +40,17 @@ def test_missing_or_failed_analysis_never_passes():
     assert "Checks.verify()" in O._analysis_problem({**PASSED, "review": ["values: not read, for the review of the test: Checks.verify() in line 9"]})
 
 
+def test_the_advice_fits_the_question():
+    """V-YA-01: an amount that cannot be read is repaired where it is written, not in the assertion."""
+    amount = "capacity: not read, for the review of the test: how often \"range(n)\" repeats; does it exceed the bound?"
+    value = "values: not read, for the review of the test: Checks.verify() in line 9: does the test fail there when the answer lacks ['212.0']?"
+    one, other = (O._analysis_problem({**PASSED, "review": [q]}) for q in (amount, value))
+    assert "range(n)" in one and "write the number in the test" in one and "assert each value" not in one
+    assert "assert each value" in other and "write the number" not in other
+    both = O._analysis_problem({**PASSED, "review": [amount, value]})
+    assert "write the number in the test" in both and "assert each value" in both
+
+
 def _vac(status, **kw):
     return {"version": ANALYSIS_VERSION, "status": status, "body_digest": "sha256:x", **kw}
 
