@@ -4,8 +4,8 @@
 Composes the current heads of every workstream into one throwaway tree, resolves the shared governance
 records mechanically (never by hand), and runs the checks on the composition:
 
-    python3 tools/integration_checkpoint.py compose --into /tmp/integ [--base origin/governance/phase1-controls]
-                                                    [--head origin/phase1/ws-b-policy ...]
+    python3 tools/integration_checkpoint.py compose --into /tmp/integ [--base refs/remotes/origin/governance/phase1-controls]
+                                                    [--head refs/remotes/origin/phase1/ws-b-policy ...]
     python3 tools/integration_checkpoint.py resolve          # inside a tree with a conflicted merge
 
 Resolution rules (the only files allowed to conflict are the shared governance records):
@@ -28,14 +28,14 @@ from pathlib import Path
 LEDGER = "governance/implementation-ledger.json"
 PLAN = "governance/plans/phase1-workstreams.json"
 UNION_FILES = ("governance/PROGRESS.md",)
-DEFAULT_BASE = "origin/governance/phase1-controls"
+DEFAULT_BASE = "refs/remotes/origin/governance/phase1-controls"
 WS_ORDER = ("a", "b", "c", "d", "exit")
 
 
 def workstream_tips(repo: Path) -> list[str]:
     """Every phase1/ws-<x>-* branch on origin that no other branch of the same workstream contains (stack tops),
     workstream A first; the integration branch itself is never an input."""
-    refs = [r for r in git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/phase1/", cwd=repo).split()
+    refs = [r for r in git("for-each-ref", "--format=%(refname)", "refs/remotes/origin/phase1/", cwd=repo).split()
             if r.split("/")[-1].startswith("ws-") and not r.endswith("/ws-exit-integration")]
     tips = []
     for r in refs:

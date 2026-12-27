@@ -696,7 +696,7 @@ def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
 def _governance_register():
     """Cold review 3 N3-04: the reviewer register every owner signature of this trial is verified against (a
     reconciliation, the person's source review): the copy the workflow fetched from the PROTECTED governance ref
-    (origin/governance/phase1-controls:governance/reviewers/register.json) to $RUNNER_TEMP, named by
+    (refs/remotes/origin/governance/phase1-controls:governance/reviewers/register.json) to $RUNNER_TEMP, named by
     $ASMH_REVIEWER_REGISTER. Never ROOT/governance/reviewers/register.json: the dispatched checkout is whatever branch
     was dispatched, so a key added there would sign. Missing, or a path inside the checkout: TR.TrialStateError."""
     return TR.governance_register(os.environ.get(TR.REVIEWER_REGISTER_ENV), checkout=ROOT)

@@ -4826,7 +4826,7 @@ class ControlPlane:
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision, "intents": self.resolve_intent,
                                 "evidence": self.evidence_record, "trace": self.trace_query,
-                                "artifact_types": artifact_types(ArtifactType),
+                                "artifact_types": artifact_types(ArtifactType), "reopenings": self.lapsed_questions,
                                 "threat_models": self.threat_model_desk(), **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:
