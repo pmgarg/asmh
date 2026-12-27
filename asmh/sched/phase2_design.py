@@ -486,6 +486,15 @@ def said_by_criterion(submitted: Mapping[str, Any]) -> dict[str, Any]:
     return {"test_obligations": [{"id": c, "contract": {"expected": e}} for c, e in sorted(said.items())]}
 
 
+def said_by_proposal(proposal: Mapping[str, Any], submitted: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The same, of what the compiler made of a submission: with the effects of the criteria that the submission says nothing about and
+    that keep what the design before it said of them."""
+    said = {o["id"]: o for o in (submitted or {}).get("test_obligations") or ()}
+    for c, effects in (proposal.get("side_effects") or {}).items():
+        said.setdefault(c, {"id": c, "contract": {"expected": {**{f: [] for f in DS.SAID_FIELDS}, "side_effects": list(effects)}}})
+    return {"test_obligations": [said[c] for c in sorted(said)]}
+
+
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
     """Every criterion a STATE_MACHINE interface realises, or a data flow of the design carries, for which no obligation states a
     path or a flow the verifier can check: its trace link could never be VALIDATED (FR-DT-07), so its author is told before
@@ -563,7 +572,9 @@ class DesignCompiler:
                 errs.append(f"this task asks for ANOTHER architecture, and this submission has the same interface kinds, "
                             f"signatures, events and responsibilities as the design {same} the project already has: "
                             "decompose the product differently (names and wording do not make a different design)")
-            withdrawn = DS.said_then_withdrawn(view, project_id, said)               # V-RCA-02: the reviewer sees it
+            replaced = ((thaw(cur.data).get("compiled") or {}).get("proposal") or {}) if cur is not None else {}
+            withdrawn = DS.said_then_withdrawn(view, project_id, said_by_proposal(proposal, said),         # V-RCA-02: the reviewer sees it
+                                               replaced=said_by_proposal(replaced))
         if errs:
             refuse(errs)
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest, idempotency_key=idempotency_key,

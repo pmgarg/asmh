@@ -238,7 +238,7 @@ def test_the_owners_no_to_an_open_effect_has_the_design_written_again(evidence, 
             assert len(asked) == 1 + classed and "DENY: one more design task" in asked[-1] and len(designs) == 2
             assert not any(h["kind"] == "ESCALATION" for h in rec.pending_human), rec.pending_human      # phase 2 goes on to its reviews
             assert rec.final_state not in ("DESIGN", "ELICITATION"), rec.final_state
-            assert OPEN in shown and "the request says nothing of a counter" in shown         # the design's words and the owner's
+            assert OPEN in shown and shown.count("the request says nothing of a counter") == len(asked)         # the design's words and the owner's
             ctx, (reason,) = TaskContext(store, **dict.fromkeys(("bundles", "model_of", "gateway_allows", "proposal_kinds_of"))), thaw(task.data)["reason"]
             with store.read() as u:                                      # only what is on record for this project and this design
                 for pid, r in ((p.prj, {**reason, "digest": "sha256:" + "0" * 64}), ("prj_other", reason), (p.prj, {**reason, "record": "none"})):
@@ -380,6 +380,74 @@ def test_an_answer_is_used_once_also_after_a_stop():
     assert len(tasks(w)) == 1 and _ask(w, waits) != first and "You said no" in _reason(w, waits)
 
 
+def _as_d34497ac_wrote(w, tasks):
+    """The records as the code before `answer`, `again` and `opened` left them."""
+    from tests.dev.test_cr0022_capability_gap import _records
+    for t in tasks(w):
+        w.patch("task", t.entity_id, reason=[{k: v for k, v in x.items() if k != "answer"} for x in thaw(t.data["reason"])])
+    (g,) = _records(w)
+    w.patch(f"record:{DS.CAPABILITY_GAP_RECORD}", g.entity_id, again=None,
+            noes=[{k: v for k, v in n.items() if k != "opened"} for n in thaw(g.data).get("noes") or ()])
+
+
+@pytest.mark.parametrize("answer, ends", [("DENIED", "DESIGN_TASK"), ("GRANTED", "OWNER_CHANGE")])
+def test_a_store_of_the_code_before_goes_on(answer, ends):
+    """V-YAD-01. BEFORE: the ended task was not found, so nobody was asked again; and the second question's answer, no or yes, met the
+    first one's idempotency key at each step and did nothing."""
+    from tests.dev.test_cp23_fix3_evals import _wait_gap_world
+    w, ctl, waits, tasks, _, _ = _wait_gap_world()
+    first = _ask(w, waits)
+    w.patch("approval", first, state="DENIED")
+    ctl.step(w.prj)
+    _as_d34497ac_wrote(w, tasks)
+    w.patch("task", tasks(w)[0].entity_id, state="SUCCEEDED")
+    for _ in range(3):
+        ctl.step(w.prj)
+    assert _ask(w, waits) != first and not _gap(w).get("disposition")
+    _as_d34497ac_wrote(w, tasks)
+    w.patch("approval", _ask(w, waits), state=answer)
+    for _ in range(2):
+        ctl.step(w.prj)
+    assert _gap(w)["disposition"] == ends and len(tasks(w)) == (2 if answer == "DENIED" else 1) and not waits.denied(w.prj)
+
+
+@pytest.mark.parametrize("second", ["DENIED", None], ids=["both said no", "the last question was open"])
+def test_the_no_is_known_when_the_design_is_replaced_in_the_same_step(second):
+    """V-YAD-02. BEFORE: the new question was written before the no, and offered the requirements task that had changed nothing once more."""
+    from tests.dev.test_cp23_fix3_evals import _wait_gap_world
+    w, ctl, waits, tasks, records, _ = _wait_gap_world()
+    w.patch("approval", _ask(w, waits), state="DENIED")
+    ctl.step(w.prj)
+    w.patch("task", tasks(w)[0].entity_id, state="SUCCEEDED")
+    for _ in range(3):
+        ctl.step(w.prj)
+    if second:                                                           # the reviewer's no is at work already
+        w.engine.create("task", BESIDE, project_id=w.prj, actor=SVC, idempotency_key="t", data=k5_task(project_id=w.prj, kind="DESIGN"))
+        w.patch("task", BESIDE, state="READY")
+        w.patch("approval", _ask(w, waits), state=second)
+        ctl.step(w.prj)
+        w.patch("task", BESIDE, state="SUCCEEDED")
+    (g,) = records(w)
+    with w.store.read() as u:
+        old = ReadView(u).projection("record:design_compilation", g.data["record"])
+    comp = thaw(old.data)["content"]
+    w.design({**comp, "test_obligations": [*comp["test_obligations"], {**comp["test_obligations"][0], "id": "TO-9"}]}, rid=old.entity_id, version=old.version)
+    ctl.step(w.prj)
+    (new,) = [x for x in records(w) if x.entity_id != g.entity_id]
+    assert len(new.data["noes"]) == (2 if second else 1)
+    why = waits.record(w.prj, new.data["wait"])["escalation"]["reason"]
+    assert "You said no to this before" in why and "DENY: one more design task" in why
+
+
+def test_an_effect_of_a_recorded_design_that_is_left_out_is_shown(wd):  # noqa: F811
+    """V-YAD-03: a real gap is recorded, never refused. After the owner's no the next design leaves the effect out."""
+    run, p = live_run(wd), pipeline(wd)
+    gone = "DATABASE: one row is added"
+    for effect, listed in ((gone, []), (SURE, [gone]), ("PROCESS_STATE: the service is ready", [gone, SURE]), (gone, [SURE, "PROCESS_STATE: the service is ready"])):
+        assert _submit(wd, run, p, **_effect(effect))["status"] == "ACCEPTED"
+        assert [x["said"] for x in thaw(_design(wd).data).get("said_then_withdrawn", ())] == listed
+
+
 def test_an_earlier_no_is_known_when_the_obligation_has_another_id():
     gap = {"project_id": "p", "decision": "DENIED", "disposition": "REVISION_TASK", "approval": "apr_1", "gaps": ["TO-1: needs a database"]}
     view = SimpleNamespace(projections=lambda _: [SimpleNamespace(data=gap, last_seq=1)])
@@ -462,9 +530,9 @@ def test_other_requirements_start_the_count_again(wd):  # noqa: F811
         errors(_submit(wd, run, p, **_effect(OPEN)))
     unsaid = [{"said": OPEN}]
     assert _read(wd, lambda v: DS.unsaid_too_often(v, wd.prj, "new", unsaid))
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr(DS, "approved_requirement_versions", lambda *a: {"req": 9})
-        assert not _read(wd, lambda v: DS.unsaid_too_often(v, wd.prj, "new", unsaid))
+    rid, v = next(iter(_read(wd, lambda v: DS.approved_requirement_versions(v, wd.prj)).items()))
+    wd.set("requirement", rid, "APPROVED", version=v + 1)                # the next version of one requirement was approved
+    assert not _read(wd, lambda v: DS.unsaid_too_often(v, wd.prj, "new", unsaid))
 
 
 def test_ever_other_words_end_too(wd):  # noqa: F811
@@ -476,7 +544,7 @@ def test_ever_other_words_end_too(wd):  # noqa: F811
 
 def test_the_withdrawn_list_looks_at_effects_and_events_and_the_other_obligations(wd):  # noqa: F811
     ob = lambda i, field, *said: {"id": i, "contract": {"expected": {field: list(said)}}}
-    view = SimpleNamespace(projections=lambda _: [SimpleNamespace(entity_id="r", last_seq=1, data={
+    view = SimpleNamespace(projections=lambda of: () if of != f"record:{DS.DESIGN_REFUSAL}" else [SimpleNamespace(entity_id="r", last_seq=1, data={
         "project_id": "p", "said": [{"obligation": "A", "field": "events_emitted", "said": "a line is logged"}]})])
     said = lambda *obs: DS.said_then_withdrawn(view, "p", {"test_obligations": list(obs)})
     assert said(ob("A", "side_effects", "a line is logged")) == []                          # moved to the other field
