@@ -325,7 +325,7 @@ def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):
     for signed in (None, "", "yes", "sha256:12"):
         with pytest.raises(PolicyDenied, match="with a signature"):
             d.review(sid, OWNER, decision="NOT_A_DEFECT", reason="fine", basis="IFC-1", signed=signed)
-    p.cp.phase2.statements.answer(p.prj, {"kind": "REGRESSION_SCENARIO", "id": sid}, said, OWNER, signed=SIGNED)
+    p.cp.phase2.statements.answer(p.prj, {"kind": "REGRESSION_SCENARIO", "id": sid, "content": {"id": sid}}, said, OWNER, signed=SIGNED)
     assert d.phase2.suite(p.prj).entries[sid].review["signed"] == SIGNED
 
 
