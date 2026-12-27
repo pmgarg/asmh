@@ -89,6 +89,7 @@ class Build:
                 d["acceptance_criteria"] = [*(d.get("acceptance_criteria") or ()), *add]
                 d["criteria"] = sorted({*(d.get("criteria") or ()), *(a["id"] for a in add)})
                 u.projections.put(replace(pr, data=d))
+                _reviewed(u, self.rid)                      # what is approved was reviewed with this content (VER-06)
 
     def jobs(self, **over):
         kw = dict(repo_of=lambda d: self.repo, product_of=lambda pid: PRODUCT,
