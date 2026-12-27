@@ -143,4 +143,11 @@ def test_the_value_that_loses_the_record_is_found_on_whichever_branch(sq, monkey
 def test_a_value_the_product_takes_nowhere_is_named(sq, monkeypatch):  # noqa: F811
     s, found = _status(sq, monkeypatch, {"DONE": "out"}, ["PAID", "GONE", "DONE"], lambda v, _done: v in ("PAID", "DONE"))
     (why,) = s.record["reasons"]
-    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "GONE"}' in why and "PAID" not in why and "A mandatory journey" in why, why
+    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "GONE"}' in why and "PAID" not in why and "a mandatory journey" in why, why
+
+
+def test_a_value_behind_one_the_manifest_does_not_name_says_what_is_enough(sq, monkeypatch):  # noqa: F811
+    """paid, sent, done in a row, and nobody named "sent"; with it named the same product passes (the test above)."""
+    s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, ["PAID"])
+    (why,) = s.record["reasons"]
+    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "DONE"}' in why and "uses the operation with each of those is enough" in why, why
