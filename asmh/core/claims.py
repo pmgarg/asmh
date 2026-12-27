@@ -406,8 +406,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_trace.py::_validate": (
         "AUTHORITY", "S2.7.1/FR-TR: compiler-derived mapping links count as confirmed only while `standing` returns a "
         "reviewer's GRANT for the design, or its mapping, at the design's current binds digest"),
-    "asmh/sched/phase2_trajectory.py::refused": (
-        "NON_AUTHORITY", "S2.7.2: a denied review of exactly the current FAIL results ends a task that has no candidate; it lets nothing pass"),
     "asmh/sched/phase2_trajectory.py::human_wait": (
         "NON_AUTHORITY", "S2.7.2: decides only whether T12 waits for a person; a decided review ends the wait, the T12 guard "
         "decides through task_trajectory_reasons"),
