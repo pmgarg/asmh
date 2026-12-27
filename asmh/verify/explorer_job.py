@@ -60,7 +60,7 @@ FORBIDDEN_KEYS = frozenset({"journeys", "journey", "checks", "check", "expected"
                             "protected_tests", "tests", "test", "source", "sources", "code", "context", "agent_context",
                             "trajectory", "transcript", "criteria", "state", "store"})
 NAMED_BY_PRODUCT = ("pages", "page_views")        # their keys are page names, not input fields
-API_KEYS = frozenset({"name", "kind", "entity", "required", "http"})
+API_KEYS = frozenset({"name", "kind", "entity", "required", "http", "takes_out_of"})
 HTTP_KEYS = frozenset({"method", "path", "list_field", "id_field", "record_field"})
 CONFIRMABLE = ("CRASH", "SERVER_ERROR", "CONTROL_NO_EFFECT", "INTERFACE_MISMATCH", "NOT_PERSISTED", "STATE_LOST_ON_RESTART",
                "OBSERVATION_FAILED", "UNEXPECTED_STATE", "VIEW_MISMATCH")
@@ -131,6 +131,8 @@ def job_inputs(manifest: Mapping) -> dict:
             continue
         x = {k: copy.deepcopy(o[k]) for k in ("name", "kind", "entity") if o.get(k) is not None}
         x["required"] = [str(f) for f in o.get("required") or []]
+        if o.get("takes_out_of") is not None:
+            x["takes_out_of"] = copy.deepcopy(o["takes_out_of"])
         if isinstance(o.get("http"), Mapping):
             x["http"] = {k: o["http"][k] for k in HTTP_KEYS if k in o["http"]}
         api.append(x)
@@ -197,6 +199,7 @@ class _Index:
     """Entity facts of the surfaces, used to read the recorded trajectory."""
 
     def __init__(self, surfaces: Mapping, log: list[dict]):
+        self.approved = [o for o in surfaces.get("api") or [] if isinstance(o, Mapping) and o.get("name")]
         self.api = {o["name"]: o for o in surfaces.get("api") or [] if isinstance(o, Mapping) and o.get("name")}
         for e in log:                                         # served operations are a floor, not a limit
             if e["action"].get("op") == "sitemap":
@@ -256,7 +259,7 @@ class _Index:
 
     def showed(self) -> ShownSoFar:
         """What every view showed until the end of the log, and whether the record had been changed by then."""
-        out = ShownSoFar(self.api.values())
+        out = ShownSoFar(self.api.values(), self.approved)
         for e in self.log:
             if (rid := self.changed(e)) is not None:
                 out.change(self.write_entity(e)[0], rid, e["action"].get("body"), self.operation(e))
@@ -269,6 +272,12 @@ class _Index:
             if e["action"].get("op") == "api" and one.get("entity") and self.holds(e, one["entity"], rid):
                 out.hold(one["entity"], one["name"], [rid])
         return out
+
+    def undeclared(self) -> str:
+        """What the approved interface would have to declare for the records that left a view at a change (V-XD-01; "": none did)."""
+        end = self.showed()
+        return next((f"{why}. " for (ent, view), rids in sorted(end._gone.items()) if view != "db" for r in sorted(rids)
+                     if not end.left(ent, view, r) and (why := end.undeclared(ent, view, r))), "")
 
     def operation(self, e: Mapping) -> str | None:
         """The operation an action asked for, by its own surface or by a control of a page."""
@@ -469,7 +478,7 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
         known: dict[str, set] = {}                             # every record any view showed
         listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
-        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(ix.api.values()), ix.showed()
+        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(ix.api.values(), ix.approved), ix.showed()
 
         def odd(ent: str, view: str, missing: set) -> set:
             """The records whose absence from the view nothing explains (V-RE-02, asmh.verify.partial_views)."""
@@ -543,13 +552,14 @@ def confirm(hypotheses: Iterable[Mapping], recorder: Recorder, surfaces: Mapping
         # the evidence always, and the write that made the record it acts on
         ids = {str((log[i]["action"].get("body") or {}).get("id")) for i in ev}
         must = {*ev, *(max((e["i"] for e in log[:lo] if (ix.made(e) or (None, None))[1] == r), default=lo) for r in ids)}
+        hint = ix.undeclared() if cls in ("NOT_PERSISTED", "VIEW_MISMATCH") and str(h.get("detail") or "").find("takes_out_of") < 0 else ""
         steps = [e for e in log if (start <= e["i"] <= max(ev) or e["i"] in must) and e["action"].get("op") not in ("probe", "logs", "sitemap")]
         steps = sorted(sorted(steps, key=lambda e: (e["i"] in must, e["i"]))[-MAX_STEPS:], key=lambda e: e["i"])
         found.append({"class": cls, "where": where, "mandatory": True, "route": route_defect(cls), "source": h.get("source"),
                       "evidence": [{"i": i, "digest": log[i]["digest"]} for i in sorted(set(ev))],
                       "reproduction": [{"i": e["i"], "action": copy.deepcopy(e["action"]),
                                         "observation": copy.deepcopy(e["observation"])} for e in steps],
-                      "detail": str(h.get("detail") or "")[:300]})
+                      "detail": (hint + str(h.get("detail") or ""))[:500]})
     return found, unconfirmed
 
 

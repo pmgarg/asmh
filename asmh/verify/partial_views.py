@@ -1,16 +1,21 @@
 """Views that show only some records of an entity on purpose (V-RE-02): open expenses, overdue invoices, an archive.
 
-A manifest has no word for such a view, so what the product showed decides, and the same rule holds for both explorers
-(asmh.verify.journeys, asmh.verify.explorer_job). A record a view leaves out is explained, never a fault, when
+What the approved interface says decides (V-XD-01, V-XD-02): the operation that takes a record out of a view names the view,
+``interfaces.api[].takes_out_of`` in the runtime manifest that QA registers: ``["list_expenses", "page:expenses"]``, or, where only some
+values do it, ``{"view": "list_expenses", "when": {"status": ["CLOSED"]}}``. The running product cannot say it of itself. The same rule holds
+for both explorers (asmh.verify.journeys, asmh.verify.explorer_job). A record a view leaves out is explained, never a fault, when
 
-* the view is a second list whose name narrows another list of the same entity (``list_overdue_invoices`` beside ``list_invoices``);
-* the view showed the record until an accepted change of the record's state: one that took no value but the id (a page of open expenses
-  after ``settle_expense``), a state (``set_status``), or only values that no record of the entity is made with, by an operation that is
-  not named as an edit (``close_expense`` with a reason, V-VA-03);
-* the view showed the record until an edit of its own values while another view still shows it. A plain list (``list_expenses``) that drops
-  an edited record, and an edit after which no view shows it, are faults (V-TB-01);
+* an accepted change since the view showed it is declared to take it out of this view;
+* the view is a second list whose name narrows another list of the same entity (``list_overdue_invoices`` beside ``list_invoices``): the
+  other one still has to show it;
+* the interface says nothing about one of these changes, the view is no plain list (``list_expenses``), and another list or page still
+  shows the record;
 * every new record the view ever showed had been changed before it appeared there, and this one was not (an archive);
 * the record is older than the exploration, and the view was seen to drop another one when that was changed.
+
+A record that leaves its only list with nothing declared is a fault, whatever the change is called: a product that loses a record when somebody
+tags it looks exactly like one that closes it. The finding says what the interface would have to declare (:meth:`ShownSoFar.undeclared`), and
+:func:`declaration_problems` asks for the declaration when the manifest is registered, before anything is built on it.
 
 The record must still be held by the product: by its store or by another view. A record nobody holds is lost, a new record that a
 view of unchanged records leaves out is a mismatch, and values and records nobody expects are judged in every view."""
@@ -19,10 +24,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping
 
-# a value that says in which state a record is
-_STATE = re.compile(r"(?:^|_|(?<=[a-z]))(?i:status|state|stage|phase|open|closed|done|completed?|finished|archived?|active|enabled|disabled|paid|settled|resolved|approved|"
-                    r"rejected|cancell?ed|deleted|hidden|visible|published)(?:$|_|(?=[A-Z]))")
-_EDITS = frozenset("edit update change modify set rename correct adjust revise amend patch put replace save write fix move".split())
+CHANGING_KINDS = ("update", "patch", "put", "edit", "upsert")       # the operations that change a stored record (journeys.EFFECTS)
 _PLAIN = frozenset("list lists get all show fetch find read view browse index every the of by api".split())
 
 
@@ -50,12 +52,40 @@ def plain_lists(ops: Iterable[Mapping[str, Any]]) -> set[str]:
             and not _words(o["name"]) - _words(o["entity"])}
 
 
-def made_with(ops: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
-    """The values a record of each entity is made with (what its create operations require): to change one of them is an edit."""
-    out: dict[str, set[str]] = {}
+def takes_out_of(op: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    """(view, values that do it; none: every call) of one approved operation. What is not well formed declares nothing."""
+    out: list[tuple[str, Mapping[str, Any]]] = []
+    for x in op.get("takes_out_of") or () if isinstance(op.get("takes_out_of"), (list, tuple)) else ():
+        if isinstance(x, str):
+            out.append((x, {}))
+        elif isinstance(x, Mapping) and isinstance(x.get("view"), str) and isinstance(x.get("when"), Mapping) and x["when"] \
+                and all(isinstance(v, (list, tuple)) and v for v in x["when"].values()):
+            out.append((x["view"], x["when"]))
+    return out
+
+
+def declaration_problems(interfaces: Mapping[str, Any]) -> list[str]:
+    """What the interface leaves open about its lists and pages. Asked of every operation that changes a record some list or page shows."""
+    ops = [o for o in interfaces.get("api") or () if isinstance(o, Mapping) and o.get("name")]
+    views: dict[Any, list[str]] = {}
     for o in ops:
-        if isinstance(o, Mapping) and o.get("entity") and o.get("kind") == "create":
-            out.setdefault(str(o["entity"]), set()).update(str(f) for f in o.get("required") or ())
+        if o.get("kind") == "list" and o.get("entity"):
+            views.setdefault(o["entity"], []).append(str(o["name"]))
+    for page, ent in (interfaces.get("page_views") or {}).items():
+        views.setdefault(ent, []).append(f"page:{page}")
+    out = []
+    for o in ops:
+        said, own = o.get("takes_out_of"), sorted(views.get(o.get("entity"), ()))
+        if said is None:
+            if own and o.get("kind") in CHANGING_KINDS:
+                out.append(f"operation {o['name']} changes a record of {o['entity']}: say which of {own} no longer show the record afterwards, in "
+                           "takes_out_of ([]: they all still show it)")
+            continue
+        read = takes_out_of(o)
+        if not isinstance(said, (list, tuple)) or len(read) != len(said):
+            out.append(f"operation {o['name']}: takes_out_of is a list of views, each a name or {{\"view\": name, \"when\": {{field: [values]}}}}")
+        elif unknown := sorted({v for v, _when in read} - set(own)):
+            out.append(f"operation {o['name']}: takes_out_of names {unknown}, which show no {o.get('entity')} (they are {own})")
     return out
 
 
@@ -63,30 +93,33 @@ class ShownSoFar:
     """What each view of an entity showed, and which records were made or changed while somebody watched. A record nobody saw being made
     is older than the watching: what happened to it before is not known."""
 
-    def __init__(self, ops: Iterable[Mapping[str, Any]] = ()) -> None:
+    def __init__(self, ops: Iterable[Mapping[str, Any]] = (), approved: Iterable[Mapping[str, Any]] = ()) -> None:
+        """``approved``: the operations of the approved interface. Only what these declare counts, never what the product says of itself."""
         self.know(ops)
+        self.declared = {str(o["name"]): takes_out_of(o) for o in approved
+                         if isinstance(o, Mapping) and o.get("name") and o.get("takes_out_of") is not None}
         self._made: dict[str, set[str]] = {}
-        self._changes: dict[tuple[str, str], list[tuple[str, frozenset[str]]]] = {}      # (entity, record) -> per change: the operation, the values it took beside the id
+        self._changes: dict[tuple[str, str], list[tuple[str, dict[str, str]]]] = {}      # (entity, record) -> per change: the operation and its values
         self._shown: dict[tuple[str, str], dict[str, int]] = {}       # (entity, view) -> record -> its changes when last shown
         self._gone: dict[tuple[str, str], set[str]] = {}              # (entity, view) -> records it stopped showing at a change
 
     def know(self, ops: Iterable[Mapping[str, Any]]) -> None:
         """The operations known by now (an exploration finds more of them)."""
-        ops = list(ops)
-        self.plain, self._made_with = plain_lists(ops), made_with(ops)
+        ops = [o for o in ops if isinstance(o, Mapping)]
+        self.plain, self.lists = plain_lists(ops), {str(o.get("name")) for o in ops if o.get("kind") == "list"}
 
     def make(self, ent: str, rid: Any) -> None:
         self._made.setdefault(ent, set()).add(str(rid))
 
     def change(self, ent: str, rid: Any, body: Any, op: Any = None) -> None:
         """An accepted change of the record by the operation named ``op``, asked for with ``body``."""
-        values = frozenset(str(k) for k in body if k != "id") if isinstance(body, Mapping) else frozenset()
+        values = {str(k): str(v) for k, v in body.items() if k != "id"} if isinstance(body, Mapping) else {}
         self._changes.setdefault((ent, str(rid)), []).append((str(op or ""), values))
 
-    def _of_state(self, ent: str, op: str, values: frozenset[str]) -> bool:
-        """Whether this change is one of the record's state, and not an edit of its values."""
-        return not values or any(_STATE.search(v) for v in values) or bool(op) and not values & self._made_with.get(ent, set()) \
-            and not _spelled(op) & _EDITS
+    def _taken_out(self, view: str, op: str, values: Mapping[str, str]) -> bool:
+        """Whether the approved interface says that this change takes the record out of the view."""
+        return any(v == view and all(values.get(str(f)) in {str(x) for x in wanted} for f, wanted in when.items())
+                   for v, when in self.declared.get(op, ()))
 
     def changed(self, ent: str, rid: Any) -> bool:
         return (ent, str(rid)) in self._changes
@@ -103,23 +136,30 @@ class ShownSoFar:
         """The view showed these records; it says nothing about any other (an operation that reads one record)."""
         self._shown.setdefault((ent, view), {}).update({str(i): len(self._changes.get((ent, str(i)), ())) for i in ids})
 
-    def _since(self, ent: str, view: str, rid: Any) -> list[tuple[str, frozenset[str]]]:
+    def _since(self, ent: str, view: str, rid: Any) -> list[tuple[str, dict[str, str]]]:
         """The changes of the record since the view showed it last ([]: none, or the view never showed it)."""
         n = self._shown.get((ent, view), {}).get(str(rid))
         return [] if n is None else self._changes.get((ent, str(rid)), [])[n:]
 
     def left(self, ent: str, view: str, rid: Any, elsewhere: "bool | ShownSoFar | None" = None) -> bool:
-        """The view showed the record until a change that explains why it shows it no longer. ``elsewhere``: whether another view shows
-        the record since then, or who knows it (default: this record of what was shown)."""
+        """The view showed the record until a change that explains why it shows it no longer. ``elsewhere``: whether another list or page
+        shows the record since then, or who knows it (default: this record of what was shown)."""
         since = self._since(ent, view, rid)
-        if not since or any(self._of_state(ent, *c) for c in since):
-            return bool(since)
-        if view in self.plain:
+        if any(self._taken_out(view, *c) for c in since):
+            return True
+        if not since or view in self.plain or all(op in self.declared for op, _values in since):
             return False
         if isinstance(elsewhere, bool):
             return elsewhere
         n = self._shown[(ent, view)][str(rid)]
-        return any(e == ent and v not in (view, "db") and seen.get(str(rid), -1) > n for (e, v), seen in (elsewhere or self)._shown.items())
+        return any(e == ent and v != view and (v in self.lists or v.startswith("page:")) and seen.get(str(rid), -1) > n
+                   for (e, v), seen in (elsewhere or self)._shown.items())
+
+    def undeclared(self, ent: str, view: str, rid: Any) -> str:
+        """What the interface would have to say for this record's absence to be right ("": the view did not stop showing it at a change)."""
+        ops = list(dict.fromkeys(op for op, _values in self._since(ent, view, rid) if op))
+        return f"{view} stopped showing {rid} after {', '.join(ops)}. If that is meant, the approved interface has to declare it: takes_out_of " \
+               f"[\"{view}\"] at {' or '.join(ops)} in the runtime manifest" if ops else ""
 
     def seen_unchanged(self, ent: str, view: str) -> bool:
         """The view showed a new record nobody had changed: it is no view of changed records only."""
@@ -132,4 +172,4 @@ class ShownSoFar:
         return self.left(ent, view, rid) or drops or (not changed and only_changed)
 
 
-__all__ = ["ShownSoFar", "made_with", "narrowed_lists", "plain_lists"]
+__all__ = ["ShownSoFar", "declaration_problems", "narrowed_lists", "plain_lists", "takes_out_of"]
