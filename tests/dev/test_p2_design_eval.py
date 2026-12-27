@@ -560,3 +560,85 @@ def test_a_reference_states_facts_the_scorer_can_decide():
         bad = copy.deepcopy(case)
         change(bad["reference"]["interfaces"]["mean"])
         assert reference_problems(bad), bad["reference"]["interfaces"]["mean"]
+
+
+# ------------------------------------------------------------------------------------- what the owner signs before a paid evaluation (V-TB-04)
+def _owner_signs(monkeypatch, *keys):
+    """The person at the other end: when the run waits, each key in turn answers the packet that is asked. Returns the statements seen."""
+    import os
+
+    from asmh.core.api import sign_data_statement
+    from asmh.evals.api import DataAdmissionChannel
+    from tests.dev.k5_fixtures import typed_phrase
+    left, seen = list(keys), []
+
+    def __init__(self, directory, **kw):
+        def sleep(_s):
+            (packet,) = directory.glob("prj_*/packet.json")
+            seen.append(json.loads(packet.read_text()))
+            out = packet.with_name("admission.json")
+            out.write_text(json.dumps(sign_data_statement(seen[-1], left.pop(0)[1], typed_phrase)))
+            os.utime(out, (1, 1))
+        init(self, directory, **{**kw, "sleep": sleep})
+    init = DataAdmissionChannel.__init__
+    monkeypatch.setattr(DataAdmissionChannel, "__init__", __init__)
+    return seen
+
+
+def _paid(scope="reservation:eval-1", signer=None):
+    from asmh.core.api import thaw
+    from asmh.evals.api import load_protocol
+    from asmh.evals.protocol import verify_protocol_review
+    from tests.dev.owner_protocol import OwnerProtocol
+    from tests.dev.owner_signing import owner_key, owner_register
+    from tests.dev.test_owner_protocol import protocol_record
+    key = signer or owner_key()
+    return OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=(scope,), key=key), owner_register(key[0])), "test")
+
+
+PAID = {"budget": 5.0, "reservation": "reservation:eval-1-resume-1"}
+
+
+def test_the_owner_admits_exactly_this_set_before_a_model_sees_it(tmp_path, monkeypatch):
+    from tests.dev import design_eval_model as DM
+    from tests.dev.owner_signing import owner_key, owner_register
+    asked = _owner_signs(monkeypatch, owner_key("synthetic-owner"), owner_key())
+    project = DM.owner_admits(PAID, _paid(), owner_register(), tmp_path / "state", 60.0)
+    assert len(asked) == 2                                                                 # another key's answer admitted nothing
+    said = json.dumps(asked[-1])
+    assert load_set(SET)["digest"] in said and project in said
+    assert "refused" in (tmp_path / "state/data-admission" / project / "refused.txt").read_text()
+
+
+@pytest.mark.parametrize("scope, signer, holder, why", [
+    ("reservation:eval-2", None, {}, "eval-1"), ("reservation:eval-1", "synthetic-dev", {}, "synthetic-dev"),
+    ("reservation:eval-1", None, {"status": "REVOKED", "revoked_at": "2026-12-20T00:00:00Z", "revocation_reason": "lost"}, "owner"),
+    ("reservation:eval-1", None, {"expires_at": "2026-01-01T00:00:00Z"}, "owner")], ids=["other-run", "other-key", "revoked-owner", "expired-owner"])
+def test_a_paid_evaluation_without_the_owners_word_for_it_asks_for_nothing(tmp_path, monkeypatch, scope, signer, holder, why):
+    from tests.dev import design_eval_model as DM
+    from tests.dev.owner_signing import owner_key, owner_register
+    asked, trust = _owner_signs(monkeypatch), owner_register({**owner_key()[0], **holder})
+    with pytest.raises(PolicyDenied, match=f"{why}.*nothing was sent"):
+        DM.owner_admits(PAID, _paid(scope, signer and owner_key(signer)), trust, tmp_path / "state", 0.0)
+    assert asked == [] and not (tmp_path / "state/data-admission").exists()
+
+
+def test_without_the_owners_answer_the_paid_evaluation_ends_before_its_first_call(tmp_path):
+    from asmh.core.api import Unavailable
+    from tests.dev import design_eval_model as DM
+    from tests.dev.owner_signing import owner_register
+    with pytest.raises(Unavailable, match="no valid signed data admission"):
+        DM.owner_admits(PAID, _paid(), owner_register(), tmp_path / "state", 0.0)
+
+
+def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
+    import inspect
+
+    from tests.dev import design_eval_model as DM
+    from tests.dev import kvm_explorer_model_run as E
+    from tests.dev import research_level1_run as L
+    text = inspect.getsource(DM.test_the_set_with_the_configured_model)
+    order = [text.index(x) for x in ("owner_signed_protocol(K.", "require_protected_runner()", "owner_admits(", "evaluate(")]
+    assert order == sorted(order)
+    for mod in (E, L):
+        assert "owner_signed_protocol(os.environ[\"ASMH_LEDGER_RUN\"])" in inspect.getsource(mod)
