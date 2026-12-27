@@ -100,9 +100,10 @@ class DataProtectionStatus:
 
 
 def data_protection_config_problems(config_path: str | os.PathLike | None, *,
-                                    checkout: Path | str | None) -> tuple[dict[str, Any] | None, list[str]]:
+                                    checkout: Path | str | None, key_files: str = "own") -> tuple[dict[str, Any] | None, list[str]]:
     """(the parsed data-protection file or None, its problems). Every problem names the exact configuration missing
-    and the owner's action that provides it."""
+    and the owner's action that provides it. `key_files`: "own", this process reads them, so they are its user's; "held", the owner's
+    commands as root, whoever's they are; "away", another user's service holds them and this process does not look (owner choice A)."""
     if not config_path or not str(config_path).strip():
         return None, [f"OWNER: no data-protection deployment file (${DATA_PROTECTION_ENV}, format "
                       f"{DATA_PROTECTION_FORMAT}: {OPERATIONS_PROJECT}, {', '.join(PATH_KEYS)}, {KEY_FILE}, "
@@ -128,8 +129,8 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
             out.append(f"OWNER: {k}: {what} (an absolute path)")
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
-    out += _key_file_problems(doc.get(KEY_FILE), checkout)
-    out += _key_file_problems(doc.get(MASTER_KEY_FILE), checkout, MASTER_KEY_FILE)
+    out += _key_file_problems(doc.get(KEY_FILE), checkout, key_files=key_files)
+    out += _key_file_problems(doc.get(MASTER_KEY_FILE), checkout, MASTER_KEY_FILE, key_files=key_files)
     out += [f"{name} lies inside {k}: it must not be copied with what it protects" for name in (KEY_FILE, MASTER_KEY_FILE)
             for k in PATH_KEYS if isinstance(doc.get(name), str) and isinstance(doc.get(k), str) and _inside(Path(doc[name]), doc[k])]
     out += _retention(doc.get(RETENTION))[1]
@@ -162,13 +163,23 @@ def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return Path(doc[KEY_FILE]).read_bytes(), Path(doc[MASTER_KEY_FILE]).read_bytes()
 
 
-def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE) -> list[str]:
+def hand_over(like: Path, *made: Path) -> None:
+    """The owner's commands run as root once the keys are another user's: what they leave for the runner is given to the user of `like`."""
+    if os.geteuid() == 0:
+        st = os.stat(like)
+        for p in made:
+            os.chown(p, st.st_uid, st.st_gid, follow_symlinks=False)
+
+
+def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE, *, key_files: str = "own") -> list[str]:
     if not isinstance(path, str) or not os.path.isabs(path):
         return [f"OWNER: {name}: the key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, outside the checkout, on another "
                 "volume than the data; `tools/setup_data_protection.sh setup` makes it)"]
     p = Path(path)
     if _inside(p, checkout):
         return [f"{name} ({path}) lies inside the dispatched checkout: never a key"]
+    if key_files == "away":
+        return []
     try:
         st = p.stat()
     except OSError:
@@ -177,7 +188,7 @@ def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_F
         return [f"{name} ({path}) is not a regular file"]
     if st.st_mode & 0o077:
         return [f"{name} ({path}) is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600 only"]
-    if st.st_uid not in (os.geteuid(), 0):
+    if key_files == "own" and st.st_uid not in (os.geteuid(), 0):
         return [f"{name} ({path}) belongs to another user (uid {st.st_uid}), who can replace it"]
     if st.st_size != CUSTODIAN_KEY_BYTES:
         return [f"{name} ({path}) holds {st.st_size} bytes, not a {CUSTODIAN_KEY_BYTES}-byte key"]
@@ -190,7 +201,8 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
                             retention_days: Mapping[tuple[str, str], int] | None = None,
                             owner_trust_of: Callable[[], Any] | None = None, recovery_trust_of: Callable[[], Any] | None = None,
                             owner_clock: Callable[[], datetime] | None = None,
-                            clock_check: Callable[[], str | None] | None = None) -> DataProtectionStatus:
+                            clock_check: Callable[[], str | None] | None = None, keys: Any = None,
+                            recovery_checks: Mapping[str, Any] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
     lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner's reviewer register (ReviewerTrust) read
     from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
@@ -200,11 +212,14 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
     `recovery_trust_of`: the same register for the one check of the key recovery made here, before any run is live, so it may wait
     longer for the ref (default `owner_trust_of`);
     `clock_check`: why the machine's time may not be believed, or None; nothing is destroyed at the end of a period while it says why (V-XE-03);
+    `keys` (owner choice A): the port to the service that holds the two wrapping keys (asmh.security.api RemoteWrappingKeys). Without it
+    this process reads the key files itself: a deployment without spend works so, and data protection is not said to hold;
+    `recovery_checks`: other ports of key_recovery.problems (tests);
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
     status = DataProtectionStatus(qualified=bool(qualified), config=None if not config_path else os.fspath(config_path))
-    doc, problems = data_protection_config_problems(config_path, checkout=checkout)
+    doc, problems = data_protection_config_problems(config_path, checkout=checkout, key_files="own" if keys is None else "away")
     if signer is None:
         problems.append("no lifecycle manager signing service is composed (its signed deletion proofs, NFR-PR-02)")
     if owner_authorizer is None and owner_trust_of is not None:
@@ -214,7 +229,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         problems.append("no register of the owner's keys is composed (owner_trust_of): a legal hold and a project key "
                         "revocation or crypto-shred could not be ordered (NFR-PR-03/04)")
     if not problems:
-        key, master = key_bytes(doc)
+        key, master = key_bytes(doc) if keys is None else (keys, keys)
         status.operations_project = doc[OPERATIONS_PROJECT]
         cp.compose_data_protection(
             data_root=doc["data_root"], signer=signer, operations_project=doc[OPERATIONS_PROJECT],
@@ -229,7 +244,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         from asmh.evals import key_recovery
         problems = [*cp.data_protection_problems(),
                     *key_recovery.problems(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
-                                           encryption_status=encryption_status)]
+                                           encryption_status=encryption_status, keys=keys, **dict(recovery_checks or {}))]
     status.problems = list(problems)
     if problems:
         if qualified:

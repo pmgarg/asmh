@@ -162,5 +162,8 @@ __all__ += ["drive_listing", "dump_tree"]
 from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
 
 from asmh.security.restore import copy_database  # noqa: F401,E402
+from asmh.security.wrapping import RemoteWrappingKeys, WrappingKeys, key_file_facts, keys_of_files  # noqa: F401,E402
+from asmh.security.wrapping import service as wrapping_service, summary as wrapping_summary  # noqa: F401,E402
 
-__all__ += ["copy_database", "key_fingerprint", "open_recovery_copy", "seal_recovery_copy"]
+__all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
+            "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy"]

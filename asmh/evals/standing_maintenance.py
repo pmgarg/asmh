@@ -28,7 +28,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, listing
 from asmh.evals import trial_resume as TR
-from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, hand_over, key_bytes
 from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
@@ -57,9 +57,11 @@ def _verified(store: SqliteStateStore, anchor: Any) -> None:
 
 def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner_trust_of: Callable[[], Any],
                    checkout: Path | str | None, encryption_status: Callable[..., Any] | None = None,
-                   now: Callable[[], datetime] | None = None, clock_check: Callable[[], str | None] | None = None) -> dict[str, str]:
+                   now: Callable[[], datetime] | None = None, clock_check: Callable[[], str | None] | None = None,
+                   keys: Any = None) -> dict[str, str]:
     """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it. `now`: another time
-    than the machine's (tests). `clock_check`: why the time may not be believed (V-XE-03); default for the machine's time: the kernel's word."""
+    than the machine's (tests). `clock_check`: why the time may not be believed (V-XE-03); default for the machine's time: the kernel's word.
+    `keys`: the port to the service that holds the wrapping keys (owner choice A); None: this user reads the key files."""
     from asmh.security.api import clock_problem
     if now is None:
         now, clock_check = (lambda: datetime.now(timezone.utc)), clock_check or clock_problem
@@ -78,7 +80,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             owner_trust_of, directory = _owners(owner_trust_of)
             cp = data_protection_plane(store, directory, now, protected if protected.is_dir() else None)
             st = compose_data_protection(cp, config, signer=signer or NoSigner(), qualified=False, checkout=checkout,
-                                         encryption_status=encryption_status, owner_trust_of=owner_trust_of, clock_check=clock_check)
+                                         encryption_status=encryption_status, owner_trust_of=owner_trust_of, clock_check=clock_check, keys=keys)
             if not st.composed:
                 raise PolicyDenied("data protection is not composed: " + "; ".join(st.problems), issues=st.problems)
             inbox = state / "owner-operations"
@@ -200,13 +202,13 @@ def _said(lines: list[str]) -> str:
 
 
 def deployment_problems(state_root: str | os.PathLike, config: str | os.PathLike, *, checkout: Path | str | None = None,
-                        encryption_status: Callable[..., Any] | None = None) -> list[str]:
+                        encryption_status: Callable[..., Any] | None = None, keys: Any = None) -> list[str]:
     from asmh.security.api import unencrypted_paths
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="own" if keys is None else "away")
     if doc is not None and not bad:
         from asmh.evals import key_recovery
         bad = unencrypted_paths({k: doc[k] for k in PATH_KEYS}, status=encryption_status)
-        bad += key_recovery.custody_problems(doc, encryption_status=encryption_status)
+        bad += key_recovery.custody_problems(doc, encryption_status=encryption_status, keys=keys)
     root = Path(state_root).expanduser()
     if not root.is_dir():
         bad.append(f"the state root {root} does not exist: is the data volume open?")
@@ -218,7 +220,8 @@ def maintain(state_root: str | os.PathLike, config: str | os.PathLike, **kw: Any
     refused never keeps the others from their backup. Nothing is touched, and DEPLOYMENT is refused, while the configuration or
     the state root is absent or a directory of the configuration is on no encrypted volume (V-RB-03): a closed volume looks like
     that, and what is written under its mount point is lost from sight when it opens."""
-    bad = deployment_problems(state_root, config, checkout=kw.get("checkout"), encryption_status=kw.get("encryption_status"))
+    bad = deployment_problems(state_root, config, checkout=kw.get("checkout"), encryption_status=kw.get("encryption_status"),
+                              keys=kw.get("keys"))
     if bad:
         return {DEPLOYMENT: {"refused": "; ".join(bad)}}
     out: dict[str, dict[str, str]] = {}
@@ -251,8 +254,8 @@ def problems(report: Mapping[str, Mapping[str, str]]) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------ the operator's restore
-def _config(config: str | os.PathLike, checkout: Path | str | None) -> dict[str, Any]:
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+def _config(config: str | os.PathLike, checkout: Path | str | None, key_files: str) -> dict[str, Any]:
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files=key_files)
     if doc is None or bad:
         raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
     return doc
@@ -261,8 +264,14 @@ def _config(config: str | os.PathLike, checkout: Path | str | None) -> dict[str,
 def backups(config: str | os.PathLike, *, checkout: Path | str | None = None) -> list[dict[str, Any]]:
     """Every backup of the deployment, by log and oldest first: its name, when it was taken, the log it is of (`log`: the first event; trials
     share the volume), its events and the events shipped for that log."""
+    return backups_in(_config(config, checkout, "away"))
+
+
+def backups_in(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     from asmh.security.api import shipped_events, shipped_path
-    root = Path(_config(config, checkout)["backups_root"])
+    root = Path(doc["backups_root"])
+    if not root.is_dir():                                     # `setup` makes it, so its absence is never "no backup"
+        raise ValidationError(f"the backups' directory {root} does not exist: is the volume open?")
     out = []
     for d in listing.entries(root, "backup-*"):
         try:
@@ -271,24 +280,31 @@ def backups(config: str | os.PathLike, *, checkout: Path | str | None = None) ->
             m = json.loads((d / "manifest.json").read_text())
             path = shipped_path(root, d / "state.db")
             out.append({"backup": d.name, "taken_at": m["taken_at"], "events": m["events"],
+                        "files": {name: len(files) for name, files in (m.get("trees") or {}).items()},
                         "log": path.stem if path else None, "shipped_events": shipped_events(path)})
         except Exception as e:  # noqa: BLE001 - V-XE-04: one damaged backup never hides the others from who needs them now
             out.append({"backup": d.name, "damaged": f"{type(e).__name__}: {e}"[:300]})
     return sorted(out, key=lambda b: ("damaged" in b, str(b.get("log")), b.get("events", 0), b.get("taken_at", 0)))
 
 
-def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None,
-            keys: tuple[bytes, bytes] | None = None) -> dict[str, Any]:
+def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
-    `keys`: (custodian key, wrapping key) to use instead of the deployment's files (asmh.evals.key_recovery.demonstrate)."""
+    Run as the owner (root) once the key files are another user's."""
+    doc = _config(config, checkout, "held")
+    out = restore_in(doc, backup, dest, keys=key_bytes(doc))
+    hand_over(Path(dest).parent, Path(dest), *Path(dest).rglob("*"))
+    return out
+
+
+def restore_in(doc: Mapping[str, Any], backup: str, dest: str | os.PathLike, *, keys: tuple[bytes, bytes]) -> dict[str, Any]:
+    """`restore` for the directories `doc` names, with `keys`: (custodian key, wrapping key)."""
     from asmh.sched.api import restored_tree_problems
     from asmh.security.api import Kms, KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
-    doc = _config(config, checkout)
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
         raise ValidationError(f"{backup!r} is no backup of this deployment")
-    custodian, master = keys or key_bytes(doc)
+    custodian, master = keys
     custody = KmsCustody(doc["kms_custody_root"], custodian, master=master)
     bad = custody.unreadable()
     if len(bad) == len(custody.backups()):

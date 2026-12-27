@@ -1185,8 +1185,8 @@ class ControlPlane:
                                 other_stores: Mapping[str, Any] | None = None,
                                 retention_days: Mapping[tuple[str, str], int] | None = None,
                                 kms_backup_window_s: float = 7 * 86400.0,
-                                kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
-                                kms_master_key: bytes | None = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
+                                kms_custody_root: Any = None, kms_custodian_key: Any = None,
+                                kms_master_key: Any = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
                                 logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
                                 archive_root: Any = None, encryption_status: Callable[..., Any] | None = None,
                                 content_clock: Callable[[], float] | None = None,
@@ -1223,6 +1223,9 @@ class ControlPlane:
         27 December 2026): the day content is sealed under, when a period is over, how old a key copy is, when the daily job is due. So a
         trial's own job and the standing job of the deployment never disagree about a day.
 
+        Owner choice A of 27 December 2026: `kms_custodian_key` and `kms_master_key` are the two keys (32 bytes each) or, both, the port to
+        the service that holds them (asmh.security.api RemoteWrappingKeys), so that this process never has them.
+
         V-XE-03: `clock_check` says why the machine's time may not be believed, or None. While it does, nothing whose period is over is
         destroyed, no old key copy either, and the job is FAILED with that reason."""
         import tempfile
@@ -1237,7 +1240,7 @@ class ControlPlane:
         root = Path(data_root)
         custody = None
         now_ts = self.clock.ts if content_clock is None else lambda: float(content_clock())
-        if kms_master_key is not None and kms_master_key == kms_custodian_key:
+        if isinstance(kms_master_key, (bytes, bytearray)) and kms_master_key == kms_custodian_key:
             raise PolicyDenied("the KMS master key and the custodian key are two keys (one copy must not open both)")
         if (kms_custody_root is None) != (kms_custodian_key is None):
             raise ValidationError("the KMS custodian target needs both its root and the custodian's key")

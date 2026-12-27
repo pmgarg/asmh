@@ -165,9 +165,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
         --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project prj_... --status key-recovery.json
-        --target kept=TEXT --ref REF --credential-file PATH --out key-recovery.signed.json
-        SEC-09: you made the recovery copy of the wrapping keys, tried it (tools/restore.md) and keep it where TEXT says. The signed
-        file goes beside the runner's data-protection file and counts until one of the two keys changes.
+        --target kept=TEXT --target backup_kept=TEXT --target custody_passphrase=own --ref REF --credential-file PATH
+        --out key-recovery.signed.json
+        SEC-09, choice A: you made the recovery copy of the wrapping keys and the backup away from the computer, tried both together
+        (tools/restore.md), keep them where the two TEXTs say, and the custody volume opens with a passphrase of its own, which is not
+        stored on the computer. The signed file goes beside the runner's data-protection file and counts for seven days from the
+        backup, and until one of the two keys changes.
         SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
         exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
         directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
@@ -718,9 +721,9 @@ def owner_operation_predicate(args, now) -> dict:
     bound = {}
     if args.capability == KEY_RECOVERY:
         from asmh.evals.key_recovery import attestation_target
-        if set(target) != {"kept"} or not args.status:
-            raise ValidationError(f"{KEY_RECOVERY} names --target kept=<where you keep the copy> and --status key-recovery.json")
-        project, target = attestation_target(args.status, target["kept"])
+        if not args.status:
+            raise ValidationError(f"{KEY_RECOVERY} names --status key-recovery.json")
+        project, target = attestation_target(args.status, target)
         if project != args.project:
             raise ValidationError(f"the demonstration is of the operations project {project}, not {args.project}")
     if args.capability in PLANE_OPERATIONS:

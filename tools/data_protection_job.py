@@ -13,13 +13,21 @@ Runs on the runner machine as the runner user. How to set the timer and how to r
   data_protection_job.py restore [--config FILE] --backup NAME --to DIR
       the backup and the events shipped after it, verified, into the empty directory DIR. Nothing else is written.
 
-The recovery copy of the two wrapping keys (tools/restore.md). The passphrase is asked on the terminal, never an argument:
+The recovery copy of the two wrapping keys and the backup away from the computer (tools/restore.md). The passphrase is asked on the
+terminal, never an argument. Once the keys belong to the signer's user (tools/setup_zones.md), run these and `restore` with sudo:
   data_protection_job.py recovery-copy [--config FILE] --to FILE
       both keys under your passphrase in the new file FILE, which lies on none of the deployment's volumes.
-  data_protection_job.py recovery-demo [--config FILE] --copy FILE
-      restores the newest backup with the keys of the copy alone and writes key-recovery.json for you to sign.
+  data_protection_job.py away-backup [--config FILE] --to DIR
+      the newest backup of every trial with its keys, sealed, as one new file in DIR, a directory on a drive that you take away.
+      The older ones of this deployment in DIR are removed.
+  data_protection_job.py recovery-demo [--config FILE] --copy FILE --away FILE
+      restores a trial from these two files alone and writes key-recovery.json for you to sign.
   data_protection_job.py recover-keys  [--config FILE] --copy FILE
-      after the loss of the custody volume: writes the missing key files."""
+      after the loss of the custody volume: writes the missing key files.
+  data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR
+      after the loss of the disk: the backups and the KMS copies from the drive, into the new directory DIR on an encrypted volume.
+  data_protection_job.py update-keys   [--config FILE]
+      once, before the signer service takes the keys over: wraps the project keys so that each names its project."""
 from __future__ import annotations
 
 import argparse
@@ -117,7 +125,7 @@ def _passphrase(new: bool) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "backups", "restore", "recovery-copy", "recovery-demo", "recover-keys"):
+    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "update-keys"):
         s = sub.add_parser(name)
         s.add_argument("--config", default=os.environ.get(DATA_PROTECTION_ENV))
         if name == "run":
@@ -127,10 +135,12 @@ def main(argv: list[str] | None = None) -> int:
             g.add_argument("--signer-zone")
         if name == "restore":
             s.add_argument("--backup", required=True)
-        if name in ("restore", "recovery-copy"):
+        if name in ("restore", "recovery-copy", "away-backup", "unpack-away"):
             s.add_argument("--to", required=True)
-        if name in ("recovery-demo", "recover-keys"):
+        if name in ("recovery-demo", "recover-keys", "unpack-away"):
             s.add_argument("--copy", required=True)
+        if name in ("recovery-demo", "unpack-away"):
+            s.add_argument("--away", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "run":
@@ -143,7 +153,13 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "recovery-copy":
             out, bad = KR.make_copy(a.config, a.to, _passphrase(new=True), checkout=ROOT), []
         elif a.cmd == "recovery-demo":
-            out, bad = KR.demonstrate(a.config, a.copy, _passphrase(new=False), checkout=ROOT), []
+            out, bad = KR.demonstrate(a.config, a.copy, _passphrase(new=False), a.away, checkout=ROOT), []
+        elif a.cmd == "away-backup":
+            out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT), []
+        elif a.cmd == "unpack-away":
+            out, bad = KR.unpack_away(a.config, a.copy, _passphrase(new=False), a.away, a.to, checkout=ROOT), []
+        elif a.cmd == "update-keys":
+            out, bad = KR.update_keys(a.config, checkout=ROOT), []
         elif a.cmd == "recover-keys":
             out, bad = KR.recover_keys(a.config, a.copy, _passphrase(new=False), checkout=ROOT), []
         else:

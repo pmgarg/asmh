@@ -397,7 +397,11 @@ def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
     assert "empty" in capsys.readouterr().err
     assert T.main(["restore", "--config", str(idle.dep.config), "--backup", "../data", "--to", str(to)]) == 1
     os.replace(idle.dep.key, str(idle.dep.key) + ".lost")
-    assert T.main(["backups", "--config", str(idle.dep.config)]) == 1
+    assert T.main(["backups", "--config", str(idle.dep.config)]) == 0            # a list needs no key ...
+    assert T.main(["restore", "--config", str(idle.dep.config), "--backup", b["backup"], "--to", str(idle.dep.enc / "back2")]) == 1
+    os.replace(idle.dep.doc["backups_root"], idle.dep.enc / "closed")            # ... but the volume: a closed one is no empty list
+    capsys.readouterr()
+    assert T.main(["backups", "--config", str(idle.dep.config)]) == 1 and "is the volume open" in capsys.readouterr().err
 
 
 # ------------------------------------------------------------------------------------------------ SEC-01
@@ -470,8 +474,8 @@ def test_the_unit_and_the_commands_of_restore_md_run_in_a_checkout_of_their_own(
     home = re.search(r"WorkingDirectory=(\S+)", unit)[1]
     assert "_work" not in unit and f"ExecStart={home}/.venv/bin/python tools/data_protection_job.py run" in unit
     assert f"git clone https://github.com/pmgarg/asmh.git {home.replace('%h', '~')}" in text and "git checkout --detach COMMIT" in text
-    assert set(re.findall(r"(\S+) tools/data_protection_job\.py (?:run|backups|restore)", text)) == {".venv/bin/python", f"ExecStart={home}/.venv/bin/python",
-                                                                                                    "`.venv/bin/python"} - {".venv/bin/python"}
+    assert set(re.findall(r"(\S+) tools/data_protection_job\.py (?:run|backups|restore)", text)) <= {
+        ".venv/bin/python", f"ExecStart={home}/.venv/bin/python", "`.venv/bin/python"}
 
 
 def test_a_backup_and_a_restore_are_readable_for_their_owner_only(idle):

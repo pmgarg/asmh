@@ -233,8 +233,9 @@ class ProjectCipher:
         return self._blocked.get(project) or self.kms.project_status(project)
 
     def readable(self, project: str) -> bool:
-        """False for a REVOKED or SHREDDED project (its content is withheld, never served)."""
-        return self.status(project) not in ("REVOKED", "SHREDDED")
+        """False for a REVOKED or SHREDDED project (its content is withheld, never served), and for one that this process's key session is
+        not for (another trial's, on the shared volume)."""
+        return self.kms.serves(project) and self.status(project) not in ("REVOKED", "SHREDDED")
 
     def _key(self, project: str, scope: str | None = None, *, create: bool) -> tuple[bytes, str]:
         if not isinstance(project, str) or not project:

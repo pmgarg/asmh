@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,17 +20,34 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import deployment as D
 from asmh.evals import key_recovery as KR
 from asmh.evals import standing_maintenance as SM
-from tests.dev.key_recovery_fixture import attest, new_key, sign
-from tests.dev.test_at_production_root import ROOT, SVC, Deployment, _project, compose, lifecycle_signer  # noqa: F401
+from tests.dev.key_recovery_fixture import SAID, attest, key_service, new_key, sign
+from tests.dev.test_at_production_root import NOT_HERE, ROOT, SVC, Deployment, _project, compose, lifecycle_signer  # noqa: F401
 
 PASS = "synthetic pass phrase 42"
 LATER = datetime(2026, 12, 11, tzinfo=timezone.utc)             # the planes' clock starts on 12 December 2026
 
 
-def _plane(dep, signer, qualified=True):
+def _plane(dep, signer, qualified=True, **kw):
     cp = dep.plane()
-    st = compose(cp, dep.config, signer=signer, qualified=qualified, checkout=ROOT, encryption_status=dep.status)
+    st = compose(cp, dep.config, signer=signer, qualified=qualified, checkout=ROOT, encryption_status=dep.status, **kw)
     return cp, st
+
+
+def with_evidence(cp, project, signer):
+    """One signed evidence record of the project, named by its state, and one artifact."""
+    from asmh.security.api import SignerKeyRegister
+    from asmh.thread.api import EvidenceProducer, EvidenceVerifier
+    from tests.dev.test_evidence import TRUST
+    from tests.dev.test_gates_composed import gate_evidence
+    dp = cp.data_protection
+    dp.artifact_store(project).put(b"SYNTHETIC-ARTIFACT", data_class="SPEC")
+    evidence = dp.evidence_store(project, EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys())))
+    try:
+        eid = evidence.append_evidence(EvidenceProducer(signer).produce(gate_evidence(project, "SEC-1")))
+    finally:
+        evidence.close()
+    cp.engine.put_record("verification_attempt", new_id("art"), {"project_id": project, "evidence_ids": [eid]}, project_id=project, actor=SVC,
+                         idempotency_key=f"names-{eid}")
 
 
 @pytest.fixture
@@ -43,10 +61,13 @@ def dep(tmp_path, lifecycle_signer):  # noqa: F811
     dep.note = new_id("art")
     cp.engine.put_record("spec_note", dep.note, {"project_id": dep.trial, "text": "SYNTHETIC-NOTE", "data_class": "SPEC"}, project_id=dep.trial, actor=SVC,
                          idempotency_key="note")
+    with_evidence(cp, dep.trial, lifecycle_signer)
     cp.data_protection.backups.backup()
     cp.data_protection.custody.export(cp.data_protection.kms)
     cp.store.close()
     dep.copy = dep.etc / "recovery.json"
+    dep.drive = tmp_path / "drive"
+    dep.drive.mkdir()
     for f in (KR.DEMONSTRATION_FILE, KR.ATTESTATION_FILE):
         (dep.etc / f).unlink()
     return dep
@@ -56,19 +77,23 @@ def _copy(dep, **kw):
     return KR.make_copy(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=dep.status, **kw)
 
 
-def _demo(dep):
-    return KR.demonstrate(dep.config, dep.copy, PASS, checkout=ROOT, now=lambda: LATER)
+def _away(dep, at=LATER):
+    return Path(KR.make_away_backup(dep.config, dep.drive, checkout=ROOT, encryption_status=dep.status, now=lambda: at)["written"])
 
 
-def _attest(dep, kept="safe at home", **kw):
-    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, kept)
+def _demo(dep, away=None):
+    return KR.demonstrate(dep.config, dep.copy, PASS, away or _away(dep), checkout=ROOT, encryption_status=dep.status, now=lambda: LATER)
+
+
+def _attest(dep, **kw):
+    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, SAID)
     return sign(dep.config, ops, target, **{"at": LATER + timedelta(hours=1), **kw})
 
 
-def _problems(dep, trust_of=None):
+def _problems(dep, trust_of=None, now=LATER + timedelta(days=6), **kw):
     from tests.dev.test_approvals import owner_trust
-    return KR.problems(dep.config, dep.doc, trust_of=trust_of or owner_trust, now=LATER + timedelta(days=30),
-                       encryption_status=dep.status)
+    kw = {"keys": key_service(dep.doc, dep.status), "key_readable": NOT_HERE["key_readable"], **kw}
+    return KR.problems(dep.config, dep.doc, trust_of=trust_of or owner_trust, now=now, encryption_status=dep.status, **kw)
 
 
 def test_a_deployment_is_protected_only_after_a_tried_and_attested_recovery(dep, lifecycle_signer):  # noqa: F811
@@ -128,18 +153,22 @@ def test_an_outage_of_the_register_is_not_the_owners_fault_and_has_time_to_pass(
 def test_the_demonstration_uses_the_keys_of_the_copy_and_not_the_files(dep, monkeypatch):
     _copy(dep)
     used = []
-    real = SM.restore
+    real = SM.restore_in
 
-    def restore(*a, keys=None, **kw):
+    def restore(doc, *a, keys, **kw):
         used.append(keys)
-        return real(*a, keys=keys, **kw)
-    monkeypatch.setattr(SM, "restore", restore)
+        assert not {doc[k] for k in ("backups_root", "kms_custody_root")} & {dep.doc["backups_root"], dep.doc["kms_custody_root"]}
+        return real(doc, *a, keys=keys, **kw)
+    away = _away(dep)
+    monkeypatch.setattr(SM, "restore_in", restore)
     monkeypatch.setattr(SM, "key_bytes", lambda doc: pytest.fail("the deployment's key files were used"))
-    _demo(dep)
+    shutil.rmtree(dep.doc["backups_root"])                                       # nor its backups and KMS copies
+    shutil.rmtree(dep.doc["kms_custody_root"])
+    assert _demo(dep, away)["evidence"] == 1
     assert used == [(dep.key.read_bytes(), dep.wrapping_key.read_bytes())]
 
 
-@pytest.mark.parametrize("what", ["other demonstration", "no place", "earlier", "future", "other project", "other key", "other capability",
+@pytest.mark.parametrize("what", ["other demonstration", "no place", "no place of the backup", "shared passphrase", "earlier", "future", "other project", "other key", "other capability",
                                   "empty", "altered", "register without the key"])
 def test_an_attestation_that_does_not_fit_does_not_count(dep, what):
     from asmh.security.api import generate_key_pair
@@ -148,12 +177,16 @@ def test_an_attestation_that_does_not_fit_does_not_count(dep, what):
     _attest(dep)
     assert _problems(dep) == []
     f, trust = dep.etc / KR.ATTESTATION_FILE, owner_trust
-    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, "safe")
+    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, SAID)
     at = {"at": LATER + timedelta(hours=1)}
     if what == "other demonstration":
         sign(dep.config, ops, {**target, "demonstration": "sha256:" + "0" * 64}, **at)
     elif what == "no place":
         sign(dep.config, ops, {**target, "kept": " "}, **at)
+    elif what == "no place of the backup":
+        sign(dep.config, ops, {k: v for k, v in target.items() if k != "backup_kept"}, **at)
+    elif what == "shared passphrase":
+        sign(dep.config, ops, {**target, "custody_passphrase": "same"}, **at)
     elif what == "earlier":
         sign(dep.config, ops, target, at=LATER - timedelta(hours=2))
     elif what == "future":
@@ -191,18 +224,23 @@ def test_a_copy_that_opens_the_keys_but_not_the_backup_is_no_demonstration(dep):
     for k in (dep.wrapping_key, dep.key):
         k.unlink()
         new_key(k)
+    away = _away(dep)                                                             # opens with the new keys, but its KMS copies do not
     _copy(dep)
     with pytest.raises(PolicyDenied):
-        _demo(dep)
+        _demo(dep, away)
     assert not (dep.etc / KR.DEMONSTRATION_FILE).exists() and list((dep.enc / "drills").glob("key-recovery-*")) == []
 
 
 def test_no_demonstration_without_a_backup(tmp_path):
     dep = Deployment(tmp_path)
-    dep.copy = dep.etc / "recovery.json"
-    _copy(dep)
-    with pytest.raises(PolicyDenied, match="no backup to restore yet"):
-        _demo(dep)
+    dep.drive = tmp_path / "drive"
+    dep.drive.mkdir()
+    with pytest.raises(ValidationError, match="is the volume open"):
+        _away(dep)
+    Path(dep.doc["backups_root"]).mkdir()
+    with pytest.raises(PolicyDenied, match="no backup to copy yet"):
+        _away(dep)
+    assert list(dep.drive.iterdir()) == []
 
 
 def test_the_copy_opens_with_its_passphrase_only_and_not_when_altered(dep):
@@ -237,7 +275,7 @@ def test_a_key_on_the_data_volume_or_on_no_encrypted_volume_is_no_custody(tmp_pa
         attest(cfg, doc)
         with pytest.raises(PolicyDenied, match=why):
             _plane(dep, lifecycle_signer)
-        report = SM.maintain(dep.enc / "state", cfg, signer=None, owner_trust_of=None, checkout=ROOT, encryption_status=dep.status)
+        report = SM.maintain(dep.enc / "state", cfg, signer=None, keys=key_service(doc, dep.status), owner_trust_of=None, checkout=ROOT, encryption_status=dep.status)
         assert why in report[SM.DEPLOYMENT]["refused"]                         # the standing job neither
 
 
@@ -294,13 +332,17 @@ def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
     monkeypatch.setattr(T, "real_time", lambda: LATER + timedelta(days=1))
     monkeypatch.setattr(security, "encryption_status", dep.status)
     monkeypatch.setattr(security, "unencrypted_paths", functools.partial(security.unencrypted_paths, status=dep.status))
+    monkeypatch.setattr(KR, "problems", functools.partial(KR.problems, key_readable=NOT_HERE["key_readable"]))
+    keys = key_service(dep.doc, dep.status)
     with pytest.raises(PolicyDenied, match="nothing was opened or spent.*no demonstrated recovery of the keys"):
-        T.require_protected_runner()
+        T.require_protected_runner(keys)
     _copy(dep), _demo(dep), _attest(dep)
-    T.require_protected_runner()
+    T.require_protected_runner(keys)
+    with pytest.raises(PolicyDenied, match="nothing was opened or spent.*the runner reads the wrapping keys itself"):
+        T.require_protected_runner()
 
 
-@pytest.mark.parametrize("cmd", [["recovery-copy", "--to", "x"], ["recovery-demo", "--copy", "x"], ["recover-keys", "--copy", "x"]])
+@pytest.mark.parametrize("cmd", [["recovery-copy", "--to", "x"], ["recovery-demo", "--copy", "x", "--away", "y"], ["recover-keys", "--copy", "x"]])
 def test_the_passphrase_is_never_read_from_a_pipe(tmp_path, cmd):
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "data_protection_job.py"), *cmd, "--config", str(tmp_path / "none")],
                        input=PASS + "\n" + PASS + "\n", capture_output=True, text=True, timeout=60, cwd=tmp_path)
@@ -319,10 +361,13 @@ def test_the_owner_signs_what_the_demonstration_says(dep, tmp_path):
         return reviewer_cli.main(["owner-operation", "--project", project, "--capability", "KEY_RECOVERY", "--operation", "attest", "--ref",
                                   "test", "--credential-file", str(tmp_path / "credential"), "--out", str(out), *extra],
                                  confirm=lambda s: s.split("Type exactly: ")[1])
-    for bad in (["--target", "kept=x"], ["--status", str(demo), "--target", "place=x"], ["--status", str(demo), "--target", "kept= "]):
+
+    def said(**kw):
+        return [x for n, v in {**SAID, **kw}.items() for x in ("--target", f"{n}={v}")]
+    for bad in (said(), ["--status", str(demo), "--target", "kept=x"], ["--status", str(demo), *said(place="x")], ["--status", str(demo), *said(kept=" ")],
+                ["--status", str(demo), *said(custody_passphrase="same")]):
         assert cli(*bad) != 0 and not out.exists()
-    assert cli("--status", str(demo), "--target", "kept=x", project=new_id("prj")) != 0 and not out.exists()
-    assert cli("--status", str(demo), "--target", "kept=USB stick in a safe") == 0
-    said = KR.problems(dep.config, dep.doc, trust_of=lambda: owner_register(owner), encryption_status=dep.status,
-                       now=datetime.now(timezone.utc) + timedelta(seconds=5))
+    assert cli("--status", str(demo), *said(), project=new_id("prj")) != 0 and not out.exists()
+    assert cli("--status", str(demo), *said(kept="USB stick in a safe")) == 0
+    said = _problems(dep, lambda: owner_register(owner), datetime.now(timezone.utc) + timedelta(seconds=5), max_age_s=1e12)
     assert said == [], said

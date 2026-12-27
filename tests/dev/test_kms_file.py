@@ -34,7 +34,7 @@ def _keys(path, prj) -> tuple[bytes, bytes]:
 def test_a_copy_of_a_wrapped_kms_file_opens_nothing(tmp_path):
     prj = new_id("prj")
     sealed = ProjectCipher(Kms(tmp_path / "kms.sqlite", master=M)).seal(prj, {"a": 1}, b"content")
-    assert len(_keys(tmp_path / "kms.sqlite", prj)[0]) == 40                                    # wrapped, not the 32-byte key
+    assert len(_keys(tmp_path / "kms.sqlite", prj)[0]) == 61                                    # wrapped, not the 32-byte key
     shutil.copyfile(tmp_path / "kms.sqlite", tmp_path / "copy.sqlite")
     for wrong in (None, os.urandom(32)):                                                        # ABSENT, another key
         with pytest.raises(KeyUnavailable, match="master key"):
@@ -85,7 +85,7 @@ def test_a_kms_restored_from_the_custodian_knows_the_destroyed_records(tmp_path)
     back = custody.restore(custody.export(kms), tmp_path / "back.sqlite")
     assert back.was_destroyed("art_1") and not back.was_destroyed("art_2")
     assert back.data_key(prj, "art_1") is None and back.data_key(prj, "art_2") == kms.data_key(prj, "art_2")
-    assert len(sqlite3.connect(tmp_path / "back.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 40
+    assert len(sqlite3.connect(tmp_path / "back.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 61
 
 
 def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  # noqa: F811
@@ -103,7 +103,7 @@ def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  
     from asmh.evals import standing_maintenance as SM
     (b,) = SM.backups(cfg)
     assert SM.restore(cfg, b["backup"], dep.enc / "back")["events"] > 0
-    assert len(sqlite3.connect(dep.enc / "back" / "data" / "kms.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 40
+    assert len(sqlite3.connect(dep.enc / "back" / "data" / "kms.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 61
     with pytest.raises(PolicyDenied, match="OWNER: kms_master_key_file"):                        # the setting was dropped
         plane(dep.write({k: v for k, v in dep.doc.items() if k != "kms_master_key_file"}, "n.json"))
     for bad in (str(dep.enc / "data" / "m.key"), str(dep.key), str(dep.custody / "none")):
