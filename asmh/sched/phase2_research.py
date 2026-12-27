@@ -176,7 +176,9 @@ class ResearchPlane:
         self.experiments: Any = None
         # what each experiment is now: the one place that says so (asmh.sched.experiments)
         self.stands = Experiments(clock=lambda: cp.clock.dt(), unpaid=self._unpaid, run_stands=lambda tid, view: cp.phase2.trajectory.stands(tid, view),
-                                  replays=lambda: "REPORT" if self.s.replayer is not None else "FILES" if self.experiments is not None else None)
+                                  replays=lambda: "REPORT" if self.s.replayer is not None else "FILES" if self.experiments is not None else None,
+                                  refused=lambda view, t: cp.lapsed_questions.refused_stop(view, "task", t.entity_id),
+                                  research=lambda view: self.ctl.on_view(view))
         # (run id, digest) -> the bytes a run uploaded under that digest (the runtime's output store)
         self.output_of: Callable[[str, str], bytes | None] = lambda _run_id, _digest: None
 
@@ -566,14 +568,9 @@ class ResearchPlane:
 
     # ------------------------------------------------------------------ 2. experiments (G03, SR-16)
     def _experiment(self, project_id: str, task: Any) -> list[str]:
-        """One live experiment task per research task: for the experiments that may run now (`ready_experiments`), each given
-        to one task only. A failed experiment is not repeated."""
-        exps = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == task.entity_id]
-        if task.state != "SUCCEEDED" or any(t.state not in TERMINAL_TASK for t in exps) \
-                or self._viewed(None, lambda v: self.stands.decided(v, project_id, task.entity_id)):
-            return []
-        given = {i for t in exps for i in t.data.get("experiment_subtasks") or ()}
-        ready = [i for i in self.ctl.ready_experiments(project_id, task.entity_id) if i not in given]
+        """The task of the experiments that asmh.sched.experiments says come next."""
+        ready, before = self._viewed(None, lambda v: (self.stands.next_of(v, project_id, task.entity_id), sum(
+            1 for t in v.projections("task") if t.data.get("project_id") == project_id and t.data.get(R.RESEARCH_OF) == task.entity_id)))
         if not ready:
             return []
         tid, d = new_id("tsk"), thaw(task.data)
@@ -586,7 +583,7 @@ class ResearchPlane:
                 "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
                 "completion_check": "a spike_report.submit or research_plan.update of this run is accepted"}
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
-                              idempotency_key=f"experiment:{task.entity_id}:{len(exps)}", data=data)
+                              idempotency_key=f"experiment:{task.entity_id}:{before}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]
 
     def _replays(self, project_id: str) -> list[str]:
@@ -914,6 +911,11 @@ class ResearchPlane:
                                   expected_version=0, then=then)
         return [f"research {old} asked again by {new[0] if new else '?'}: its source is supplied"]
 
+    def experiments_left_out(self, project_id: str) -> list[dict[str, Any]]:
+        """What the trial's result says of the experiments that gave no result, of every research that no other task asks again."""
+        rows = [t.entity_id for t in self._research_tasks(project_id) if not t.data.get(R.RESEARCH_OF)]
+        return self._viewed(None, lambda v: [{"research": i, **x} for i in rows for x in self.stands.left_out(v, project_id, i)])
+
     def review_content(self, project_id: str, approval: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
         """(what else the person must see to decide this approval, what a grant does); empty for one that is not about research.
         The record under review names its claim ledger by digest only: the claims, the quotes on both sides, the status the independent
@@ -944,7 +946,8 @@ class ResearchPlane:
                                                 **({"experiments_not_run": left_out} if left_out else {}),
                                                 **({"pages_not_read": missed} if missed else {})}}, \
                 ("APPROVE lets the work that depends on this research start although it is not settled: disputed claims stay marked as "
-                 "disputed; DENY keeps that work blocked")
+                 "disputed; DENY keeps that work blocked" + (
+                     ". The experiments listed as not run are then left out for good, also when their budget comes later" if left_out else ""))
         return {}, ""
 
     def pages_missed(self, project_id: str, task_id: str) -> list[dict[str, str]]:

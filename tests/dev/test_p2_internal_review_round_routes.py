@@ -30,16 +30,7 @@ import owner_round as O  # noqa: E402
 OWNER = F.OWNER["id"]
 
 # ---------------------------------------------------------------------------------------------- every kind has a route
-# a person's work that is no approval (review_needs, human_needs, needs, waits.denied): how it is answered in the round
-NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest", "QA_REPLACEMENT": "qa-replacement",
-         "STAGE_WORK_REFUSED": "approval-review",            # with the ESCALATION of its task, which it explains
-         "OWNER_DENIED_ESCALATION": "approval-review",       # as DENIED_ESCALATION, a question of Statements.questions
-         "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
-         "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",
-         "REFUSED_CONSTRAINT": "ENDS", "INTENT_MISMATCH": "API",
-         "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket", "UNCERTAIN_CHARGE": "unclear-charge",
-         "TASK_BUDGET": "task-budget", "OWNER_CHANGE_REFUSED": "API", "OWNER_CHANGE_REVIEW_LAPSED": "API",
-         "QA_SIGNER_REGISTER": "NETWORK"}                # nobody's work: the run goes on when the register can be read again
+NEEDS = AR.NEED_ROUTES
 SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation", "unclear-charge": "owner-operation",
              "task-budget": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
@@ -74,20 +65,45 @@ def scan() -> tuple[set, set, dict]:
         roles |= set(re.findall(r'review_role\b[^\n]*?"([a-z_]{4,})"', f.read_text(encoding="utf-8")))
     for f in (f for pat in ("*.rego", "*.yaml") for f in (ROOT / "asmh").rglob(pat)):       # what the policy bundle asks for
         roles |= set(re.findall(r'"?required_role"?\s*:\s*"?([a-z_]{4,})', f.read_text(encoding="utf-8")))
-    return kinds, roles - {"required_role"}, waits
+    return kinds | needs_of_the_conductor(), roles - {"required_role"}, waits
+
+
+def needs_of_the_conductor() -> set:
+    """The kinds in every function that `Conductor.builtin_human_dependencies` reads a person's work from, and in what those call: whether or
+    not the row says its action itself (V-ZAE-05: the hold got its action in the conductor, and this list did not see it)."""
+    defs, own, constants = {}, [], {}
+    for f in sorted((ROOT / "asmh").rglob("*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        constants |= {(str(f), t.id): n.value.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+                      for t in n.targets if isinstance(t, ast.Name)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.FunctionDef):
+                defs.setdefault(n.name, []).append((str(f), n))
+                own += [(str(f), n)] if n.name in ("builtin_human_dependencies", "pending_human") and f.name == "conductor.py" else []
+    names = lambda n: {getattr(x, "attr", getattr(x, "id", "")) for x in ast.walk(n) if isinstance(x, (ast.Attribute, ast.Name))}  # noqa: E731
+    assert len(own) == 2
+    todo, seen, kinds = own + [(f, n) for _, one in own for name in names(one) for f, n in defs.get(name, ())], [], set()
+    while todo:
+        f, n = todo.pop()
+        if n in seen:
+            continue
+        seen.append(n)
+        said = [v for d in ast.walk(n) if isinstance(d, ast.Dict) for k, v in zip(d.keys, d.values) if isinstance(k, ast.Constant) and k.value == "kind"]
+        said = {v.value if isinstance(v, ast.Constant) else constants.get((f, getattr(v, "id", ""))) for v in said}
+        kinds |= {k for k in said if isinstance(k, str) and k.isupper()}
+        todo += [(g, m) for name in names(n) for g, m in defs.get(name, ()) if g == f]              # what it calls in its own module
+    return kinds
 
 
 def test_every_kind_of_question_has_an_answer_route_or_a_stated_end():
     """A new kind of question fails here until somebody says how the person answers it in the round."""
     kinds, roles, waits = scan()
     assert kinds == set(NEEDS)
-    assert {k for k, way in NEEDS.items() if way == "ENDS"} == set(AR.SCOPE_CHANGES)
-    assert {k for k, way in NEEDS.items() if way == "API"} == set(AR.STATED_BY_API)
     assert roles - set(AR.SIGNERS) <= NO_KEY, roles
     assert waits == WAITS
     assert set(OWN_CHANNEL) == AR.ELSEWHERE
     source, cli = (ROOT / "tools/owner_round.py").read_text(), (ROOT / "tools/reviewer_cli.py").read_text()
-    for way in ({*NEEDS.values(), *OWN_CHANNEL.values(), "approval-review"} - {"ENDS", "NETWORK", "API"}):
+    for way in ({*NEEDS.values(), *OWN_CHANNEL.values(), "approval-review"} - {"ENDS", "LATER", "API"}):
         assert f'"{way}"' in source and (way in O.QA_KINDS or f'"{SIGNED_AS.get(way, way)}"' in cli), way
     assert ST.STATED == {ST.WAIT_SCENARIOS, ST.WAIT_ENVIRONMENTS} and len(STATED) == len(ST.STATED)
     raised = {k["kind"] for k in _questions_of_the_code()}
@@ -302,6 +318,17 @@ def test_an_approval_no_key_can_sign_says_at_once_who_is_needed(world):
     other = dependency_ask(p, "owner")
     r.turn()
     assert c._nobody_answers([{"approval": rid}, {"approval": other}]) == [] and list(O.pending(r.state, r.reviews)) == [f"approval/{other}"]
+
+
+def test_a_hold_that_somebody_placed_and_a_kind_nobody_knows_are_named_at_once(world):
+    """V-ZAE-05. BEFORE: the run waited its whole human wait for a file nobody can give."""
+    p, r = world
+    c, _ = conductor(p, r.port)
+    pj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"on_hold": True, "hold_reason": "HUMAN"}, expected_version=pj.version, project_id=p.prj, actor=F.SVC, note="held")
+    (held,) = [d for d in c.pending_human() if d["dependency"] == "project on hold"]
+    assert "release-hold" in c._nobody_answers([held])[0]
+    assert "SOMETHING_NEW" in c._nobody_answers([{"kind": "SOMETHING_NEW", "action": "do it"}])[0]
 
 
 @pytest.mark.parametrize("kind", sorted(AR.SCOPE_CHANGES))
