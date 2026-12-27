@@ -217,7 +217,10 @@ def main(argv=None) -> int:
     doc = {"requirement": "FR-EV-04", "purpose": "DESCRIPTIVE (CR-0006); sources are never pooled",
            "sources": {k: {"file": v[0], "run": f"https://github.com/pmgarg/asmh/actions/runs/{v[1]}", "what": v[2],
                            "environment_digest": _load(v[0])["environment_digest"],
-                           "report_digest": _load(v[0])["report_digest"]} for k, v in SOURCES.items()},
+                           "report_digest": _load(v[0])["report_digest"],
+                           # P0EV-01, owner decision 31: candidates/cr-0006-baseline/QUARANTINE.md
+                           "grading": _load(v[0]).get("grading") or "in the candidate's process: scores quarantined, descriptive only"}
+                       for k, v in SOURCES.items()},
            "metrics": {m: res[m] for m in want}}
     if usage:
         for u in usage:

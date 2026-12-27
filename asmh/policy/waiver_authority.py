@@ -298,13 +298,16 @@ DEFECT_TICKET = "DEFECT_TICKET"              # VER-04: the owner closes a defect
 WAIT_ESCALATION = "WAIT_ESCALATION"          # E2E-09: re-opens a wait whose escalation the owner denied
 REQUIREMENT_REVIEW_CONTROL = "REQUIREMENT_REVIEW_CONTROL"   # SW4-03: re-opens a requirement review whose grant they revoked
 INCREMENT_EXCLUSION = "INCREMENT_EXCLUSION"  # E2E-09: a verified build that is left out of the product for good
+TASK_BUDGET = "TASK_BUDGET"                  # CR-0082: raises the budget of a task its own budget stopped (FR-CP-08)
+REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
 OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), USAGE_RESOLUTION: ("accept",),
                                                    CONSULTATION: ("answer",), DEFECT_TICKET: ("close",), WAIT_ESCALATION: ("reopen",),
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
-                                                   INCREMENT_EXCLUSION: ("exclude",), **PLANE_OPERATIONS}
+                                                   INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
+                                                   REQUIREMENT_CHANGE: ("propose", "withdraw"), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs

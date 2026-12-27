@@ -104,6 +104,17 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
     return {}
 
 
+def protocol():
+    """ASMH_DRILL_PROTOCOL_REVIEW: the owner's signed review of the evaluation protocol for this ledger run, read as the paid driver reads
+    it from the governance ref; unset: a development run on a synthetic review."""
+    f = os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW")
+    if not f:
+        return None
+    from tests.dev.owner_protocol import owner_signed_protocol
+    return owner_signed_protocol(K.base_reservation(LEDGER_RUN), record=Path(f).read_bytes(),
+                                 register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
+
+
 def requirement_review(report: dict, state: Path):
     """The paid driver's own channel (TB-2) when ASMH_DRILL_REQUIREMENT_REVIEW=1; otherwise none (the scripted
     DEVELOPMENT stand-ins decide the map and the review)."""
@@ -212,7 +223,7 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
                                producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
                                source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
-                               requirement_review=requirement_review,
+                               requirement_review=requirement_review, protocol=protocol(),
                                anchor_witness=(lambda state, reservation: []) if FAULT else None)
     except (Exception, KeyboardInterrupt) as exc:
         if not (FAIL_BEFORE_MODEL or FAULT):
@@ -225,7 +236,7 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
             "charged_usd_cumulative", "generation", "reservation_id", "continuation", "resumed_from",
             "carry_reconciled", "budget_usd", "trial_budget_usd", "budget_account_usd", "model_calls",
             "plane_report_error", "store_spend", "resume_blocked", "run_archive", "log_anchor", "tasks",
-            "data_admission")
+            "data_admission", "protocol_review")
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
            "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
            "source_review": report.get("source_review"), "record": TR.read_record(STATE)}

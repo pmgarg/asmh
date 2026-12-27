@@ -249,7 +249,7 @@ class _Port:
             self.p.req.record_stakeholder_map(self.p.prj, m, recorded_by=OWNER, idempotency_key="map-again")
         elif self.mode == "none":
             return HumanDecision(grant=True, principal=dict(OWNER))
-        return HumanDecision(grant=True, principal=who, verdicts=v, use="DEVELOPMENT")
+        return HumanDecision(grant=True, principal=who, verdicts=v, use="DEVELOPMENT", reason="Say which roles may approve.")
 
 
 @pytest.mark.parametrize("mode", ["missing", "FAIL", "UNVERIFIABLE", "no_evidence", "stale", "none",
@@ -269,6 +269,8 @@ def test_a_conductor_decision_that_is_not_a_complete_independent_pass_blocks_spe
     if mode in ("FAIL", "UNVERIFIABLE"):
         assert rv.data["status"] == "DECIDED" and rv.data["outcome"] == "DEFECTS" and first.state == "DENIED"
         assert any(s.state == "DENIED" for s in specs(p))           # Fruntime-02: sent back for revision
+        said = {a.data.get("decision_notes") for a in [first, *(s for s in specs(p) if s.state == "DENIED")]}
+        assert said == {"Say which roles may approve."}             # the reviewer's words go with it to the revision
         assert any("denied SPEC" in a["action"] and f"verifiable {mode}" in a["action"]
                    for a in rec.actions if a["actor"] == "human")
     else:

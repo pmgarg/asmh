@@ -61,7 +61,7 @@ def test_k4_spec_submit_refuses_a_report_other_than_the_linked_one(p):
     assert p.proj("requirement", rid).state == "DRAFT"
     # positive control: the linked report, with no BLOCKING ambiguity, reaches SPEC approval on the same path
     r = _spec_submit(p, rid, link, "spec-submit-0003")
-    assert r.status == 202 and p.proj("requirement", rid).state == "PROPOSED", r.body
+    assert r.status == 200 and p.proj("requirement", rid).state == "PROPOSED", r.body
 
 
 def test_submit_spec_never_lowers_a_recorded_blocking_ambiguity_from_a_caller_report(p):

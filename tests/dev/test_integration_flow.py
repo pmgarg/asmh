@@ -1207,7 +1207,7 @@ def test_api_runs_on_the_same_composition(store):
     tokens = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
     app = p.cp.api(verify_token=tokens.get)
     ok = app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"})
-    assert ok.status == 200 and ok.body["state"] == "REQUIREMENTS"             # the state the flow reached
+    assert ok.status == 200 and ok.body["lifecycle_state"] == "REQUIREMENTS"             # the state the flow reached
     assert app.handle("GET", f"/v1/projects/{p.prj}", headers={}).status == 401
     rel = new_id("rel")
     assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
@@ -3394,7 +3394,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None):
+          project_owners=None, protocol_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3442,6 +3442,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     register signed is registered; no stand-in writes, attests or registers one.
     `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
     takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
+    `protocol_review` (owner decision EV2-09): (protocol, verified ProtocolReview): the evaluation protocol as packaged with the owner's
+    own signed review of it (tests/dev/owner_protocol.py), instead of the review a synthetic key signs. No synthetic QA pre-attestation is
+    bound into it, so the QA of such a trial is `dev_qa` or `qa_review`, never the operator's pre-attested registration.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3460,9 +3463,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents' own criteria cannot match the slice's fixed reference criterion)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
-    template, digests = slice_preattestation()
-    proto, review = _eval_protocol(digests)
-    pre = signed_preattestation(template, protocol_digest(proto))
+    if protocol_review is not None:
+        if merges and not dev_qa and qa_review is None:
+            raise ValueError("an owner-signed protocol carries no pre-attested QA manifest: give dev_qa or qa_review")
+        (proto, review), template, pre = protocol_review, None, None
+    else:
+        template, digests = slice_preattestation()
+        proto, review = _eval_protocol(digests)
+        pre = signed_preattestation(template, protocol_digest(proto))
     rule = RuleCheck(proto, review)
     if policy_bundle is not None:
         if policy_registry is not None:
@@ -3747,7 +3755,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                                     dict(resume["agents"]["outputs"]),
                                                                     dict(resume["agents"]["results"]))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
-                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
+                            qa_manifests={"SLICE-1": (template, pre)} if pre else {}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
@@ -3811,11 +3819,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                "verification": sandbox_worker(lambda pid: said(vc.work(pid, build_job=build_job)))}
     if evidence is not None:
         tm = p.cp.trace_maintainer()
-        system, system_job = plane.system, plane.system_job
+        turns = plane.workers()           # V-SDD-02: the plane's own workers, as every plane runs them; here only their wording differs
+        workers["verification"] = sandbox_worker(lambda pid: said(turns["verification"](pid)))
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
             pv = p.pv = plane.product
-            integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
             if qa_review is not None:                  # CP33-IR04: a person's signed manifest, or the project waits
@@ -3831,10 +3839,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   + (f" cli_evidence={a['cli_evidence']}" if a.get("cli_evidence") else "")
                                                   + (f" cli_evidence_missing={a['cli_evidence_missing']}"
                                                      if a.get("cli_evidence_missing") else "")
-                                                  for a in integ.work(pid)])
+                                                  for a in turns["integration"](pid)])
         workers["system"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason")
                                                                  if a.get(k))
-                                                        for a in system.work(pid, system_job=system_job)])
+                                                        for a in turns["system"](pid)])
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None

@@ -8,7 +8,7 @@ import pathlib
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.evals.api import (AdmissionAuthority, AdmissionVerifier, ComparisonSpec, EvalConfiguration,
+from asmh.evals.api import (GRADING, AdmissionAuthority, AdmissionVerifier, ComparisonSpec, EvalConfiguration,
                             ReviewerCredential, TrialResult, render_markdown, run_comparison)
 from tests.dev.config_fixture import BASE
 
@@ -46,6 +46,7 @@ def admit(task, sealed=False):
 
 def cspec(id_, cand, cfgs, tasks, purpose="DESCRIPTIVE", **kw):
     adm = tuple(admit(t, sealed=purpose == "ACCEPTANCE") for t in tasks)
+    kw.setdefault("grading", GRADING)
     return ComparisonSpec(id_, cand, tuple(cfgs), tuple(tasks), purpose=purpose, admissions=adm, **kw)
 
 
@@ -87,9 +88,10 @@ class Table:
     def run(self, c, task, trial, budget, admitted):
         self.calls.append((c.id, task, trial, budget))
         if (c.id, task, trial) in self.infra:
-            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost", ENV)
+            return TrialResult({t: "passed" for t in admitted}, 0.2, "INFRA_FAILURE", "runner lost", ENV, grading=GRADING)
         ok = (trial / 5) <= self.rates[c.id] + 1e-9
-        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV)
+        return TrialResult({t: "passed" if ok else "failed" for t in admitted}, self.spend, environment_digest=ENV,
+                           grading=GRADING)
 
 
 RATES = {"asmh": 0.8, "plain": 0.4, "bon": 0.6, "seq": 0.6}
@@ -163,7 +165,7 @@ class OneOversized(Table):
     def run(self, c, task, trial, budget, admitted):
         r = super().run(c, task, trial, budget, admitted)
         if (c.id, task, trial) == ("bon", "task-05", 3):
-            return TrialResult(r.outcomes, 45.0, environment_digest=ENV)
+            return TrialResult(r.outcomes, 45.0, environment_digest=ENV, grading=GRADING)
         return r
 
 
@@ -303,7 +305,7 @@ def test_public_issuer_cannot_admit_sealed_and_public_reviews_cannot_authorise_a
                      admitted_tests=_tests_of("t"), manifest=manifest("t", "SEALED"))
     s = spec()                                                    # public TRAINING admissions
     acc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="ACCEPTANCE", admissions=s.admissions,
-                         environment_digest=ENV)
+                         environment_digest=ENV, grading=GRADING)
     with pytest.raises(PolicyDenied, match="ACCEPTANCE needs SEALED"):
         run(acc, Table(RATES))
     with pytest.raises(PolicyDenied, match="never count toward acceptance"):
@@ -353,7 +355,7 @@ class Subset(Table):
             out.pop(admitted[0])
         else:
             out["extra::t9"] = "passed"
-        return TrialResult(out, r.spend_usd)
+        return TrialResult(out, r.spend_usd, grading=GRADING)
 
 
 @pytest.mark.parametrize("mode", ["subset", "extra"])
@@ -402,7 +404,8 @@ def test_sealed_comparison_needs_the_registry(tmp_path):
 def test_descriptive_run_on_sealed_tasks_also_consumes_the_set(tmp_path):
     reg, cred = sealed_registry(TASKS, tmp_path)
     s = _acc()
-    desc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="DESCRIPTIVE", admissions=s.admissions)
+    desc = ComparisonSpec(s.id, s.candidate, s.configurations, s.tasks, purpose="DESCRIPTIVE", admissions=s.admissions,
+                          grading=GRADING)
     run_comparison(desc, Table(RATES), VERIFIER, sets=reg, set_credential=cred)
     assert reg.get(SID).state == "RETIRED"
 
@@ -453,7 +456,7 @@ def test_trial_in_other_environment_invalidates_comparison():
         def run(self, c, task, trial, budget, admitted):
             r = super().run(c, task, trial, budget, admitted)
             if (c.id, task, trial) == ("plain", "task-03", 2):
-                return TrialResult(r.outcomes, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64)
+                return TrialResult(r.outcomes, r.spend_usd, r.status, r.detail, "sha256:" + "f" * 64, grading=GRADING)
             return r
     rep = run(spec(purpose="ACCEPTANCE"), Drift(RATES))
     assert rep["status"] == "INVALID" and rep["comparisons"] == []
@@ -492,7 +495,7 @@ class SlowTable(Table):
                 raise RuntimeError("provider key found in guest output")
             tr = super().run(c, task, trial, budget, admitted)
             if (c.id, task, trial) == self.overspend:
-                tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest)
+                tr = TrialResult(tr.outcomes, budget * 3, tr.status, tr.detail, tr.environment_digest, grading=GRADING)
                 with self.lock:
                     self.started_at_overspend_return = len(self.calls)
             return tr
@@ -545,3 +548,41 @@ def test_parallel_reservations_never_exceed_the_matched_budget():
 def test_parallel_bound(bad):
     with pytest.raises(ValidationError):
         run_comparison(spec(), Table(RATES), VERIFIER, parallel=bad)
+
+
+# ---------------------------------------------------------------- P0EV-01 (owner decision 31): how a result was graded
+def test_an_acceptance_comparison_needs_the_separated_grading_and_every_trial_says_it():
+    with pytest.raises(PolicyDenied, match="needs grading SEPARATE_PROCESS"):
+        run(spec(purpose="ACCEPTANCE", grading=None), Table(RATES))
+    with pytest.raises(ValidationError, match="unknown grading method"):
+        run(spec(grading="MY_OWN/1"), Table(RATES))
+
+    class Beside(Table):
+        def run(self, c, task, trial, budget, admitted):
+            r = super().run(c, task, trial, budget, admitted)
+            return TrialResult(r.outcomes, r.spend_usd, environment_digest=ENV) if (task, trial) == ("task-03", 2) else r
+    rep = run(spec(purpose="ACCEPTANCE"), Beside(RATES))
+    assert rep["status"] == "INVALID" and rep["comparisons"] == [] and "graded by None" in rep["budget_violations"][0]["reason"]
+    good = run(spec(purpose="ACCEPTANCE"), Table(RATES))
+    assert good["status"] == "COMPLETE" and good["grading"] == GRADING and "QUARANTINED" not in render_markdown(good)
+    assert spec(grading=None).digest() != spec().digest()
+
+
+@pytest.mark.parametrize("path", ["candidates/cr-0006-baseline/report.json", "candidates/review-05/regrade-report.json",
+                                  "candidates/review-05/multistep-report.json"])
+def test_the_scores_of_phase_0_are_quarantined(path):
+    """Their digests still verify, they are shown as descriptive, and no way of reading them makes them decide something."""
+    from asmh.evals.api import grading_problem, sr23_promotion, verify_report_digest
+    from asmh.router.api import check_routing_change
+    from tests.dev.test_router import table
+    rep = json.loads((ROOT / path).read_text())
+    assert verify_report_digest(rep) and "quarantined" in grading_problem(rep) and "QUARANTINED scores" in render_markdown(rep)
+    assert any("quarantined" in e for e in sr23_promotion(rep, "plain_agent")["errors"])
+    old = table()
+    new = copy.deepcopy(old)
+    new["entries"]["IMPLEMENTATION"]["model_version"] = "2026-12-01"
+    new["eval_report_ref"] = rep["report_digest"]
+    assert any("descriptive only" in e for e in check_routing_change(old, new, reports=lambda r: rep, verify_report=verify_report_digest))
+    relabelled = {**rep, "grading": GRADING}                         # the label is under the digest: it cannot be added afterwards
+    assert not verify_report_digest(relabelled)
+    assert (ROOT / path).parent.joinpath("QUARANTINE.md").is_file()

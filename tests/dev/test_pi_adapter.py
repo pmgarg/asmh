@@ -687,7 +687,7 @@ def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure(
     from asmh.adapters.pi.runtime import Runtime
     rt = Runtime.__new__(Runtime)
     rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
-    rt.loop, rt.suspended, rt.pi, rt.lost_answers = LoopDetector(), None, None, 0
+    rt.loop, rt.suspended, rt.pi = LoopDetector(), None, None
     rt._answered, rt._answers = {}, __import__("threading").Condition()
     rt.span = lambda *a, **k: None
     rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})

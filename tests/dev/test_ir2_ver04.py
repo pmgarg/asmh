@@ -1,5 +1,6 @@
-"""VER-04: when QA replaces a wrong manifest obligation by the listed, reasoned replacement FR-VR-36 asks for, the defect
-tickets the wrong one opened are replayed by the replacement: neither the same tree's merge nor a later build is blocked."""
+"""VER-04 (owner decision 13): QA replaced a journey that a defect ticket is about. The ticket closes by that decision only when the
+replacement and the replaced journey itself both pass on a new build. A passing replacement alone leaves it to a person, who sees how the
+replaced one did; a wrong manifest still blocks nobody for good."""
 from __future__ import annotations
 
 import copy
@@ -48,21 +49,63 @@ def s():
     return x
 
 
+def close(s, subject):
+    """The person's decision about the one session that `closable_tickets` shows, as PRODUCT_VALIDATION's owner operation takes it."""
+    for t, sess in s.closable_tickets():
+        assert sess.record["binding"]["artifact"] == subject
+        s.close_ticket(t.id, QA, "J-wrong used a control outside the design")
+
+
 @pytest.mark.parametrize("name", ["J-right", "J-wrong"])               # another journey, or the same one corrected
-def test_the_same_tree_and_a_new_one_pass_after_the_decided_replacement(s, name):
-    tids = s.open_mandatory_defects("T")
+@pytest.mark.parametrize("tree", ["T", "T2"])
+def test_a_wrong_journey_that_was_replaced_waits_for_a_person_and_then_blocks_nothing(s, name, tree):
+    tid, = s.open_mandatory_defects("T")
     replace(s, journey(name), by=name)
-    again = session(s, "T")
+    again = session(s, tree)
     assert again.verdict == "PASS", again.record["reasons"]
-    assert s.merge_check(REQV, ENV)("t", "T")[0] and s.open_mandatory_defects() == []
-    r = s.tickets[tids[0]].record
-    assert r["closed_by"] == again.id and r["closed_by_human"] == QA and r["close_reason"].startswith("OBLIGATION_REPLACED")
-    assert session(s, "T2").verdict == "PASS" and s.merge_check(REQV, ENV)("t", "T2")[0]
+    rt = s.tickets[tid].record["regression_test"]
+    did = again.record["comparisons"]["replaced_obligations"][rt]
+    assert did == {"obligation": "J-wrong", "of_manifest": 1, "by": [name], "manifest": 2, "decided_by": QA, "reason": "wrong control",
+                   "replacement": "PASS", "original": "FAIL"}
+    assert again.record["regressions"][rt] == "RECURRED" and tid in s.open_mandatory_defects(tree) and not s.merge_check(REQV, ENV)("t", tree)[0]
+    history = copy.deepcopy(s.tickets[tid].record)
+    close(s, tree)
+    assert s.merge_check(REQV, ENV)("t", tree)[0] and s.open_mandatory_defects() == []
+    r = s.tickets[tid].record
+    assert r["closed_by"] == again.id and r["closed_by_human"] == QA and {**r, **history} == r and r["verified_fixed_in"] == []
+    assert session(s, "T3").verdict == "PASS" and s.merge_check(REQV, ENV)("t", "T3")[0]
 
 
-def test_a_new_tree_is_replayed_by_the_replacement_when_the_old_one_is_not_built_again(s):
-    replace(s, journey("J-right"))
-    assert session(s, "T2").verdict == "PASS" and s.merge_check(REQV, ENV)("t", "T2")[0]
+RESTART = {"do": "restart"}
+
+
+def replaced_after(faults, right=None):
+    """T has a real defect that J-wrong (here a right journey) shows; QA then replaces that journey."""
+    x = service(faults, manifest=manifest(journey("J-wrong", RESTART)))
+    assert session(x, "T").verdict == "FAIL"
+    tid = next(t.id for t in x.tickets.values() if t.record.get("where") == "J-wrong")
+    replace(x, right or journey("J-right", RESTART, {"do": "ui", "control": "add-expense", "body": {"amount": 7, "payer": "bob"}}))
+    return x, tid
+
+
+def test_the_ticket_closes_by_the_replacement_when_the_old_journey_passes_too_on_a_new_build():
+    s, tid = replaced_after({"T": {"LOST_ON_RESTART"}, "T-alone": {"LOST_ON_RESTART"}})
+    before = copy.deepcopy(s.tickets[tid].record)
+    fixed = session(s, "T2")
+    r = s.tickets[tid].record
+    assert fixed.verdict == "PASS" and s.tickets[tid].status == "CLOSED" and tid not in {t.id for t, _ in s.closable_tickets()}
+    assert r["closed_by"] == fixed.id and r["closed_by_human"] == QA and r["close_reason"] == "OBLIGATION_REPLACED by J-right: wrong control"
+    assert r["verified_fixed_in"] == ["T2"] and {k: r[k] for k in ("occurrences", "affected", "reproduction", "session")} == \
+        {k: before[k] for k in ("occurrences", "affected", "reproduction", "session")}
+    assert s.merge_check(REQV, ENV)("t", "T2")[0]
+
+
+def test_another_stage_closes_nothing():
+    s, tid = replaced_after({"T": {"LOST_ON_RESTART"}, "T-alone": {"LOST_ON_RESTART"}})
+    assert s.validate(Snap("T2"), "INCREMENT", REQV, environment=ENV).verdict == "PASS"
+    assert s.tickets[tid].status == "OPEN" and s.closable_tickets() == []
+    assert s.tickets[tid].record["verified_fixed_in"] == ["T2"]
+    assert session(s, "T2").verdict == "PASS" and s.tickets[tid].status == "CLOSED"
 
 
 def test_a_replacement_that_fails_closes_nothing():
@@ -110,6 +153,7 @@ def test_a_journey_with_an_open_ticket_never_leaves_with_its_criterion():
     register(manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "criterion withdrawn"}]),
              decided_by=QA, reason="criterion withdrawn")
     assert session(s, "T2").verdict == "PASS" and session(s, "T").verdict == "PASS"
+    close(s, "T")
     assert s.open_mandatory_defects() == [] and s.merge_check(REQV, ENV)("t", "T")[0]
 
 
@@ -125,7 +169,9 @@ def test_a_journey_already_dropped_is_still_answered_by_a_later_replacement():
     m = manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "r"}])
     s.registry.attest_obligations(m["journeys"], QA)
     s.registry.register(m, REQV, produced_by=AGENT, decided_by=QA, reason="r", open_defect_obligations=s.open_defect_obligations())
-    assert session(s, "T3").verdict == "PASS" and session(s, "T").verdict == "PASS" and s.open_mandatory_defects() == []
+    assert session(s, "T3").verdict == "PASS" and session(s, "T").verdict == "PASS"
+    close(s, "T")
+    assert s.open_mandatory_defects() == []
 
 
 def test_a_corrected_operation_leaves_its_tickets_to_a_persons_decision():

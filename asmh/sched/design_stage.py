@@ -221,6 +221,20 @@ def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
     return None
 
 
+def artifact_types(make: Any) -> dict[str, Any]:
+    """The typed records a person reads as K5 artifacts (K4 artifacts/{id}; `make` = asmh.api ArtifactType): what a SPEC or a
+    REVIEW approval is about. The digest is the one that approval, or the requirement's reference, names. A protected test
+    is never among them."""
+    def at(schema: str, digest: Any) -> Any:
+        return make("TYPED_RECORD", digest, k5().schema(f"{schema}.schema.json")["$id"])
+    out = {"record:elicitation_report": at("artifacts/elicitation-report", lambda _id, d: d["digest"])}
+    for rt, schema in ((RESEARCH_PLAN, "artifacts/research-plan"), (CLAIM_LEDGER, "artifacts/claim-ledger"),
+                       (INTERFACE_CONTRACT, "artifacts/interface-contract"), (COMPARISON, "artifacts/architecture-comparison"),
+                       (ADR, "entities/architecture-decision"), ("design_compilation", "artifacts/design-compilation")):
+        out[f"record:{rt}"] = at(schema, lambda _id, d: content_digest(d))
+    return out
+
+
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
@@ -1111,7 +1125,7 @@ class DesignStageController:
                 b = self.waits.escalate(project_id, stage_wait_key(kind),
                                         f"stage {kind}: the rework of {rid} ({cause}) ended or is spent and the denied "
                                         f"deliverable is unchanged (digest {str(dig)[-16:]}): the owner decides "
-                                        f"(GRANT + release: another bounded rework round; DENY: it stays held)",
+                                        f"(GRANT: another bounded rework round; DENY: it stays held)",
                                         details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
                 if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
                     done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
@@ -1233,7 +1247,7 @@ class DesignStageController:
             # Fruntime-02: a spent stage is the owner's decision now (hold + ESCALATION ask), never only a record
             self.waits.escalate(project_id, stage_wait_key(kind),
                                 f"stage {kind}: {n} rework tasks spent without an accepted deliverable ({cause} of "
-                                f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
+                                f"{rid}); the owner decides (GRANT: another bounded round; DENY: held)",
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",

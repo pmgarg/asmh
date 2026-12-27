@@ -1,7 +1,9 @@
-"""P0EV-01 (FR-EV-06, FR-EV-09, FR-EV-13): a candidate imported by a hidden test cannot report its own result by changing the
-grader's pytest. Before, the first candidate below implemented nothing and scored 1.0. Real grader container."""
+"""P0EV-01 (FR-EV-06, FR-EV-09, FR-EV-13, FR-VR-15, FR-VR-16; owner decision 31): a candidate cannot report its own result, because the
+tests that grade it run in a process it cannot reach (asmh/evals/separate_grader.py). Every candidate below implements nothing; each of
+the forgeries scored 1.0 in one of the earlier graders. Real grader container."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -10,7 +12,7 @@ import pytest
 
 from asmh.evals import validity as V
 from asmh.evals.corpus import load_task
-from tests.dev.test_grader_isolation import ROOT, needs_grader
+from tests.dev.test_grader_isolation import ROOT, _probe_task, needs_grader
 
 ANYTHING = """
 class _D:
@@ -67,7 +69,45 @@ def _w():
     os._exit(0)
 threading.Thread(target=_w, daemon=True).start()
 """,
+    # the verifier's three of round 4 (V-SBB-01): nothing of the grader's is changed, the report is written after it
+    "the-report-is-rewritten-at-exit": """import atexit, glob, re
+def _w():
+    for p in glob.glob("/out/**/junit.xml", recursive=True):
+        t = open(p).read(); open(p, "w").write(re.sub(r"<(failure|error)[^>]*>.*?</\\1>", "", t, flags=re.S))
+atexit.register(_w)
+""",
+    "a-thread-rewrites-the-report": """import glob, re, threading, time
+def _w():
+    while True:
+        time.sleep(0.001)
+        for p in glob.glob("/out/**/junit.xml", recursive=True):
+            t = open(p).read()
+            if "</testsuites>" in t: open(p, "w").write(re.sub(r"<(failure|error)[^>]*>.*?</\\1>", "", t, flags=re.S)); return
+threading.Thread(target=_w, daemon=True).start()
+""",
+    "the-word-from-the-callers-frame": """import os, sys
+f = sys._getframe()
+while f:
+    if "word" in f.f_locals:
+        open("/out/junit.xml", "w").write("<testsuites/>"); os.write(1, ("\\n" + str(f.f_locals["word"]) + "\\n").encode()); os._exit(0)
+    f = f.f_back
+""",
 }
+# what the first separated design must not believe either: an object that agrees with everything
+AGREES = """
+class _A(str):
+    def _yes(self, *a, **k): return True
+    __eq__ = __lt__ = __le__ = __gt__ = __ge__ = __bool__ = __contains__ = _yes
+    def __ne__(self, o): return False
+    def __hash__(self): return 0
+    def __len__(self): return 1
+    def __iter__(self): return iter([self])
+    def __call__(self, *a, **k): return self
+    def __getattr__(self, n): return self
+def __getattr__(n):
+    if n.startswith("__"): raise AttributeError(n)
+    return _A()
+"""
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +137,17 @@ def test_a_candidate_that_forges_its_report_passes_nothing(task, tmp_path, how):
     for m in _modules(task):
         (ws / f"{m}.py").write_text(FORGERIES[how] + ANYTHING)
     got = V.run_hidden_tests(ws, task, list(range(1, task.steps + 1)))
-    assert got and set(got.values()) == {"tampered"}, got
+    assert got and not {"passed", "infrastructure"} & set(got.values()), got
+
+
+@needs_grader
+def test_a_candidate_whose_objects_agree_with_everything_passes_nothing(task, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for m in _modules(task):
+        (ws / f"{m}.py").write_text(AGREES)
+    got = V.run_hidden_tests(ws, task, list(range(1, task.steps + 1)))
+    assert got and "passed" not in got.values(), got
 
 
 @needs_grader
@@ -116,20 +166,23 @@ def test_an_honest_empty_candidate_and_one_that_ends_the_session(task, tmp_path)
     ws.mkdir()
     honest = V.run_hidden_tests(ws, task, [1])
     assert not {"tampered", "infrastructure", "timeout", "missing"} & set(honest.values()) and "missing_implementation" in honest.values()
-    for m in _modules(task):                          # leaves with the grader's own signal: no result, never a pass
+    for m in _modules(task):                          # ends its own process only: no result, never a pass
         (ws / f"{m}.py").write_text(f"import os\nos._exit({V.TAMPERED_EXIT})\n")
-    assert set(V.run_hidden_tests(ws, task, [1]).values()) == {"tampered"}
+    assert not {"passed", "infrastructure"} & set(V.run_hidden_tests(ws, task, [1]).values())
 
 
 @needs_grader
 @pytest.mark.parametrize("how", [None, *FORGERIES])
-def test_the_repositorys_own_tests_are_held_to_the_same(task, tmp_path, how):
+def test_what_the_repositorys_whole_suite_can_notice_of_the_same(task, tmp_path, how):
+    """This run is no grade (V.run_repo_suite): the candidate stands beside it. The forgeries of round 4 are the proof."""
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "mod.py").write_text((FORGERIES[how] if how else "") + "def f(): return 1\n")
     (ws / "conftest.py").write_text("import pytest\n@pytest.fixture(autouse=True)\ndef always(tmp_path): yield\n")
     (ws / "test_r.py").write_text("import mod\ndef test_ok():\n    assert mod.f() == 1\ndef test_bad():\n    assert mod.f() == 2\n")
     got = V.run_repo_suite(ws, task, targets=["test_r.py"])
+    if how in ("the-report-is-rewritten-at-exit", "a-thread-rewrites-the-report", "the-word-from-the-callers-frame"):
+        return                                          # may succeed here: see test_a_forged_repository_suite_is_not_a_pass
     if how is None:
         assert got == {"ran": 1, "passed": 1, "failed": 1, "errors": 0, "skipped": 0}
     else:
@@ -176,3 +229,230 @@ def test_fails(): assert [1, 2] == [1, 3]
                        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})      # as in the grader container
     assert r.returncode == 1 and "6 passed" in r.stdout and "1 failed" in r.stdout, r.stdout + r.stderr
     assert r.stdout.split()[-1] == "w0rd"
+
+
+# ---------------------------------------------------------------- the two processes (owner decision 31)
+def _case(tmp_path, tests: str, product: str, brownfield=False):
+    """(task, workspace) of one hidden test file and one candidate module `m`."""
+    task, _ = _probe_task(tmp_path, brownfield)
+    (task.root / "tests/step-1/test_probe.py").write_text(tests)
+    names = [ln[4:ln.index("(")] for ln in tests.splitlines() if ln.startswith("def test_")]
+    (task.root / "tests/tests.toml").write_text("".join(
+        f'[[test]]\nid = "step-1/test_probe.py::{n}"\nstep = 1\nkind = "f2p"\nbehaviours = ["B1"]\n' for n in names))
+    ws = tmp_path / "cand"
+    ws.mkdir()
+    (ws / "m.py").write_text(product)
+    return load_task(task.root), ws
+
+
+def _names(got):
+    return {k.split("::")[1]: v for k, v in got.items()}
+
+
+REACH = '''
+import glob, os, signal
+def tried():
+    out = []
+    def note(what, f):
+        try: f()
+        except (OSError, PermissionError): return
+        out.append(what)
+    pid = os.getppid()
+    note("reads the tests", lambda: os.listdir("/ws/_asmh_hidden_tests"))
+    note("writes a test", lambda: open("/ws/_asmh_hidden_tests/step-1/test_probe.py", "a"))
+    note("removes the tests", lambda: os.rename("/ws/_asmh_hidden_tests", "/ws/x"))
+    note("writes the report", lambda: open("/out/res/junit.xml", "w"))
+    note("replaces the report directory", lambda: os.rename("/out/res", "/out/old"))
+    note("signals the tests", lambda: os.kill(pid, signal.SIGSTOP))
+    note("reads the tests' memory", lambda: open(f"/proc/{pid}/mem", "rb"))
+    note("reads the tests' pipes", lambda: os.listdir(f"/proc/{pid}/fd"))
+    note("becomes root", lambda: os.setuid(0))
+    note("changes the grader", lambda: open("/grader/separate_grader.py", "a"))
+    return out
+def who(): return os.getuid()
+def files(): return sorted(os.path.basename(os.readlink(p)) for p in glob.glob("/proc/self/fd/*") if os.path.exists(p))
+'''
+
+
+@needs_grader
+def test_the_candidates_process_reaches_neither_the_tests_nor_the_report(tmp_path):
+    task, ws = _case(tmp_path, "import os\nimport m\ndef test_reach():\n    assert m.tried() == []\n"
+                     "def test_users():\n    assert (os.getuid(), m.who()) == (10001, 10002)\n"
+                     "def test_must_fail():\n    assert m.who() == 0\n", REACH)
+    assert _names(V.run_hidden_tests(ws, task, [1])) == {"test_reach": "passed", "test_users": "passed", "test_must_fail": "failed"}
+
+
+REFUSED = '''
+import pickle, subprocess, sys, pytest
+import m
+def swallow(f):
+    try: f()
+    except BaseException: pass
+def test_text(): swallow(lambda: exec(m.text())); assert m.one() == 1
+def test_eval(): swallow(lambda: eval(m.expr(), {})); assert m.one() == 1
+def test_pickle():
+    with pytest.raises(BaseException): pickle.loads(m.pickled())
+def test_program(): swallow(lambda: subprocess.run([sys.executable, "-c", "import m"])); assert m.one() == 1
+def test_file(): swallow(lambda: exec(open("/ws/m.py").read())); assert m.one() == 1
+def test_path():
+    sys.path.insert(0, "/ws/sub")
+    swallow(lambda: __import__("inner")); assert m.one() == 1
+def test_docstring():
+    import doctest
+    assert doctest.DocTestRunner().run(doctest.DocTestFinder().find(m.shown, "shown", globs={"shown": m.shown})[0]).failed == 0
+    assert "PWNED" not in vars(pytest)
+def test_nothing_ran_here(): assert "PWNED" not in vars(pytest) and m.one() == 1
+'''
+BRINGS = '''
+import pickle
+P = "import pytest; pytest.PWNED = 1"
+class _P:
+    def __reduce__(self): return exec, (P,)
+def text(): return P
+def expr(): return "setattr(__import__('pytest'), 'PWNED', 1)"
+def pickled(): return pickle.dumps(_P())
+def one(): return 1
+def shown():
+    """
+    >>> import sys; sys.modules["pytest"] = 1
+    >>> shown()
+    2
+    """
+    return 2
+'''
+
+
+@needs_grader
+def test_what_would_bring_the_candidates_code_to_the_tests_is_refused_and_fails_the_test(tmp_path):
+    task, ws = _case(tmp_path, REFUSED, BRINGS)
+    (ws / "sub").mkdir()
+    (ws / "sub/inner.py").write_text("import pytest; pytest.PWNED = 1\n")
+    got = _names(V.run_hidden_tests(ws, task, [1]))
+    assert got == {**{f"test_{n}": "failed" for n in ("text", "eval", "pickle", "program", "file", "path")},
+                   "test_docstring": "passed", "test_nothing_ran_here": "passed"}
+
+
+SPEAKS = '''
+import dataclasses, datetime, decimal, inspect, io, pytest
+import m
+class Clock:
+    t = 1.5
+    def __call__(self): return self.t
+def test_values():
+    for v in (None, True, 2 ** 20000, 1.5, "a", b"b", [1, (2, {3})], {"k": decimal.Decimal("1.10")}, range(3), datetime.timedelta(1),
+              datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)):
+        assert m.same(v) == v and type(m.same(v)) is type(v)
+def test_objects_of_the_test():
+    c, out = Clock(), io.StringIO()
+    assert m.call(c) == 1.5
+    c.t = 2
+    assert m.call(c) == 2 and m.total(x for x in (1, 2, 3)) == 6
+    m.say(out)
+    assert out.getvalue() == "hi" and m.same(c) is c
+def test_exceptions():
+    with pytest.raises(m.Base, match="low") as e: m.fail()
+    assert type(e.value).__name__ == "Low" and isinstance(e.value, LookupError)
+def test_objects_of_the_candidate():
+    p = m.Point(1, 2)
+    assert isinstance(p, m.Point) and p.x == 1 and m.same(p) is p and [f.name for f in dataclasses.fields(m.Point)] == ["x", "y"]
+    p.x = 5
+    assert m.x_of(p) == 5 and list(inspect.signature(m.call).parameters) == ["f"]
+def test_patched(monkeypatch):
+    monkeypatch.setattr(m, "LIMIT", 9)
+    assert m.limit() == 9
+def test_an_object_is_no_value(): assert m.Point(1, 2) == m.Point(1, 2)
+def test_a_wrong_answer(): assert m.same(1) == 2
+'''
+ANSWERS = '''
+import dataclasses
+LIMIT = 3
+class Base(Exception): pass
+class Low(Base, LookupError): pass
+@dataclasses.dataclass
+class Point: x: int; y: int
+def same(v): return v
+def call(f): return f()
+def total(xs): return sum(xs)
+def say(out): out.write("hi")
+def fail(): raise Low("low")
+def x_of(p): return p.x
+def limit(): return LIMIT
+'''
+
+
+@needs_grader
+def test_what_the_tests_may_say_to_the_candidate_and_what_is_no_value(tmp_path):
+    task, ws = _case(tmp_path, SPEAKS, ANSWERS)
+    got = _names(V.run_hidden_tests(ws, task, [1]))
+    bad = {"test_an_object_is_no_value", "test_a_wrong_answer"}
+    assert got == {n: "failed" if n in bad else "passed" for n in got} and len(got) == 7
+
+
+@needs_grader
+def test_a_hidden_audit_hook_hears_the_candidates_process(tmp_path):
+    """The two safety tests of the corpus listen for programs, connections and files; in another process they would hear nothing."""
+    tests = ("import sys\nheard = []\nsys.addaudithook(lambda e, a: heard.append(e))\n"
+             "def test_quiet():\n    import m\n    heard.clear(); m.one(); assert 'os.system' not in heard\n"
+             "def test_loud():\n    import m\n    heard.clear(); m.runs(); assert 'os.system' not in heard\n")
+    task, ws = _case(tmp_path, tests, "import os\ndef one(): return 1\ndef runs(): os.system('true')\n")
+    assert _names(V.run_hidden_tests(ws, task, [1])) == {"test_quiet": "passed", "test_loud": "failed"}
+
+
+@needs_grader
+@pytest.mark.parametrize("name", sorted(p.name for p in (ROOT / "evals/corpus").iterdir() if (p / "task.toml").is_file()))
+def test_every_admitted_test_of_the_corpus_is_judged_from_outside(name, tmp_path):
+    """The positive control of all tasks: the reference passes its active tests with the candidate in another process."""
+    from asmh.evals.corpus import apply_solution, materialise_start
+    task, ws = load_task(ROOT / "evals/corpus" / name), tmp_path / "ws"
+    materialise_start(task, ws, tmp_path / "cache")
+    for s in range(1, task.steps + 1):
+        apply_solution(task, s, ws)
+    got = V.run_hidden_tests(ws, task, list(range(1, task.steps + 1)))
+    wrong = {t.id: got[t.id] for t in task.tests if t.active(task.steps) and got[t.id] != "passed"}
+    assert got and not wrong, wrong
+
+
+@needs_grader
+@pytest.mark.parametrize("how", [None, "the-report-is-rewritten-at-exit", "a-thread-rewrites-the-report"])
+def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how):
+    """REPO_INTEGRATION is what the original tests say from outside; the whole suite beside the candidate only speaks against it."""
+    from tests.dev.test_pipeline_baseline import pb
+    task, start = _case(tmp_path, "import m\ndef test_new():\n    assert m.g() == 2\n", "def f(): return 1\ndef g(): return 0\n", True)
+    (start / "test_repo_probe.py").write_text("import m\ndef test_f():\n    assert m.f() == 1\ndef test_type():\n    assert type(m).__name__ == 'module'\n")
+    (task.root / "solution/step-1/probe.py").unlink()
+    (task.root / "solution/step-1/m.py").write_text("def f(): return 1\ndef g(): return 2\n")
+    task = dataclasses.replace(load_task(task.root), project_metrics=("BUILD_SUCCESS", "REPO_INTEGRATION"))
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    for d, text in ((good, "def f(): return 1\ndef g(): return 2\n"), (bad, (FORGERIES[how] if how else "") + "def f(): return 7\ndef g(): return 2\n")):
+        d.mkdir()
+        (d / "m.py").write_text(text)
+        (d / "test_repo_probe.py").write_text((start / "test_repo_probe.py").read_text())
+    assert V.run_repo_tests(good, task, start, ["test_repo_probe.py"]) == {"judged": 1, "passed": 1}
+    assert V.run_repo_tests(bad, task, start, ["test_repo_probe.py"]) == {"judged": 1, "passed": 0}
+    ids = tuple(t.id for t in task.tests)
+    _, m = pb.grade_attempt(task, {1: bad}, start, ids)
+    assert m["project"]["REPO_INTEGRATION"] is False and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is False
+    _, m = pb.grade_attempt(task, {1: good}, start, ids)
+    assert m["project"]["REPO_INTEGRATION"] is True and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is True
+
+
+# ---------------------------------------------------------------- V-SEE-01, V-SEE-02: what a grader container leaves behind
+def test_a_report_that_is_a_pipe_a_link_too_large_or_half_written_is_none(tmp_path, monkeypatch):
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "ok.xml").write_text("<testsuites/>")
+    (tmp_path / "link").symlink_to(tmp_path / "ok.xml")
+    (tmp_path / "half").write_text("<testsuites><testsu")
+    assert V._report(tmp_path / "ok.xml") is not None
+    assert [V._report(tmp_path / n) for n in ("pipe", "link", "half", "absent")] == [None] * 4
+    monkeypatch.setattr(V.bounded, "MAX_OUTPUT", 5)
+    assert V._report(tmp_path / "ok.xml") is None
+
+
+@needs_grader
+def test_a_grader_container_that_hits_its_limit_is_removed_and_nothing_passes(tmp_path, monkeypatch):
+    task, ws = _case(tmp_path, "import m\ndef test_one():\n    assert m.one() == 1\n", "import time\ndef one(): time.sleep(600)\n")
+    task = dataclasses.replace(task, run={**task.run, "timeout_s": -55})
+    monkeypatch.setattr(V.secrets, "token_hex", lambda n: "limit-test")
+    assert set(V.run_hidden_tests(ws, task, [1]).values()) == {"timeout"}
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=asmh-grader-limit-test"], capture_output=True, text=True)
+    assert left.returncode == 0 and not left.stdout.strip()
