@@ -139,8 +139,11 @@ def _with_lost_trials(c: Mapping[str, Any], supported: str, mmi: float, any_lost
         return supported, ("trials were lost, so a difference needs if_lost_passed, the same analysis with the lost trials of the side that comes "
                            "off worse counted as passed (the evaluation report has it)") if any_lost else None
     low, high = second["corrected_interval"]
-    if low > high or abs(second["mean_difference"]) > abs(c["mean_difference"]) and second["mean_difference"] * c["mean_difference"] > 0:
-        return supported, "if_lost_passed cannot be right: lost trials counted as passed never make the difference larger"
+    first, then = c["mean_difference"], second["mean_difference"]
+    lost = c["lost_trials"]["baseline" if first > 0 else "candidate"]
+    if low > high or first * then > 0 and (abs(then) >= abs(first) if lost else abs(then) > abs(first)):
+        return supported, ("if_lost_passed cannot be right: a lost trial of the side that comes off worse, counted as passed, makes the difference "
+                           "smaller (V-QAA-05)")
     return established(supported, second, mmi, c["n_tasks"], c["qualification"]), None
 
 
