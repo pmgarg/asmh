@@ -208,7 +208,7 @@ def test_draft_submit_and_approve_binds_the_version(env):
     assert svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=report(), idempotency_key="s1") == "PROPOSED"
     (req,) = spec_requests
     data = svc.get("requirement", rid).data
-    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": []}
+    assert req == {"kind": "SPEC", "subject": {"type": "requirement", "id": rid}, "must_acknowledge": [], "authors": [ELICIT["id"]]}
     assert spec_grant_problems({"expected_binds_digest": spec_binding(data)}, data, "PROPOSED", {}) == []
     _approve(svc, rid)
     assert _state(svc, "requirement", rid) == "APPROVED"

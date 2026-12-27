@@ -211,8 +211,15 @@ class SignerSessions:
         """A last line without its end was cut by a crash (V-XA-10). Its signature was never handed out, since a line is on the disk
         first; it is taken off. Any other line that cannot be read stops the service: the operator looks at it."""
         if not self._log_path.exists():
+            if self.keyring.records():
+                raise Unavailable(f"OWNER: the signature log {self._log_path} is gone but keys are registered, so nobody can say what was signed: "
+                                  "put it back from a backup (an empty file if nothing was ever signed)")
+            self._log_path.touch(mode=0o600)                         # from the first start on: later its absence is a loss
             return
-        raw = self._log_path.read_bytes()
+        try:
+            raw = self._log_path.read_bytes()
+        except OSError as e:
+            raise Unavailable(f"OWNER: the signature log {self._log_path} is there but cannot be read ({type(e).__name__})") from None
         whole = raw[:raw.rfind(b"\n") + 1]
         if whole != raw:
             os.truncate(self._log_path, len(whole))

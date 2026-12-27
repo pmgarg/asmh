@@ -871,6 +871,9 @@ def _requirement_review_report(report: dict, channel, project: str | None, state
                  "expiry and single-use checks); then dispatch the resume (<reservation>-resume-<N>) or let the "
                  "waiting run take it:"]
         for s in steps:
+            if s.get("problem"):
+                lines.append(f"  [{s['step']}] nothing to sign yet: {s['problem']}")
+                continue
             lines += [f"  [{s['step']}] on the runner:        {s['export']}",
                       f"  [{s['step']}] transfer out:         {s['transfer_out']}",
                       f"  [{s['step']}] on your own machine:  {s['sign_offline']}",

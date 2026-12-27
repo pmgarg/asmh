@@ -36,8 +36,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, listing, new_id, rebuild, thaw
+from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, documents, listing, new_id, rebuild, thaw
 from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
+from asmh.security.machine_clock import dated_ahead
 
 BACKUP_RECORD = "backup"
 DRILL_RECORD = "restore_drill"
@@ -186,7 +187,9 @@ def _restore_files(b: Path, clean: Path) -> tuple[dict[str, Any], list[str]]:
     """Copy a backup's stores and trees into the empty directory `clean`: (manifest, problems)."""
     if clean.exists() and any(clean.iterdir()):
         raise ValidationError("restore target must be a clean (empty) directory")
-    manifest = json.loads((b / "manifest.json").read_text())
+    manifest = documents.read(b / "manifest.json", "the backup's manifest")
+    if not isinstance(manifest.get("stores"), dict):
+        raise ValidationError(f"{b / 'manifest.json'} is no backup manifest: it names no stores")
     problems: list[str] = []
     clean.mkdir(parents=True, exist_ok=True)
     make_private(clean)
@@ -348,7 +351,7 @@ def _holds(manifest: Mapping[str, Any], want: Mapping[str, Any]) -> bool:
 
 def _still_lost(records: list[dict[str, Any]], newest: Path) -> list[str]:
     """What some backup found lost and the newest backup still does not hold (a file put back counts as found)."""
-    m = json.loads((newest / "manifest.json").read_text())
+    m = documents.read(newest / "manifest.json", "the newest backup's manifest")
     return sorted({str(x["file"]) for r in records for x in r.get("lost") or () if not _holds(m, x)})
 
 
@@ -547,6 +550,9 @@ class BackupSchedule:
                                     f"newest backup does not hold them: {', '.join(gone[:5])}")
                 age = now - newest["taken_at"]
                 report["backup_age_s"] = age
+                if dated_ahead(newest["taken_at"], now):
+                    problems.append(f"newest full backup is dated {-age:.0f} s from now, so its age is not known: the clock was ahead; the "
+                                    "next full backup puts it right")
                 if age > self.full_every_s:
                     problems.append(f"newest full backup is {age:.0f} s old (one is due every {self.full_every_s:.0f} s)")
         verdict = "PASS" if not problems and report.get("verdict") == "PASS" else "FAIL"

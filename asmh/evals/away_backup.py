@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, listing, workdirs
+from asmh.security.api import dated_ahead
 
 FORMAT = "asmh-away-backup/1"
 NAME = "asmh-away-backup-"
@@ -197,9 +198,12 @@ def unpack(path: str | os.PathLike, dest: str | os.PathLike, custodian: bytes, *
 
 
 def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> str | None:
-    if now.timestamp() - made_at <= max_age_s:
+    ahead = dated_ahead(made_at, now.timestamp())
+    if now.timestamp() - made_at <= max_age_s and not ahead:
         return None
     at = datetime.fromtimestamp(made_at, timezone.utc).strftime("%Y-%m-%d")
+    if ahead:
+        return f"the backup away from the computer is dated {at}, which has not come yet, so its age is not known"
     return f"the backup away from the computer is from {at} and counts for {max_age_s / 86400:.0f} days"
 
 

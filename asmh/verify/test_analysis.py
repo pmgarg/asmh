@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import ast
 import re
-import shutil
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -1185,7 +1184,7 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
             if o == "PASS":
                 passed.append(name)
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        workdirs.remove_tree(base)
     unavailable = [k for k, v in runs.items() if str(v).startswith("UNAVAILABLE")]
     status = "VACUOUS" if passed else "UNAVAILABLE" if unavailable or not runs else "OK"
     return {"version": ANALYSIS_VERSION, "status": status, "passed_on": passed, "runs": runs,

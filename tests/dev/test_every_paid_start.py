@@ -83,9 +83,9 @@ def missing_or_late(source: str, function: str, checks: set[str], opens: str) ->
     calls: dict[str, int] = {}
     for n in ast.walk(body):
         if isinstance(n, ast.Call):
-            for f in (n.func, *(a for a in n.args if getattr(n.func, "attr", getattr(n.func, "id", "")) == "with_deployed_keys")):
-                name = getattr(f, "attr", getattr(f, "id", ""))                # with_deployed_keys(check) calls the check
-                calls[name] = min(calls.get(name, n.lineno), n.lineno)
+            name = getattr(n.func, "attr", getattr(n.func, "id", ""))
+            for used in (name, *(getattr(a, "id", getattr(a, "attr", "")) for a in n.args)):     # a check is called, or handed to who calls it
+                calls[used] = min(calls.get(used, n.lineno), n.lineno)
     return sorted(c for c in checks if calls.get(c, 10**9) >= calls[opens])
 
 
@@ -108,5 +108,5 @@ def test_every_paid_start_makes_all_its_checks_before_its_first_call(start):
     assert missing_or_late(source, function, checks, opens) == []
     lines = source.splitlines()
     for check in sorted(checks):                                # the test's own control: without the check it fails
-        without = "\n".join(re.sub(rf"\b{check}(?=[()])", "print", line) if "def " not in line else line for line in lines)
+        without = "\n".join(re.sub(rf"\b{check}\b", "print", line) if "def " not in line else line for line in lines)
         assert missing_or_late(without, function, checks, opens) == [check]

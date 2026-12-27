@@ -313,9 +313,11 @@ def read_record(state_dir: Path) -> dict:
     except FileNotFoundError:
         raise TrialStateError(f"{path.parent.name}: no identity record ({IDENTITY_FILE}); the kept state cannot be "
                               "attributed to a reservation and is never loaded") from None
+    except OSError as exc:
+        raise TrialStateError(f"{path.parent.name}: the identity record is there but cannot be read ({type(exc).__name__})") from None
     try:
         rec = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise TrialStateError(f"{path.parent.name}: identity record is not valid JSON (partial or corrupt): "
                               f"{exc}") from None
     if not isinstance(rec, dict):

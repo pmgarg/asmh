@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -58,6 +59,7 @@ class Correction(T.World):
 
     def give(self, approval):
         (self.d / Q.APPROVAL_FILE).write_text(approval if isinstance(approval, str) else json.dumps(approval))
+        os.utime(self.d / Q.APPROVAL_FILE, (1_700_000_000, 1_700_000_000))         # not just being copied
         return self.ch.step(self.pv, self.prj)
 
     def versions(self):

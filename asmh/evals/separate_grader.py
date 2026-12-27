@@ -48,8 +48,11 @@ TESTS = "/ws/_asmh_hidden_tests"
 STREAM = {"write", "writelines", "flush", "read", "readline", "readlines", "getvalue", "seek", "tell", "truncate", "isatty", "closed",
           "close", "encoding", "errors", "newlines", "readable", "writable", "seekable"}
 MAX_EVENTS = 50_000
-# V-WC-01: a data class, a named tuple and a type written as text make the standard library compile text of its own while a class is made
-CLASS_MAKERS = {dataclasses.__file__, collections.__file__, typing.__file__}
+# V-WC-01: a data class, a named tuple and a type written as text make the standard library compile text of its own while a class is made:
+# (file, function) -> its variable that holds that text. Any other text compiled there is the product's (V-YC-01: `Row._make(map(eval, cells))`
+# evaluates inside collections, `namedtuple("Row", map(eval, names))` even inside the very function)
+CLASS_MAKERS = {(dataclasses.__file__, "_create_fn"): "txt", (collections.__file__, "namedtuple"): "code",
+                (typing.__file__, "ForwardRef.__init__"): "arg_to_compile"}
 STARTED = b"asmh-grader-started\n"                   # said before any candidate code: a container without it never ran
 SEALED = os.environ.pop("ASMH_SEALED", "") == "1"
 MAX_ASKS = int(os.environ.pop("ASMH_MAX_ASKS", 20_000))   # requests of one test: a count, so that a test always ends the same way
@@ -152,6 +155,12 @@ def _plain(v, enc, depth):
     return [] if packed is None else [packed]
 
 
+def made_by_library(frame, source):
+    """Whether `source` is the text that the standard library itself puts together to make a class or a type."""
+    own = frame.f_locals.get(CLASS_MAKERS.get((frame.f_code.co_filename, frame.f_code.co_qualname)))
+    return type(own) is str and source in (own, own.encode(errors="surrogatepass"))
+
+
 # ------------------------------------------------------------------ the candidate's side
 class Candidate:
     """Serves the test process' requests. Whatever runs here may do what it likes with this object: the test process takes data only."""
@@ -227,8 +236,8 @@ class Candidate:
         return os._exit(0) if req is None else req
 
     def hear(self, event, args):
-        if event == "compile" and sys._getframe(1).f_code.co_filename in CLASS_MAKERS:
-            return                                    # the library's own act: the product evaluated nothing
+        if event == "compile" and made_by_library(sys._getframe(1), args[0]):
+            return                                    # the product evaluated nothing
         if self.watching and len(self.events) < MAX_EVENTS:
             self.watching = False
             try:

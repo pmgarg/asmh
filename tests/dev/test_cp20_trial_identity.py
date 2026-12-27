@@ -687,7 +687,7 @@ class _Events:
         self.ts = ts
 
     def iter_events(self):
-        return iter([type("E", (), {"envelope": {"ts": t}})() for t in self.ts])
+        return iter([type("E", (), {"envelope": {"ts": t, "project_id": PRJ}})() for t in self.ts])
 
 
 def test_the_carried_clock_is_moved_to_the_latest_committed_event_never_backwards(tmp_path):

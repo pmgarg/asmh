@@ -87,12 +87,12 @@ DRIVER_READY_S = 30          # how long the driver probes the candidate's test i
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
                "ps = [p] + [int(x) for x in os.environ.get('ASMH_TARGET_PORTS', '').split(',') if x]\n"
-               "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
+               "end = time.monotonic() + float(os.environ.get('ASMH_READY_S', '30'))\n"
                "def up(q):\n"
                "    try:\n        socket.create_connection((h, q), timeout=1).close(); return True\n"
                "    except OSError:\n        return False\n"
                "while not any(up(q) for q in ps):\n"
-               "    if time.time() > end: sys.exit(3)\n"
+               "    if time.monotonic() > end: sys.exit(3)\n"
                "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
 REMOVE_S = 2.0
@@ -443,7 +443,7 @@ class DockerExecutor:
                               "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
         finally:
             if tmp:
-                shutil.rmtree(out, ignore_errors=True)
+                workdirs.remove_tree(out)
 
     def release(self, root: Path) -> None:
         """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
@@ -621,7 +621,7 @@ class DockerExecutor:
             if vol:
                 remove_container(f"{vol}-hold", env)
                 subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
-            shutil.rmtree(out, ignore_errors=True)
+            workdirs.remove_tree(out)
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None, record: bool = False) -> ExecResult:
@@ -644,7 +644,7 @@ class DockerExecutor:
                     "-c", "/dev/null", *targets]
             return self._run(mounts, argv, timeout_s, out, "candidate_in_process", IN_PROCESS_FLAGS)
         finally:
-            shutil.rmtree(out, ignore_errors=True)
+            workdirs.remove_tree(out)
 
 
 # ------------------------------------------------------------------ result parsing (C13.5)

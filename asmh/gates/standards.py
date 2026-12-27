@@ -21,7 +21,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Mapping, Protocol
 
-from asmh.core.api import FrozenDict, ValidationError, freeze
+from asmh.core.api import FrozenDict, ValidationError, freeze, named_in
 
 EXCEPTION_CLASSES = ("NON_WAIVABLE", "WAIVABLE", "LEGAL", "LEGAL_ELSE_WAIVABLE")
 FORBIDDEN_STATUS = ("COMPLIANT", "CERTIFIED", "IMPLEMENTED", "RUNTIME_VERIFIED")
@@ -113,11 +113,11 @@ def _waiver(w: Mapping[str, Any], release_digest: str, scope_digest: str, now: d
         return "scope changed since the waiver was granted"
     if _ts(w["expires_at"]) <= now:
         return "waiver expired"
-    if w["approver"] == w["requester"]:
+    if named_in(w["approver"], [w["requester"]]):
         return "requester may not grant their own waiver"
     if w["risk_class"] == "HIGH":
         second = w.get("second_approver")
-        if not second or second in (w["approver"], w["requester"]):
+        if not second or named_in(second, [w["approver"], w["requester"]]):
             return "risk class HIGH needs a second, distinct approver"
     return None
 

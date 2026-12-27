@@ -32,7 +32,6 @@ bound to the current requirements (K04); the integration worker waits for QA's r
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import time
 from dataclasses import replace
@@ -121,7 +120,7 @@ def docker_image_id(tag: str) -> str:
 def _rm(path: Path) -> None:
     for dirpath, dirnames, _files in os.walk(path):
         os.chmod(dirpath, 0o755)
-    shutil.rmtree(path, ignore_errors=True)
+    workdirs.remove_tree(path)
 
 
 def product_environment(sandbox: Mapping, image: str | None, image_id: str, browser: str | None, browser_id: str | None,

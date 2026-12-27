@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from asmh.core.interfaces import ValidationError
 
@@ -45,4 +45,9 @@ def one_person(identity: Any) -> str:
     return "".join(unicodedata.normalize("NFKC", str(identity)).casefold().split())
 
 
-__all__ = ["check_expiry", "expired", "key_counts", "one_person", "utc_of"]
+def named_in(identity: Any, people: Iterable[Any]) -> bool:
+    """Whether ``identity`` is one of ``people``: for "the author never approves it"."""
+    return one_person(identity) in {one_person(p) for p in people}
+
+
+__all__ = ["check_expiry", "expired", "key_counts", "named_in", "one_person", "utc_of"]

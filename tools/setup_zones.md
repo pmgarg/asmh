@@ -165,5 +165,10 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **"The key register is gone" or "line N of the signature log cannot be read":** the signer stops rather than start again with new keys. Put
-  the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there.
+  the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there. Without a backup: the list of retired
+  projects (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. An
+  empty `signature-log.jsonl` is right only if nothing was ever signed; else a trial that was interrupted cannot be resumed, new ones can.
+* **"The broker's books are gone" or "cannot be counted":** the broker opens no session, because it would count what was spent as nothing.
+  Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
+  `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).

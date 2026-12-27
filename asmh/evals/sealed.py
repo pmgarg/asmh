@@ -94,7 +94,13 @@ class AccessLog:
         self.path.touch(exist_ok=True)
 
     def entries(self) -> list[dict]:
-        return [json.loads(line) for line in line_log.whole_lines(self.path.read_bytes(), self.path) if line]
+        out = []
+        for n, line in enumerate(line_log.whole_lines(self.path.read_bytes(), self.path), 1):
+            try:
+                out.append(dict(json.loads(line)))
+            except (ValueError, TypeError):
+                raise ValidationError(f"line {n} of the access log {self.path} is no entry: the log was altered") from None
+        return out
 
     def append(self, identity: str, action: str, resource: str, granted: bool, reason: str = "") -> dict:
         with self.path.open("r+b") as f:

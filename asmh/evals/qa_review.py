@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, one_person, record_digest, thaw
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
+from asmh.evals.review_files import holds, move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
                              ReplacementApprovalNeeded, filled_in, load_suite, manifest_obligations, parse_public_key, project_attestation_body,
                              replaced_obligations, replacement_approval_body, sign_attestation, suite_checks, suite_problems, template_digest,
@@ -163,24 +163,24 @@ class QaManifestChannel:
             return []
         ready = not pv.manifest_problems(project_id)    # EV2-01: raises Unavailable in an outage: nobody is asked for anything
         cf = d / CORRECTION_FILE
-        if ready and packet.get("open_defects") and (not cf.exists() or json.loads(cf.read_text(encoding="utf-8")) != packet):
+        if ready and packet.get("open_defects") and not holds(cf, packet):
             d.mkdir(parents=True, exist_ok=True)        # VER-04: nothing is asked, but a QA who finds their manifest wrong needs it
             write_json_atomic(cf, packet)
             self.log(f"A defect ticket is about {packet['open_defects']}. If the manifest and not the product is wrong, the QA person "
                      f"answers {cf} (asmh.evals.qa_review answer)")
-        if ready and self.answers is None and not f.is_file():
+        got = placed(f, self.log) if self.answers is None else None
+        if ready and self.answers is None and got is None:
             return []
         d.mkdir(parents=True, exist_ok=True)
-        if not ready and (not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet):
+        if not ready and not holds(pf, packet):
             write_json_atomic(pf, packet)
             self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
             out.append(f"QA packet written for {len(packet['criteria'])} criteria")
         if self.answers is not None:
             return out + self._from_service(pv, project_id, packet, d)
-        try:
-            raw = f.read_bytes()
-        except (FileNotFoundError, IsADirectoryError):
+        if got is None:
             return out
+        raw, _ = got
         try:
             a = json.loads(raw.decode("utf-8"))
             if not isinstance(a, dict) or a.get("format") != ANSWER_FORMAT or not isinstance(a.get("manifest"), dict):
@@ -205,11 +205,10 @@ class QaManifestChannel:
         self._answered(d)
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
-    @staticmethod
-    def _answered(d: Path) -> None:
+    def _answered(self, d: Path) -> None:
         for x in (REPLACEMENT_FILE, APPROVAL_FILE, GIVEN_FILE, PACKET_FILE):          # nothing is asked any more; a changed design asks again
-            if (d / x).is_file():
-                move_aside(d / x, (d / x).read_bytes(), "answered")
+            if (there := placed(d / x, self.log)) is not None:
+                move_aside(d / x, there[0], "answered")
 
     def _from_service(self, pv: Any, project_id: str, packet: Mapping, d: Path) -> list[str]:
         sent = None
@@ -237,22 +236,23 @@ class QaManifestChannel:
         self._answered(d)
         return [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
-    @staticmethod
-    def _approval(d: Path) -> Any:
-        """The approval file as it lies there: something that is no JSON object is refused like any other that proves nothing."""
-        try:
-            return json.loads((d / APPROVAL_FILE).read_bytes().decode("utf-8"))
-        except (FileNotFoundError, IsADirectoryError):
+    def _approval(self, d: Path) -> Any:
+        """The approval file as it lies there: something that is no JSON object is refused like any other that proves nothing, once it is
+        not being copied any more. One that cannot be read is said and waits."""
+        got = placed(d / APPROVAL_FILE, self.log)
+        if got is None:
             return None
+        try:
+            return json.loads(got[0].decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return {}
+            return None if settling(d / APPROVAL_FILE, *got) else {}
 
     def _wait_for_approval(self, d: Path, exc: ReplacementApprovalNeeded) -> list[str]:
         out, rf, af = [], d / REPLACEMENT_FILE, d / APPROVAL_FILE
         if exc.refused:
             refuse_aside(af, af.read_bytes(), "; ".join(exc.refused)[:2000], d / APPROVAL_REFUSAL_FILE)
             out.append(f"the approval of the QA replacement was refused; the reason is in {APPROVAL_REFUSAL_FILE} beside it")
-        if not rf.exists() or json.loads(rf.read_text(encoding="utf-8")) != exc.request:
+        if not holds(rf, exc.request):
             write_json_atomic(rf, exc.request)
             self.log(f"APPROVAL NEEDED: {rf}: another person than {exc.request['author']['identity']} approves what the signed QA manifest "
                      f"replaces (asmh.evals.qa_review approve, or the owner operation QA_REPLACEMENT approve, target "
