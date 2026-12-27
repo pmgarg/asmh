@@ -427,3 +427,10 @@ def test_the_owner_gives_only_a_suite_or_an_answer(zone, tmp_path):
     with pytest.raises(OSError):
         A.give(tmp_path / "link", entry)
     assert list((zone.root / "c" / "acceptance").iterdir()) == []
+
+
+def test_no_session_opens_on_an_engine_that_keeps_no_limits(zone, monkeypatch):
+    """Finding of the four-user tests: the runner's own engine was asked, and candidates run in this service's."""
+    monkeypatch.setattr(zones, "_said", lambda *a: (0, "true false true"))
+    with pytest.raises(Unavailable, match="does not keep a container's limit of number of processes"):
+        PC.look_at_controller()

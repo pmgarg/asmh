@@ -50,6 +50,7 @@ _EVIDENCE_AUDIT = (
     "dependency_admission_revocation", "dependency_proposal", "dependency_version", "gate_status",
     "increment_workspace", "integration_return", "integration_verification", "judge_calibration", "judge_revocation",
     "judged_review", "last_good", "legal_hold", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
+    "replacement_request",
     "owner_operation", "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_evidence",
     "qualification_review",
     "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",

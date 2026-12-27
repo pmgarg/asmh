@@ -506,6 +506,9 @@ class ControllerService:
         if set(request) != {"project", "harness_version"} or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
                 not isinstance(version, str) or not 0 < len(version) <= 60:
             raise ValidationError("a session names its project and the harness version")
+        lost = S.lost_limits()                                       # of this user's own engine, where the candidates run
+        if lost:
+            raise Unavailable("OWNER: " + "; ".join(lost))
         number = os.urandom(12).hex()
         with self._lock:
             if project in self._held:

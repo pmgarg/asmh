@@ -1,15 +1,17 @@
-# Signer and broker under users of their own (HLD section 8, owner decision 12)
+# Signer, broker and verification controller under users of their own (HLD section 8, owner decisions 12 and I)
 
-You run this on the computer that runs the paid trials, **DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04), about 30 minutes; not on `pmgarg`, which
-runs the free microVM jobs: `hostname` must print `DESKTOP-OTPPC3L`. The builder never runs it and never sees the key.
+You run this on the computer that runs the paid trials, **DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04); not on `pmgarg`, which runs the free
+microVM jobs: `hostname` must print `DESKTOP-OTPPC3L`. Plan **one hour**: about 35 minutes of work, half of it section 1, and up to 25
+minutes in which the computer downloads (about 2 GB) and builds while you wait. The waiting is an estimate; it depends on your line. The builder never runs it and never sees the key.
 A protected trial (E05, E07) is refused, before anything is opened or spent, until the check at the end finds no problem.
 
 | Service | User | Holds | Does |
 |---|---|---|---|
 | `asmh-signer` | `asmh-signer` | the projects' signing keys, encrypted, and their passwords' store | signs evidence for the one trial whose session is open |
 | `asmh-broker` | `asmh-broker` | the provider's key, the books of what every trial spent | sends the trial's model calls to `api.anthropic.com`, within your limits |
+| `asmh-verification-controller` | `asmh-verification-controller` | the protected tests, the sandboxes that run candidates, its own log | verifies each candidate and has the signer sign what it found |
 
-The trial's process holds neither a signing key nor the provider's key. Your limits lie in `/etc/asmh/zones.json`, which only root changes.
+The trial's process holds no protected test and neither a signing key nor the provider's key. Your limits lie in `/etc/asmh/zones.json`, which only root changes.
 
 ## Before you start
 
@@ -54,12 +56,15 @@ first time.
 **Docker without root.** The Docker daemon that Ubuntu installs runs as root, and whoever may use it can read every file.
 
 ```bash
-sudo apt-get install -y uidmap slirp4netns docker-ce-rootless-extras   # the last one from Docker's own package source
+sudo apt-get install -y uidmap slirp4netns iproute2 iptables e2fsprogs dbus-user-session docker-ce-rootless-extras   # the last one from Docker's own package source
 sudo systemctl disable --now docker.service docker.socket
 sudo gpasswd -d "$USER" docker                                         # then log in again
 dockerd-rootless-setuptool.sh install                                  # as the runner's user, no sudo
 sudo loginctl enable-linger "$USER"
 ```
+
+The verification controller gets a Docker of its own beside this one, which the setup below makes: the trial's user must not be able to
+change the images that verify its work.
 
 Then `wsl --shutdown` in Windows once more: the runner's service keeps its old membership of the docker group until it starts again.
 `docker context show` must then say `rootless`. The harness starts Docker with a small environment that keeps only the home directory, so the
@@ -103,9 +108,14 @@ budget of USD 10, so it needs `--max-run-usd 10`, and is refused before its firs
 first install and keeps its books: at the first install give what is still open of the approved amount, and at every later install the same
 `N` again, not what is left of it. Raise `N` by what you approve in addition. A trial starts only if the whole rest of its budget is left.
 
+The command ends with the longest part: it starts the controller's own Docker and builds in it, from this commit, the images and the root
+file systems that candidates run in. They lie on the data volume (`/srv/asmh/data/asmh-verification-controller`) and need 12 GB free there.
+A build that breaks off for want of the network leaves nothing half used: run the same command again.
+
 The command also shows the owners whose signature opens a broker session, read from the protected governance branch: check that it is your
 name and key. The broker makes a paid call only for a reservation for which you signed the evaluation protocol, so no other program of your
-user can spend with it. After a change of your key, install again.
+user can spend with it. Beside them it writes the QA signers of the same branch, `/etc/asmh/qa-signers.json`: the controller runs a product
+only under a manifest that one of them signed. After a change of your key or of a QA key, fetch and install again.
 
 ## 3. The provider's key
 
@@ -122,20 +132,21 @@ Tools that read the key file themselves (`tools/pi_smoke.py`, the benchmark tool
 
 ## 4. Check
 
-As the runner's user, without sudo:
-
 ```bash
-/opt/asmh-zones/venv/bin/python -I -B -m asmh.security.zones
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
 ```
 
-`"problems": []` is what a protected trial asks for. Each problem says what is still open. `journalctl -u asmh-signer -u asmh-broker` has
-the services' messages.
+The last line must be `CHECK PASS`. The command asks whether the three services run, whether the controller's Docker is its own, has no root
+rights and keeps a container's limits, and then, as the runner's user, what a protected trial asks before it starts: `"problems": []`, and
+`{"candidates run": "MICROVM"}`. Each problem says what is still open. The part of the runner's user alone, without sudo:
+`/opt/asmh-zones/venv/bin/python -I -B -m asmh.security.zones`. The services' messages:
+`journalctl -u asmh-signer -u asmh-broker -u asmh-verification-controller`.
 
 ## Later
 
 * **After a reboot:** `setup_data_protection.sh open`, then `setup_zones.py start`. Before `close`: `setup_zones.py stop`.
-* **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about two minutes, with the
-  same `N` and `M` as before. Keys, books and logs stay. A trial whose code differs from the services' says so and does not start.
+* **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
+  them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
 
   ```bash
   sudo git -C /opt/asmh-zones/src fetch origin
@@ -144,6 +155,7 @@ the services' messages.
   sudo chmod -R go-w /opt/asmh-zones
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
   ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
