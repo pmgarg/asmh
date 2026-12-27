@@ -107,7 +107,7 @@ def _pattern(path: str) -> re.Pattern[str]:
     for m in re.finditer(r"{(\w+)}", path):
         out += re.escape(path[pos:m.start()]) + f"(?P<{m.group(1)}>[^/:]+)"
         pos = m.end()
-    return re.compile("^" + out + re.escape(path[pos:]) + "$")
+    return re.compile("^" + out + re.escape(path[pos:]) + r"\Z")
 
 
 # ------------------------------------------------------------------ approved K4 overlays (owner decision 5)
