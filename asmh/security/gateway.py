@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length, cost_nothing, http_post, provider_refusal
+from asmh.core.api import BodyTooLarge, PolicyDenied, ValidationError, body_length, cost_nothing, http_post, provider_refusal
 from asmh.security.egress import EgressPolicy, connect_any
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
@@ -1424,12 +1424,9 @@ class ModelGateway:
         class H(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
                 try:
-                    n = body_length(self.headers)
+                    n = body_length(self.headers, gw.cfg.max_request_bytes)
                 except ValueError as e:
-                    self.send_error(400, str(e))
-                    return
-                if n > gw.cfg.max_request_bytes:
-                    self.send_error(413)
+                    self.send_error(413 if isinstance(e, BodyTooLarge) else 400, str(e))
                     return
                 status, ctype, body = gw.handle(self.path, dict(self.headers), self.rfile.read(n))
                 self.send_response(status)

@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Sequence
 
+from asmh.core.api import bounded
+
 DOCKER = os.environ.get("ASMH_DOCKER", "docker")
 # The isolation this launcher gives a run (CP15-01): a container, never a microVM. A launcher with the same interface
 # (B's Firecracker agent-VM launcher, asmh.security) has KIND "microvm"; the adapter's start check requires the run's
@@ -21,7 +23,11 @@ SUPPORTED_DOCKER_MAJOR = range(20, 40)          # runtime version range this lay
 
 
 def _run(args: Sequence[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
-    return subprocess.run([DOCKER, *args], capture_output=True, text=True, timeout=timeout, env=_clean_env())
+    """`docker args`, its output as text. What a container prints is the program's choice: any bytes, and no more of them than
+    asmh.core.bounded takes (FR-13-3; above that :class:`bounded.Flooded`)."""
+    r = bounded.run([DOCKER, *args], timeout=timeout, env=_clean_env())
+    r.stdout, r.stderr = (b.decode("utf-8", "replace") for b in (r.stdout, r.stderr))
+    return r
 
 
 def _clean_env() -> dict[str, str]:
@@ -93,6 +99,8 @@ def run_once(image: str, argv: Sequence[str], flags: Sequence[str], timeout: flo
     except BaseException:                   # its client is gone, the container is not (CORE-02)
         remove(name)
         raise
+    if isinstance(r, bounded.Flooded):      # so is its client; the container still runs
+        remove(name)
     return r.returncode, r.stdout + r.stderr
 
 

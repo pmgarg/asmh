@@ -19,27 +19,33 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Mapping
 
-from asmh.adapters.pi.channel import NOTHING, _UnixConn, _UnixHTTPServer
-from asmh.core.api import body_length, cost_nothing, http_post
+from asmh.adapters.pi.channel import MAX_BODY, NOTHING, _UnixConn, _UnixHTTPServer
+from asmh.core.api import BodyTooLarge, body_length, cost_nothing, http_post
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
-MAX_BODY = 8_000_000
+MAX_LINE, MAX_TRAILERS = 1024, 100
 
 
 def _read_chunked(rfile) -> bytes:
+    def line() -> bytes:                         # a line without an end was kept in memory as long as it came (FR-13-1)
+        got = rfile.readline(MAX_LINE)
+        if not got.endswith(b"\n"):
+            raise ValueError("a line of the chunked body has no end")
+        return got.strip()
+
     out = bytearray()
     while True:
-        size = int(rfile.readline().split(b";")[0].strip() or b"0", 16)
-        if not 0 <= size <= MAX_BODY:            # -1 would read until the client closes (SEC-12)
-            raise ValueError("request body too large" if size > 0 else "a negative chunk size")
+        size = int(line().split(b";")[0].strip(), 16)
+        if size < 0:                             # -1 would read until the client closes (SEC-12)
+            raise ValueError("a negative chunk size")
         if size == 0:
-            while rfile.readline() not in (b"\r\n", b"\n", b""):
-                pass
+            if all(line() for _ in range(MAX_TRAILERS)):
+                raise ValueError("the chunked body has no end")
             return bytes(out)
+        if len(out) + size > MAX_BODY:
+            raise BodyTooLarge(f"request body above {MAX_BODY} bytes")
         out += rfile.read(size)
-        rfile.readline()
-        if len(out) > MAX_BODY:
-            raise ValueError("request body too large")
+        line()
 
 
 # Run 42: the gateway returns a call's response only once the upstream stream is complete, so a streaming call that
@@ -115,18 +121,17 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                     body = _read_chunked(self.rfile)
                 else:
-                    n = body_length(self.headers)
-                    if n > MAX_BODY:
-                        raise ValueError("request body too large")
+                    n = body_length(self.headers, MAX_BODY)
                     body = self.rfile.read(n) if n else b""
             except ValueError as e:
                 # the body is not read, so the connection is closed after the answer: kept alive, the unread body
                 # was parsed as the next request and answered 414, hiding the 413 (cp21 scale preflight)
                 self.close_connection = True
-                self.send_response(413)
+                large = isinstance(e, BodyTooLarge)
+                self.send_response(413 if large else 400)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Connection", "close")
-                out = json.dumps({"error": {"type": "request_too_large", "message": str(e)}}).encode()
+                out = json.dumps({"error": {"type": "request_too_large" if large else "invalid_request_error", "message": str(e)}}).encode()
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)

@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, body_length
+from asmh.core.api import AsmhError, BodyTooLarge, PolicyDenied, body_length
 from asmh.security.broker import SecretBroker
 from asmh.security.egress import EgressPolicy, canonical_host, connect_any
 from asmh.security.roles import role_matrix
@@ -217,11 +217,9 @@ class EgressProxy:
                     entry["handle"] = handle
                     REDACTOR.register_secret(inj.secret)       # any later telemetry carrying it is scrubbed
                 try:
-                    n = body_length(self.headers)
+                    n = body_length(self.headers, MAX_BODY)
                 except ValueError as e:
-                    return self._refuse(400, str(e), entry)
-                if n > MAX_BODY:
-                    return self._refuse(413, "request body too large", entry)
+                    return self._refuse(413 if isinstance(e, BodyTooLarge) else 400, str(e), entry)
                 body = self.rfile.read(n) if n else b""
                 headers = [(k, v) for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP
                            and (inj is None or k.lower() != inj.header.lower())]

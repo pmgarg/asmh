@@ -7,10 +7,15 @@ from __future__ import annotations
 from typing import Any
 
 
-def body_length(headers: Any) -> int:
-    """The declared body length (0 when none is declared). ValueError: not one plain decimal number, or a body whose
-    length is not declared this way (Transfer-Encoding); the server answers 400 and closes the connection, because the
-    unread body would be taken for the next request."""
+class BodyTooLarge(ValueError):
+    """More than the server takes in one request: it answers 413, and closes like for every other ValueError."""
+
+
+def body_length(headers: Any, limit: int) -> int:
+    """The declared body length (0 when none is declared), at most `limit` bytes: a server keeps the whole body in memory, and
+    the sender may be a sandbox (FR-13-1). ValueError: not one plain decimal number, or a body whose length is not declared this
+    way (Transfer-Encoding); the server answers 400 and closes the connection, because the unread body would be taken for the
+    next request."""
     if headers.get("Transfer-Encoding"):
         raise ValueError("a request body needs a Content-Length, not a Transfer-Encoding")
     got = headers.get_all("Content-Length") or []
@@ -18,4 +23,7 @@ def body_length(headers: Any) -> int:
         return 0
     if len(set(got)) != 1 or not (got[0].strip().isascii() and got[0].strip().isdecimal()):
         raise ValueError("Content-Length is not one non-negative number")
-    return int(got[0])
+    n = int(got[0]) if len(got[0]) < 20 else limit + 1
+    if n > limit:
+        raise BodyTooLarge(f"request body above {limit} bytes")
+    return n

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import body_length, cost_nothing, http_post
+from asmh.core.api import BodyTooLarge, body_length, cost_nothing, http_post
 from asmh.core.interfaces import parse_json
 
 TOKEN_HEADER = "Authorization"
@@ -64,6 +64,9 @@ def control_transport(sock_path: str, run_id: str, token: str) -> Callable[..., 
     return send
 
 
+MAX_BODY = 8_000_000      # what a run may send in one request: the largest honest one is an output of 1 MB in base64, or a model call
+
+
 class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -78,8 +81,11 @@ def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], An
 
         def do_POST(self):                          # noqa: N802
             try:
-                raw = self.rfile.read(body_length(self.headers))
+                raw = self.rfile.read(body_length(self.headers, MAX_BODY))
                 body = parse_json(raw) if raw else None
+            except BodyTooLarge as e:
+                self.close_connection = True
+                status, out = 413, {"title": str(e)}
             except ValueError as e:                 # not JSON, or no usable length (the body is then unread)
                 self.close_connection = True
                 status, out = 400, {"title": f"body is not JSON: {e}"}
