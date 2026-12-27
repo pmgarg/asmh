@@ -17,16 +17,18 @@ so a persisted PASS is never authoritative by itself.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import stat
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json
+from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json, listing
 
 _HEX = set("0123456789abcdef")
 
@@ -98,65 +100,69 @@ class ArtifactStore:
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         p = self._path(digest)
         p.parent.mkdir(exist_ok=True)
-        tag_path = p.with_name(p.name + ".class")
-        try:
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-        except FileExistsError:
-            if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
-                # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
-                self._require_listed(str(self.cipher.scope_of(p.read_bytes())))
-                self._remove(p, str(self.cipher.scope_of(p.read_bytes())))
-                return self.put(data, data_class=data_class)
-            self.get(digest)                    # existing object must still match its digest
-            if self.data_class(digest) != tag:
-                raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
-            if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag):
-                self._seal_again(digest, tag, bytes(data))
+        with self._alone():
+            new = not self._whole(p, digest)
+            if new:
+                self._write(p.with_name(p.name + ".class"), tag.encode())
+                self._write(p, self._stored(digest, tag, bytes(data)))          # last: with it, the object is there
+        if new:
             return digest
+        if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
+            # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
+            self._require_listed(str(self.cipher.scope_of(p.read_bytes())))
+            self._remove(p, str(self.cipher.scope_of(p.read_bytes())))
+            return self.put(data, data_class=data_class)
+        self.get(digest)                    # existing object must still match its digest
+        if self.data_class(digest) != tag:
+            raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
+        if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag):
+            with self._alone():                # the same bytes on a later day: their retention period starts again, the content stays
+                self._write(p, self._stored(digest, tag, bytes(data)))
+        return digest
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """One writer of this store at a time, in whatever process; the lock ends with it."""
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            tag_path.unlink(missing_ok=True)          # a tag left by an interrupted put of these same bytes
-            tfd = os.open(tag_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-            with os.fdopen(tfd, "w") as f:
-                f.write(tag)
-        except BaseException:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
             os.close(fd)
-            os.unlink(p)
-            raise
+
+    def _whole(self, p: Path, digest: str) -> bool:
+        """Whether an object is there. V-XE-07: an empty file that is no empty object was left by a writer that was killed before it wrote
+        (it opened the final name first): nothing was ever stored there."""
         try:
-            body = self._stored(digest, tag, bytes(data))
+            size = os.lstat(p).st_size
+        except FileNotFoundError:
+            return False
+        return size > 0 or self.cipher is None and digest == "sha256:" + hashlib.sha256(b"").hexdigest()
+
+    @staticmethod
+    def _write(path: Path, data: bytes) -> None:
+        """The whole file or none, read-only. Under `_alone`, so what a killed writer left under the same temporary name is written over."""
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        try:
             with os.fdopen(fd, "wb") as f:
-                f.write(body)
+                f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
+            os.replace(tmp, path)
         except BaseException:
-            os.unlink(p)
-            tag_path.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
             raise
-        return digest
 
     def _stored(self, digest: str, tag: str, data: bytes) -> bytes:
         return data if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag), data,
                                                                  scope=self.cipher.day_scope(tag))
 
-    def _seal_again(self, digest: str, tag: str, data: bytes) -> None:
-        """The same bytes were written again on a later day: their retention period starts again. The content does not change."""
-        p = self._path(digest)
-        tmp = p.with_name(f".{p.name}.{os.getpid()}-{threading.get_ident()}")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o400)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(self._stored(digest, tag, data))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, p)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-
     def expire(self, scope: str) -> list[str]:
         """Delete every object sealed under `scope` (its key is destroyed). Returns their digests; safe to repeat."""
         out = []
-        for tag_path in sorted(self.root.glob("??/*.class")):
+        for tag_path in listing.entries(self.root, "??", "*.class"):
             p = tag_path.with_suffix("")
             if p.is_file() and self.cipher.scope_of(p.read_bytes()) == scope:
                 self._remove(p, scope)
@@ -183,7 +189,7 @@ class ArtifactStore:
     def named(self) -> dict[str, set[str]]:
         """Scope -> the digests of every object that is sealed under it or, by its note, was deleted with it."""
         out: dict[str, set[str]] = {}
-        for tag_path in self.root.glob("??/*.class"):
+        for tag_path in listing.entries(self.root, "??", "*.class"):
             p = tag_path.with_suffix("")
             scopes = set(self._ended(p))
             if p.is_file():

@@ -30,10 +30,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import Conflict, NotFound, PolicyDenied, canonical_json, new_id
-from asmh.security.api import RetentionIncomplete, SealRefused, content_items, in_use, last_events, list_digest, scope_class, scope_due
+from asmh.security.api import RetentionIncomplete, SealRefused, content_items, in_use, last_events, list_digest, scope_begins, scope_class, scope_due
 
 RECORD = "content_expiry"
 PENDING, DONE, HELD = "PENDING", "DONE", "RETAINED_LEGAL_HOLD"
+DAY_S = 86400.0
 REASON = "retention period expired"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
 
@@ -67,7 +68,7 @@ class ContentExpiry:
         rid = new_id("art")
         self.cp.engine.put_record(
             RECORD, rid, {"project_id": self.dp.project, "subject_project": project, "scope": scope, "data_class_of_scope": scope_class(scope),
-                          "status": status, "reason": REASON, "at": self.cp.clock.ts(), **data},
+                          "status": status, "reason": REASON, "at": self.dp.cipher.today(), **data},
             project_id=self.dp.project, actor=dict(CONTROLLER), idempotency_key=rid)
         return rid
 
@@ -81,14 +82,26 @@ class ContentExpiry:
         return [x for x in content_items(self.stores(), operations_project=self.dp.project)
                 if x.store == "run archive" or self.cp._of_this_log(x.project)]
 
-    def last(self) -> dict[str, float]:
-        """When each project of this log was last in use: its last event or, where its plane kept a time of its own, `used_until`. The operations project always is: the legal holds, the key decisions and
-        the proofs of deletion are in its state."""
+    def last(self, found: Any = None) -> dict[str, float]:
+        """When each project of this log was last in use, by the machine's time: its last event or, where its plane kept a time of its own
+        that stands still between processes, `used_until` or the end of the last day it wrote content on (which its keys name). The
+        operations project always is in use: the legal holds, the key decisions and the proofs of deletion are in its state."""
         path = getattr(self.cp.store, "path", None)
         if path is None:
             return {}
-        out = {**last_events(path), self.dp.project: self.cp.clock.ts()}
+        out = {**last_events(path), self.dp.project: self.dp.cipher.today()}
+        for x in self.items() if found is None else found:
+            begin = scope_begins(x.scope, None) if x.scope is not None else None
+            if begin is not None and x.project in out:
+                out[x.project] = max(out[x.project], begin + DAY_S)
         return {p: max(t, self.used_until.get(p, t)) for p, t in out.items()}
+
+    def pending(self) -> bool:
+        """Whether the job would destroy anything now: a scope whose period is over and that no hold keeps, a record past its own
+        period, or a deletion that an earlier run did not finish."""
+        records = self.records()
+        return (any(r["status"] == PENDING or r["status"] == DONE and self.dp.kms.scope_copies(*k) for k, r in records.items())
+                or any(self.held(p, s, scope_class(s)) is None for p, s in self.due()) or self.dp.store.any_due())
 
     def scopes_of(self, project: str, item: str) -> set[str | None]:
         """The scopes that hold what `item` names in the project: an event, a record of the state (its entity id), an evidence or
@@ -126,8 +139,9 @@ class ContentExpiry:
                 return False
         except PolicyDenied:                                        # a forged record: `problems` says so
             return False
-        at = scope_due(scope, self.cp.clock.ts(), self.dp.store._days(project, scope_class(scope)))
-        return (at is not None and at <= self.dp.cipher.today() and (project, scope) in self.dp.kms.destroyed_scopes()
+        now = self.dp.cipher.today()
+        at = scope_due(scope, now, self.dp.store._days(project, scope_class(scope)))
+        return (at is not None and at <= now and (project, scope) in self.dp.kms.destroyed_scopes()
                 and self.held(project, scope, scope_class(scope)) is None)
 
     def _listed(self, project: str, scope: str) -> list[list[str]]:
@@ -155,9 +169,9 @@ class ContentExpiry:
     def due(self) -> list[tuple[str, str]]:
         """(project, scope) of every scope past its period that the log does not record as deleted."""
         done = {k for k, r in self.records().items() if r["status"] == DONE}
-        last, now = self.last(), self.cp.clock.ts()
         gone = {r["subject_project"] for r in self.cp._key_status_records() if r["status"] in ("SHREDDED", "SHRED_PENDING")}
         found = self.items()
+        last, now = self.last(found), self.dp.cipher.today()
         used = in_use(found, last)
         there = {(x.project, x.scope) for x in found if x.scope is not None}
         there |= {(p, s) for p in last for s in self.dp.kms.scopes(p)}

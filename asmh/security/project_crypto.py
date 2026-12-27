@@ -59,7 +59,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log, listing
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
 MAGIC = b"ASMHPE1\0"
@@ -416,10 +416,10 @@ def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = 
     base = Path(root)
     if not base.exists():
         return out
-    for dirpath, _dirs, files in os.walk(base):
+    for dirpath, _dirs, files in os.walk(base, onerror=listing.unread):
         for f in sorted(files):
             p = Path(dirpath) / f
-            if p.suffix in skip_suffixes or p.is_symlink() or not p.is_file():
+            if Path(f.removesuffix(".tmp")).suffix in skip_suffixes or p.is_symlink() or not p.is_file():
                 continue
             with open(p, "rb") as fh:
                 head = fh.read(len(MAGIC) * 2)

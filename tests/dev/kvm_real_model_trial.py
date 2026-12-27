@@ -1409,6 +1409,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
     5438de11, P1): protection that is not composed or does not hold refuses the generation, before any provider call."""
     from asmh.core.api import workdirs
     from asmh.evals import deployment as D
+    from asmh.security.api import clock_problem
     if os.environ.get(D.DATA_PROTECTION_ENV):
         # phase 2 paid run 51758007523: the earlier steps of this dispatch (replay gate, scale preflight) and earlier
         # dispatches left plaintext working copies in the protected temporary root. This job holds the paid runner
@@ -1417,7 +1418,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None), owner_trust_of=owner_trust,
-                                   owner_clock=real_time)
+                                   owner_clock=real_time, clock_check=clock_problem)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied

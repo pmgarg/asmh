@@ -45,14 +45,17 @@ def test_what_a_trial_writes_is_sealed_under_the_day_it_was_really_written_on(li
     w.cp.clock.at = datetime(2026, 12, 12, 9, tzinfo=timezone.utc)
     machine = datetime(2027, 3, 12, 12, tzinfo=timezone.utc)
     if real:
-        w.dp.cipher.today = lambda: max(w.cp.clock.ts(), machine.timestamp())       # as the root composes it: the next test
+        w.dp.cipher.today = lambda: machine.timestamp()       # as the root composes it: the next test
     st = w.dp.artifact_store(w.trial)
     d = st.put(TEXT.encode(), data_class="PROMPT_TRACE")
     scope = w.dp.cipher.scope_of(st._path(d).read_bytes())
     assert scope == ("PROMPT_TRACE/d2027-03-12" if real else "PROMPT_TRACE/d2026-12-12")
-    w.cp.clock.at = machine + timedelta(days=1)                                       # the job, one day after it was written
+    now = [machine + timedelta(days=1)]                                               # the job, one day after it was written
+    w.cp.clock.at = now[0]
+    if real:
+        w.dp.cipher.today = lambda: now[0].timestamp()
     assert ((w.trial, scope) in w.dp.expiry.due()) is (not real)
-    w.cp.clock.at = machine + timedelta(days=90)
+    now[0] = w.cp.clock.at = machine + timedelta(days=90)
     assert (w.trial, scope) in w.dp.expiry.due()
 
 
@@ -65,8 +68,9 @@ def test_the_production_root_seals_by_the_machines_clock_when_the_plane_keeps_it
                  **({"owner_clock": lambda: machine} if given else {}))
     assert st.composed
     assert cp.data_protection.cipher.day_scope("PROMPT_TRACE") == ("PROMPT_TRACE/d2027-03-12" if given else "PROMPT_TRACE/d2026-12-12")
-    cp.clock.at = machine + timedelta(days=3)                                         # never a day the plane has already passed
-    assert cp.data_protection.cipher.day_scope("PROMPT_TRACE") == "PROMPT_TRACE/d2027-03-15"
+    cp.clock.at = machine + timedelta(days=3)                                         # one clock for everything about retention
+    dp, now = cp.data_protection, (machine if given else cp.clock.at).timestamp()
+    assert {f() for f in (dp.cipher.today, dp.kms.clock, dp.custody.clock, dp.store.clock, cp.maintenance(dp.project).clock)} == {now}
 
 
 def test_the_record_of_a_trial_says_when_it_really_ended_and_its_state_is_kept_from_then(tmp_path, lifecycle_signer, monkeypatch):  # noqa: F811
@@ -75,9 +79,9 @@ def test_the_record_of_a_trial_says_when_it_really_ended_and_its_state_is_kept_f
     t = _trial(Deployment(tmp_path), lifecycle_signer, outcome="DONE", now=ended)
     real = ContentExpiry.last
 
-    def last(self):
-        seen.update(real(self))
-        return real(self)
+    def last(self, *a):
+        seen.update(real(self, *a))
+        return real(self, *a)
     monkeypatch.setattr(ContentExpiry, "last", last)
     assert TR.read_record(t.state)["ended_at"] == ended.isoformat()
     t.run(now=lambda: ended + timedelta(hours=1), signer=lifecycle_signer, owner_trust_of=owner_register)

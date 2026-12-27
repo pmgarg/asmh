@@ -15,21 +15,22 @@ candidate is refused, with that reason, and repaired, when
 Not refused: the expected value of an assertion (a test of a product that masks such data; written there by mistake, the test itself
 fails). Whoever means the mark on any other such line writes it in two parts, or uses a placeholder of its own: the reason says so.
 
-What it trusts: the task's start commit from the caller's committed records, the candidate's git objects and the redactor of this
-process. LIMITS: a new file filled from a redacted view while the original stays as it was is not refused, because nothing is lost and
+What it trusts: the ids of the task's start commit and of the candidate from the caller's committed records, and the redactor of this
+process. The repository is the agent's: every object of both trees and of the history between them is hashed against its id (V-XE-01).
+LIMITS: a new file filled from a redacted view while the original stays as it was is not refused, because nothing is lost and
 the expected output of a masking product looks the same; a line whose words were all rewritten together with others is not
 recognised."""
 from __future__ import annotations
 
+import os
 import re
-import subprocess
 from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
 from asmh.context.api import SECRET_PATTERNS
-from asmh.core.api import AGENT_GIT_ENV, TreeRefused, Unavailable, agent_repository
+from asmh.core.api import GitObjects, TreeRefused, agent_repository
 from asmh.security.api import REDACTION_MARK, redact_text
 
 RUNTIME_MARK = "[asmh: redacted secret material]"
@@ -44,14 +45,6 @@ class _Value(NamedTuple):
     mark: str
     value: str
     line: str                       # as the model is shown it
-
-
-def _git(repo: Path | str, *args: str, ok: tuple[int, ...] = (0,)) -> str:
-    r = subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "-c", "core.quotePath=false", *args], capture_output=True,
-                       timeout=120, env=AGENT_GIT_ENV)
-    if r.returncode not in ok:
-        raise Unavailable(f"git {args[0]} failed: {r.stderr.decode('utf-8', 'replace')[:200]}")
-    return r.stdout.decode("utf-8", "surrogateescape")
 
 
 def _runtime_view(text: str) -> str:
@@ -109,51 +102,57 @@ def _swapped(old: str, new: str) -> dict[str, set[str]]:
     return out
 
 
-def _base(repo: Path | str, commit: str, base: str | None) -> str | None:
-    if base is not None:
-        found = _git(repo, "merge-base", base, commit, ok=(0, 1)).strip()
-        if found:
-            return found
-    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^1", ok=(0, 1)).strip() or None
+def _lines(text: str) -> Counter[str]:
+    return Counter(text.splitlines(keepends=True))
+
+
+def _earlier_name(new: str, oid: str, left: dict[str, tuple[str, str]], texts: dict[str, str]) -> str | None:
+    """The deleted file that a new one was made of: the same content, or else the one that shares the most lines, at least half of the
+    longer one's characters."""
+    same = [n for n, (_mode, o) in sorted(left.items()) if o == oid]
+    if same:
+        return same[0]
+    def shared(n: str) -> float:
+        return sum(len(line) * k for line, k in (_lines(new) & _lines(texts[n])).items()) / max(len(new), len(texts[n]), 1)
+    best = max(sorted(left), key=shared, default=None)
+    return best if best is not None and shared(best) >= 0.5 else None
 
 
 def marks_for_values(repo: Path | str, base: str | None, commit: str) -> list[tuple[str, str]]:
     """(file, mark) for each mark that stands in the tree of `commit` where the tree of `base` held a value which is gone. `base`: the
     commit the change began with; None: the commit before."""
-    start = _base(repo, commit, base)
-    if start is None:
-        return []
-    fields = _git(repo, "diff", "--name-status", "-z", "-M", "--no-ext-diff", start, commit, "--").split("\0")[:-1]
-    changes, i = [], 0
-    while i < len(fields):
-        status = fields[i][:1]
-        if status in "RC":
-            changes.append((fields[i + 1], fields[i + 2]))
-            i += 3
+    with GitObjects(repo) as g:
+        commit = g.resolve(commit)
+        if base is not None:
+            base = g.resolve(base)
+            start: str | None = g.fork(base, commit) or base          # no common history: against the start itself
         else:
-            changes.append((None if status == "A" else fields[i + 1], None if status == "D" else fields[i + 1]))
-            i += 2
-
-    def text(rev: str, name: str | None) -> str:
-        if name is None or _git(repo, "ls-tree", rev, "--", name)[:6] == "160000":           # a submodule has no text here
-            return ""
-        got = _git(repo, "cat-file", "blob", f"{rev}:{name}")
-        return "" if "\0" in got else got
-
-    new = {n: text(commit, n) for _o, n in changes if n is not None}
-    put = {n: _marked(t) for n, t in new.items() if REDACTION_MARK.search(t)}
-    if not put:
-        return []
-    old = {o: text(start, o) for o, _n in changes if o is not None}
-    before = {n: _marked(old[o]) for o, n in changes if o is not None and n in put}
+            start = next(iter(g.commit(commit).parents), None)
+        if start is None:
+            return []
+        trees = g.commit(start).tree, g.commit(commit).tree
+        was = {os.fsdecode(n): (mode, oid) for n, mode, oid in g.files(trees[0], trees[1])}
+        now = {os.fsdecode(n): (mode, oid) for n, mode, oid in g.files(trees[1], trees[0])}
+        new = {n: g.text(*f) for n, f in now.items()}
+        put = {n: _marked(t) for n, t in new.items() if REDACTION_MARK.search(t)}
+        if not put:
+            return []
+        old = {n: g.text(*f) for n, f in was.items()}
+    left = {n: f for n, f in was.items() if n not in now}
+    changes: list[tuple[str | None, str]] = []
+    for n in sorted(put):
+        o = n if n in was else _earlier_name(new[n], now[n][1], left, old)
+        left.pop(o or "", None)
+        changes.append((o, n))
+    before = {n: _marked(old[o]) for o, n in changes if o is not None}
     held = {o: _values(t) for o, t in old.items()}
     lost = Counter({v: sum(t.count(v.value) for t in old.values()) for vs in held.values() for v in vs})
     lost = Counter({v: n - sum(t.count(v.value) for t in new.values()) for v, n in lost.items()})
     gone = [v for v in +lost]
     out: list[tuple[str, str]] = []
     for o, n in changes:
-        if n not in put or not gone:
-            continue
+        if not gone:
+            break
         swapped = _swapped(old[o], new[n]) if o is not None else {}
         for line in put[n] - before.get(n, Counter()):
             if _expected_value(line):

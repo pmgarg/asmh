@@ -170,7 +170,7 @@ def _trial(dep, signer, *, outcome, reservation=RES, use=lambda cp, trial: None,
     store.close()
     with TR.lock_state(state):
         TR.finalize(state, reservation=reservation, outcome=outcome, charged_usd=0.0, project_id=trial, now=now or Clock().dt())
-    kw = dict(signer=None, owner_trust_of=owner_trust, checkout=None, encryption_status=dep.status)
+    kw = dict(signer=None, owner_trust_of=owner_trust, checkout=None, encryption_status=dep.status, clock_check=lambda: None)
     return SimpleNamespace(dep=dep, state=state, root=state.parent, trial=trial, kw=kw,
                            run=lambda **k: SM.maintain(state.parent, dep.config, **{**kw, **k}))
 
@@ -191,7 +191,8 @@ def _log(state):
 
 
 def test_a_trial_that_waits_is_copied_and_never_written_to(waiting):
-    """V-SA-02: the job's events, with today's time, moved the resumed trial's clock past its wall limit."""
+    """V-SA-02: the job's events, with today's time, moved the resumed trial's clock past its wall limit. What is past its period is
+    deleted all the same (owner choice G: test_retention_of_waiting_trials.py), but not without a signing service."""
     before, name = _log(waiting.state), waiting.state.name
     anchored = TR.log_anchor_of(waiting.state, RES).state().generation
     assert waiting.run()[name] == {"backup": "RAN"}
@@ -206,7 +207,7 @@ def test_a_trial_that_waits_is_copied_and_never_written_to(waiting):
     ran = waiting.run()
     assert "revoke.json" in ran[name]["owner_operations"] and SM.problems(ran) and (box / "revoke.json").exists()
     late = waiting.run(now=lambda: datetime.now(timezone.utc) + timedelta(days=4000))
-    assert "past their retention period" in late[name]["data_lifecycle"] and SM.problems(late) and _log(waiting.state) == before
+    assert "no signing service" in late[name]["data_lifecycle"] and SM.problems(late) and _log(waiting.state) == before
     assert TR.log_anchor_of(waiting.state, RES).state().generation == anchored                 # a resume compares it (CR-0070)
 
 
@@ -548,4 +549,6 @@ def test_the_paid_driver_judges_the_owners_files_by_the_machines_time_and_waits_
     monkeypatch.setattr(D, "compose_data_protection", compose_data_protection)
     K._data_protection({}, SimpleNamespace(cp=cp), SimpleNamespace(signer=None))
     assert abs((got["owner_clock"]() - datetime.now(timezone.utc)).total_seconds()) < 60 and got["owner_trust_of"] is K.owner_trust
+    from asmh.security.api import clock_problem
+    assert got["clock_check"] is clock_problem                                       # V-XE-03
     assert K.STANDING_JOB_WAIT_S == 60

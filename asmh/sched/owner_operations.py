@@ -67,7 +67,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, listing, new_id, thaw
 
 RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
@@ -122,7 +122,7 @@ class OwnerOperations:
         plane = dp is not None and project_id == dp.project
         if plane:
             self._show_status(d)
-        for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        for f in listing.entries(d, "*.json"):
             if f.name != QUESTIONS_FILE:
                 out.append(self._file(project_id, d, f)[1])
         if plane and out:
@@ -159,7 +159,19 @@ class OwnerOperations:
         names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
         there unapplied: nothing may be destroyed until it is gone."""
         dp, out = self.cp.data_protection, []
-        for f in sorted(self.dir.glob("prj_*/*.json")):
+        files: list[Path] = []
+        try:
+            boxes = listing.entries(self.dir, "prj_*")
+        except OSError as e:
+            return [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
+        for d in boxes:                                     # V-XE-02: what cannot be read is not empty
+            try:
+                files += listing.entries(d, "*.json")
+            except NotADirectoryError:
+                continue
+            except OSError as e:
+                out.append(f"{d.name}: waits: this directory cannot be read, so nobody knows whether a hold lies there: {e}")
+        for f in files:
             if f.name == QUESTIONS_FILE:
                 continue
             try:

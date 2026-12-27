@@ -83,7 +83,15 @@ class MaintenanceJobs:
             p = u.projections.get(f"record:{RECORD}", self.record_id(name))
         return (0, {}) if p is None else (p.version, thaw(p.data))
 
+    @staticmethod
+    def ahead(data: Mapping[str, Any], now: float) -> float:
+        """V-XE-03: by how many seconds the record of a job is dated after `now` (0: it is not): the clock was ahead when it ran."""
+        return max(0.0, *(float(data[k]) - now for k in ("started_at", "last_ok_started_at") if data.get(k) is not None), 0.0)
+
     def is_due(self, job: Job, data: Mapping[str, Any], now: float) -> bool:
+        ahead = self.ahead(data, now)
+        if ahead > (job.timeout_s if data.get("status") == "RUNNING" else 0.0):
+            return True                                                       # else the job was silent until that time comes
         if data.get("status") == "RUNNING":
             return now - float(data["started_at"]) >= job.timeout_s          # interrupted run: claim again
         if data.get("status") == "FAILED" or data.get("failing_since") is not None:    # or its question is not withdrawn yet
@@ -102,6 +110,11 @@ class MaintenanceJobs:
             now = self.clock()
             if not self.is_due(job, data, now):
                 continue
+            if self.ahead(data, now):
+                log.warning("maintenance job %s of project %s last ran %.0f s in the future: the clock was ahead; it runs now", name,
+                            self.project_id, self.ahead(data, now))
+                if data.get("failing_since") is not None:
+                    data = {**data, "failing_since": min(float(data["failing_since"]), now)}
             claim = {**data, "name": name, "status": "RUNNING", "started_at": now,
                      "runs": int(data.get("runs", 0)) + 1}
             try:

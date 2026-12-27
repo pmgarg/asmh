@@ -34,7 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import AsmhError  # noqa: E402
+from asmh.core.api import AsmhError, listing  # noqa: E402
 from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
 from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT  # noqa: E402
@@ -65,9 +65,10 @@ def _start(a):
     if (a.signer is None and a.signer_zone is None) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
         return None, None                              # no service named, or a volume is closed: the job says that and touches nothing
     projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
-    for db in sorted(Path(a.state_root).expanduser().glob(f"*/{SM.STORE_FILE}")):
+    for db in listing.entries(Path(a.state_root).expanduser(), "*"):
         try:
-            projects |= set(logged_projects(db))
+            if (db / SM.STORE_FILE).is_file():
+                projects |= set(logged_projects(db / SM.STORE_FILE))
         except (sqlite3.Error, AsmhError, OSError, ValueError):
             pass                                       # the job names the store and why it is refused
     if a.signer is not None:                           # clients/<identity>/ of asmh.security.signer_deploy
