@@ -76,6 +76,15 @@ def test_a_name_that_is_not_utf8_is_read_with_its_bytes_escaped(repo):
     assert host.file_reader(c)("a.txt") == b"a" and host.file_reader(c)("none") is None
 
 
+def test_a_name_with_a_carriage_return_is_that_name(repo):
+    """Read as text, Git's listing named another file: the changed file was in no tree."""
+    base = repo.commit({"a.txt": "a"})
+    c = repo.commit({"b\rc.txt": "x"})
+    host = GitHost(repo.path)
+    assert host.changed_paths(base, c) == ["b\rc.txt"]
+    assert host.file_reader(c)(host.changed_paths(base, c)[0]) == b"x"
+
+
 def test_a_product_file_moved_into_an_output_folder_is_a_change(repo):
     repo.commit({"asmh/x.py": "x = 1\n" * 20, "asmh/é.py": "y"})
     assert RE.provenance(repo.path)["asmh.dirty"] == "false"

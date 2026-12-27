@@ -355,17 +355,19 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
         shape = validate_design_compilation(content)
         errs += shape or DS.configuration_problems(content, phase=engine.deployed_phase)
         refusal = _stable_id("art", "design.refusal", ctx.run.run_id, ctx.idempotency_key)
-        codes: set[Any] = set()
+        unsaid: list[dict[str, str]] = []
         if not shape:                                # E2E-05: a contract its route cannot take as it is written
             with engine.store.read() as u:
                 view = ReadView(u)
                 texts = DS.approved_criterion_texts(view, ctx.run.project_id)
+                slips, unsaid = DS.contract_slips(content, criteria_texts=texts), DS.unsaid_words(content, criteria_texts=texts)
                 codes = {getattr(why, "code", None) for why in DS.open_slips(content, criteria_texts=texts)}
                 # V-RCA-01: asked often enough what the effect is: the design is recorded as it is and the owner is asked (capability_gaps)
-                if errs or not codes <= DS.UNSAID or not DS.unsaid_too_often(view, ctx.run.project_id, refusal):
-                    errs += DS.contract_slips(content, criteria_texts=texts)
+                if errs or not codes <= DS.UNSAID or not DS.unsaid_too_often(view, ctx.run.project_id, refusal, unsaid):
+                    only_words = not errs and codes and codes <= DS.UNSAID
+                    errs += [DS.say_it_again(view, ctx.run.project_id, refusal), *slips] if only_words else slips
         if errs:                                     # told in run: only the author can fix what the design binds
-            DS.record_design_refusal(engine, ctx.run.project_id, refusal, content, errs, unsaid=bool(codes & DS.UNSAID),
+            DS.record_design_refusal(engine, ctx.run.project_id, refusal, content, errs, unsaid=unsaid,
                                      run_id=ctx.run.run_id, actor=agent_of(ctx))
             raise ValidationError("; ".join(errs))
         with engine.store.read() as u:

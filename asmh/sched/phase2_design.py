@@ -533,7 +533,7 @@ class DesignCompiler:
         said, refusal = said_by_criterion(submitted), _stable(DS.DESIGN_REFUSAL, project_id, str(run_id), idempotency_key)
 
         def refuse(errs: list[str]) -> None:
-            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=False, run_id=str(run_id), actor=CONTROLLER)
+            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=[], run_id=str(run_id), actor=CONTROLLER)
             raise ValidationError("; ".join(errs))
         repo = self.repository_of(project_id)
         text, extracted = self._extract(project_id, submitted, repo)
