@@ -21,6 +21,7 @@ It decides nothing a guard decides: the K2 guards of A01/A02 (B), P02/P03/P05/P0
 committing transactions."""
 from __future__ import annotations
 
+import logging
 import math
 import random
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from typing import Any, Callable, Mapping
 import yaml
 
 from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, ReadView, evaluation_of, named_in, record_digest, thaw
-from asmh.evals.conductor import HumanDecision
+from asmh.evals.conductor import HumanDecision, unforeseen
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
 from asmh.sched.api import RESEARCH_PLAN, TASK_ENDED, approved_criteria, compilation_of, current_design_record, derive_coverage
@@ -175,6 +176,16 @@ class EvaluationOperator:
         self._acted: set[tuple[str, str]] = set()
 
     def decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
+        try:
+            return self._decide(approval)
+        except Exception as exc:  # noqa: BLE001
+            if not unforeseen(exc):
+                raise
+            # FR-08-1: a check that broke on this approval says nothing about it: never a yes or a no of the rule, a person decides
+            logging.getLogger("asmh.evals.operator").exception("the checks of approval %s raised", approval.get("id"))
+            return self._leave(approval, f"its checks could not be made ({type(exc).__name__}: {exc}): a person has to decide it"[:2000])
+
+    def _decide(self, approval: Mapping[str, Any]) -> HumanDecision | None:
         a = thaw(approval)
         kind, pid = a.get("kind"), a.get("project_id")
         with self.store.read() as u:

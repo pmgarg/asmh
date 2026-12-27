@@ -23,7 +23,7 @@ import dataclasses
 import hashlib
 import json
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
 from asmh.context.status_numbers import common_numbers
@@ -1133,7 +1133,8 @@ class TaskContext:
                 items += [CandidateItem("RESEARCH_NOTE", ref, text, "SPEC", pinned=True) for ref, text in self.research_findings(task)]
             if kind != "VERIFICATION_JOB":
                 items += self._owner_answers(u, pid, kind, task)
-            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task), self._approved_text(u, pid))
+            approved = self._approved_text(u, pid)
+            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task), approved)
             items += rework
             items += self._id_references(u, run, task, role, kind)
             if kind == "ELICITATION":
@@ -1152,7 +1153,7 @@ class TaskContext:
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
         if scanned:
-            self._refuse_leaks(pid, scanned)
+            self._refuse_leaks(pid, scanned, approved)
             if self.scan_evidence is not None:
                 self.scan_evidence(run, dict(self.last_scan or {}))
         h = hashlib.sha256(str(run.get("id") or run.get("run_id") or "").encode() + b"\0" + pid.encode()).digest()
@@ -1185,10 +1186,17 @@ class TaskContext:
 
     @staticmethod
     def _approved_text(u, pid: str) -> list[str]:
-        """What the project's APPROVED requirements say: the only text that makes a protected test's words public."""
+        """What the project's APPROVED requirements say, and what those said that a newer version replaced (Q04 replaces only an approved
+        one): the only text that makes a protected test's words public. As the items show it (JSON) and in plain words."""
+        def words(v: Any) -> Iterator[str]:
+            if isinstance(v, str):
+                yield v
+            for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+                yield from words(x)
         keys = ("title", "statement", "target", "acceptance_criteria", "criteria", "prohibitions", "clarifications")
-        return [_json({k: thaw(p.data).get(k) for k in keys if p.data.get(k)}) for p in u.projections.list("requirement")
-                if p.data.get("project_id") == pid and p.state == "APPROVED"]
+        said = [{k: thaw(p.data).get(k) for k in keys if p.data.get(k)} for p in u.projections.list("requirement")
+                if p.data.get("project_id") == pid and p.state in ("APPROVED", "SUPERSEDED")]
+        return [t for d in said for t in (_json(d), *words(d))]
 
     def _protected(self, pid: str) -> ProtectedMaterial:
         """The protected material of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""
@@ -1201,8 +1209,8 @@ class TaskContext:
                           "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
         return got
 
-    def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
-        """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
+    def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem], approved: Sequence[str]) -> None:
+        """``approved``: ``_approved_text`` of the project. Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
         QA reference criteria, hidden grader data; plane_protected_of builds it from the plane). Checkpoint 13 C4: the
         port is required for every task kind but VERIFICATION_JOB; without it no worker context is built at all."""
         if self.protected_of is None:
@@ -1212,9 +1220,10 @@ class TaskContext:
         protected = self._protected(pid)
         if not protected:
             return
-        # public = what an APPROVED requirement itself says (a test shares its criterion's words); never the request
-        # or a DRAFT, which anyone could have written to launder protected text into a context (checkpoint 13 C4)
-        public = [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
+        # public = what an APPROVED requirement of the project says (a test shares its criterion's words), also one this task does not
+        # name (FR-13-8: its sentence stands in the request too); never the request itself or a DRAFT, which anyone could have written
+        # to launder protected text into a context (checkpoint 13 C4)
+        public = [*approved] + [i.text for i in items if i.kind == "REQUIREMENT" and i.ref.startswith("requirement/")
                   and "[state: APPROVED]" in i.text.split("\n", 1)[0]]
         leaks = protected.leaks({i.ref: i.text for i in items}, public)
         if leaks:
