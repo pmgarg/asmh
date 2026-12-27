@@ -360,7 +360,7 @@ class MicrovmSession(_Session):
         self._lst.close()
         self._vm.end()
         self._door.join(5)
-        shutil.rmtree(self._vm.dir, ignore_errors=True)
+        workdirs.remove_tree(self._vm.dir)
 
 
 @dataclass
@@ -498,7 +498,7 @@ class MicrovmEngine:
             os.chmod(store, 0o400)
             return store, MV.sha256_file(store), configs
         except BaseException:
-            shutil.rmtree(d, ignore_errors=True)
+            workdirs.remove_tree(d)
             raise
 
     def open(self, images: Iterable[str] = ()) -> MicrovmSession:
@@ -518,7 +518,7 @@ class MicrovmEngine:
                 vm.end()
                 raise
         except BaseException:
-            shutil.rmtree(d, ignore_errors=True)
+            workdirs.remove_tree(d)
             raise
 
 

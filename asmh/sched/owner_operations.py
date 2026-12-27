@@ -231,7 +231,7 @@ class OwnerOperations:
         asks = {k: v for k, v in asks.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
-        if (rows or asks) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+        if (rows or asks) and not f.is_file() or f.is_file() and f.read_bytes() != text.encode("utf-8"):
             d.mkdir(parents=True, exist_ok=True)
             write_text_atomic(f, text)
 

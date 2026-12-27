@@ -253,16 +253,16 @@ class Broker(_Zone):
 
     def report(self, booked: Mapping[str, Any]) -> dict:
         """The broker's books of the whole trial beside the trial's own (`booked`: tests/dev/trial_accounting.provider_total). They agree
-        when nothing was spent outside the trial's sessions and the broker's figure lies between what the trial booked and that without
+        when no session but the trial's own made a call, however small (V-ZC-04), and the broker's figure lies between what the trial booked and that without
         its calls of unknown end, which it books at their highest price while the broker may have seen what they really cost (V-XA-07)."""
         s = self.status()
         spent = s["spent_by_session"]
         own = sum(spent.get(i, 0.0) for i in self.mine.ids)
-        foreign = sum(spent.values()) - own
+        foreign = {i: usd for i, usd in spent.items() if i not in self.mine.ids}
         upper, unsure, eps = booked["upper_usd"], booked["uncertain_usd"], 5e-6 * max(1, booked["calls"])
         return {"service_uid": self.session.uid, "calls": s["calls"], "own_sessions": list(self.mine.ids), "spent_usd": round(own, 6),
-                "not_by_this_trial_usd": round(foreign, 6), "booked_usd": round(upper, 6), "uncertain_usd": round(unsure, 6),
-                "agrees": foreign < eps and upper - unsure - eps <= own <= upper + eps}
+                "foreign_sessions": sorted(foreign), "not_by_this_trial_usd": round(sum(foreign.values()), 6), "booked_usd": round(upper, 6), "uncertain_usd": round(unsure, 6),
+                "agrees": not foreign and upper - unsure - eps <= own <= upper + eps}
 
 
 def zones_deployed() -> bool:

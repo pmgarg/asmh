@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -101,39 +100,38 @@ def size_problem(image: Path, tree: dict[bytes, tuple[str, int]]) -> str:
     return f"files larger than the {size >> 20} MB of its drive" if sum(n for _kind, n in tree.values()) > size else ""
 
 
-def _on_host(root: Path) -> dict[bytes, tuple[str, int]]:
+def _on_host(root: Path) -> tuple[dict[bytes, tuple[str, int]], dict[bytes, int]]:
+    """What the copy holds; and all of it is opened to its owner. A program in the VM may have closed files and folders against itself.
+    The caller is an ordinary user, who could neither read, move nor remove them; Git records none of these mode bits. The second
+    result: the modes that were changed, as they were."""
     out: dict[bytes, tuple[str, int]] = {}
+    was: dict[bytes, int] = {}
+
+    def open_to_owner(at: bytes, name: bytes, mode: int, need: int) -> None:
+        if mode & need != need:
+            was[name] = mode
+            os.chmod(at, mode | need)
 
     def folder(at: bytes, rel: bytes) -> None:
-        mode = stat.S_IMODE(os.lstat(at).st_mode)
-        if mode & 0o500 != 0o500:                       # a folder its owner closed is read too, and closed again
-            os.chmod(at, mode | 0o700)
+        open_to_owner(at, rel.rstrip(b"/"), stat.S_IMODE(os.lstat(at).st_mode), 0o700)
         for e in os.scandir(at):
             st = e.stat(follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
                 out[rel + e.name] = ("dir", 0)
                 folder(e.path, rel + e.name + b"/")
+            elif stat.S_ISLNK(st.st_mode):
+                out[rel + e.name] = ("link", 0)
             else:
-                out[rel + e.name] = ("link", 0) if stat.S_ISLNK(st.st_mode) else ("file", st.st_size)
-        if mode & 0o500 != 0o500:
-            os.chmod(at, mode)
+                out[rel + e.name] = ("file", st.st_size)
+                if stat.S_ISREG(st.st_mode):
+                    open_to_owner(e.path, rel + e.name, stat.S_IMODE(st.st_mode), 0o400)
     folder(os.fsencode(root), b"")
-    return out
+    return out, was
 
 
-def move(p: Path, dest: Path) -> None:
-    """``p`` to ``dest`` with everything it holds; a read-only folder too (renaming one needs its owner's write bit)."""
-    mode = stat.S_IMODE(p.lstat().st_mode)
-    closed = p.is_dir() and not p.is_symlink() and mode & 0o700 != 0o700
-    if closed:
-        p.chmod(mode | 0o700)
-    shutil.move(str(p), dest)
-    if closed:
-        Path(dest).chmod(mode)
-
-
-def dump_tree(image: Path, path: str, dest: Path) -> None:
-    """Copy what the drive's folder ``path`` holds into the new folder ``dest``, or raise ValidationError."""
+def dump_tree(image: Path, path: str, dest: Path) -> dict[bytes, int]:
+    """Copy what the drive's folder ``path`` holds into the new folder ``dest``, open to its owner, or raise ValidationError.
+    Returns the modes, by name, of what had to be opened for that."""
     dest = Path(dest)
     if re.search(r'[\s"\\<>]', f"{path}{dest}"):
         raise ValidationError("the drive's folder and the destination are the caller's own plain paths")
@@ -143,20 +141,21 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
     dest.mkdir()
     name = path.rstrip("/").rsplit("/", 1)[-1]
     _debugfs(image, f"rdump {path} {dest}")
-    if name:                                            # debugfs makes the folder itself, except for the root
-        inner = dest / name
-        if not inner.is_dir():
-            raise ValidationError(f"{path} was not copied")
-        for p in list(inner.iterdir()):
-            p.rename(dest / p.name) if p.name != name else p.rename(dest / f"{name}.asmh-tmp")
-        inner.rmdir()
-        if (dest / f"{name}.asmh-tmp").exists():
-            (dest / f"{name}.asmh-tmp").rename(dest / name)
-    have = _on_host(dest)
+    copied = dest / name                                # debugfs makes the folder itself, except for the root
+    if not copied.is_dir():
+        raise ValidationError(f"{path} was not copied")
+    have, was = _on_host(copied)
+    if name:
+        top = dest / f".asmh-top-{os.urandom(6).hex()}"  # it may hold an entry of its own name
+        copied.rename(top)
+        for p in list(top.iterdir()):
+            p.rename(dest / p.name)
+        top.rmdir()
     if have != want:
         wrong = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))
         raise ValidationError(f"the copy of {path} is not what the drive holds: {len(wrong)} of {len(want)} entries differ, "
                               f"for example {wrong[0].decode('utf-8', 'replace')[:120]!r}")
+    return was
 
 
-__all__ = ["MadeOfHoles", "NoFolder", "dump_tree", "listing", "move", "size_problem"]
+__all__ = ["MadeOfHoles", "NoFolder", "dump_tree", "listing", "size_problem"]

@@ -467,6 +467,10 @@ def test_a_log_line_cut_by_a_crash_does_not_stop_the_signer(root):
     _signs(two.answer)
     assert _counts(two) == {one.answer["session"]: 1, two.answer["session"]: 1} and len(log.read_text().splitlines()) == 2
     s.close()
+    s = Z.start_signer(path)                                              # and the next start finds nothing torn in the middle
+    three = ServiceSession("signer", ask, doc=doc)
+    assert _counts(three) == {one.answer["session"]: 1, two.answer["session"]: 1}
+    s.close()
     log.write_bytes(whole[:40] + b"\n" + whole)
     with pytest.raises(Unavailable, match="line 1 of the signature log"):
         Z.start_signer(path)

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,6 +117,139 @@ def test_subordinate_ids_are_nobody_elses():
 def test_the_check_reads_what_the_controllers_docker_says(said, why):
     got = S.engine_problems(said + "\n", "/s")
     assert got == [] if why is None else len(got) == 1 and why in got[0], got
+
+
+# ------------------------------------------------------------------------------------------------ keys on the custody volume
+ME = pwd.getpwuid(os.geteuid())
+
+
+class Steps(S.Steps):
+    """The runner's `update-keys` is noted, not run."""
+
+    def __init__(self):
+        super().__init__(dry=False)
+        self.ran = []
+
+    def run(self, *argv, **kw):
+        self.ran.append([str(x) for x in argv])
+
+
+@pytest.fixture
+def custody(tmp_path, monkeypatch):
+    """A deployment on a custody directory. Where this runs as root the signer and the controller are other user ids."""
+    signer = 64999 if ME.pw_uid == 0 else ME.pw_uid
+    runner = 64998 if ME.pw_uid == 0 else ME.pw_uid
+    users = {S.SERVICES["signer"]: signer, S.CONTROLLER: signer}
+    monkeypatch.setattr(S, "pwd", SimpleNamespace(struct_passwd=pwd.struct_passwd, getpwnam=lambda n: pwd.struct_passwd((n, "x", users[n], users[n], "", "/", "")),
+                                                  getpwuid=lambda u: pwd.struct_passwd(("runner", "x", u, u, "", "/home/runner", ""))))
+    c = tmp_path / "custody"
+    c.mkdir()
+    for f in S.WRAPPING_KEYS.values():
+        (c / f).write_bytes(os.urandom(32))
+        (c / f).chmod(0o644)
+        os.chown(c / f, runner, runner)
+    doc = S.document(runner, c, tmp_path / "data", total_usd=20.0, max_run_usd=5.0, owners=[])
+    monkeypatch.setattr(S, "ETC", tmp_path)
+    monkeypatch.setattr(S, "installed", lambda: json.loads((tmp_path / "zones.json").read_text()))
+    (tmp_path / "zones.json").write_text(json.dumps(doc))
+    return SimpleNamespace(dir=c, signer=signer, runner=runner, root=tmp_path, take=lambda do: S.take_wrapping_keys(SimpleNamespace(config=None), do))
+
+
+def test_the_wrapping_keys_become_the_signers_after_they_were_brought_up_to_date(custody):
+    assert custody.runner == custody.signer or S.signer_holds_the_keys(custody.dir) is False
+    do = Steps()
+    custody.take(do)
+    (argv,) = do.ran
+    assert argv[:3] == ["runuser", "-u", "runner"] and argv[-3:] == ["update-keys", "--config", "/home/runner/.config/asmh/data-protection.json"]
+    for f in S.WRAPPING_KEYS.values():
+        st = (custody.dir / f).stat()
+        assert (st.st_uid, st.st_mode & 0o777) == (custody.signer, 0o600)
+    said = json.loads((custody.root / "zones.json").read_text())["signer"]["key_files"]
+    assert said == {n: str(custody.dir / f) for n, f in S.WRAPPING_KEYS.items()} and S.signer_holds_the_keys(custody.dir) is True
+    assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], wrapping=True)["signer"]["key_files"] == said
+
+
+@pytest.mark.skipif(ME.pw_uid != 0, reason="another user's files")
+def test_the_keys_of_a_recovery_are_given_to_the_signer_again(custody):
+    """`recover-keys` with sudo leaves root's files; one was handed over before the step was cut off."""
+    first, second = S.WRAPPING_KEYS.values()
+    os.chown(custody.dir / first, custody.signer, custody.signer)
+    os.chown(custody.dir / second, 0, 0)
+    with pytest.raises(S.Refused, match="run `wrapping-keys` again"):
+        S.signer_holds_the_keys(custody.dir)
+    do = Steps()
+    custody.take(do)
+    assert do.ran == [] and S.signer_holds_the_keys(custody.dir) is True
+
+
+@pytest.mark.parametrize("how", ["absent", "a link", "a second name", "short", "somebody else's", "a folder"])
+def test_only_the_key_files_themselves_are_given_away(custody, how):
+    """The runner's user can write beside them: a name that leads elsewhere gives nothing away, and neither key changes hands."""
+    f, other = custody.dir / "kms-custodian.key", custody.root / "other"
+    other.write_bytes(b"x" * 32)
+    before = other.stat().st_uid
+    if how == "short":
+        f.write_bytes(b"x")
+    elif how == "somebody else's":
+        if ME.pw_uid != 0:
+            pytest.skip("another user's files")
+        os.chown(f, 1, 1)
+    else:
+        f.unlink()
+        if how == "a link":
+            f.symlink_to(other)
+        elif how == "a second name":
+            os.link(other, f)
+        elif how == "a folder":
+            f.mkdir()
+    do = Steps()
+    with pytest.raises(S.Refused, match="kms-custodian.key"):
+        custody.take(do)
+    assert do.ran == [] and other.stat().st_uid == before and (custody.dir / "kms-wrapping.key").stat().st_uid == custody.runner
+    assert "key_files" not in json.loads((custody.root / "zones.json").read_text())["signer"]
+
+
+def test_the_controllers_key_is_made_once_and_never_replaced(custody):
+    at, state = custody.dir / "asmh-verification-controller/seal.key", custody.root / "state"
+    at.parent.mkdir()
+    S.make_seal_key(at, state, Steps())
+    key = at.read_bytes()
+    assert len(key) == 32 and at.stat().st_mode & 0o777 == 0o600 and at.stat().st_uid == custody.signer
+    (state / "kms").mkdir(parents=True)
+    (state / "kms/kms.sqlite").touch()
+    S.make_seal_key(at, state, Steps())
+    assert at.read_bytes() == key
+    at.unlink()
+    with pytest.raises(S.Refused, match="put it back from your backup"):
+        S.make_seal_key(at, state, Steps())
+    assert not at.exists()
+
+
+def test_an_install_keeps_the_owners_retention_periods(custody, monkeypatch):
+    """Also the install for another commit, for which `installed()` refuses."""
+    monkeypatch.setattr(S, "installed", lambda: pytest.fail("compares the commits"))
+    doc = json.loads((custody.root / "zones.json").read_text())
+    S.keep_periods(doc)
+    assert "retention_days" not in doc["controller"]
+    (custody.root / "zones.json").write_text(json.dumps({**doc, "controller": {**doc["controller"], "retention_days": {"TEST_DATA": 730}}}))
+    S.keep_periods(doc)
+    assert doc["controller"]["retention_days"] == {"TEST_DATA": 730}
+    (custody.root / "zones.json").write_text(json.dumps({"signer": {}}))
+    S.keep_periods(fresh := document())
+    assert "retention_days" not in fresh["controller"]
+    for broken in ("", "[]", "{"):
+        (custody.root / "zones.json").write_text(broken)
+        with pytest.raises(S.Refused, match="retention periods in it are not known"):
+            S.keep_periods(document())
+    (custody.root / "zones.json").unlink()
+    S.keep_periods(fresh := document())
+    assert "retention_days" not in fresh["controller"]
+
+
+def test_the_controller_waits_for_both_volumes():
+    text = S.unit("controller", document())
+    assert "RequiresMountsFor=/srv/asmh/data/asmh-verification-controller /srv/asmh/custody/asmh-verification-controller\n" in text
+    assert text.count("ReadWritePaths=") == 1 and "ReadWritePaths=/srv/asmh/data/asmh-verification-controller\n" in text
 
 
 def test_a_checkout_that_moved_on_is_not_started(tmp_path, monkeypatch):

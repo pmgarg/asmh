@@ -321,7 +321,7 @@ def _canary_dir(d: Path, ws: Path) -> Path:
     if at.is_symlink() or at.is_file():
         at.unlink()
     elif at.exists():
-        shutil.rmtree(at)
+        workdirs.remove_tree(at)
     at.mkdir()
     d.mkdir()
     return d
@@ -386,7 +386,7 @@ def _with_original_tests(workspace: Path, start: Path, targets: list[str], ws: P
         if at.is_symlink() or at.is_file():
             at.unlink()
         elif at.is_dir():
-            shutil.rmtree(at)
+            workdirs.remove_tree(at)
         if (start / rel).is_dir():
             shutil.copytree(start / rel, at, symlinks=True)
         elif (start / rel).is_file():
