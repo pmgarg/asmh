@@ -119,11 +119,14 @@ _THEN = re.compile(r"(?:[:;]|\s[-–—]+\s|\bthen\b)|(?<=\w)\s+(?=" + _DO + r"\
                    r"|(?<=\w)\s+(?=(?:the (?:service|system|app|application|server|api|page|program|response|request)|it|we|you|they)"
                    r"\s+" + _AUX + r"\b)", re.IGNORECASE)
 # a negated modifier of the subject or of a refused object: "a note that does not exist", "a request without a token"
-_MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:\w+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
+# or whose list of cases ends in one: "a request whose `a` is missing, empty or not an integer"
+_MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+){0,3}?(?:is|are|was|were|has|have|had)\s+(?:[\w\u00a4-]+,?\s+){1,12}?(?:or|and)\s+"
+                       r"(?:not|no|never|without)|(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
                        r"|would|should|may|must)\s+(?:not|never|no)|cannot|never|\w+n['’]t|contains? no|carr(?:y|ies) no)|without|"
                        r"with (?:no|neither)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
                        r"(?<!must )(?<!may )(?<!can )(?<!should )(?<!shall )(?<!will )(?<!has )(?<!have )(?<!and )(?<!but )(?<!, )"
                        r"not (?=\w+(?:ed|in|ing|able|own|sent|set)\b))\b", re.IGNORECASE)
+_ENDPOINT = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[/\u00a4]\S*")
 _IMPERATIVE = re.compile(r"^\W*(?:" + _DO + r"|build|make|provide|support|let|allow|include|put|render|export|play|track|"
                          r"record|calculate|convert)\b", re.IGNORECASE)
 # limits: a comparator before the number ("shorter than 12", "at most 10") or after it ("12 or more")
@@ -319,7 +322,8 @@ def _reading(text: str) -> _Reading:
     mods = []
     while (x := _MODIFIER.search(main)) is not None:
         before, own = main[:x.start()], re.compile(r"\s*\w+").match(main, x.end())
-        subject = before.strip() and not _FINITE.search(before) and not _IMPERATIVE.match(before)
+        plain = _ENDPOINT.sub("\u00a4", before)             # "GET /add with ..." starts with a name, not with a verb
+        subject = before.strip() and not _FINITE.search(plain) and not _IMPERATIVE.match(plain)
         then = _FINITE.search(main, own.end() if own else x.end())
         comma = re.compile(r",\s").search(main, x.end())
         if not before.strip(" ,"):                         # "Without a token, the service answers 401"
@@ -638,10 +642,18 @@ def _said(text: str) -> list[_Said]:
     return out
 
 
+_CASES = re.compile(r"(?P<head>\S*\s*\b(?:is|are|was|were)\s+)(?P<cases>[^.;:]*?(?:,|\bor\b)[^.;:]*?\b(?:not|no|never|without)\b[^.;:,]*)", re.IGNORECASE)
+
+
+def _each_case(text: str) -> str:
+    """"a is missing, empty or not an integer" is three cases, and only the last one is said with a "not"."""
+    return _CASES.sub(lambda m: "; ".join(m["head"] + c for c in re.split(r",\s*(?:or\s+)?|\s+or\s+", m["cases"]) if c.strip()), text)
+
+
 def _opposite_words(wanted: str, stated: str) -> bool:
     """`stated` affirms what `wanted` denies, or denies what it affirms, and nowhere says the same as it."""
     worse = same = False
-    for w in _said(wanted):
+    for w in _said(_each_case(wanted)):
         for x in _said(stated):
             bare = bool(w.bare & x.bare and (w.words & x.words or "$" in wanted and "$" in stated))
             if w.denied:
