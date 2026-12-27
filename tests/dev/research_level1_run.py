@@ -31,7 +31,7 @@ from asmh.research import api as R
 from asmh.sched.phase2_research import ResearchSettings
 from asmh.security.api import GatewayConfig, ModelGateway, Price
 from tests.dev import test_integration_flow as IF
-from tests.dev.owner_protocol import owner_signed_protocol
+from tests.dev.owner_paid_tool import require_owner
 from tests.dev.phase2_research_world import QA, Plane
 from tests.dev.research_world import DictTransport
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -81,7 +81,7 @@ class Model:
     def __init__(self):
         assert 0 < BUDGET <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
         assert os.environ["ASMH_LEDGER_RUN"], "a paid run names its ledger reservation"
-        owner_signed_protocol(os.environ["ASMH_LEDGER_RUN"])         # owner decision EV2-09: no paid run without the owner's signature for it
+        require_owner("research_level1_run", os.environ["ASMH_LEDGER_RUN"])      # owner decisions 4 and 21: the protocol and the data, signed for it
         key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
         assert key.is_file(), "the model key file is missing"
         self.gw = ModelGateway(GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID])}, BUDGET,

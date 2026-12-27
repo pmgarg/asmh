@@ -255,6 +255,19 @@ def test_a_link_out_of_the_tree_refuses_the_candidate_and_never_ends_the_worker(
         f.host.export_tree(tree, f.wc.parent / "x")
 
 
+@needs_grader
+def test_a_repository_that_is_refused_itself_refuses_the_candidate_and_never_ends_the_worker(flow):  # noqa: F811
+    """V-VA-07: nobody can say which tree the commit has: a FAIL of the candidate with the reason, once, never an exception of the verifier."""
+    f = flow(nfrs=[LINES])
+    for g in (f.wc / ".git", f.host.repo):
+        (g / "refs" / "heads" / "elsewhere").symlink_to("/etc")
+    (act,) = [a for _ in range(6) for a in f.verify()]
+    assert (act["action"], act["run_outcome"], act["route"]["action"]) == ("T12_REFUSED", "FAIL", "T13"), act
+    with f.p.eng.store.read() as u:
+        said = str([r.data for r in u.projections.list(f"record:{REPORT_RECORD}")])
+    assert "link" in said and f.p.proj("task", f.task).state == "FAILED_RETRYABLE", said
+
+
 # ------------------------------------------------------------------------------------------------ files
 @pytest.mark.parametrize("name,text", [
     ("LICENSE-MIT", "Permission is hereby granted, free of charge, to any person; subject to:\n"), ("LICENSE.Apache-2.0", "x\n"), ("NOTICE", "x\n"),

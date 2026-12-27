@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, record_digest
+from asmh.core.api import ValidationError, bytes_digest, check_expiry, key_counts, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
 from asmh.core.api import workdirs
@@ -192,7 +192,7 @@ def review_sign(root: Path, *, reviewer: str, signer: CosignKeySigner, trust: Po
         raise BundleRefused(f"the statement names reviewer {pred.get('reviewed_by')!r}, not {reviewer!r}")
     if pred.get("author") == reviewer:
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
-    mine = trust.entries.get(signer.keyid)
+    mine = trust.current().get(signer.keyid)
     if mine is None or mine.principal != reviewer or mine.kind != "human" or SECURITY_APPROVER not in mine.roles:
         raise BundleRefused("the reviewer's key is not registered to this human with role security_approver")
     try:
@@ -215,6 +215,12 @@ class SignerEntry:
     principal: str
     kind: str                  # human | service
     roles: frozenset[str]
+    status: str = "ACTIVE"              # ACTIVE | REVOKED; a record that names none is an active key
+    expires_at: str | None = None       # UTC, where the owner gave the key an end
+
+    def counts(self) -> bool:
+        """The rule every register of people's keys follows (asmh.core.signer_keys), asked at each use: a key may end while a process runs."""
+        return key_counts({"status": self.status, "expires_at": self.expires_at})
 
 
 @dataclass(frozen=True)
@@ -228,7 +234,11 @@ class PolicyTrust:
         from asmh.security.api import key_id
         out = {}
         for r in records:
-            e = SignerEntry(r["keyid"], r["public_key_pem"], r["principal"], r["kind"], frozenset(r.get("roles", [])))
+            check_expiry({"key_id": r["keyid"], **r})
+            e = SignerEntry(r["keyid"], r["public_key_pem"], r["principal"], r["kind"], frozenset(r.get("roles", [])),
+                            r.get("status", "ACTIVE"), r.get("expires_at"))
+            if e.status not in ("ACTIVE", "REVOKED"):
+                raise ValidationError(f"policy signer {e.principal}: status must be ACTIVE or REVOKED, not {e.status!r}")
             if key_id(e.public_key_pem) != e.keyid:
                 raise ValidationError(f"policy signer {e.principal}: keyid does not match the public key")
             if e.kind not in ("human", "service"):
@@ -244,8 +254,12 @@ class PolicyTrust:
     def from_file(cls, path: Path) -> "PolicyTrust":
         return cls.from_records(json.loads(Path(path).read_text("utf-8")).get("signers", []))
 
+    def current(self) -> dict[str, SignerEntry]:
+        """The entries whose key counts now. `entries` keeps the revoked and expired ones for the register's own checks only."""
+        return {k: e for k, e in self.entries.items() if e.counts()}
+
     def keys(self) -> dict[str, str]:
-        return {k: e.public_key_pem for k, e in self.entries.items()}
+        return {k: e.public_key_pem for k, e in self.current().items()}
 
 
 # ---------------------------------------------------------------------------------------------------- loaded bundle
