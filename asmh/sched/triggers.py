@@ -29,7 +29,8 @@ same advance (cycle guard).
 * the release path (P12 onwards) stays with its own controller and is refused at run time until phase 4;
 * the project does not move on to a state in which one of its unfinished tasks could never run again (`left_behind`): the report of a
   discovery is approved while its run still works, and when that run was then lost, its task stood BLOCKED for good and the trial
-  could never end (KVM run 52094790818, a restart in that moment; a failed run that is retried is the same);
+  could never end (KVM run 52094790818, a restart in that moment; a failed run that is retried is the same). A discovery task that would
+  only write again what the owner has approved is cancelled instead (`_written_and_approved`);
 * each firing uses an idempotency key derived from (transition, entity, version): a repeated advance after a crash
   replays instead of firing twice.
 
@@ -56,6 +57,7 @@ LEFT_REQUIREMENTS = ("P03", "P04")
 CHANGED = {"SUPERSEDED": "Q04", "WITHDRAWN": "Q05"}      # requirement state -> the transition that ended it
 TASK = {"SUSPENDED": ("T11", "T22")}
 MAX_ROUNDS = 25
+UNLEASED = ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE")
 DONE = ("SUCCEEDED", "CANCELLED", "INVALIDATED")            # what the completion of an increment counts as done
 
 
@@ -66,6 +68,7 @@ class TriggerRouter:
     def advance(self, project_id: str) -> list[tuple[str, str, str]]:
         """Fire every enabled condition-triggered transition of the project until none is enabled.
         Returns [(machine, entity id, transition id)] in firing order."""
+        self._written_and_approved(project_id)
         fired: list[tuple[str, str, str]] = []
         left: set[tuple[str, str, str]] = set()          # (machine, id, state) each entity has left in this advance
         for _ in range(MAX_ROUNDS):
@@ -74,6 +77,24 @@ class TriggerRouter:
                 return fired
             fired.append(step)
         return fired                     # bounded: a non-converging loop is the convergence monitor's to report
+
+    def _written_and_approved(self, project_id: str) -> None:
+        """The owner approved the current discovery report and the run that wrote it was lost or failed after it: a new run would write
+        another report, and the owner would be asked again for what is approved (the first baseline names that approval). So the task is
+        cancelled, by the scheduler as every other asked cancellation, and the project moves on."""
+        with self.engine.store.read() as u:
+            pj = u.projections.get("project", project_id)
+            tasks = u.projections.list("task")
+        if pj is None or pj.state != "DISCOVERY" or \
+                self.engine.check(Command("project", project_id, "P02", pj.version, ROUTER, f"trigger:P02:{project_id}:{pj.version}", project_id)):
+            return
+        for t in left_behind(self.engine.k2, tasks, project_id, pj.state, "P02"):
+            if t.state in UNLEASED and not t.data.get("cancel_requested"):
+                try:
+                    self.engine.record_data("task", t.entity_id, {"cancel_requested": True, "cancel_reason": "its discovery report is approved"},
+                                            expected_version=t.version, project_id=project_id, actor=ROUTER, note="cancel: report approved")
+                except AsmhError:        # leased meanwhile: the project waits for it
+                    continue
 
     def _one(self, project_id: str, left: set) -> tuple[str, str, str] | None:
         for machine, entity_id, tid, version, state in self._candidates(project_id):

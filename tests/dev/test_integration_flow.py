@@ -1731,7 +1731,8 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     p.clock.advance(hours=1)
     p.leases.reap()                                                          # lost: in REQUIREMENTS its task could never run again
     assert p.state("task", disc.entity_id) == "READY" and adv() == []
-    p.fire("task", disc.entity_id, "T18")
+    p.tick()                                                                 # its report is approved: no new run writes another
+    assert p.state("task", disc.entity_id) == "CANCELLED"
     assert adv() == ["P02"] and p.state("project", p.prj) == "REQUIREMENTS"
     p.tick()
     rid, spec = approved_requirement(p, p.task_of("ELICITATION"))
@@ -4573,6 +4574,41 @@ def test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_af
         assert r["state"] == "SETTLED" and r["actual"]["cost_usd"] == 0.05 and r["recovered"]
         assert acc["spent"]["cost_usd"] >= spent0 + 0.05 and acc["reserved"]["cost_usd"] == 0 and not open_
         assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+    finally:
+        ev2.close()
+        s2.close()
+
+
+@needs_grader
+def test_a_run_lost_after_its_discovery_report_does_not_keep_the_trial_from_ending(evidence, base_registry, tmp_path,
+                                                                                    producer, verifier):  # noqa: F811
+    """KVM run 52094790818: the process died after the discovery report was committed and before its run ended. After the restart the
+    owner says yes while that run still holds its lease: the project waits for the task, which is cancelled once its run is lost (no second
+    report, no second question), and the trial ends DONE.
+    Before, the project moved on, the task could never run again, and the trial ended STALLED with everything else done."""
+    died = []
+
+    def discovery(p, t):
+        yield from TRIAL_SCRIPT["DISCOVERY"](p, t)
+        if not died:
+            died.append(t.entity_id)
+            raise _Died("process died after the report")
+    db, work = tmp_path / "trial.db", tmp_path / "w"
+    script = {**TRIAL_SCRIPT, "DISCOVERY": discovery}
+    p, agents, s1 = _crashed(db, evidence, base_registry, work, script=script)
+    assert p.state("task", died[0]) == "RUNNING" and p.proj("project", p.prj).data["discovery_report_digest"]
+    agents.done.discard(died[0])                             # the double's run never finished either
+    carry = carried(p, agents)
+    evidence.close()
+    s1.close()
+    del p
+    p, rec, op, agents, s2, ev2 = _resume(db, evidence, producer, verifier, base_registry, work, carry, rounds=400,
+                                          conductor_opts={"wait": lambda s: carry["clock"].advance(seconds=max(s, 60))})
+    try:
+        assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
+        assert p.state("task", died[0]) == "CANCELLED"
+        granted = [x for x in p.listing("approval") if x.data.get("kind") == "DISCOVERY" and x.state == "GRANTED"]
+        assert len(granted) == 1, "the owner was asked again for the same report"
     finally:
         ev2.close()
         s2.close()

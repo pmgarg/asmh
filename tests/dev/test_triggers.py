@@ -62,6 +62,12 @@ class FakeEngine:
             self.enabled.discard(cmd.transition_id)
 
 
+    def record_data(self, machine, eid, patch, *, expected_version, project_id, actor, note):
+        e = self.store.ents[(machine, eid)]
+        assert e.version == expected_version and actor == ROUTER and note
+        e.data, e.version = {**e.data, **patch}, e.version + 1
+
+
 def project(state, pid="prj_1"):
     return {("project", pid): P(entity_id=pid, state=state, version=3, data={"project_id": pid})}
 
@@ -144,6 +150,18 @@ def test_the_project_waits_for_a_task_that_could_not_run_after_it_moved_on(state
     for s in ("SUCCEEDED", "CANCELLED", "INVALIDATED"):
         assert fired(s) == [transition], s
     assert fired("READY", kind="RESEARCH") == [transition] == fired("READY", prj="prj_other")      # it can go on there; not ours
+
+
+@pytest.mark.parametrize("state, asked", [("PENDING", True), ("BLOCKED", True), ("READY", True), ("FAILED_RETRYABLE", True), ("LEASED", False),
+                                          ("RUNNING", False), ("VERIFYING", False), ("SUSPENDED", False), ("FAILED_TERMINAL", False)])
+def test_a_discovery_whose_report_is_approved_is_cancelled_when_its_run_is_gone(state, asked):
+    """Not while a run works on it or a person has a question about it, and never before the owner's yes."""
+    for enabled in ({"P02"}, set()):
+        ents = project("DISCOVERY")
+        t = ents[("task", "tsk_1")] = P(entity_id="tsk_1", state=state, version=1, data={"project_id": "prj_1", "kind": "DISCOVERY"})
+        o = ents[("task", "tsk_2")] = P(entity_id="tsk_2", state=state, version=1, data={"project_id": "prj_1", "kind": "ELICITATION"})
+        assert TriggerRouter(FakeEngine(ents, enabled=enabled)).advance("prj_1") == []
+        assert bool(t.data.get("cancel_requested")) is (asked and bool(enabled)) and "cancel_requested" not in o.data
 
 
 @pytest.mark.parametrize("state", ["INTAKE", "RELEASE", "OPERATIONS", "RETIRING", "RETIRED"])
