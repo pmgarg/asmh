@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core import handback as HANDBACK
 from asmh.core.api import PolicyDenied
 from asmh.verify import isolation as ISO
 from asmh.verify import service as SVC
@@ -161,7 +162,11 @@ def test_every_container_of_a_real_run_was_checked(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "run", run_spy)
     r = TVS.run(tmp_path)
     assert r.outcome == "PASS"
-    assert len(seen) == len(runs) and set(seen) == {"candidate_build", "candidate_own_tests", "candidate_in_process"}
+    # what is left are containers of our own that give files back to this user (asmh/core/handback.py): they mount no code to run, have no
+    # network, and their command is a fixed text of ours
+    ours = [c for c in runs if any(str(x).startswith("asmh-vk-") for x in c)]
+    assert all(c[c.index("--network") + 1] == "none" and c[-3:-1] == ["sh", "-c"] and c[-1] == HANDBACK._GIVE for c in ours), ours
+    assert len(seen) == len(runs) - len(ours) and set(seen) == {"candidate_build", "candidate_own_tests", "candidate_in_process"}
 
 
 # ------------------------------------------------------------------ trusted in-process runner vs forging candidates
