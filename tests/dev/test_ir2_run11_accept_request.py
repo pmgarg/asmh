@@ -45,7 +45,7 @@ def test_a_stop_part_way_leaves_nothing_and_the_owner_accepts_again(env, asked, 
         assert _accept(env, pid, rid)[0] != 0
     assert _state(env, pid, rid) == ("INTAKE", "SUBMITTED", None)
     code, project = _accept(env, pid, rid)
-    assert code == 0 and project["state"] == "DISCOVERY" and project["request_ref"]["artifact_id"] == rid
+    assert code == 0 and project["lifecycle_state"] == "DISCOVERY" and project["request_ref"]["artifact_id"] == rid
     assert _state(env, pid, rid)[1] == "ACCEPTED"
 
 
