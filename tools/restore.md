@@ -97,7 +97,8 @@ For the loss of one service's directory, of a volume, or of the disk. You need t
 3. Look into the provider's console: what was spent since the backup was made? Then, with that number of US dollars for `N` (0 for nothing):
    `sudo $JOB restore-services --config CONFIG --copy KEYS --away BACKUP --spent-since N`. Each service that has nothing gets its files
    back; the others are named as not touched. It says how many files came back and how many new signing keys were made. When it is cut off,
-   run it again; until it is through, that service does not start.
+   run it again; until it is through, that service does not start. A trial that had a paid session open when the backup was made has `N` counted for its
+   own budget too, because that session may have spent it; when nothing is left of it then, begin a new trial under a new reservation.
 4. `install` again with the same `N` and `M` as before (`tools/setup_zones.md`, section 2), which makes the rest: directories, images. Then the provider's
    key, when the broker's directory was lost (section 3), the two wrapping keys (section 4) when the custody volume was, and `start` and `check`.
 5. The restored files do not know what you ordered after the backup was made. The destruction or revocation of a project's keys is carried out

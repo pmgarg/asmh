@@ -307,6 +307,41 @@ def test_the_books_come_back_only_with_what_was_spent_since(host, tmp_path):
         book.open("res-2", 1.0)
 
 
+@pytest.mark.parametrize("log, named, left", [
+    ("open", 1.0, 2.5), ("open", 0.0, 3.5), ("ended", 1.0, 3.5), ("cut", 1.0, 2.5), ("later one open", 1.0, 2.5), ("open", 3.5, None)])
+def test_what_was_spent_since_the_backup_counts_for_the_trial_that_was_working(host, tmp_path, log, named, left):
+    """V-OAA-01: USD 1.5 of 5 are spent when the backup is made. A trial whose session was open then may have spent what the owner names, so it
+    counts for its own limit; one that had ended its session has not. In the total the amount stands once."""
+    end = json.dumps({"event": "end", "session": "s1", "reservation": "res-1"})
+    lines = {"open": [], "ended": [end], "cut": [end[:-9]], "later one open": [end]}[log]
+    _mine(host, "b")
+    book = SpendBook(host.root / "b" / "spend.json", total_usd=8.0)
+    for s in ("s1", "s2") if log == "later one open" else ("s1",):
+        book.open("res-1", 5.0, session=s)
+    with open(host.root / "b" / "calls.jsonl", "a") as f:
+        f.write("".join(x + "\n" for x in lines))
+    if host.users:
+        _chown(host.root / "b", host.users[1])
+    away, _ = _away(host, tmp_path)
+    _lose(host, "b")
+    _back(host, away, named)
+    _mine(host, "b")
+    for _ in range(2):                                                    # and after the service was started again
+        book = SpendBook(host.root / "b" / "spend.json", total_usd=8.0)
+        if left is None:
+            with pytest.raises(PolicyDenied, match="has spent its limit .*named as spent since a backup.*new reservation"):
+                book.open("res-1", 5.0, look=True)
+            continue
+        assert book.open("res-1", 5.0, session="s3") == {"limit_usd": 5.0, "spent_usd": 5.0 - left}
+        assert book.sessions("res-1")["s1"] == 1.5                      # the trial's count goes by session and stays as it was
+        with pytest.raises(PolicyDenied, match="leaves no room"):
+            book.reserve("res-1", left + 0.01, "s3")
+        book.settle("res-1", book.reserve("res-1", left, "s3"), 0.0)
+    book.total = 1.5 + named + 1.0
+    with pytest.raises(PolicyDenied, match="has USD 1.0000 left"):        # counted once
+        book.open("res-2", 1.5)
+
+
 def test_a_key_revoked_after_the_backup_stays_revoked(host, tmp_path):
     away, _ = _away(host, tmp_path)
     register = Path(host.doc["signer"]["register"])
