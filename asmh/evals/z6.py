@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, one_person, record_digest
 from asmh.evals import corpus
 from asmh.evals.admission import AdmissionAuthority, ReviewAttestation, SignedAdmission
 from asmh.evals.sealed import ZONE_POLICY, AccessLog, Authenticator, SetRegistry, _who
@@ -339,7 +339,7 @@ class Z6Ingestor:
             task = self.load(credential, e["set_id"], e["task_id"])
             att = (attestations or {}).get(task.id)
             author = json.loads((self.root / e["set_id"] / MANIFEST).read_text(encoding="utf-8")).get("author")
-            if att is not None and att.reviewer == author:
+            if att is not None and one_person(att.reviewer) == one_person(author):
                 raise PolicyDenied(f"{task.id}: the held-out task author {author!r} cannot also attest its relevance")
             out.append(authority.issue(task_id=task.id, task_digest=task_digest(task), set_="SEALED",
                                        validity_status=e["validity_status"], admitted_tests=tuple(e["admitted_tests"]),

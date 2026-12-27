@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, thaw
 from asmh.req import intake, records
 from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
@@ -793,9 +793,9 @@ class RequirementsService:
             raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
         if not entries:
             raise ValidationError(f"project {project_id} has no requirement to review")
-        if who["id"] in RV.simulated_stakeholders(thaw(m.data).get("map")):
+        if named_in(who["id"], RV.simulated_stakeholders(thaw(m.data).get("map"))):
             raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
-        if who["id"] in {a for e in entries for a in e["authors"]}:
+        if named_in(who["id"], {a for e in entries for a in e["authors"]}):
             raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
         current = RV.review_id(project_id, digest)
         if review_id is not None and review_id != current:
