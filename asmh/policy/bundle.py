@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, check_expiry, documents, key_counts, one_person, record_digest
+from asmh.core.api import ValidationError, bytes_digest, check_expiry, documents, key_counts, named_in, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
 from asmh.core.api import workdirs
@@ -153,7 +153,7 @@ def author_sign(root: Path, *, author: str, reviewer: str, decision_ref: str, si
     (unreviewed) until the reviewer co-signs on their own machine (`review_sign`)."""
     if not (isinstance(decision_ref, str) and decision_ref.strip()):
         raise BundleRefused("a decision reference is required")
-    if one_person(author) == one_person(reviewer):
+    if named_in(reviewer, [author]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
     files = read_bundle_files(root)
     meta = bundle_meta(files)
@@ -190,7 +190,7 @@ def review_sign(root: Path, *, reviewer: str, signer: CosignKeySigner, trust: Po
         raise BundleRefused("the signed statement does not name this bundle's current content and version")
     if pred.get("reviewed_by") != reviewer:
         raise BundleRefused(f"the statement names reviewer {pred.get('reviewed_by')!r}, not {reviewer!r}")
-    if one_person(pred.get("author")) == one_person(reviewer):
+    if named_in(reviewer, [pred.get("author")]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
     mine = trust.current().get(signer.keyid)
     if mine is None or mine.principal != reviewer or mine.kind != "human" or SECURITY_APPROVER not in mine.roles:
@@ -314,7 +314,7 @@ def _check_signature(files: Mapping[str, bytes], sig_bytes: bytes | None, meta: 
         raise BundleRefused("bundle is not signed by its author's registered key")
     if r is None:
         raise BundleRefused("bundle is unreviewed: no signature by the named reviewer's registered key")
-    if one_person(author) == one_person(reviewer):
+    if named_in(reviewer, [author]):
         raise BundleRefused("author and reviewer are the same principal (separation of duties)")
     if a.kind != "human" or r.kind != "human":
         raise BundleRefused("policy changes are human changes: author and reviewer must be human principals")

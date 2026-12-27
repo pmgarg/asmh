@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, key_counts, one_person, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, key_counts, named_in, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -152,7 +152,7 @@ def independence_problem(author: Mapping | None, approver: Mapping | None) -> st
     """Why ``approver`` is not shown to be another human than ``author`` (register entries, as they are now); None if they are two."""
     if author is None or approver is None:
         return "the author's or the approver's key is not ACTIVE in its register now"
-    if one_person(author.get("identity")) == one_person(approver.get("identity")):
+    if named_in(approver.get("identity"), [author.get("identity")]):
         return f"{approver.get('identity')} wrote the replacement: its author never approves it"
     a, b = person_of(author), person_of(approver)
     if not a or not b:

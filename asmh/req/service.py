@@ -728,11 +728,23 @@ class RequirementsService:
         with self.engine.store.read() as u:
             rec = thaw(u.projections.get(f"record:{RV.QUALITY_RECORD}", rid).data)
             reqs = {e["id"]: thaw(u.projections.get("requirement", e["id"]).data) for e in rec["set"]}
+            parents = self._parents(u, reqs)
             a = u.projections.get("approval", apr)
             questions = coverage.open_questions(coverage.project_report(ReadView(u), project_id))
         # P2-RV-03: the packet names the ask a decision answers (only an open one: a decided ask takes no decision)
         return SR.build_packet(rid, rec, reqs, RV.review_binding(rec),
-                               ask=apr if a is not None and a.state == "REQUESTED" else None, questions=questions)
+                               ask=apr if a is not None and a.state == "REQUESTED" else None, questions=questions, parents=parents)
+
+    @staticmethod
+    def _parents(u: Any, reqs: Mapping[str, Mapping[str, Any]]) -> dict[str, dict]:
+        """requirement id -> the data of the requirement it derives from or has as its parent."""
+        out = {}
+        for rid, d in reqs.items():
+            ref = d.get("parent") or (d.get("derived_from") or {}).get("parent")
+            up = u.projections.get("requirement", str((ref or {}).get("id") if isinstance(ref, Mapping) else ref or ""))
+            if up is not None and up.data.get("project_id") == d.get("project_id"):
+                out[rid] = thaw(up.data)
+        return out
 
     def record_signed_quality_review(self, project_id: str, signed: Mapping[str, Any], *,
                                      idempotency_key: str) -> tuple[str, str]:
@@ -772,7 +784,7 @@ class RequirementsService:
             return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
                                                review_id=rid, use=SR.HUMAN,
                                                authentication={"path": SR.SIGNED, "signed": thaw(dict(signed))},
-                                               notes=str(body.get("notes") or ""),
+                                               notes=str(body.get("notes") or ""), security=body.get("security"),
                                                ack=(ack, "requirement-review",
                                                     {"type": RV.QUALITY_RECORD, "id": rid, "ask": body.get("ask")},
                                                     who))
@@ -783,8 +795,9 @@ class RequirementsService:
     def _decide_quality_review(self, project_id: str, reviewer: Mapping[str, str], verdicts: Mapping[str, Any], *,
                                idempotency_key: str, review_id: str | None, use: str,
                                authentication: Mapping[str, Any], notes: str,
-                               grant: bool = True, ack: tuple | None = None) -> tuple[str, str]:
+                               grant: bool = True, ack: tuple | None = None, security: Mapping[str, Any] | None = None) -> tuple[str, str]:
         from asmh.req import review as RV
+        from asmh.req import security as SEC
         who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
         if use not in USES:
             raise ValidationError(f"use is one of {USES}")
@@ -824,7 +837,7 @@ class RequirementsService:
             raise ValidationError("requirement-quality review refused: " + "; ".join(bad[:6]))
         got = {i: {"verdict": v[i]["verdict"], "evidence": str(v[i]["evidence"])[:2000]} for i in items}
         if d.get("status") == "DECIDED":
-            if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use:
+            if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use or use == "HUMAN" and d.get("security") != thaw(security):
                 raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never "
                                    "decided again or otherwise")
             stored = p
@@ -838,6 +851,14 @@ class RequirementsService:
                 return rid, apr
         else:
             defects = RV.verdict_defects(items, got)
+            # CR-0084: whether each requirement is security-relevant: the signer's answers, or in a development run the rule's own
+            if use == "HUMAN":
+                answered = {"security": thaw(security), "security_by": SEC.PERSON} if security is not None else {}
+            else:
+                with self.engine.store.read() as u:
+                    reqs = {e["id"]: thaw(members[e["id"]].data) for e in entries}
+                    parents = self._parents(u, reqs)
+                answered = {"security": SEC.corrected(SEC.proposal(r, q, parents.get(r)) for r, q in reqs.items()), "security_by": SEC.RULE}
             # CP23-04: the decision and its settlement row ('recorded, not yet settled') commit together, so a crash
             # after this write is completed by the next maintenance round, never consumed with its ask left open
             row = self._row_data(rid, apr, who=who, use=use, grant=grant, authentication=authentication,
@@ -845,7 +866,7 @@ class RequirementsService:
             stored = self.engine.put_record(RV.QUALITY_RECORD, rid, {
                 **{k: x for k, x in d.items() if k != "project_id"}, "status": "DECIDED", "verdicts": got,
                 "reviewer": who, "use": use, "authentication": thaw(dict(authentication)), "approval": apr,
-                "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000],
+                "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000], **answered,
                 "decided_at": self.now()},
                 project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version,
                 then=lambda ctx: (self._settlement_row(ctx, project_id, row),

@@ -25,13 +25,16 @@ HEAD = ("import json, os, urllib.request, pytest, string, textwrap, random\nBASE
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["what"])
-def test_a_test_is_taken_exactly_when_it_goes_over_the_bound(case):
-    assert (not not_exceeded(ast.parse(HEAD + case["test"]), output_capacities(case["then"]))) is case["accept"]
+def test_no_good_test_is_sent_back_and_no_wrong_one_passes(case):
+    asked: list[str] = []
+    refused = not_exceeded(ast.parse(HEAD + case["test"]), output_capacities(case["then"]), asked)
+    # since V-ZD-01 these forms are questions at best: a good one is never sent back, a wrong one never passes
+    assert not refused if case["accept"] else refused or asked
 
 
 @pytest.mark.parametrize("then, sent, asked", [
-    ("each title in the list is cut to 80 characters", "{'title': LONG}", 'how long "LONG" is'),
-    ("the discount is at most 50", "{'price': LONG}", 'how large "LONG" is')])
+    ("each title in the list is cut to 80 characters", "{'title': LONG}", 'a text of more than 80 characters written there'),
+    ("the discount is at most 50", "{'price': LONG}", 'a number whose result would be more than 50 written there')])
 def test_what_the_file_does_not_state_is_named_for_the_review(then, sent, asked):
     unread: list[str] = []
     body = f"from data import LONG\ndef test_a():\n    call('POST', '/notes', {sent})\n"

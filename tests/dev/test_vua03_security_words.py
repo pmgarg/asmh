@@ -146,7 +146,7 @@ UNRELATED = (
 def _asked(statement):
     req = {"id": "REQ-1", "title": "", "statement": statement,
            "acceptance_criteria": [{"id": "REQ-1.AC1", "given": "the app runs", "when": "the request is sent", "then": "HTTP 200"}]}
-    return relevance({"REQ-1": req}, ["REQ-1.AC1"], comp=None, models=[])
+    return relevance({"REQ-1": req}, ["REQ-1.AC1"], comp=None, models=[], answers={"REQ-1": {"relevant": False, "why": "w", "by": "RULE", "who": "o"}})
 
 
 @pytest.mark.parametrize("statement", SECURITY)
