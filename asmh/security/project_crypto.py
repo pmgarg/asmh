@@ -65,7 +65,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log, listing
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, canonical_json, line_log, listing
 from asmh.security.machine_clock import CLOCK_JUMP_S, clock_offset
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
@@ -451,6 +451,8 @@ class SealedLog:
             raw = self.path(project).read_bytes()
         except FileNotFoundError:
             return []
+        except OSError as e:
+            raise Unavailable(f"the sealed log {self.path(project).name} is there but cannot be read ({type(e).__name__})") from None
         return raw[:raw.rfind(b"\n") + 1].splitlines()           # P0A-10: a line cut off by a crash was never written
 
     def length(self, project: str) -> int:
@@ -481,7 +483,12 @@ class SealedLog:
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
         """The lines that are not past their retention period."""
-        lines = [base64.b64decode(line, validate=True) for line in self._lines(project)]
+        lines = []
+        for n, line in enumerate(self._lines(project)):
+            try:
+                lines.append(base64.b64decode(line, validate=True))
+            except ValueError:                                       # V-YCC-04: it named no file
+                raise SealRefused(f"line {n + 1} of the sealed log {self.path(project).name} is not a sealed line") from None
         scopes = [self.cipher.scope_of(blob) for blob in lines]
         for scope in {s for s in scopes if self.cipher.expired(project, s)}:
             self.cipher.require_listed(project, scope, "logs", [f"{self.path(project).name}:{n}" for n, s in enumerate(scopes) if s == scope])

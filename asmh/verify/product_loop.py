@@ -130,7 +130,7 @@ class ProductValidation:
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
-                 runs_on: Any = None, remote: Any = None):
+                 runs_on: Any = None, remote: Any = None, owner_entries: Callable[[str], list[Mapping]] = lambda _id: []):
         # CP33-IR01: the asmh.verify.product_vm engine of the product sessions; its identity ({"isolation": ...} and its pinned
         # artefacts) is part of environment(pid). None: containers of this machine, development only, never MICROVM (reviewer
         # decision, Dec 26 2026)
@@ -151,6 +151,7 @@ class ProductValidation:
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
         # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
         self.qa_signers = qa_signers
+        self.owner_entries = owner_entries     # CR-0091: the owner's reviewer register now, by identity (who holds an owner's key)
         self._signers_outage: str | None = None
         self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
         self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
@@ -160,7 +161,8 @@ class ProductValidation:
             return fn(ReadView(u))
 
     def registry(self, project_id: str) -> RuntimeManifestRegistry:
-        return RuntimeManifestRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
+        return RuntimeManifestRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine,
+                                       owner_entries=lambda who: self.owner_entries(who))
 
     def requirements(self, project_id: str) -> RequirementsView:
         return self._view(lambda v: requirements_view(v, project_id))
@@ -297,7 +299,11 @@ class ProductValidation:
     def waiting_replacements(self, project_id: str) -> list[dict]:
         """CR-0091: the signed manifests that answer the packet in force and wait for an independent person's approval of what they
         replace."""
-        waiting = self.registry(project_id).waiting_replacements()
+        reg = self.registry(project_id)
+        try:
+            waiting = reg.waiting_replacements(self._register_now()) if reg.open_requests() else []
+        except Unavailable:                            # who approved cannot be compared now: nobody is asked again because of that
+            waiting = reg.waiting_replacements(None)
         now = record_digest(self.qa_packet(project_id)) if waiting else None
         return [r for r in waiting if r["packet_digest"] == now]
 

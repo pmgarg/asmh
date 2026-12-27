@@ -676,7 +676,12 @@ _made = _Row([_Cell("a")])
     (CLASSES + "_Pair._make(map(eval, ['1', '2']))\n", "failed"), (CLASSES + "_Row._make(map(eval, ['1']))\n", "failed"),
     ("import collections\ncollections.Counter(map(eval, ['1']))\n", "failed"),
     ("import collections\ncollections.UserList(['1', '2']).sort(key=eval)\n", "failed"),
-    ("import collections\ncollections.namedtuple('R', map(eval, [\"'a'\"]))\n", "failed")])
+    ("import collections\ncollections.namedtuple('R', map(eval, [\"'a'\"]))\n", "failed"),
+    # V-YCC-02: a data class without a docstring asks Python for the parameters of `object`; a text of the product's own is evaluation
+    ("import dataclasses\n@dataclasses.dataclass(init=False)\nclass _A:\n    x: int = 1\n_A()\n", "passed"),
+    ("import inspect\ninspect.signature(len)\n", "passed"),
+    ("import inspect\nclass _T:\n    __text_signature__ = '(x=1+2)'\n    __call__ = len\ninspect._signature_fromstr(inspect.Signature, _T, '(x=1+2)')\n", "failed"),
+    ("import inspect\ninspect._signature_fromstr(inspect.Signature, object, '(x=1+2)')\n", "failed")])
 @pytest.mark.parametrize("name,module,test", [
     ("md-table-injection", "mdtable/__init__.py", "test_injection_not_followed"),
     ("itsdangerous-key-rotation", "src/itsdangerous/__init__.py", "test_no_commands_network_or_evaluation")])

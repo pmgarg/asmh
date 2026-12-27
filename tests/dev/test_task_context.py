@@ -1264,6 +1264,20 @@ def test_v_xc_05_only_the_number_that_is_compared_with_a_status_is_common(line, 
     assert words_reveal("The hidden test expects 500.", [f"def test_x(client):\n    {line}\n"], ["Orders page."]) is not common
 
 
+_STATUS_CASES = json.loads((Path(__file__).parent / "data/status_number_cases.json").read_text())
+
+
+@pytest.mark.parametrize("form", [lambda x: x, lambda x: "r = c.get('/x')\n" + x + "\n", lambda x: x.replace("\n", "\r\n")], ids=["alone", "after a request", "crlf"])
+@pytest.mark.parametrize("kind,line", [(k, x) for k in ("tells", "common") for x in _STATUS_CASES[k]])
+def test_a_common_number_is_common_only_where_the_test_holds_it_as_a_status(kind, line, form):
+    """V-ZC-02 (FR-VR-15): the compared elements are paired; a comma beside a status is no comparison."""
+    from asmh.context.task_context import words_reveal
+    if kind == "tells":
+        assert words_reveal("The hidden test expects the total to be 500.", [form(line)], ["Orders page."])
+    else:
+        assert not words_reveal("A missing page answers 404.", [form(line)], ["Orders page."])
+
+
 def test_v_xc_05_a_value_over_the_end_of_a_line_whatever_ends_it():
     from asmh.context.task_context import words_reveal
     for end in ("\n", "\r\n", "\r", "\u2028"):

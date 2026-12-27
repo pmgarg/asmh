@@ -99,7 +99,8 @@ class RequirementsService:
                  checkpoint: Callable[[str], Any] | None = None,
                  human_roles: Callable[[str], Any] | None = None, reviewer_trust: Any = None,
                  waits: Any = None, task_ask: Callable[[str, str], str] | None = None,
-                 ask_state: Callable[[str, str], str] | None = None):
+                 ask_state: Callable[[str, str], str] | None = None,
+                 other_person: Callable[[str, str], str | None] | None = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
@@ -118,6 +119,8 @@ class RequirementsService:
         # governance/reviewers/register.json) that authenticates a signed requirement review or stakeholder map. Only
         # that path records `use: HUMAN`; without it no decision is HUMAN (fail closed).
         self.reviewer_trust = reviewer_trust
+        # CR-0083: `other_person(who, author)`: why the owner's register does not show them to be two people now; None if it does
+        self.other_person = other_person
         # Fcold-03: `waits` = the plane's WaitBounds (bounded owner ESCALATION, checkpoint 23 B7). A decided review
         # whose REVIEW approval lapsed is asked again at most MAX_REVIEW_REASKS times, then escalated to the owner (a
         # GRANTED escalation allows another bounded round of re-asks); never a silent dead end.
@@ -509,7 +512,7 @@ class RequirementsService:
         be decided (EXPIRED, STALE, REVOKED) before it was decided gets a new request. Returns (review id, approval
         id)."""
         from asmh.req import review as RV
-        entries, m, digest, _ = self._review_state(project_id)
+        entries, m, digest, members = self._review_state(project_id)
         if m is None:
             raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
         if not entries:
@@ -519,6 +522,7 @@ class RequirementsService:
             p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
         if p is None:
             rec = {"assurance_type": "REQUIREMENT_REVIEW", "status": "OPEN", "set": entries,
+                   "independent_of": RV.authors_under_review((q.state, q.data) for q in members.values()),
                    "stakeholder_map_digest": thaw(m.data).get("digest"), "set_digest": digest,
                    "items": RV.quality_items([e["id"] for e in entries]), "opened_at": self.now()}
             with self.engine.store.read() as u:
@@ -578,7 +582,7 @@ class RequirementsService:
                     raise ReviewEscalated(f"{reason}; the owner DENIED its escalation {b.get('escalation')}: held "
                                           f"until the owner re-opens it ({key})")
                 raise ReviewEscalated(reason)
-        authors = sorted({a for e in d["set"] for a in e.get("authors") or ()})
+        authors = sorted(RV.barred(d))
         apr = self.approvals.request("REVIEW", {"type": RV.QUALITY_SUBJECT, "id": rid},
                                      binds_digest=RV.review_binding(d), requested_by=ACTOR["id"], authors=authors)
         return rid, apr
@@ -808,8 +812,12 @@ class RequirementsService:
             raise ValidationError(f"project {project_id} has no requirement to review")
         if named_in(who["id"], RV.simulated_stakeholders(thaw(m.data).get("map"))):
             raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
-        if named_in(who["id"], {a for e in entries for a in e["authors"]}):
-            raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
+        if named_in(who["id"], RV.authors_under_review((q.state, q.data) for q in members.values())):
+            raise PolicyDenied(f"{who['id']} authored a requirement of the set that nobody approved yet: the review must be independent")
+        for q in members.values():
+            author = RV.human_author(q.data) if q.state != "APPROVED" else None
+            if author and (why := records.not_shown(self.other_person, who["id"], author)):
+                raise PolicyDenied(f"the review of {q.entity_id} must be independent: {why} (CR-0083)")
         current = RV.review_id(project_id, digest)
         if review_id is not None and review_id != current:
             raise ValidationError(f"requirement review {review_id} is not the review of the current requirement set "

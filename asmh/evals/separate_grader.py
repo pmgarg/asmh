@@ -18,6 +18,7 @@ object that is not the interpreter's or the tests' own, loading a pickle or a mo
 also when it swallows the refusal, so a test that cannot be judged from outside is never passed.
 
 Usage: python -P -s /grader/separate_grader.py <pythonpath, ':' between, relative to /ws> <pytest args...>   < tar of the hidden tests"""
+import ast
 import collections
 import contextlib
 import dataclasses
@@ -158,7 +159,27 @@ def _plain(v, enc, depth):
 def made_by_library(frame, source):
     """Whether `source` is the text that the standard library itself puts together to make a class or a type."""
     own = frame.f_locals.get(CLASS_MAKERS.get((frame.f_code.co_filename, frame.f_code.co_qualname)))
+    return is_text(source, own) or reads_a_builtin(frame, source)
+
+
+def is_text(source, own):
+    """The event carries what is compiled as bytes or as text."""
     return type(own) is str and source in (own, own.encode(errors="surrogatepass"))
+
+
+BUILTINS = (types.BuiltinFunctionType, types.WrapperDescriptorType, types.MethodDescriptorType, types.ClassMethodDescriptorType)
+
+
+def reads_a_builtin(frame, source):
+    """V-YCC-02: `inspect.signature` of something written in C parses the text of its parameters that Python itself carries, and a data class
+    without a docstring asks for that of `object`. Only for such a text as it is: `inspect` folds a sum in it, so any other could compute."""
+    call = frame.f_back
+    if frame.f_code.co_qualname != "parse" or frame.f_code.co_filename != ast.__file__ or call is None \
+            or (call.f_code.co_filename, call.f_code.co_qualname) != (inspect.__file__, "_signature_fromstr"):
+        return False
+    obj, text = call.f_locals.get("obj"), call.f_locals.get("s")
+    fixed = type(obj) in BUILTINS or type(obj) is type and not obj.__flags__ & 1 << 9                # no class that Python code made
+    return fixed and type(text) is str and text == obj.__text_signature__ and is_text(source, call.f_locals.get("program"))
 
 
 # ------------------------------------------------------------------ the candidate's side
