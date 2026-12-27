@@ -53,9 +53,9 @@ from typing import Any, Iterable, Mapping
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
 from asmh.verify.test_capacity import not_exceeded
-from asmh.verify.test_values import Flow, call_name, carried, constant_of, value_present
+from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/8"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity
+ANALYSIS_VERSION = "cr0024-test-analysis/9"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -93,14 +93,7 @@ http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever(
 
 
 def _test_functions(tree: ast.Module) -> list[ast.FunctionDef]:
-    out = []
-    for n in tree.body:
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
-            out.append(n)
-        elif isinstance(n, ast.ClassDef) and n.name.startswith("Test"):
-            out += [b for b in n.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and b.name.startswith("test")]
-    return out
+    return [f for f, _cls in tests_of(tree)]
 
 
 def _helpers(tree: ast.Module) -> dict[str, ast.AST]:
@@ -429,6 +422,11 @@ _BOUND = re.compile(r"\b(?:at (?:most|least)|(?:more|less|fewer|greater|longer|s
                     r"|(?<![\w.-])\d[\d.,]*\s*(?:to|through|until|[-–—])\s*\d|\b[1-5]xx\b", re.I)      # "400 to 499", "4xx"
 
 
+_ORDERED = re.compile(r"\bin\s+(?:this|that|the\s+(?:same|given|stated|listed)|alphabetical|ascending|descending|reverse|chronological|numeric(?:al)?|creation|"
+                      r"insertion)\b[^.;]{0,30}\border\b|\b(?:sorted|ordered)\s+(?:by|alphabetically|ascending|descending|from)\b|"
+                      r"\b(?:newest|oldest|latest|earliest|largest|smallest|highest|lowest|most recent)\s+(?:\w+\s+)?first\b", re.I)
+
+
 def _constants(tree: ast.Module) -> set:
     """Every literal of the body but docstrings, other texts that stand alone and the messages of assertions (V-SAA-03). A
     minus belongs to its number (V-SAA-05)."""
@@ -527,7 +525,8 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     states = [n for n in named_statuses(then, " ".join(str(v) for v in crit.values())) if n[0] in "45"]
     ends = [e for e in _class_ends(states) if str(int(e) + 1) not in map(str, values or ())]      # "below 500" states 499
     flow = Flow(tree, helpers, negated=bool(_NEGATED.search(then)), bounded=bool(_BOUND.search(then)),
-                choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[*map(str, values or ()), *ends])
+                choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[*map(str, values or ()), *ends],
+                ordered=bool(_ORDERED.search(then)), given=str(crit.get("given") or ""))
     missing = [f.name for f in fns if f.name not in flow.checked and not _real_assertions(f, helpers)]
     checks["assertion"] = {"ok": bool(fns) and not missing,
                            "detail": "no test function" if not fns else
@@ -561,7 +560,10 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
             miss += [v for v in ends if v not in miss and not value_present(v, flow)]
         hint = f"; not followed: {', '.join(flow.unfollowed[:3])}: call the function by its name, or assert in the test itself" \
             if miss and flow.unfollowed else ""
-        checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}: assert each of them, equal, on the "
+        hint += f"; {'; '.join(flow.loose[:3])}" if miss and flow.loose else ""
+        elsewhere = other_request(then, " ".join(str(crit.get(k) or "") for k in ("given", "when")), flow)
+        checks["values"] = {"ok": not miss and not elsewhere, "detail": f"the test asserts that status for another request: {elsewhere}: send it with the id "
+                            "the test got when it created the entry, and assert its status" if elsewhere and not miss else f"criterion values not in the test: {miss}: assert each of them, equal, on the "
                             "candidate's answer in every run of the test (a comment, an unused literal, one side of an `or`, one of several "
                             f"allowed values, a check in a branch that depends on the answer or whose failure is caught do not count){hint}"
                             if miss else ""}
