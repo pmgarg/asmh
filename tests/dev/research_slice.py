@@ -239,10 +239,10 @@ class Baseline:
                         {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
                         product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
-        with (self.root / STARTED).open("x") as f:                 # from here on this reservation is used, whatever becomes of the process
-            f.write(json.dumps({"reservation": self.reservation or self.controls.ledger_run, "budget_usd": budget}))
-            f.flush()
-            os.fsync(f.fileno())
+        if (self.root / STARTED).exists():
+            raise PolicyDenied("this baseline has begun already")
+        _mark(self.root / STARTED, {"reservation": self.reservation or self.controls.ledger_run, "budget_usd": budget})
+        # from here on this reservation is used, whatever becomes of the process
         out = ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
                                             protocol=PROTOCOL if self.owner is None else self.owner.protocol.protocol,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
@@ -353,24 +353,58 @@ def _baselines(state: Path) -> dict[int, Path]:
     return {int(d.name[len(name):]): d for d in state.parent.glob(f"{name}*") if d.name[len(name):].isdecimal()}
 
 
+def _mark(path: Path, said: Mapping[str, Any]) -> None:
+    """The whole file or none (V-TCC-03): a stop before the rename leaves a baseline that has not begun, or whose end nobody saw."""
+    new = path.with_name(f"{path.name}.new")
+    with new.open("w") as f:
+        f.write(json.dumps(said))
+        f.flush()
+        os.fsync(f.fileno())
+    new.replace(path)
+    d = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def _said(path: Path, *keys: str) -> dict[str, Any] | None:
+    """What a mark says; None: it is there and cannot be read (it is never taken for one that is not there)."""
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) and all(k in got for k in keys) and all(
+        isinstance(got[k], (int, float)) for k in keys if k.endswith("_usd")) else None
+
+
+def _following(state: Path, began: list[dict[str, Any]]) -> str:
+    """The reservation the baseline after these began on: `_spent` admits no other."""
+    first = f"{K.base_reservation(K.TR.read_record(state)['reservation'])}-baseline"
+    return first if not began else began[-1]["reservation"] if not began[-1]["spent_usd"] > 0 else f"{first}-{_number(began)}"
+
+
+def _number(began: list[dict[str, Any]]) -> int:
+    return max(int(n) if (n := b["reservation"].rpartition("-baseline-")[2]).isdecimal() else 1 for b in began) + 1
+
+
 def _begun(state: Path) -> list[dict[str, Any]]:
     """Every baseline of this trial that began, in order: its reservation and budget, `result` None where nobody saw its end, and `spent_usd`,
-    which is then the whole budget."""
+    which is then the whole budget. A mark that cannot be read counts so too, on the reservation whose turn it was."""
     out = []
     for _n, d in sorted(_baselines(state).items()):
         if (d / STARTED).exists():
-            b = json.loads((d / STARTED).read_text())
-            out.append({**b, **({"result": None, "error": "its process ended before it did", "spent_usd": b["budget_usd"]} if not (d / ENDED).exists()
-                                else json.loads((d / ENDED).read_text()))})
+            b = _said(d / STARTED, "reservation", "budget_usd") or {
+                "reservation": _following(state, out), "budget_usd": float(K.TR.read_record(state)["budget_usd"]), "mark": "unreadable"}
+            lost = {"result": None, "error": "its process ended before it did", "spent_usd": b["budget_usd"]}
+            out.append({**b, **((_said(d / ENDED, "result", "error", "spent_usd") if (d / ENDED).exists() else None) or lost)})
     return out
 
 
 def _note_end(root: Path, arm: Mapping[str, Any]) -> None:
     """What the broker counted otherwise counts as wholly spent."""
     spent = json.loads((root / STARTED).read_text())["budget_usd"] if broker_problems(arm) else arm["spend"]["model_usd"]
-    new = root / f"{ENDED}.new"
-    new.write_text(json.dumps({"result": arm["result"], "error": str(arm.get("error"))[:300] if arm.get("error") else None, "spent_usd": spent}))
-    new.replace(root / ENDED)
+    _mark(root / ENDED, {"result": arm["result"], "error": str(arm.get("error"))[:300] if arm.get("error") else None, "spent_usd": spent})
 
 
 def _spent(state: Path, reservation: str) -> str:
@@ -382,8 +416,7 @@ def _spent(state: Path, reservation: str) -> str:
     last = mine[-1]
     how = (f"ended {last['result']} ({last['error']}) after USD {last['spent_usd']}" if last["result"] else
            "began and its process ended before it did: it counts as wholly spent")
-    number = max(int(n) if (n := b["reservation"].rpartition("-baseline-")[2]).isdecimal() else 1 for b in began) + 1
-    return (f"the baseline on {reservation} {how}. A new one needs a reservation of its own, {trial_of(reservation)}-baseline-{number}, and is "
+    return (f"the baseline on {reservation} {how}. A new one needs a reservation of its own, {trial_of(reservation)}-baseline-{_number(began)}, and is "
             "dispatched on that")
 
 

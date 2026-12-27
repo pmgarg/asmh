@@ -217,7 +217,75 @@ def texts_of(p):
         return DS.approved_criterion_texts(ReadView(u), p.prj)
 
 
-def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_and_never_to_the_owner():
+def _refusals(p):
+    return p.listing(f"record:{DS.DESIGN_REFUSAL}")
+
+
+def _saying(p):
+    from tests.dev.test_cr0022_envelope import _with_effect
+    comp = IF.compilation(p, kind="API_OPERATION")
+    return lambda *effects: {**comp, "test_obligations": [_with_effect(o, *effects) for o in comp["test_obligations"]]}
+
+
+def test_an_effect_that_is_never_said_for_certain_is_recorded_and_becomes_the_owners_question():
+    """V-TCC-01 (CR-0022 condition 12, CR-0090 clauses 1 and 3): refused on every submission, the design stage could only stall. Told once,
+    the next design that still says it is taken."""
+    p, criterion = designing()
+    say = _saying(p)
+    for _ in range(3):                                                            # the same submission, its answer lost: one refusal
+        with pytest.raises(ValidationError, match="creates PATH in the working directory.*the owner is then asked") as e:
+            submit(p, say("no new files"), "n0")
+    assert criterion in str(e.value) and current(p) is None and len(_refusals(p)) == len(p.listing(f"record:{PD.GAP_ATTEMPT}")) == 1
+    submit(p, say("no new files"), "taken")
+    (gap, *_) = DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
+    assert "no new files" in gap
+    submit(p, say("no new files, not one"), "next version")                        # once per version of the requirement, not of the design
+    assert len(_refusals(p)) == 1
+
+
+def test_an_effect_not_said_for_certain_is_never_let_through_with_another_error():
+    p, _ = designing()
+    say = _saying(p)
+    with pytest.raises(ValidationError):
+        submit(p, say("no new files"), "n0")
+    bad = say("no new files")
+    bad["requirement_versions"] = []
+    with pytest.raises(ValidationError, match="omits APPROVED requirement"):
+        submit(p, bad, "bad")
+    assert current(p) is None
+
+
+def test_an_effect_that_was_said_and_then_left_out_is_in_the_compiled_record():
+    """V-RCA-02 on a compiled design: the entry names the criterion, for the author's obligation ids change from one submission to the next."""
+    p, criterion = designing()
+    say = _saying(p)
+    with pytest.raises(ValidationError):
+        submit(p, say("no new files", "NETWORK: an email is sent to every member"), "s1")
+    renamed = say("none")
+    for o in renamed["test_obligations"]:
+        o["id"] = f"other-{o['id']}"
+    submit(p, renamed, "s2")
+    rows = {(r["obligation"], r["said"]) for r in thaw(current(p).data)["said_then_withdrawn"]}
+    assert (criterion, "NETWORK: an email is sent to every member") in rows
+
+
+def test_a_criterion_that_a_later_submission_leaves_out_keeps_what_was_said_of_its_effects():
+    """Its interfaces and modes were kept, its side effects were dropped without a word."""
+    p, c = designing(more=[("MANDATORY", {**CRIT, "given": "a pending expense", "when": "the expenses are listed", "then": "its amount is shown"})])
+    (other,) = p.more
+    say = lambda crit, *effects: {"id": f"o-{crit}", "level": "INTEGRATION", "tier": 2, "criteria": [crit], "journeys": [],  # noqa: E731
+                                  "contract": {"expected": {"side_effects": list(effects)}}}
+    ops = [api("IF-APPROVE", "POST /approve", [c]), api("IF-LIST", "GET /expenses", [other])]
+    said = "creates list.log in the working directory"
+    submit(p, {**submission(p, ops), "test_obligations": [say(c, "none"), say(other, said)]}, "s1")
+    effects = lambda: {x: e for o in thaw(current(p).data)["content"]["test_obligations"] for x in o["criteria"]  # noqa: E731
+                       if (e := (o["contract"].get("expected") or {}).get("side_effects"))}
+    assert effects()[other] == [said]
+    submit(p, {**submission(p, [api("IF-APPROVE", "POST /approve/now", [c])]), "test_obligations": [say(c, "none")]}, "s2")
+    assert effects().get(other) == [said]
+
+
+def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_first():
     """V-P1B-03 on a compiled design: phase 1 refused it in the run, phase 2 recorded it and asked the owner about a missing verifier."""
     from tests.dev.test_cr0022_envelope import _with_effect
     p, criterion = designing()
@@ -228,9 +296,7 @@ def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_and_neve
     assert criterion in str(e.value) and current(p) is None
     submit(p, say("none"), "s2")
     assert not DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
-    with pytest.raises(ValidationError):                                            # said for certain: one attempt at a verifiable form (CR-0090),
-        submit(p, say("DATABASE: one row is added"), "s3")
-    submit(p, say("DATABASE: one row is added"), "s4")                              # then the owner's question
+    submit(p, say("DATABASE: one row is added"), "s3")                              # the one attempt was made (CR-0090): the owner's question
     assert DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
 
 
@@ -245,7 +311,7 @@ def test_non_web_domains_compile_through_the_same_stage(domain, kinds, level):  
     comp = submission(p, [iface(f"IF-X{n}", k, s, [c]) for n, (k, s) in enumerate(kinds)], domain)
     with pytest.raises(ValidationError, match="no verifier route can observe it.*Try once"):          # CR-0090: the author's one attempt
         submit(p, comp)
-    rec = submit(p, comp)
+    rec = submit(p, comp, "again")
     comp = thaw(rec.data)["content"]
     p.cp.design_stage.step(p.prj)
     assert problem(p) is None and comp["domain_profile"] == domain

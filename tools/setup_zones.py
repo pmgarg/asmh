@@ -422,6 +422,10 @@ def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
         master, custodian = whose["kms_master_key_file"], whose["kms_custodian_key_file"]
         used = Path(doc["controller"]["state"]).parent / "data/kms.sqlite"
         old = custodian == runner.pw_uid and master in (runner.pw_uid, None)               # no wrapping key: from before 27 December 2026
+        if not old and (cut := [str(p) for p in nexts.values() if _owner_of_key(p) == signer.pw_uid]):              # V-RCA-03
+            raise Refused(f"{' and '.join(cut)} show that a renewal of the keys was cut off, and {used} may be partly under the old keys: put "
+                          f"{' and '.join(map(str, files.values()))} back as they were (the files that were moved away; "
+                          "tools/setup_zones.md, section 4), then run this again: it ends the renewal")
         if not old and (whose != dict.fromkeys(files) or used.exists()):
             raise Refused(f"{' and '.join(map(str, files.values()))} are not both there and the signer's, and {used} may need the old ones: put them "
                           "back from your copy of the keys (tools/restore.md, \"The custody volume is lost\"), then run this again")

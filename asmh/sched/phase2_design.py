@@ -59,6 +59,8 @@ DESIGN = "design_compilation"
 COVERAGE = "design_coverage_report"
 CATALOGUE = "design_catalogue"
 EXTRACTION = DS.SOURCE_EXTRACTION
+# the runtime names a call by its content, so the very same call is answered with the stored refusal (proposal_tool.envelope_ids)
+AGAIN = "with a `rationale` that says why (the same call without one only gets this answer again): the owner is then asked"
 GAP_ATTEMPT = "verifier_gap_attempt"       # CR-0090: a criterion no route observes, given back to its author once
 CONFIRMATION = "source_extraction_confirmation"
 IMPLEMENTATION = "design_implementation_state"
@@ -460,26 +462,28 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
     return out
 
 
-def unobservable(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> dict[str, list[str]]:
+def unobservable(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> dict[str, list[Any]]:
     """{criterion: why} of the obligations no verifier route can observe (:func:`asmh.sched.design_stage.capability_gaps`)."""
     from asmh.verify.api import design_defect, design_routes
     routes, out = design_routes(comp, criteria_texts=texts, phase=2, timing=timing), {}
     for o in comp.get("test_obligations") or ():
         route, why = routes[o["id"]]
         for c in o["criteria"] if route is None and why and not design_defect(why) else ():
-            out.setdefault(c, []).append(str(why))
+            out.setdefault(c, []).append(why)
     return out
 
 
-def unsaid_effects(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> list[str]:
-    """V-P1B-03 on a compiled design: an expected effect whose words do not say for certain what it is. The author wrote it, so it says it
-    again in the run; as phase 1 does (design_stage.contract_slips), it never reaches the owner as a missing verifier capability. The other
-    slips are not here: the compiler writes the triggers, the assertions and the split of a compiled obligation, not the author."""
-    from asmh.verify.api import design_routes
-    routes = design_routes(comp, criteria_texts=texts, phase=2, timing=timing)
-    return [f"{'/'.join(o['criteria'])}: {why} (correct the side effects in your test obligation of this criterion and submit the design again)"
-            for o in comp.get("test_obligations") or () for route, why in [routes[o["id"]]]
-            if route is None and getattr(why, "code", None) in ("NEED_EFFECT_SAID", "NEED_EVENT_SAID")]
+def said_by_criterion(submitted: Mapping[str, Any]) -> dict[str, Any]:
+    """What the author's submission says of effects and events, one entry per criterion: the ids of its obligations are its own and change
+    from one submission to the next, and the compiled obligations have others."""
+    said: dict[str, dict[str, list[str]]] = {}
+    for o in submitted.get("test_obligations") or ():
+        e = (o.get("contract") or {}).get("expected") or {}
+        for c in o.get("criteria") or ():
+            for k in DS.SAID_FIELDS:
+                row = said.setdefault(str(c), {f: [] for f in DS.SAID_FIELDS})[k]
+                row += [str(x) for x in e.get(k) or () if str(x) not in row]
+    return {"test_obligations": [{"id": c, "contract": {"expected": e}} for c, e in sorted(said.items())]}
 
 
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
@@ -526,6 +530,11 @@ class DesignCompiler:
             raise ValidationError("the design compilation names another project")
         open_route(self.engine, project_id)               # S2.2.3: this plane's QUALITY gate measures targets
         digest = record_digest(submitted)
+        said, refusal = said_by_criterion(submitted), _stable(DS.DESIGN_REFUSAL, project_id, str(run_id), idempotency_key)
+
+        def refuse(errs: list[str]) -> None:
+            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=False, run_id=str(run_id), actor=CONTROLLER)
+            raise ValidationError("; ".join(errs))
         repo = self.repository_of(project_id)
         text, extracted = self._extract(project_id, submitted, repo)
         with self.engine.store.read() as u:
@@ -554,10 +563,11 @@ class DesignCompiler:
                 errs.append(f"this task asks for ANOTHER architecture, and this submission has the same interface kinds, "
                             f"signatures, events and responsibilities as the design {same} the project already has: "
                             "decompose the product differently (names and wording do not make a different design)")
+            withdrawn = DS.said_then_withdrawn(view, project_id, said)               # V-RCA-02: the reviewer sees it
         if errs:
-            raise ValidationError("; ".join(errs))
-        return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
-                           idempotency_key=idempotency_key, submission=True, adaptation=ad)
+            refuse(errs)
+        return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest, idempotency_key=idempotency_key,
+                           submission=True, adaptation=ad, refuse=refuse, refusal=refusal, withdrawn=withdrawn)
 
     def _extract(self, pid: str, submitted: Mapping[str, Any], repo: Any) -> tuple[str | None, dict[str, dict[str, Any]]]:
         """(the accepted request, `extract` of every source the submission names by `_claim`): read before the view the design is made in
@@ -647,8 +657,14 @@ class DesignCompiler:
         # C10.19: the declarations of this submission, and those of the criteria an earlier design keeps
         modes = [dict(m) for m in submitted.get("realisation_modes") or ()]
         kept = {c for i in interfaces for c in i["realises"]} - covered
-        modes += [dict(m) for m in (old.get("compiled") or {}).get("proposal", {}).get("realisation_modes") or ()
+        before = (old.get("compiled") or {}).get("proposal", {})
+        modes += [dict(m) for m in before.get("realisation_modes") or ()
                   if m["criterion"] in kept and m["criterion"] not in {x["criterion"] for x in modes}]
+        for c in kept:                                       # what the earlier design said they do stays with them too
+            if c not in effects and (before.get("side_effects") or {}).get(c):
+                effects[c] = set(before["side_effects"][c])
+            if c not in behaviour and (before.get("behaviour") or {}).get(c):
+                behaviour[c] = copy.deepcopy(before["behaviour"][c])
         return {"interfaces": interfaces, "domain_profile": submitted.get("domain_profile"),
                 "configuration": copy.deepcopy(list(submitted.get("configuration") or ())),
                 **({"realisation_modes": modes} if modes else {}),
@@ -661,12 +677,13 @@ class DesignCompiler:
 
     def _store(self, pid: str, proposal: Mapping[str, Any], cur: Any, *, submitted_by: Mapping[str, Any],
                submission_digest: str, idempotency_key: str, submission: bool = False,
-               adaptation: Mapping[str, Any] | None = None) -> Any:
+               adaptation: Mapping[str, Any] | None = None, refuse: Callable[..., None] | None = None, refusal: str = "",
+               withdrawn: Sequence[Mapping[str, Any]] = ()) -> Any:
         from asmh.verify.api import validate_design_compilation
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
         version = 1 + (int((thaw(cur.data).get("content") or {}).get("version") or cur.version) if cur is not None else 0)
-        specs = read_specs(repo)
+        specs, blind, versions = read_specs(repo), {}, {}
         with self.engine.store.read() as u:
             view = ReadView(u)
             cat = build_catalogue(view, pid, repo, specs)
@@ -679,7 +696,6 @@ class DesignCompiler:
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission:
                     errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
-                    errs += unsaid_effects(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                     blind = {} if errs else unobservable(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
@@ -695,12 +711,15 @@ class DesignCompiler:
                 settled = (force is None or cur is None or (force["id"], force["version"]) == (cur.entity_id, cur.version)) and not (
                     submission and self.architecture is not None
                     and self.architecture.asked_for(view, pid, proposal["produced_by"].get("task_id")))
-        if submission and not errs and (told := self._first_gap(pid, blind, versions, submission_digest)):
+        if submission and not errs and (told := self._first_gap(pid, blind, versions, submission_digest, refusal)):
             errs = told
+        if errs and refuse is not None:
+            refuse(errs)
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)
         data = {"project_id": pid, "content": res.compilation, "submitted_by": dict(submitted_by),
+                **({"said_then_withdrawn": [dict(w) for w in withdrawn]} if withdrawn else {}),
                 "compiled": {"proposal": dict(proposal), "submission_digest": submission_digest, "catalogue": cat_ref,
                              "reuse_decisions": res.reuse_decisions, "pending_reviews": res.pending_reviews,
                              **({"adaptation": AD.stored(adaptation) if submission else dict(adaptation)} if adaptation else {})}}
@@ -717,23 +736,28 @@ class DesignCompiler:
                                       expected_version=cur.version if cur is not None else 0,
                                       **({"then": then} if settled else {}))
 
-    def _first_gap(self, pid: str, blind: Mapping[str, Sequence[str]], versions: Mapping[str, int], submission_digest: str) -> list[str]:
+    def _first_gap(self, pid: str, blind: Mapping[str, Sequence[str]], versions: Mapping[str, int], submission_digest: str, refusal: str) -> list[str]:
         """CR-0090: a criterion no verifier route can observe goes back to the author once per version of its requirement, recorded before
         the author is told; the next design that still has it is taken and the owner is asked (CR-0022 condition 12). The criterion itself
-        is approved text: no design can change it or leave it out (P07's coverage)."""
+        is approved text: no design can change it or leave it out (P07's coverage). `refusal`: this submission's own; said again after a stop
+        lost the answer, it is told again."""
         out = []
         for c, why in sorted(blind.items()):
             v = versions.get(c.split(".")[0])
             rid = _stable(GAP_ATTEMPT, pid, c, str(v))
             with self.engine.store.read() as u:
                 known = u.projections.get(f"record:{GAP_ATTEMPT}", rid)
-            if known is None:
-                self._put(GAP_ATTEMPT, rid, {"criterion": c, "requirement_version": v, "why": [w[:500] for w in why[:5]],
-                                             "submission_digest": submission_digest}, pid, CONTROLLER)
-                out.append(f"{c}: no verifier route can observe it: {why[0][:400]}. Try once to show the SAME criterion, with every word and value of "
+            if known is None or (refusal and known.data.get("refusal") == refusal):
+                self._put(GAP_ATTEMPT, rid, {"criterion": c, "requirement_version": v, "why": [str(w)[:500] for w in why[:5]],
+                                             "submission_digest": submission_digest, "refusal": refusal}, pid, CONTROLLER)
+                if unsaid := [str(w) for w in why if getattr(w, "code", None) in DS.UNSAID]:      # the author wrote it, so it can say it (V-TCC-01)
+                    out.append(f"{c}: {'; '.join(unsaid)} (correct the side effects in your test obligation of this criterion and submit the design "
+                               f"again. If nobody can say it for certain, submit it as it is {AGAIN})")
+                    continue
+                out.append(f"{c}: no verifier route can observe it: {str(why[0])[:400]}. Try once to show the SAME criterion, with every word and value of "
                            "it, through an interface a route reaches (an HTTP operation, a command, a protocol message, a library call). Never leave "
-                           "the criterion out or show less than it says. If the product has no such interface, submit this design again as it is: the "
-                           "owner is then asked")
+                           "the criterion out or show less than it says. If the product has no such interface, submit this design again as it is "
+                           f"{AGAIN}")
         return out
 
     def _put_catalogue(self, pid: str, cat: Mapping[str, Any]) -> dict[str, Any]:
@@ -970,6 +994,7 @@ class DesignCompiler:
         try:
             new = self._store(pid, d["compiled"]["proposal"], rec, submitted_by=d["submitted_by"],
                               submission_digest=d["compiled"]["submission_digest"], adaptation=d["compiled"].get("adaptation"),
+                              withdrawn=d.get("said_then_withdrawn") or (),
                               idempotency_key=f"recompile:{rec.entity_id}:{rec.version}:{dig}")
         except Conflict:
             return []                                            # a newer submission won: the next step reads it

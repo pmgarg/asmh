@@ -181,7 +181,13 @@ class ResearchPlane:
             engine, catalog=lambda pid: self.sources(pid)[0], approvals=_StoreApprovals(self.cp),
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
-            selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest))
+            selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
+            experiments_paid=lambda pid, view: bool(self.granted(pid, EXPERIMENT_BUDGET, view)))
+
+    def plan_open(self, view: Any, project_id: str, plan_id: str) -> str | None:
+        """Why the REVIEW of this plan is not asked yet: its research still works (V-TCC-02)."""
+        task = R.plan_task(view, plan_id)
+        return None if task is None else self.ctl.on_view(view).open_work(project_id, task)
 
     @property
     def ctl(self) -> R.ResearchController:

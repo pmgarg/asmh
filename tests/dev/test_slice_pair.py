@@ -56,7 +56,7 @@ class Side:
 
             def run(self, budget):
                 side.die("between the arms")
-                (self.root / S.STARTED).write_text(json.dumps({"reservation": self.reservation, "budget_usd": budget}))
+                S._mark(self.root / S.STARTED, {"reservation": self.reservation, "budget_usd": budget})
                 side.base.append(self.reservation)
                 side.die("in the baseline")
                 return {"paid": False, "candidate": None, "grading": None, "spend": {"model_usd": 0.5}, "result": "DIAGNOSTIC", "budget_usd": budget,
@@ -166,6 +166,59 @@ def test_a_baseline_that_was_cut_off_counts_as_spent_and_the_next_has_its_own_re
     assert side.base == [BASE]
     whole(side, side.run(f"{BASE}-2")[0])
     assert side.base == [BASE, f"{BASE}-2"]
+
+
+@pytest.mark.parametrize("left", ["", '{"reservation": "reserv', "[]", '{"reservation": "x"}', '{"reservation": "x", "budget_usd": null}'])
+@pytest.mark.parametrize("at", [1, 2])
+def test_a_start_mark_that_cannot_be_read_counts_as_wholly_spent_on_the_reservation_whose_turn_it_was(side, left, at):
+    """V-TCC-03: a job that ended while it wrote the mark left it empty, and every later dispatch ended in a JSONDecodeError for good."""
+    on = [RES, BASE, f"{BASE}-2", f"{BASE}-3"]
+    for n in range(1, at + 1):
+        side.dies = "in the baseline"
+        with pytest.raises(Killed):
+            side.run(on[0] if n == 1 else on[n])
+    (side.state.parent / f"abc123-baseline-{at}" / S.STARTED).write_text(left)
+    with pytest.raises(RuntimeError, match=f"counts as wholly spent.*{on[at + 1]}, and is dispatched"):
+        side.run(on[at])
+    said = whole(side, side.run(on[at + 1])[0])
+    last = said["earlier_baselines"][-1]
+    assert (last["reservation"], last["result"], last["spent_usd"], last["mark"]) == (on[at], None, 5.0, "unreadable")
+
+
+def test_an_end_that_cannot_be_read_is_an_end_nobody_saw(side):
+    side.ends = [failed(0.0)]
+    side.run()
+    (side.state.parent / "abc123-baseline-1" / S.ENDED).write_text('{"result": "INFRA')
+    with pytest.raises(RuntimeError, match=f"counts as wholly spent.*{BASE}-2"):
+        side.run(BASE)
+    assert side.base == [BASE]
+
+
+def test_a_job_that_ends_while_the_baseline_writes_its_start_mark_leaves_none(tmp_path, monkeypatch):
+    """The baseline's own `run`: before the mark is whole no model was asked, so the same reservation runs it; after it, no second begins."""
+    case = SimpleNamespace(id="c", request="r", start=lambda d: (d / "a.py").write_text("a = 1\n"), visible=("{python}",), suite_digest="d",
+                           criteria=("a",), visible_files=(), product_modules=(), command_timeout_s=1.0)
+    asked = []
+    monkeypatch.setattr(S, "ArmRunner", lambda *_a, **_k: SimpleNamespace(run=lambda *_a, **_k: asked.append(1) or {}))
+    monkeypatch.setattr(S, "arm_mechanism", lambda *_a: SimpleNamespace(config_digest=lambda: "d", identity=dict))
+
+    def begin(n):
+        root = tmp_path / str(n)
+        root.mkdir(exist_ok=True)
+        shutil.rmtree(root / "start", ignore_errors=True)
+        S.Baseline.run(SimpleNamespace(root=root, case=case, python="python3", prj="p", reservation=BASE, owner=None, problems=lambda _b: [],
+                                       cp=SimpleNamespace(data_admission_problems=lambda _p: []), _brokers=lambda: [],
+                                       controls=SimpleNamespace(model="m", paid=lambda: False, ledger_run=RES)), 5.0)
+        return root
+    with monkeypatch.context() as m:
+        m.setattr(S.os, "fsync", lambda _fd: (_ for _ in ()).throw(Killed()))
+        with pytest.raises(Killed):
+            begin(1)
+    assert not (tmp_path / "1" / S.STARTED).exists() and asked == []
+    assert json.loads((begin(1) / S.STARTED).read_text()) == {"reservation": BASE, "budget_usd": 5.0} and asked == [1]
+    with pytest.raises(S.PolicyDenied, match="has begun already"):
+        begin(1)
+    assert asked == [1]
 
 
 def test_a_job_that_ended_before_the_archive_was_put_together_runs_no_arm_again(side):

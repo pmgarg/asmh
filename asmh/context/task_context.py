@@ -1571,7 +1571,7 @@ class TaskContext:
                     if isinstance(c, Mapping) and c.get("id")}
 
         def shown(rt, p):
-            d = {k: v for k, v in dict(p.data).items() if k != "project_id"}
+            d = {k: v for k, v in dict(p.data).items() if k not in ("project_id", "said_then_withdrawn")}
             if rt != "design_compilation" or not isinstance(d.get("content"), Mapping):
                 return d
             compiled = d.get("compiled")
@@ -1723,7 +1723,7 @@ class TaskContext:
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
-        out = self._other_architecture(u, pid, task) + self._adaptation(u, pid, task) if kind == "DESIGN" else []
+        out = self._other_architecture(u, pid, task) + self._adaptation(u, pid, task) + self._refused_design(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue
@@ -2001,6 +2001,21 @@ class TaskContext:
                                      _cap(text, self.max_chars), "SPEC", pinned=True))
             for cid, c in sorted(now[1].items()):
                 out += self._denial_notes(u.projections.get("approval", str(c.get("decision"))), of=cid)
+        return out
+
+    def _refused_design(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """V-RCA-01: the owner allowed one more design task after one whose designs were all refused: why the last of them was. Read from the
+        committed answers of that task of this project, never from the reason's own text."""
+        from asmh.adapters.api import refused_deliverable
+        from asmh.core.api import ReadView
+        out = []
+        for r in task.get("reason") or ():
+            before = u.projections.get("task", str(r.get("record"))) if isinstance(r, Mapping) and r.get("type") == "DESIGN_NOT_ACCEPTED" else None
+            if before is None or before.data.get("project_id") != pid or not (why := refused_deliverable(ReadView(u), before)):
+                continue
+            text = "\n".join(["No design of the earlier design task was accepted. The last one was refused for (each must be resolved in the "
+                              "design you submit):", *(f"- {w}" for w in why)])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/design/{before.entity_id[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:

@@ -70,7 +70,7 @@ from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_
 from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
-from asmh.research.api import proposal_committers as research_committers, research_resolved
+from asmh.research.api import proposal_committers as research_committers, research_found, research_resolved
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.research_decisions import requirement_tags
 
@@ -952,7 +952,7 @@ class ControlPlane:
             self._persistent_stores: dict[str, Any] = {}
             self._persistent_lock = threading.Lock()         # two threads never load the same file twice
             self.protected_store_of = self._persistent_store
-        self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
+        self.subject_binds = {"project": project_binds, "artifact": _first_binds(artifact_binds, design_binds),
                               "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
                               "requirement": compose_binds(requirement_binds, self._spec_binds),
@@ -1140,7 +1140,8 @@ class ControlPlane:
                                                  compiler=self.design_compiler, phase=self.deployed_phase, timing_of=self.timing_of,
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
-                                                         else None))
+                                                         else None),
+                                                 **({"plan_open": self.phase2_research.plan_open} if self.phase2_research is not None else {}))
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
@@ -4665,13 +4666,14 @@ class ControlPlane:
 
     def _research_approvals(self, view: ReadView) -> Any:
         """C09 approval port over a guard's view: a GRANTED, unexpired approval of one of `kinds` whose binds hold
-        `digest` (design_stage.granted_on, B's binds form)."""
+        `digest` (design_stage.granted_on, B's binds form), and for a plan also what its research found by now (V-TCC-02)."""
         clock = self.clock.dt
 
         class _On:
             def granted(_self, project_id, kinds, subject_id, digest):
-                now = clock()
-                return next((a for k in kinds if (a := granted_on(view, project_id, k, subject_id, digest, now))), None)
+                now, found = clock(), research_found(view, subject_id)
+                want = (digest, found) if found else digest
+                return next((a for k in kinds if (a := granted_on(view, project_id, k, subject_id, want, now))), None)
         return _On()
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:

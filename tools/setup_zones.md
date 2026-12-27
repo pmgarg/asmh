@@ -155,7 +155,9 @@ sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
 The first command makes the two files and names them in `/etc/asmh/zones.json`. When it finds keys that your user made (a setup from before
 27 December 2026), it makes new ones, puts the project keys and the key copies under them (`renew-keys`, as your user) and replaces the
 old files. It refuses while a program has the KMS file open, and names it. When it is cut off, run it again, also
-after a `recover-keys` in between: it goes on where it stopped. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
+after a `recover-keys` in between: it goes on where it stopped. Until then leave the two key files where they are; if you moved them away,
+put them back first: `recover-keys` may refuse your copy, because the KMS file can be under the new keys (`.next`) already. If they are deleted,
+put the KMS file from the newest backup before the renewal back, then `recover-keys` takes the copy that belongs to it. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
 Later installs keep this. After a `recover-keys` run both commands again. When it names files that end in `.next` as not used, a renewal had
 failed before, or a program of the runner's user put them there: delete them when all works.
 
