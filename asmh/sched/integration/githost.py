@@ -58,8 +58,10 @@ class GitHost:
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
         # SW2-07, V-IC-04: Git prints file names as the bytes the candidate chose. A name that is not UTF-8 is read with its
         # bytes escaped (\xe9): readable in a record, never an exception, and still recognised by its directory and suffix
-        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
-                           input=stdin, encoding="utf-8", errors="backslashreplace")
+        # (nor changed: read as text, a carriage return in a name would become another character)
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, timeout=120, env=e,
+                           input=None if stdin is None else stdin.encode())
+        r.stdout, r.stderr = (x.decode("utf-8", "backslashreplace") for x in (r.stdout, r.stderr))
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -178,7 +180,7 @@ class GitHost:
 
     def trailer(self, commit: str) -> str | None:
         msg = self._git("log", "-1", "--format=%B", commit).stdout
-        m = re.search(rf"^{TRAILER}: (\S+)$", msg, re.M)
+        m = re.search(rf"^{TRAILER}: (\S+)\r?$", msg, re.M)
         return m.group(1) if m else None
 
     def merge_commit_for(self, branch: str, intent_id: str, depth: int = 200) -> str | None:
@@ -189,7 +191,7 @@ class GitHost:
         out = self._git("log", "--first-parent", f"-{depth}", "--format=%H%x00%B%x01", h).stdout
         for rec in out.split("\x01"):
             sha, _, body = rec.strip("\n").partition("\x00")
-            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}$", body, re.M):
+            if re.search(rf"^{TRAILER}: {re.escape(intent_id)}\r?$", body, re.M):
                 return sha.strip()
         return None
 

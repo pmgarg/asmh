@@ -23,7 +23,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         ID, or the one of KID. The same human is written with the same NAME in both files; an author never approves their own work, whatever
         key they use, and a key whose entry names nobody approves no replacement and no changed requirement. It needs no key and signs
         nothing: the owner puts the changed file on the protected branch by a request of their own, and it counts from its merge
-  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
+  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|CHANGES_REQUESTED --decision-ref REF --out FILE
         [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]]...
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
@@ -951,7 +951,7 @@ def _main(argv, confirm) -> int:
     of.add_argument("--key-id")
     p = sub.add_parser("protocol-review")
     p.add_argument("--credential-file")
-    p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
+    p.add_argument("--decision", required=True, choices=("APPROVED", "CHANGES_REQUESTED"))          # asmh.evals.protocol.REVIEW_DECISIONS
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
     p.add_argument("--scope", action="append", default=[], metavar="RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]",
