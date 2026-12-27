@@ -962,10 +962,15 @@ _EXIT_0 = re.compile(r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:i
 _REQUEST = re.compile(r"\b(?:GET|HEAD|POST|PUT|PATCH|DELETE)\b\s*(?:`|\"|')?/", re.IGNORECASE)
 # ... and of one that was not, or that may not have been: a message about it, a state that stays as it was
 _NOT_SAID = re.compile(r"\b(?:message|error|warning|hint|notice|dialog|alert|explanation|reason|help|problem|invalid|wrong|unsupported|unknown|stay|stays|remains?|"
-                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous|log|logs|protocol|audit\w*|history|quarantine\w*|refused|rejected|not (?:supported|accepted|allowed|taken|read|imported|possible|valid))\b", re.IGNORECASE)
+                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous|log|logs|protocol|audit\w*|history|quarantine\w*|refused|rejected|unavailable|0 [a-z]+ (?:is|are|was|were)|not (?:available|supported|accepted|allowed|taken|read|imported|possible|valid))\b", re.IGNORECASE)
 _BEFORE = re.compile(r"\b(?:old|older|former|previous|backup|legacy|migrat\w*)\b", re.IGNORECASE)
 _FETCHES = re.compile(r"\b(?:GET|HEAD|DELETE)\b\s*(?:`|\"|')?/|\baccept\s*:", re.IGNORECASE)
 _ANYTHING = {_stem(w) for w in ("api", "service", "app", "application", "system", "client", "user", "tool", "server", "accept", "only", "run", "send", "with", "post", "put")}
+
+
+def _denies(clauses: Iterable[tuple[str, bool]]) -> bool:
+    """Whether a clause denies something else than an error or a message: "nothing is stored", but not "no error is shown"."""
+    return any(negated and not _NOT_SAID.search(re.sub(r"\b(?:nothing|zero|empty|only)\b", " ", t, flags=re.IGNORECASE)) for t, negated in clauses)
 
 
 def _was_taken(then: str, about: str, brought: str) -> bool:
@@ -976,7 +981,7 @@ def _was_taken(then: str, about: str, brought: str) -> bool:
     then = re.sub(r"\bwithout (?:an?y? )?(?:errors?|warnings?|problems?|messages?)\b", "", then, flags=re.IGNORECASE)
     clauses = _clauses(_mask(then))
     # V-XAA-05: "HTTP 200 with a body that says that the format is not supported", 'exit code 0 and the line "skipped: a.xlsx"'
-    if any(bool(_NOT_SAID.search(t)) is not negated for t, negated in clauses if negated or _NOT_SAID.search(t)) or _QUOTE.search(then):
+    if _denies(clauses) or any(not negated and _NOT_SAID.search(t) for t, negated in clauses) or _QUOTE.search(then):
         return False
     if statuses := named_statuses(then, about):
         return all(n[0] == "2" for n in statuses) and not _REQUEST.search(then)      # a later "GET /notes answers HTTP 200" is another request
@@ -1005,7 +1010,7 @@ def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]]
         for c in (c for c in carriers if c["kind"] == "criterion"):
             refused, brought = refused_outcome(c["then"], c["text"]) or bool(_EXITS.search(c["then"])), _named(_mask(c["gw"]), family)
             was_taken = _was_taken(c["then"], c["text"], c["gw"])
-            if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and not refused and not was_taken:
+            if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and _denies(_clauses(_mask(c["then"]))) and not refused and not was_taken:
                 continue
             taken = brought if not refused and (_TAKEN.search(part["text"]) or _KEPT.search(part["text"]) and _KEPT.search(c["gw"])) else set()
             answered = {n for n in _named(_mask(c["then"]), family) - brought if refused and not _negative(c["then"])}

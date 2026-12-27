@@ -323,6 +323,8 @@ def _graded(task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict,
     best = max(ended, key=lambda s: s["visible_passed"])
     outcomes, metrics = grade_attempt(task, best["snaps"], best["start"], admitted)
     metrics["selected_sample"] = best["n"]
+    if len(samples) > 1:                       # V-P0-03: without a visible test the first sample is taken unseen, and the report says so
+        metrics["choice"] = {"samples": len(samples), "visible_tests": len(_original_visible_tests(task, best["start"]))}
     metrics["snapshot_digests"] = best["snapshot_digests"]
     return outcomes, metrics, best
 
@@ -850,7 +852,7 @@ def main(argv=None) -> int:
         d.mkdir(parents=True, exist_ok=True)
         (d / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(json.dumps({k: report[k] for k in ("status", "environment_digest") if k in report} | {
-        "scores": {c["id"]: {k: c[k] for k in ("mean", "n_trials", "lost_trials", "trials_run_again") if k in c} for c in report["configurations"]}}, indent=1))
+        "scores": {c["id"]: {k: c[k] for k in ("mean", "n_trials", "lost_trials", "trials_run_again", "no_choice") if k in c} for c in report["configurations"]}}, indent=1))
     return 0 if report.get("status") == "COMPLETE" else 1
 
 

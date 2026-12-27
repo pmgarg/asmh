@@ -75,6 +75,15 @@ NAMESPACE = """set -eu
 mount --make-rprivate /
 mkdir {top}/etc {top}/etc.work
 mount -t overlay etc -o lowerdir=/etc,upperdir={top}/etc,workdir={top}/etc.work /etc
+if [ -d /run/systemd/system ]; then
+  # with a systemd in sight Docker puts containers below the user's login session, which these users do not have; the setup's own unit
+  # runs in one. Only here nobody sees it, but for the name server's file
+  mkdir {top}/resolve
+  [ ! -d /run/systemd/resolve ] || mount --bind /run/systemd/resolve {top}/resolve
+  mount -t tmpfs none /run/systemd
+  mkdir /run/systemd/resolve
+  mount --bind {top}/resolve /run/systemd/resolve
+fi
 printf '%b' {accounts!r} >> /etc/passwd
 printf '%b' {groups!r} >> /etc/group
 echo t-controller:{subids}:65536 | tee -a /etc/subuid >> /etc/subgid

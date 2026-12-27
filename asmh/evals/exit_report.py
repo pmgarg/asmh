@@ -28,7 +28,7 @@ from jsonschema import Draft202012Validator
 
 from asmh.core.api import PolicyDenied, ValidationError, config_model, freeze, named_in, thaw
 from asmh.evals.capabilities import CapabilityRegistry
-from asmh.evals.stats import Interval, qualified_verdict
+from asmh.evals.stats import Interval, established, qualified_verdict
 from asmh.schemas import validator_for
 
 SECTIONS = ("mandatory_acceptance", "functional_acceptance", "optimisation_target")
@@ -129,6 +129,21 @@ def template(phase: int) -> dict:
                                     "statistics": {"mmi": 0.03, "comparisons": []}, "removable_or_rework": []}}
 
 
+def _with_lost_trials(c: Mapping[str, Any], supported: str, mmi: float, any_lost: bool) -> tuple[str, str | None]:
+    """V-SBX-01 (FR-EV-13; owner, 27 December 2026: no superiority from incomplete measurements): (what the figures support once lost trials
+    are looked at, what the report still has to say). The figures are the evaluation report's, as the rest of a comparison is."""
+    if "lost_trials" not in c:
+        return supported, "a difference needs lost_trials, how many trials of each side the infrastructure lost (0 when none)"
+    second = c.get("if_lost_passed")
+    if second is None:
+        return supported, ("trials were lost, so a difference needs if_lost_passed, the same analysis with the lost trials of the side that comes "
+                           "off worse counted as passed (the evaluation report has it)") if any_lost else None
+    low, high = second["corrected_interval"]
+    if low > high or abs(second["mean_difference"]) > abs(c["mean_difference"]) and second["mean_difference"] * c["mean_difference"] > 0:
+        return supported, "if_lost_passed cannot be right: lost trials counted as passed never make the difference larger"
+    return established(supported, second, mmi, c["n_tasks"], c["qualification"]), None
+
+
 def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | None = None) -> None:
     """Structural validity (see module docstring). Raises ValidationError (schema) or PolicyDenied (rules)."""
     report = thaw(report)
@@ -169,6 +184,7 @@ def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | 
                             f"reworked")
     stats = opt.get("statistics")
     if stats:
+        any_lost = any(sum(c.get("lost_trials", {}).values()) for c in stats["comparisons"])
         for c in stats["comparisons"]:
             lo, hi = c["corrected_interval"]
             if lo > hi:
@@ -176,6 +192,11 @@ def check_exit_report(report: Mapping[str, Any], registry: CapabilityRegistry | 
                 continue
             supported = qualified_verdict(c["mean_difference"], Interval(lo, hi, 0.95), stats["mmi"], c["p_holm"],
                                           c["n_tasks"], c["qualification"])
+            if supported in ("BETTER", "WORSE"):
+                supported, missing = _with_lost_trials(c, supported, stats["mmi"], any_lost)
+                if missing:
+                    problems.append(f"{c['candidate']} vs {c['baseline']}: {missing}")
+                    continue
             if c["claimed"] != supported:
                 problems.append(f"{c['candidate']} vs {c['baseline']}: claimed {c['claimed']} but the statistics "
                                 f"support {supported} (minimum meaningful improvement {stats['mmi']}, "

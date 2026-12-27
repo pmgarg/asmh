@@ -192,6 +192,27 @@ def test_profile_items_join_the_pass_rule():
     assert r2.state == "PASS"
 
 
+def test_easy_additions_never_lift_a_gate_that_fails_without_them():
+    """V-P0-02 (FR-AD-01): a profile only adds. Ten easy items made 0.909 of a FUNCTIONALITY gate that fails without them."""
+    import dataclasses
+
+    from asmh.gates.catalogue import GateItem
+
+    def state(sources, failed, evidence_of=lambda i: True):
+        cat = dataclasses.replace(CAT, items=CAT.items + tuple(GateItem("FUNCTIONALITY", f"{s}-{k}", "x", False, True, 1.0, f"profile:{s}@1")
+                                                               for s, n in sources for k in range(n)))
+        got = [ev(i.id, "FAIL" if i.id in failed else "PASS", gate="FUNCTIONALITY") for i in cat.items_of("FUNCTIONALITY") if i.check is None]
+        return evaluate_gate(cat, rec("FUNCTIONALITY", got), NOW)
+    assert state([], ()).state == "PASS" and state([], ("FUN-3",)).state == "FAIL"
+    r = state([("A", 10)], ("FUN-3",))
+    assert r.state == "FAIL" and "FUN-3" in r.failing_items and any("items of core alone" in x for x in r.reasons)
+    # a second profile lifts the first one's failures as little
+    assert state([("A", 2)], ("A-0", "A-1")).state == state([("A", 2), ("B", 40)], ("A-0", "A-1")).state == "FAIL"
+    # and an addition still counts, in both directions
+    assert state([("A", 10)], ()).state == "PASS" and state([("A", 10)], ("A-0", "A-1", "A-2")).state == "FAIL"
+    assert state([("A", 20)], ("A-0",)).state == "PASS"
+
+
 def _base_config():
     from tests.dev.test_config_and_capabilities import BASE
     return BASE

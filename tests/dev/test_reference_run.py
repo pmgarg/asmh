@@ -101,10 +101,51 @@ def test_a_run_without_a_result_is_no_proof_of_the_bound(outcome):
     assert answer(source) == R.SEES                                                # the same test with its real runs
 
 
+def test_a_run_without_a_result_is_made_once_more():
+    source = HEAD + MORE % (21, "len(rows) == 20")
+    real, seen = against(source), set()
+
+    def late(name, config):
+        if name not in seen:
+            seen.add(name)
+            return "UNAVAILABLE: SERVICE_NOT_READY", set(), ""
+        return real(name, config)
+    assert R.reference_runs(output_capacities(LIST, ""), ast.parse(source), late)[0][0]["status"] == R.SEES
+
+    def cut(name, config):                                                        # the log lost its beginning, and with it perhaps a group
+        outcome, told, at = real(name, config)
+        return outcome, told - {"READY"}, at
+    found = R.reference_runs(output_capacities(LIST, ""), ast.parse(source), cut)[0][0]
+    assert found["status"] == R.OPEN and "not complete" in found["detail"]
+
+
+HIDDEN = "def test_a():\n    for i in range(25):\n        s, _ = call('POST', '/notes', {'text': f'n{i}'%s}%s)\n        assert s == 201\n" \
+         "    s, rows = call('GET', '%s'%s)\n    assert s == 200\n    assert len(rows) == 20\n"
+USER = ", {'X-User': 'alice'}"
+
+
+@pytest.mark.parametrize("body, sent, path, read, why", [
+    (", 'draft': i < 5", "", "/notes", "", "the value of a field"), (", 'year': i", "", "/notes?max_year=19", "", "below the one in the request"),
+    (", 'kind': 'a' if i < 20 else 'b'", "", "/notes?kind=A", "", "a search or a filter"),
+    ("", ", {'X-User': 'alice' if i < 20 else 'bob'}", "/notes", ", None" + USER, "the sender of the request")])
+def test_a_test_whose_entries_are_hidden_for_another_reason_is_a_question(body, sent, path, read, why):
+    """V-SAA-06: 25 are made and 20 of them shown by a product without the bound."""
+    head = DATA["heads"][2]
+    found = bounds(head + HIDDEN % (body, sent, path, read))[0]
+    assert found["status"] == R.OPEN and why in found["detail"], found
+    alike = bounds(head + HIDDEN % (body and ", 'draft': False, 'year': 1, 'kind': 'a'", sent and USER, path, read))[0]
+    assert alike["status"] == R.SEES, alike
+
+
+def test_the_groups_that_are_tried_have_an_end():
+    assert R._hidden({f"GF{i}V{i}" for i in range(R.MAX_GROUPS + 1)}, lambda mode: False)
+    assert R._hidden({"GQUERY", "MANY", "EXCESS"}, lambda mode: False) == "" and "match" in R._hidden({"GQUERY"}, lambda mode: mode == "group QUERY")
+
+
 def test_the_servers_run_alone_with_the_standard_library():
     """In the sandbox there is no asmh: the source is one file, and the bound is what C says."""
     code: dict = {"__name__": "reference"}
-    exec(R.server_source({**R._shapes(ast.parse("201"))[0], "names": [], "without": None, "mode": "plain", "caps": [{"n": 2, "how": "newest"}], "nonce": "n"}), code)
+    exec(R.server_source({**R._shapes(ast.parse("201"))[0], "names": [], "rich": False, "deep": False, "without": None, "mode": "plain", "caps": [{"n": 2, "how": "newest"}], "nonce": "n"}), code)
     server = code["Server"](("127.0.0.1", 0), code["H"])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -175,3 +216,20 @@ def test_in_the_sandbox_a_blind_test_is_vacuous_and_a_skipped_one_is_a_question(
     assert (status, found) == ("VACUOUS", ["BLIND"]) and "server_without_the_bound" in v["passed_on"][0] and "without a limit of your own" in v["detail"], v
     status, found, v = _trial((HEAD + "import pytest\n@pytest.mark.skip\n" + MORE % (21, "len(rows) == 20")).encode(), tmp_path / "b")
     assert (status, found) != ("OK", ["SEES"]) and (status != "OK" or v["review"]), v
+
+
+@needs_grader
+def test_in_the_sandbox_the_groups_and_the_other_shapes_are_tried_too(tmp_path):
+    head = DATA["heads"][2]
+    status, found, v = _trial((head + HIDDEN % (", 'draft': i < 5", "", "/notes", "")).encode(), tmp_path)
+    assert (status, found) == ("OK", ["OPEN"]) and "the value of a field" in v["review"][0], v
+    total = (head + HIDDEN % ("", "", "/notes", "")).replace("len(rows) == 20", "len(rows['items']) == 20 and rows['total'] == 25")
+    assert _trial(total.encode(), tmp_path / "b")[:2] == ("OK", ["SEES"])
+
+
+@needs_grader
+def test_the_microvm_selftests_cells_about_bounds_hold_in_containers_too(tmp_path):
+    """The KVM job asks the same of the microVM executor, whose guest gives back only the end of a server's log."""
+    from asmh.verify import microvm_selftest as MS
+    cells = MS.bound_cells(DockerExecutor(), tmp_path)
+    assert {n: c["ok"] for n, c in cells.items()} == {"bound_seen": True, "bound_missed": True}, cells

@@ -124,6 +124,27 @@ def test_a_difference_that_lost_trials_cannot_explain_is_still_claimed():
     assert _verdicts({**EQUAL, "asmh": 1.0, "plain": 0.4}, {("asmh", t, 1) for t in TASKS})[1]["plain"] == "BETTER"   # its own losses only hurt it
 
 
+METRICS = {"sequence": {"strict_sequence_success": True, "final_state_success": True, "recovered": False, "per_step_success_rate": 1.0,
+                        "cumulative_regression_rate": 0.0, "cumulative_regression": []},
+           "project": {"REQUIREMENT_COVERAGE": 1.0, "BUILD_SUCCESS": True, "PUBLIC_INTERFACE_COMPATIBILITY": None, "REPO_INTEGRATION": None,
+                       "COMPLETE_PRODUCT_SUCCESS": True, "required_obligations": ["BUILD_SUCCESS"]}}
+
+
+def test_the_report_names_the_tasks_where_best_of_n_had_nothing_to_choose_by():
+    """V-P0-03: four corpus tasks have no visible test, so every sample scores 0 and the first is graded; the figure's name says more."""
+    import dataclasses
+
+    class Samples(Table):
+        def run(self, c, task, trial, budget, admitted):
+            seen = {"samples": 2, "visible_tests": 0 if task in TASKS[:2] else 3}
+            return dataclasses.replace(super().run(c, task, trial, budget, admitted), metrics={
+                **METRICS, **({"choice": seen} if c.id == "bon" else {})})
+    rep = run(spec(), Samples(RATES))
+    assert {c["id"]: c.get("no_choice") for c in rep["configurations"]} == {"asmh": None, "plain": None, "seq": None, "bon": list(TASKS[:2])}
+    assert f"no visible test, so its first sample that ended was graded and the others bought nothing: {', '.join(TASKS[:2])}." in render_markdown(rep)
+    assert "visible test" not in render_markdown(run(spec(), Table(RATES)))
+
+
 def test_report_has_n_means_intervals_paired_tests_and_matched_values():
     ex = Table(RATES, infra={("asmh", "task-00", 1)})
     rep = run(spec(purpose="ACCEPTANCE"), ex)
