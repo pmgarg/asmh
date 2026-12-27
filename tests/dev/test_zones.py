@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, line_log, new_id
 from asmh.security import gateway as G
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerTransport, SpendBook, open_broker
@@ -468,8 +468,52 @@ def test_a_log_line_cut_by_a_crash_does_not_stop_the_signer(root):
     assert _counts(three) == {one.answer["session"]: 1, two.answer["session"]: 1}
     s.close()
     log.write_bytes(whole[:40] + b"\n" + whole)
+    line_log.CountedLines(log).recount()                                  # the operator says that it is right, and it is not
     with pytest.raises(Unavailable, match="line 1 of the signature log"):
         Z.start_signer(path)
+
+
+@pytest.mark.parametrize("how, why", [("emptied", "0 whole lines, but 3"), ("shortened", "2 whole lines, but 3"), ("altered", "were changed"),
+                                      ("gone", "0 whole lines, but 3"), ("without its count", "count beside it is gone|count beside .* is gone"),
+                                      ("both gone", "count beside it is gone"), ("count cut off", "cannot be read")])
+def test_a_shorter_signature_log_is_a_loss(root, how, why):
+    """V-YCC-05: the signer counted what was left and said nothing, so a foreign signature could be taken out of the count."""
+    from tests.dev.policy_fixtures import ensure_tools
+    ensure_tools()
+    path = Z.deployment(root)
+    s, log = Z.start_signer(path), root / "s" / "signature-log.jsonl"
+    count, doc = log.with_name(log.name + ".count"), zones.deployment(path)
+    one = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc)
+    for _ in range(3):
+        _signs(one.answer)
+    s.close()
+    kept, said = log.read_bytes(), count.read_bytes()
+    lines = kept.splitlines(keepends=True)
+    {"emptied": lambda: log.write_bytes(b""), "shortened": lambda: log.write_bytes(b"".join(lines[1:])),
+     "altered": lambda: log.write_bytes(kept.replace(b"SIGNED", b"REFUSE", 1)), "gone": log.unlink, "without its count": count.unlink,
+     "both gone": lambda: (log.unlink(), count.unlink()), "count cut off": lambda: count.write_bytes(said[:9])}[how]()
+    for _ in range(2):                                                    # and nothing begins anew
+        with pytest.raises(Unavailable, match=f"OWNER: .*({why}).*backup"):
+            Z.start_signer(path)
+    log.write_bytes(kept)
+    count.write_bytes(said)
+    s = Z.start_signer(path)
+    assert _counts(ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc)) == {one.answer["session"]: 3}
+    s.close()
+
+
+def test_the_books_name_every_reservation_that_had_a_session(tmp_path):
+    """The same for the broker: books without a reservation that calls.jsonl names count its spending as nothing."""
+    from asmh.security.broker_zone import CALL_LOG, SpendBook
+    (tmp_path / CALL_LOG).write_text('{"event": "session", "reservation": "r-1"}\n{"event": "end", "reservation": "r-1"}\n{"event": "sess')
+    books = tmp_path / "spend.json"
+    for rows in ({}, {"r-2": {"limit": 5.0, "spent": {}, "held": {}}}):
+        books.write_text(json.dumps(rows))
+        with pytest.raises(Unavailable, match="do not name r-1.*put the books back"):
+            SpendBook(books, total_usd=8.0)
+        assert json.loads(books.read_text()) == rows
+    books.write_text(json.dumps({"r-1": {"limit": 5.0, "spent": {"by hand": 1.0}, "held": {}}}))
+    SpendBook(books, total_usd=8.0)
 
 
 def test_a_full_volume_gives_no_signature_and_leaves_no_half_line(signer, monkeypatch):

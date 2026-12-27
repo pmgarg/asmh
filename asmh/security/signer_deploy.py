@@ -54,7 +54,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, line_log
 from asmh.security.privacy import LIFECYCLE, Kms
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, RemoteSigner, parse_scope,
                                           project_principal, retire_project_keys)
@@ -191,6 +191,7 @@ class SignerSessions:
         self.keyring = keyring(self.state)
         self.keyring.publish(self.register)
         self._lock, self._renewing, self._log_path = threading.Lock(), threading.Lock(), self.state / "signature-log.jsonl"
+        self._log_lines = line_log.CountedLines(self._log_path)
         self._held: dict[tuple[str, str], str] = {}                  # (project, identity) -> the session that signs for it
         self._live: dict[str, str] = {}                              # fingerprint of a client certificate -> its session
         self._scope: dict[str, frozenset[str]] = {}                  # a session of the runner's user -> its projects
@@ -214,21 +215,20 @@ class SignerSessions:
 
     def _read_log(self) -> None:
         """A last line without its end was cut by a crash (V-XA-10). Its signature was never handed out, since a line is on the disk
-        first; it is taken off. Any other line that cannot be read stops the service: the operator looks at it."""
-        if not self._log_path.exists():
-            if self.keyring.records():
-                raise Unavailable(f"OWNER: the signature log {self._log_path} is gone but keys are registered, so nobody can say what was signed: "
-                                  "put it back from a backup (an empty file if nothing was ever signed)")
-            self._log_path.touch(mode=0o600)                         # from the first start on: later its absence is a loss
-            return
+        first; it is taken off. Any other line that cannot be read, or one that is missing (V-YCC-05), stops the service: the operator looks at it."""
         try:
-            raw = self._log_path.read_bytes()
+            lines = self._log_lines.read()
+        except line_log.LostLines as e:
+            raise Unavailable(f"OWNER: the signature log cannot be counted: {e.detail}. Put log and count back from a backup "
+                              "(tools/setup_zones.md says what to do without one); nothing is signed until then") from None
         except OSError as e:
             raise Unavailable(f"OWNER: the signature log {self._log_path} is there but cannot be read ({type(e).__name__})") from None
-        whole = raw[:raw.rfind(b"\n") + 1]
-        if whole != raw:
-            os.truncate(self._log_path, len(whole))
-        for n, line in enumerate(whole.splitlines(), 1):
+        if not self._log_lines.count.exists():
+            if self.keyring.records():
+                raise Unavailable(f"OWNER: the signature log {self._log_path} or the count beside it is gone but keys are registered, so nobody can say "
+                                  "what was signed: put both back from a backup (tools/setup_zones.md says what to do without one)")
+            self._log_lines.begin()                                  # from the first start on: later its absence is a loss
+        for n, line in enumerate(lines, 1):
             try:
                 self._count(json.loads(line))
             except (ValueError, KeyError, TypeError) as e:
@@ -237,16 +237,8 @@ class SignerSessions:
 
     def _log(self, entry: Any) -> None:
         doc = asdict(entry)
-        with self._lock:
-            with open(self._log_path, "ab", buffering=0) as f:
-                end, line = f.seek(0, os.SEEK_END), json.dumps(doc, sort_keys=True, default=str).encode() + b"\n"
-                try:
-                    if f.write(line) != len(line):
-                        raise OSError("the volume is full")
-                    os.fsync(f.fileno())
-                except OSError:                                      # no half line in the middle, and no signature without its line
-                    f.truncate(end)
-                    raise
+        with self._lock:                                             # no half line in the middle, and no signature without its line
+            self._log_lines.append(json.dumps(doc, sort_keys=True, default=str).encode())
             self._count(doc)
 
     def _key_call(self, fingerprint: str, name: str, body: bytes) -> bytes:
