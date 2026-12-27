@@ -2504,11 +2504,7 @@ class ControlPlane:
         """B's TraceGraph of a project read with the SAME node resolver the P10 guard and the trace maintainer use
         (checkpoint 24 round 2: the eval-suite audit's backward queries, AT-FR-DT-02)."""
         from asmh.thread.api import TraceGraph
-
-        def current(node_type: str, node_id: str):
-            with self.store.read() as u:
-                return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
-        return TraceGraph(self.engine, current, phase=self.deployed_phase)
+        return TraceGraph.of_project(self.engine, self._trace_versions, project_id, phase=self.deployed_phase)
 
     def evidence_record(self, project_id: str, evidence_id: str) -> dict[str, Any]:
         """K4 GET evidence/{id}: the project's signed record, verified again on this read (a tampered row is refused)."""
@@ -2538,10 +2534,12 @@ class ControlPlane:
             reached = at.union(*(w(project_id, n) for w in walk for n in at))
             links = [lk for lk in links if Node.of(lk["from"]) in reached and Node.of(lk["to"]) in reached]
         nodes = {Node.of(lk[e]) for lk in links for e in ("from", "to")} | (at if start else set())
+        with graph.one_view() as current:
+            statuses = [graph.status(lk, current) for lk in links]
         return {"project_id": project_id, "from": start, "direction": direction,
                 "nodes": [{"type": n.type, "id": n.id, "version": n.version}
                           for n in sorted(nodes, key=lambda n: (n.type, n.id, n.version))],
-                "links": [{**lk, "status": graph.status(lk)} for lk in links]}
+                "links": [{**lk, "status": s} for lk, s in zip(links, statuses)]}
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links

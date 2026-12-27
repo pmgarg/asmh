@@ -1,5 +1,7 @@
 """Bootstrap step 3: the CI guard rejects builder changes to the baseline, kit, acceptance tests, evidence and
-governance verdicts/approvals, and accepts source changes. Runs the real script on a scratch git repository."""
+the owner's governance records, and accepts source changes. Runs the real script on a scratch git repository."""
+import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -16,43 +18,23 @@ def _git(cwd, *a):
 @pytest.fixture()
 def repo(tmp_path):
     _git(tmp_path, "init", "-q", "-b", "main")
-    for p in ("design/baseline/a.md", "acceptance/t.py", "asmh/x.py", "evidence/e.json", "governance/verdicts/v.json"):
+    for p in ("design/baseline/a.md", "acceptance/t.py", "asmh/x.py", "evidence/e.json", "governance/reviews/v.json"):
         f = tmp_path / p; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("1\n")
     _git(tmp_path, "add", "-A"); _git(tmp_path, "commit", "-qm", "base"); _git(tmp_path, "checkout", "-qb", "work")
     return tmp_path
 
 
-def _check(repo, env=None):
-    import os
-    e = {k: v for k, v in os.environ.items() if k != "ASMH_PROTECTED_CHANGE_APPROVED"}
-    e.update(env or {})
-    return subprocess.run([sys.executable, "-I", str(SCRIPT), "main", "HEAD"], cwd=repo, capture_output=True, text=True, env=e)
+def _check(repo, base="main"):
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), base, "HEAD"], cwd=repo, capture_output=True, text=True,
+                          env={**os.environ, "ASMH_PROTECTED_CHANGE_APPROVED": "1"})       # P0C-08: no variable approves anything
 
 
-@pytest.mark.parametrize("path", ["design/baseline/a.md", "acceptance/t.py", "evidence/e.json", "governance/verdicts/v.json"])
+@pytest.mark.parametrize("path", ["design/baseline/a.md", "acceptance/t.py", "evidence/e.json", "governance/reviews/v.json"])
 def test_protected_change_fails(repo, path):
     """Proves AT-FR-VR-22 (variant unauthorized_changes): a builder change to a protected acceptance-test path is rejected by the CI guard."""
     (repo / path).write_text("2\n"); _git(repo, "commit", "-qam", "edit")
     r = _check(repo)
     assert r.returncode == 1 and "PROTECTED PATH CHANGED: " + path in r.stdout  # AT-FR-VR-22: NEGATIVE protected-path-change-fails-ci-guard
-
-
-@pytest.mark.parametrize("path", ["governance/phase-exits/phase-0/exit.json", "governance/heldout-suite-approvals.json",
-                                  "governance/archive-chain-checkpoints.json", "governance/reviewers/register.json"])
-def test_a_signed_or_owner_record_is_protected_and_only_the_merged_line_approves_it(repo, path):
-    """P0C-08: these had no check; and an approved change of a protected file could never pass."""
-    f = repo / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("mine\n")
-    _git(repo, "add", "-A"); _git(repo, "commit", "-qm", "edit")
-    assert _check(repo).returncode == 1                                             # no governance line to compare with
-    assert _check(repo, {"ASMH_PROTECTED_CHANGE_APPROVED": "1"}).returncode == 1     # no label approves it
-    _git(repo, "update-ref", "refs/remotes/origin/governance/self-made", "HEAD")
-    assert _check(repo).returncode == 1                                             # a governance branch nobody merged
-    _git(repo, "update-ref", "refs/remotes/origin/governance/phase1-controls", "HEAD")
-    r = _check(repo)
-    assert r.returncode == 0 and "1 as on the merged governance line" in r.stdout
-    (repo / path).unlink(); _git(repo, "commit", "-qam", "drop"); _git(repo, "checkout", "-q", "-B", "main", "HEAD~1")
-    _git(repo, "checkout", "-q", "-")
-    assert _check(repo).returncode == 1                                             # a deletion is never the line's copy
 
 
 def test_source_change_passes(repo):
@@ -102,3 +84,48 @@ def test_a_diff_git_cannot_make_is_stale_evidence_not_an_unchanged_tree(repo, mo
     monkeypatch.setattr(RE, "_changed_paths", lambda *a: None)
     assert "cannot be read" in RE.candidate_equivalent(base, head, repo)
     assert "cannot be read" in RE.kvm_candidate_equivalent(base, head, repo, ".github/workflows/x.yml")
+
+
+def _ref(repo, name, commit="HEAD"):
+    _git(repo, "update-ref", f"refs/remotes/origin/{name}", commit)
+
+
+def test_a_protected_change_counts_once_the_owner_merged_it_and_only_as_merged(repo):
+    """P0C-08: an approved change could never pass; P0C-02: a branch the builder pushes itself approves nothing."""
+    line = "governance/phase1-controls"
+    _ref(repo, line)
+    (repo / "acceptance/t.py").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
+    _ref(repo, "governance/self-made")
+    assert _check(repo).returncode == 1                                        # proposed by the builder, not merged
+    into = _check(repo, f"origin/{line}")
+    assert into.returncode == 0 and "FOR THE OWNER TO REVIEW IN THIS PULL REQUEST: acceptance/t.py" in into.stdout
+    assert _check(repo, "origin/governance/self-made~1").returncode == 1       # another base is not the line
+    _ref(repo, line)
+    assert _check(repo).returncode == 0
+    (repo / "acceptance/t.py").write_text("3\n"); _git(repo, "commit", "-qam", "more")
+    assert _check(repo).returncode == 1                                        # one byte beyond what was merged
+    (repo / "acceptance/t.py").write_text("2\n"); (repo / "acceptance/t.py").chmod(0o755); _git(repo, "commit", "-qam", "mode")
+    assert _check(repo).returncode == 1
+    _git(repo, "rm", "-qf", "acceptance/t.py"); _git(repo, "commit", "-qm", "gone"); _ref(repo, line)
+    assert _check(repo).returncode == 1                                        # a deletion never, even as on the line
+
+
+def test_the_signed_records_and_the_check_tools_are_protected_by_both_checks():
+    sys.path.insert(0, str(SCRIPT.parent))
+    import check_phase_plan
+    import check_protected_paths
+    root = SCRIPT.parents[1]
+    plan = json.loads((root / "governance/plans/phase1-workstreams.json").read_text())
+    here = set(check_protected_paths.PROTECTED)
+    assert set(plan["protected_paths"]) <= here
+    assert here - set(plan["protected_paths"]) == {p for p in here if p.startswith("design/")}     # the plan forbids design/ itself
+    assert any("design/".startswith(p) for p in plan["forbidden_paths"])
+    # no path that does not exist: acceptance/ and evidence/ are reserved by AGENTS.md, and three files are on one side only
+    missing = {p for p in here - {"acceptance/", "evidence/"} if not (root / p).exists()}
+    assert missing in ({"tools/check_governance_record.py"},                                    # the product
+                       {"tools/check_bundle_digest.sh", "tests/dev/scenario_hits.py"})          # the governance line
+    for f in ("governance/phase-exits/phase-0/decision.json", "governance/interpreter-pin.txt", "governance/heldout-suite-approvals.json",
+              "governance/acceptance-suites.json", "governance/archive-chain-checkpoints.json", "tools/check_repo_controls.py",
+              "tools/run_formal.py", "tools/check_gate_state_writers.py"):
+        assert (root / f).is_file() and f.startswith(check_protected_paths.PROTECTED)
+        assert check_phase_plan.check_changes(plan, "claude/x", [(f, "M")], "B", "no-such-ref", target="main")

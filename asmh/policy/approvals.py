@@ -224,13 +224,9 @@ def _operator_validator():
     """CR-0012 K5 overlay: used ONLY for a decided approval whose approver is the evaluation operator."""
     import json
 
-    import jsonschema
-
-    from asmh.schemas import k5
+    from asmh.schemas import k5, validator_for
     schema = json.loads(resources.files("asmh.policy").joinpath("contracts", OPERATOR_SCHEMA_FILE).read_text("utf-8"))
-    reg = k5()
-    return jsonschema.Draft202012Validator(schema, registry=reg.registry,
-                                           format_checker=reg.validator("entities/approval.schema.json").format_checker)
+    return validator_for(schema, registry=k5().registry)
 
 
 def _check_k5(rec: Mapping[str, Any]) -> None:

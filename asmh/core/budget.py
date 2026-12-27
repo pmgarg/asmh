@@ -23,6 +23,7 @@ never show less spend than before it and the reserved headroom is not lost forev
 from __future__ import annotations
 
 import hashlib
+import math
 from typing import Any, Callable, Mapping
 
 from asmh.core.frozen import thaw
@@ -58,7 +59,7 @@ def amounts(m: Mapping[str, Any] | None) -> dict[str, float]:
     for k, v in (m or {}).items():
         if k not in DIMENSIONS:
             raise ValidationError(f"unknown budget dimension {k!r} (dimensions: {', '.join(DIMENSIONS)})")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < math.inf:      # NaN is neither
             raise ValidationError(f"budget amount {k}={v!r} is not a non-negative number")
         out[k] = v
     return out

@@ -496,7 +496,11 @@ class ApiApp:
         """K2 T11/T22 human.resume. The command carries `session` only for the human principal this request was
         authenticated and admitted for (ControlPredicates.suspension_resolved then checks the owner or operator role
         in the directory); the request body can never set it (checkpoint 26, CR-0027: before, no K4 resume could
-        resolve a suspension that needs a human resume, e.g. REJECTION_LIMIT_REACHED or LOOP_DETECTED)."""
+        resolve a suspension that needs a human resume, e.g. REJECTION_LIMIT_REACHED or LOOP_DETECTED). P0C-03: a
+        `budget_increase` is refused with the operation that gives it; before, it was answered 202 and never read."""
+        if any((req.body.get("budget_increase") or {}).values()):
+            raise Conflict("a task's budget is raised only by a signed decision (CR-0082); nothing was changed. The owner signs an owner "
+                           "operation TASK_BUDGET / raise (tools/reviewer_cli.py owner-operation) and then resumes the task")
         t = self._get("task", req.params["id"], req.project_id)
         tid = "T22" if t.data.get("suspended_from") == "VERIFYING" else "T11"
         human = req.auth.principal.get("kind") == "human"
@@ -505,6 +509,7 @@ class ApiApp:
                           payload=dict(req.body))
 
     def h_post_v1_projects_projectid_tasks_id_reopen(self, req: Request) -> Response:
+        """K2 T17: attempt.reset applies `max_attempts` and `budget` of the body in the transition's transaction, or refuses it."""
         return self._fire("task", req.params["id"], "T17", req, guard_inputs=dict(req.body), payload=dict(req.body))
 
     def h_get_v1_projects_projectid_runs_runid(self, req: Request) -> Response:

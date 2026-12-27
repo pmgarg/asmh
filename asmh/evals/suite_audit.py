@@ -130,9 +130,8 @@ def thread_section(view: Any, project_id: str, graph: Any) -> dict[str, Any]:
         if got != want:
             problems.append(f"commit {c}: backward query reaches {reached[c]}, the approved requirement versions are "
                             f"{sorted(f'{n.id}@{n.version}' for n in want)}")
-    verified = {lk["to"]["id"] for lk in graph.links(project_id, statuses=("VALIDATED",))
-                if lk["edge"] == "verifies" and lk["from"]["type"] == "EVIDENCE" and lk["to"]["type"] == "CRITERION"
-                and graph.status(lk) == "VALIDATED"}
+    verified = {lk["to"]["id"] for lk in graph.links(project_id, statuses=("VALIDATED",))          # by their status now: never a stale one
+                if lk["edge"] == "verifies" and lk["from"]["type"] == "EVIDENCE" and lk["to"]["type"] == "CRITERION"}
     mandatory = {rid: d for rid, d in approved.items() if d.get("priority") == "MANDATORY"}
     for rid, d in sorted(mandatory.items()):
         missing = [c for c in d.get("criteria") or [] if c not in verified]

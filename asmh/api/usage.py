@@ -62,7 +62,7 @@ SETTLEMENT_RECORD = "usage_settlement"    # the pre-CR interim's side record (le
 UNCERTAIN = "settled at the reserved MAXIMUM or unmeasured"
 RESOLUTION = "USAGE_RESOLUTION"
 TERMINAL_RUN_STATES = ("REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED")
-_ID = re.compile(r"^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}$")
+_ID = re.compile(r"^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}\Z")
 
 
 def k5_usage_schemas() -> Any:

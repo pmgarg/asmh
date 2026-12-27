@@ -33,7 +33,7 @@ from asmh.security.dep_install import ADMISSION_RECORD, _norm
 
 PROPOSAL_RECORD = "dependency_proposal"
 ACTOR = {"id": "asmh-dependency-controller", "kind": "service"}
-_SHA256 = re.compile(r"^sha256[:-]([0-9a-f]{64})$")
+_SHA256 = re.compile(r"^sha256[:-]([0-9a-f]{64})\Z")
 
 
 def _derived_id(key: str) -> str:

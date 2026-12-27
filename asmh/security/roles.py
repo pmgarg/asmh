@@ -106,7 +106,7 @@ PRIMARY_INPUT = {"research": "context_bundle", "research_experiment": "context_b
 # the product snapshot, so only its assurance inputs are checked.
 CANDIDATE_ISOLATED = {"test_author": None, "research": None, "semantic_judge": None,
                       "trace_discovery": ("assurance_inputs",)}
-_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,7}$")
+_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,7}\Z")
 
 
 def workspace_problems(role: str, workspace: Mapping[str, Any] | None) -> list[str]:

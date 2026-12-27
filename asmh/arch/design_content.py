@@ -44,6 +44,7 @@ from jsonschema.exceptions import SchemaError
 
 from asmh.arch.compiler import tolerance_of
 from asmh.arch.design_facts import ABSENT, FACTS, PRESENT, fact_problems, reading, sentences, told
+from asmh.schemas import validator_for
 
 CONTENT_KEYS = ("accepts", "answers", "holds", "says", "errors", "names", "units", "tolerance", "run")
 _WORD = r"(?:^|_|(?<=[a-z0-9])(?=[A-Z]))"                            # where a word of a field name starts: total_amount, totalAmount
@@ -198,7 +199,7 @@ def fields(schema: Mapping[str, Any], name: str = "", needed: bool = True, in_li
 def fits(schema: Mapping[str, Any], value: Any) -> bool:
     try:
         Draft202012Validator.check_schema(dict(schema))
-        return Draft202012Validator(dict(schema)).is_valid(value)
+        return validator_for(dict(schema)).is_valid(value)
     except (SchemaError, re.error, OverflowError, RecursionError):
         return False
 

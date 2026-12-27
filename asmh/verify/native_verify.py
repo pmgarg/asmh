@@ -42,7 +42,7 @@ from asmh.verify.testhost_runtime import TestHostSandbox
 NATIVE_IMAGE = os.environ.get("ASMH_CXX_VERIFIER_IMAGE", "asmh-cxx-verifier:dev")   # asmh/verify/images/cxx-verifier/build.sh
 REPORT = "junit.xml"
 SKIPPED = "OWN_TEST_SKIPPED"            # the failure class the route diagnoses (asmh.verify.recovery)
-_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+_ID = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def native_plan(product: Mapping, phase: int, mandatory: Mapping[str, str] | None = None) -> dict | None:

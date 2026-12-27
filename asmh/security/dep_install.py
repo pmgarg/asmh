@@ -41,16 +41,16 @@ from typing import Any, Iterable, Mapping, Sequence
 from asmh.core.api import workdirs
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 
-_SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?"
-                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$")
+                    r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?\Z")
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
 REVOCATION_RECORD = "dependency_admission_revocation"
 TEST_SCOPE = "test_only"       # owner decision 6: a source archive placed for the test command, never installed into anything
 SCOPES = ("product", "scratch_experiment", TEST_SCOPE)
 SOURCE_ECOSYSTEM = "other"
-SOURCE_PIN = re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}$")      # "<commit>.<tree>" (git object ids)
+SOURCE_PIN = re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}\Z")      # "<commit>.<tree>" (git object ids)
 REVOKERS = frozenset({"owner", "security_approver"})
 ADMISSION_ACTOR = {"id": "asmh-dependency-admission", "kind": "service"}
 

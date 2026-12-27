@@ -364,3 +364,25 @@ def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tm
     assert r["verdict"] == "INCOMPLETE" and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
     assert world(diff)["verdict"] == "COMPLETE"
     assert world({**diff, "complete": False})["unimplemented_interfaces"] == ["IF-SUBMIT"]     # tampered/incomplete
+
+
+def test_a_step_and_a_query_make_the_node_resolver_once_whatever_the_number_of_links(w):
+    """Rehearsal of the protected run, 2026-12-27: making the resolver reads (and, under per-project encryption, decrypts) the project's
+    requirements, design, suites and builds. Made again for each end of each link, one step over a small product's links took minutes."""
+    made = []
+
+    def counted(view, pid):
+        made.append(pid)
+        return w.current_of(view, pid)
+    w.m.current_of = counted
+    actions = w.m.step(PRJ)
+    assert len([a for a in actions if a["action"] == "validated"]) > 1 and len(made) == 2       # the plan, then all its links at once
+    del made[:]
+    graph = w.m._graph(PRJ)
+    assert len(graph.links(PRJ, statuses=("VALIDATED",))) > 1 and len(made) == 1
+    # and what one view answers is still what a node is now: a requirement that moved on makes its links stale
+    link = next(lk for lk in graph.links(PRJ) if lk["from"]["type"] == "INTERFACE")
+    frozen = graph.as_of_now([link])
+    w.design["interfaces"].clear()
+    assert frozen.status(link) == "VALIDATED" and graph.status(link) == "STALE"
+    assert link["link_id"] not in {x["link_id"] for x in graph.links(PRJ)}

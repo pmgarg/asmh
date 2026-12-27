@@ -33,6 +33,7 @@ from collections import namedtuple
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
+from asmh.sched.budget_raise import reopened_limits
 
 VERIFICATION_CONTROLLER = "asmh-verification-controller"   # D's CONTROLLER identity (asmh.verify.jobs)
 VERIFICATION_CONTROLLER_ACTOR = {"id": VERIFICATION_CONTROLLER, "kind": "service"}
@@ -324,6 +325,8 @@ class TaskRunEffects:
         self._task(ctx)
         # SW3-03: a reopened task may be negotiated with every runtime again (T21 would end it at once otherwise)
         patch: dict[str, Any] = {"attempt": 0, "lease_expiries": 0, "retry_backoff": None, "rejected_runtimes": []}
+        # P0C-03: the limits the owner stated for the reopened task (K4 task-reopen), checked in this transaction
+        patch |= reopened_limits(ctx.view, self._task(ctx), thaw(ctx.command.payload or {}))
         # SW3-07: the new attempt budget starts its other bounds again too. Before, the defect report cap and the UNKNOWN
         # diagnoses counted over the task's whole life, so a task reopened after its cap had no report, no T10 and no ask
         # left. The ended generation is kept as history, never counted again.
