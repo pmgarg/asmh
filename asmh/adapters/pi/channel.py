@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from asmh.core.api import body_length, cost_nothing
+from asmh.core.interfaces import parse_json
 
 TOKEN_HEADER = "Authorization"
 KEY_HEADER = "Idempotency-Key"
@@ -78,7 +79,7 @@ def serve_json(sock_path: str | Path, handler: Callable[[str, dict[str, str], An
         def do_POST(self):                          # noqa: N802
             try:
                 raw = self.rfile.read(body_length(self.headers))
-                body = json.loads(raw) if raw else None
+                body = parse_json(raw) if raw else None
             except ValueError as e:                 # not JSON, or no usable length (the body is then unread)
                 self.close_connection = True
                 status, out = 400, {"title": f"body is not JSON: {e}"}

@@ -52,8 +52,8 @@ LEDGER = ROOT / "governance/implementation-ledger.json"
 DONE = ("CANDIDATE_READY", "ACCEPTED")
 SCOPES = ("COMPONENT", "INTEGRATED")
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "CANDIDATE_READY", "ACCEPTED", "BLOCKED", "DEFERRED")
-SHA = re.compile(r"^[0-9a-f]{40}$")
-CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
+CI_RUN = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+(/job/\d+)?\Z")
 
 
 def backlog_stories(phase: int | None = None) -> dict[str, int]:

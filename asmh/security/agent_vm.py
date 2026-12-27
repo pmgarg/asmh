@@ -71,7 +71,7 @@ REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to
 FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result"})
 DESTROY_WAIT_S = 120.0          # destroy(): how long the VMM may take to be reaped and the run's record to end
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
-_RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
+_RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})\Z")
 
 
 def sha256_file(path: Path) -> str:

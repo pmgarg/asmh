@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import Conflict, ValidationError, extract_tree, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
 TRAILER = "ASMH-Merge-Intent"
 IDENT = {"GIT_AUTHOR_NAME": "asmh-integration-controller", "GIT_AUTHOR_EMAIL": "integration@asmh.invalid",
          "GIT_COMMITTER_NAME": "asmh-integration-controller", "GIT_COMMITTER_EMAIL": "integration@asmh.invalid"}

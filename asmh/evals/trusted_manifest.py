@@ -129,7 +129,7 @@ MARKER_VARIABLES = frozenset({"implementation_name", "implementation_version", "
                               "platform_python_implementation", "python_version", "sys_platform", "extra"})
 _MARKER_TOKEN = re.compile(r"""\s*(?:(?P<str>'[^']*'|"[^"]*")|(?P<op>===|==|!=|<=|>=|~=|<|>)|(?P<lp>\()|(?P<rp>\))"""
                            r"""|(?P<word>[A-Za-z_][A-Za-z0-9_.]*))""")
-_VERSION = re.compile(r"^v?(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?$")
+_VERSION = re.compile(r"^v?(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?\Z")
 
 
 def _lock_data(repo: Path) -> dict | None:
@@ -193,7 +193,7 @@ def specifier_contains(spec: str, version: str) -> bool:
         raise ValueError(f"empty version specifier {spec!r}")
     ok = True
     for c in clauses:
-        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)$", c)
+        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)\Z", c)
         if m is None:
             raise ValueError(f"unparseable version specifier {c!r}")
         op, v = m.groups()

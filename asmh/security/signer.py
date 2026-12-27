@@ -126,7 +126,7 @@ VERIFICATION_EVIDENCE_PREDICATE = "urn:asmh:predicate:verification-evidence:v1"
 TYPED_RECORD_PREDICATE = "urn:asmh:predicate:typed-record:v1"
 VERIFIER_VALIDATION_SCHEMA = "artifacts/verifier-validation-report.schema.json"
 ISOLATION_CLASSES = frozenset({"CONTAINER_NOT_MICROVM", "MICROVM"})
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
 
 def _verification_claim_problem(predicate_type: str, predicate: Any) -> str | None:

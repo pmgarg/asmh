@@ -42,9 +42,9 @@ STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 REQUIRED_PACKAGES = ("asmh.main", "asmh.tools", "asmh.network", "asmh.deps", "asmh.merge", "asmh.deploy", "asmh.spend",
                      "asmh.memory", "asmh.creds", "asmh.proposals", "asmh.autonomy")
 SECURITY_APPROVER = "security_approver"
-_ALLOWED = (re.compile(r"^\.manifest$"), re.compile(r"^bundle\.json$"), re.compile(r"^data\.json$"),
-            re.compile(r"^policy/[a-z0-9_]+\.rego$"), re.compile(r"^tests/[a-z0-9_]+_test\.rego$"),
-            re.compile(r"^examples/[a-z0-9_-]+\.json$"))
+_ALLOWED = (re.compile(r"^\.manifest\Z"), re.compile(r"^bundle\.json\Z"), re.compile(r"^data\.json\Z"),
+            re.compile(r"^policy/[a-z0-9_]+\.rego\Z"), re.compile(r"^tests/[a-z0-9_]+_test\.rego\Z"),
+            re.compile(r"^examples/[a-z0-9_-]+\.json\Z"))
 _PACKAGE = re.compile(r"^package\s+([a-z0-9_.]+)\s*$", re.M)
 
 
