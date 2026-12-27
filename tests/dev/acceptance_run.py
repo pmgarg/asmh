@@ -45,7 +45,8 @@ class ProtectedRefUnavailable(Unavailable, AcceptanceRefused):
 
 def protected_file(path: str, root: Path = ROOT, *, patient: bool = True) -> bytes | None:
     """A file of the protected governance ref as it is now (tests/dev/protected_ref.py); None when the ref does not have it. Raises
-    ProtectedRefUnavailable when the ref cannot be read. `patient` False: a caller that holds the plane's lock (V-SCC-01)."""
+    ProtectedRefUnavailable when the ref cannot be read. `patient` False: a caller that holds the plane's lock (V-SCC-01); it may get what
+    a fetch of its own reader read that began at most 30 seconds before."""
     try:
         return protected_ref.read(path, root, patient=patient)
     except protected_ref.RefUnreadable as exc:

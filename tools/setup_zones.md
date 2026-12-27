@@ -41,9 +41,9 @@ dockerd-rootless-setuptool.sh install                                  # as the 
 sudo loginctl enable-linger "$USER"
 ```
 
-If Docker came with Docker Desktop, switch its WSL integration for this Ubuntu off instead of the second line. Put
-`DOCKER_HOST=unix:///run/user/<your uid>/docker.sock` in the runner's `.env` file and restart the runner. The images are built again once,
-because the new daemon has a store of its own.
+`docker context show` must then say `rootless`. The harness starts Docker with a small environment that keeps only the home directory, so the
+context counts, not a `DOCKER_HOST` variable. If Docker came with Docker Desktop, switch its WSL integration for this Ubuntu off instead of
+the second line. The images are built again once, because the new daemon has a store of its own.
 
 **sudo.** Only `/usr/local/sbin/asmh-bench-net` may run without a password: `sudo -n -l` shows it.
 
