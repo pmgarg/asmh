@@ -67,7 +67,7 @@ def test_the_production_root_seals_by_the_machines_clock_when_the_plane_keeps_it
     st = compose(cp, dep.config, signer=lifecycle_signer, qualified=False, checkout=None, encryption_status=dep.status,
                  **({"owner_clock": lambda: machine} if given else {}))
     assert st.composed
-    assert cp.data_protection.cipher.day_scope("PROMPT_TRACE") == ("PROMPT_TRACE/d2027-03-12" if given else "PROMPT_TRACE/d2026-12-12")
+    assert cp.data_protection.cipher.day_scope("PROMPT_TRACE", cp.data_protection.project) == ("PROMPT_TRACE/d2027-03-12" if given else "PROMPT_TRACE/d2026-12-12")
     cp.clock.at = machine + timedelta(days=3)                                         # one clock for everything about retention
     dp, now = cp.data_protection, (machine if given else cp.clock.at).timestamp()
     assert {f() for f in (dp.cipher.today, dp.kms.clock, dp.custody.clock, dp.store.clock, cp.maintenance(dp.project).clock)} == {now}

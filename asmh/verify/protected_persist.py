@@ -224,7 +224,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                     c.execute("INSERT INTO access_log VALUES (?,?,?,?,?,?,?,?,?,?)",
                               (r.seq, r.principal, r.action, r.purpose, r.suite_digest, r.target, int(r.allowed),
                                r.at, r.prev, r.hash))
-                today = None if self.cipher is None else self.cipher.day_scope("TEST_DATA")
+                today = None if self.cipher is None else self.cipher.day_scope("TEST_DATA", self.project_id)
                 on_disk = {}
                 for h, e in self._tests.items():
                     digest = self._content_digest(e)

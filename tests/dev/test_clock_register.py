@@ -46,7 +46,7 @@ CLOCKS: dict[str, dict[str, int]] = {
         # retention (owner choice G): the machine's owner_clock, handed to all three by ControlPlane.compose_data_protection
         "asmh/security/privacy.py:Kms.__init__": 1, "asmh/security/privacy.py:KmsCustody.__init__": 1, "asmh/security/privacy.py:ProtectedStore.__init__": 1,
         "asmh/evals/standing_maintenance.py:maintain_store": 1, "asmh/security/machine_clock.py:clock_offset": 2,
-        "asmh/evals/key_recovery.py:make_away_backup": 1, "asmh/evals/key_recovery.py:make_copy": 1, "asmh/evals/key_recovery.py:demonstrate": 1,
+        "asmh/evals/key_recovery.py:make_away_backup": 1, "asmh/evals/key_recovery.py:services_part": 1, "asmh/evals/key_recovery.py:make_copy": 1, "asmh/evals/key_recovery.py:demonstrate": 1,
         # what a person signed, and the keys they signed with
         "asmh/core/signer_keys.py:expired": 1, "asmh/evals/protocol.py:review_problems": 1, "asmh/policy/waiver_authority.py:log_anchor_recovery_authorizer": 1,
         "asmh/policy/waiver_authority.py:project_key_authorizer": 1, "asmh/policy/waiver_authority.py:owner_operation_authorizer": 1,

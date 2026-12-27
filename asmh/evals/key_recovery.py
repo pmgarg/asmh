@@ -11,7 +11,8 @@ paid trial included. The numbers are the conditions under which the owner accept
 3. the owner has a recovery copy of the keys away from the computer, and attests where;
 4. the owner has a backup away from the computer (asmh.evals.away_backup), which is not older than it may be, and attests where;
 5. the restoration was tried with these two things ALONE: `demonstrate` opened the KMS file in use with the keys from the copy, and
-   restored state, evidence and artifacts from the backup.
+   restored state, evidence and artifacts from the backup; where the signer, the broker and the verification controller are set up,
+   `try_services` opened what the backup holds of them (asmh.evals.service_backup).
 
 The attestation is a KEY_RECOVERY record signed with the owner's key (tools/reviewer_cli.py owner-operation) that names the demonstration.
 The demonstration and the attestation lie beside the data-protection file. Commands: tools/data_protection_job.py recovery-copy,
@@ -129,6 +130,10 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
                 f"file): make the recovery copy and try it ({_STEP})"]
     if demo["keys"] != _fingerprints(doc, keys) or demo["operations_project"] != doc[OPERATIONS_PROJECT]:
         return [f"OWNER: the demonstrated recovery is of other keys than the ones in use: make a new recovery copy and try it ({_STEP})"]
+    from asmh.evals import service_backup
+    if service_backup.zones() is not None and not isinstance(demo.get("services"), dict):
+        return [f"OWNER: the backup away from the computer was made without the files of the signer, the broker and the verification controller: "
+                f"make a new one, try it and sign ({_STEP})"]
     old = away_backup.age_problem(demo["away"]["made_at"], now, max_age_s)
     if old:
         return [f"OWNER: {old}: make a new one, try it and sign ({_STEP})"]
@@ -220,14 +225,59 @@ def _apart(to: Path, doc: Mapping[str, Any], check: Callable[..., Any]) -> None:
 
 def make_away_backup(config: str | os.PathLike, to: str | os.PathLike, *, checkout: Path | str | None = None,
                      encryption_status: Callable[..., Any] | None = None,
-                     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
-    """The backup for a drive that leaves the computer, as a new file in the directory `to` (asmh.evals.away_backup)."""
+                     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), services: tuple[Any, Mapping[str, Any]] | None = None
+                     ) -> dict[str, Any]:
+    """The backup for a drive that leaves the computer, as a new file in the directory `to` (asmh.evals.away_backup). `services`: what
+    `services_part` gave; needed where the three services are set up."""
+    from asmh.evals import service_backup
     from asmh.evals import standing_maintenance as SM
     doc, to = _doc(config, checkout), Path(to).expanduser()
+    if services is None and service_backup.zones() is not None:
+        raise PolicyDenied("the files of the three services are not in it: they are read before this command leaves root (tools/data_protection_job.py)")
     if not to.is_dir():
         raise ValidationError(f"{to} is no directory: is the drive connected?")
     _apart(to, doc, _status(encryption_status))
-    return away_backup.make(doc, to, key_bytes(doc)[0], backups=SM.backups(config, checkout=checkout), now=now())
+    part, said = services if services is not None else (None, "none are set up on this computer")
+    return {**away_backup.make(doc, to, key_bytes(doc)[0], backups=SM.backups(config, checkout=checkout), now=now(), services=part), "services": said}
+
+
+def services_part(config: str | os.PathLike, *, checkout: Path | str | None = None,
+                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> tuple[Any, Mapping[str, Any]] | None:
+    """The three services' files for the backup, sealed (asmh.evals.service_backup.take); None where none are set up."""
+    from asmh.evals import service_backup
+    zoned = service_backup.zones()
+    if zoned is None:
+        return None
+    doc = _doc(config, checkout)
+    return service_backup.take(zoned, key_bytes(doc)[0], project=doc[OPERATIONS_PROJECT], now=now())
+
+
+def try_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
+                 checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any] | None:
+    """What of the three services comes back from the recovery copy and the backup alone; None where none are set up."""
+    from asmh.evals import service_backup
+    zoned = service_backup.zones()
+    if zoned is None:
+        return None
+    doc, keys = _doc(config, checkout), _keys(Path(copy).expanduser().read_bytes(), passphrase)
+    return service_backup.try_out(zoned, keys[KEY_FILE], Path(away).expanduser(), project=doc[OPERATIONS_PROJECT], encryption_status=encryption_status)
+
+
+def restore_services(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *, spent_since: float | None = None,
+                     checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """After a loss: the files of every service that has none, from the backup (asmh.evals.service_backup.put_back). The key files need not be there."""
+    from asmh.evals import service_backup
+    from asmh.security.api import refuse_foreign_code_as_root
+    refuse_foreign_code_as_root()
+    zoned = service_backup.zones()
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="away")
+    if zoned is None:
+        bad.append("the three services are not set up on this computer: tools/setup_zones.md, sections 1 and 2, then this command again")
+    if doc is None or bad:
+        raise PolicyDenied("; ".join(bad), issues=bad)
+    keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
+    return service_backup.put_back(zoned, keys[KEY_FILE], Path(away).expanduser(), project=doc[OPERATIONS_PROJECT], spent_since=spent_since,
+                                   encryption_status=encryption_status)
 
 
 def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
@@ -258,11 +308,14 @@ def _keys(raw: bytes, passphrase: str) -> dict[str, bytes]:
 
 def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
                 checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None,
-                now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
+                now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), services: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The restoration with nothing but what the owner keeps away from the computer: the keys of the recovery copy open the KMS file in
     use, and from the backup `away` the newest trial with evidence is restored with its content. Writes the demonstration beside
-    the data-protection file and returns it. What was restored is deleted again."""
+    the data-protection file and returns it. What was restored is deleted again. `services`: what `try_services` counted."""
+    from asmh.evals import service_backup
     from asmh.evals import standing_maintenance as SM
+    if services is None and service_backup.zones() is not None:
+        raise PolicyDenied("the files of the three services were not tried: that is done before this command leaves root (tools/data_protection_job.py)")
     from asmh.security.api import Kms, copy_database, key_fingerprint
     doc, raw = _doc(config, checkout), Path(copy).expanduser().read_bytes()
     keys = _keys(raw, passphrase)
@@ -298,7 +351,7 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     demo = {"format": DEMONSTRATION_FORMAT, "operations_project": doc[OPERATIONS_PROJECT], "keys": names, "copy": _digest(raw),
             "away": {"sha256": away_backup.digest(away), "made_at": head["made_at"]}, "evidence": out["trees"]["evidence"],
             "artifacts": out["trees"].get("artifacts", 0), "at": now().timestamp(), "backup": out["backup"], "backup_taken_at": out["taken_at"], "events": out["events"],
-            "custodian_copy": out["keys"]}
+            "custodian_copy": out["keys"], **({} if services is None else {"services": dict(services)})}
     path = Path(config).expanduser().parent / DEMONSTRATION_FILE
     path.unlink(missing_ok=True)                       # an older demonstration; its attestation names it and stops counting
     _write_new(path, json.dumps(demo, indent=1, sort_keys=True).encode() + b"\n")
@@ -392,5 +445,5 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
 
 
 __all__ = ["ATTESTATION_FILE", "DEMONSTRATION_FILE", "attestation_target", "custody_problems", "demonstrate", "make_away_backup", "make_copy",
-           "problems", "readable_here", "recover_keys", "recovery_problems", "separation_problems",
+           "problems", "readable_here", "recover_keys", "recovery_problems", "restore_services", "separation_problems", "services_part", "try_services",
            "unpack_away", "update_keys"]

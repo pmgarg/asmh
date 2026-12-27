@@ -588,6 +588,11 @@ class Kms:
                 self._c.execute("UPDATE undated SET since=? WHERE since IS NULL", (self.clock(),))
             return {(p, w): at for p, w, at in self._c.execute("SELECT project, what, since FROM undated")}
 
+    def counts_already(self, project: str, what: str) -> bool:
+        """Whether `what` was undated and its period has begun since."""
+        with self._lock:
+            return self._c.execute("SELECT 1 FROM undated WHERE project=? AND what=? AND since IS NOT NULL", (project, what)).fetchone() is not None
+
     def was_destroyed(self, record: str) -> bool:
         """Whether this KMS destroyed `record`'s data key (crypto-shred of a record; a project shred is its status)."""
         with self._lock:

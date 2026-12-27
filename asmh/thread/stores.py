@@ -124,7 +124,7 @@ class ArtifactStore:
         self.get(digest)                    # existing object must still match its digest
         if self.data_class(digest) != tag:
             raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
-        if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag):
+        if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag, self.project_id):
             with self._alone():                # the same bytes on a later day: their retention period starts again, the content stays
                 self._write(p, self._stored(digest, tag, bytes(data)))
         return digest
@@ -166,7 +166,7 @@ class ArtifactStore:
 
     def _stored(self, digest: str, tag: str, data: bytes) -> bytes:
         return data if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag), data,
-                                                                 scope=self.cipher.day_scope(tag))
+                                                                 scope=self.cipher.day_scope(tag, self.project_id))
 
     def expire(self, scope: str) -> list[str]:
         """Delete every object sealed under `scope` (its key is destroyed). Returns their digests; safe to repeat."""
@@ -355,7 +355,7 @@ class EvidenceStore:
                 raise Conflict(f"record {record_id} already stored; evidence is append-only (overwrite refused)")
             if self.cipher is not None:
                 row = row[:-1] + (canonical_json(self.cipher.seal_json(
-                    self.project_id, self._aad(row), envelope, scope=self.cipher.day_scope(data_class))).decode("utf-8"),)
+                    self.project_id, self._aad(row), envelope, scope=self.cipher.day_scope(data_class, self.project_id))).decode("utf-8"),)
             self._conn.execute(f"INSERT INTO evidence ({self._COLS}) VALUES (?,?,?,?,?,?,?,?)", row)
 
     def on_revocation(self, listener: Callable[[str], None]) -> None:

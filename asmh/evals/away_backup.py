@@ -36,23 +36,25 @@ NAME = "asmh-away-backup-"
 MAX_AGE_S = 7 * 86400.0                     # the KMS backup window (ControlPlane.compose_data_protection kms_backup_window_s)
 PIECE = 1 << 20
 BACKUPS, CUSTODY = "backups", "kms"         # the two directories in it
+SERVICES = "services.bin"                   # what the three services keep, sealed once more (asmh.evals.service_backup)
 
 
-def _key(custodian: bytes, salt: bytes) -> AESGCM:
-    return AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=b"asmh-away-backup-v1").derive(custodian))
+def _key(custodian: bytes, salt: bytes, what: str = "") -> AESGCM:
+    """`what`: names a sealed part within the file, which has a key of its own."""
+    return AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=f"asmh-away-backup-v1{what and ':' + what}".encode()).derive(custodian))
 
 
 def _nonce(n: int, last: bool) -> bytes:
     return n.to_bytes(11, "big") + (b"\1" if last else b"\0")          # the key is new for every file, so a counter is a nonce
 
 
-class _Sealer:
+class Sealer:
     """A file to write to; what is written lands in `out` sealed, piece by piece."""
 
-    def __init__(self, out: BinaryIO, custodian: bytes, header: Mapping[str, Any]):
+    def __init__(self, out: BinaryIO, custodian: bytes, header: Mapping[str, Any], what: str = ""):
         salt = os.urandom(32)
         self.head = canonical_json({**header, "format": FORMAT, "salt": salt.hex()})
-        self.out, self.key, self.n, self.left = out, _key(custodian, salt), 0, bytearray()
+        self.out, self.key, self.n, self.left = out, _key(custodian, salt, what), 0, bytearray()
         out.write(self.head + b"\n")
 
     def write(self, data: bytes) -> int:
@@ -70,12 +72,12 @@ class _Sealer:
         self._piece(bytes(self.left), True)
 
 
-class _Opener:
+class Opener:
     """A file to read from: the pieces of a sealed one, each verified before a byte of it is given out."""
 
-    def __init__(self, src: BinaryIO, custodian: bytes):
+    def __init__(self, src: BinaryIO, custodian: bytes, what: str = ""):
         self.head = header(src)
-        self.src, self.key = src, _key(custodian, bytes.fromhex(self.head["salt"]))
+        self.src, self.key = src, _key(custodian, bytes.fromhex(self.head["salt"]), what)
         self.aad, self.buf, self.pieces = canonical_json(self.head), b"", self._pieces()
 
     def _pieces(self) -> Iterator[bytes]:
@@ -118,8 +120,10 @@ def _newest(backups: list[dict[str, Any]]) -> list[str]:
     return sorted({b["log"]: b["backup"] for b in backups if "damaged" not in b}.values())
 
 
-def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, backups: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
-    """The new file in the directory `to`, whole or not at all; the older ones of this deployment there are then removed."""
+def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, backups: list[dict[str, Any]], now: datetime,
+         services: BinaryIO | None = None) -> dict[str, Any]:
+    """The new file in the directory `to`, whole or not at all; the older ones of this deployment there are then removed. `services`: the
+    sealed part of the three services (asmh.evals.service_backup.take)."""
     from asmh.evals.deployment import OPERATIONS_PROJECT
     from asmh.security.api import copy_database
     to, root, custody = Path(to), Path(doc["backups_root"]), Path(doc["kms_custody_root"])
@@ -132,7 +136,7 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
     head = {"operations_project": doc[OPERATIONS_PROJECT], "made_at": now.timestamp()}
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
-            sealer = _Sealer(f, custodian, head)
+            sealer = Sealer(f, custodian, head)
             with tarfile.open(fileobj=sealer, mode="w|", format=tarfile.PAX_FORMAT) as tar:         # type: ignore[arg-type]
                 for name in names:
                     tar.add(root / name, arcname=f"{BACKUPS}/{name}")
@@ -140,6 +144,11 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
                     for src in listing.entries(root / "shipped", "*.sqlite"):
                         copy_database(src, Path(d) / src.name)
                         tar.add(Path(d) / src.name, arcname=f"{BACKUPS}/shipped/{src.name}")
+                if services is not None:
+                    info = tarfile.TarInfo(SERVICES)
+                    info.size, info.mode = services.seek(0, os.SEEK_END), 0o600
+                    services.seek(0)
+                    tar.addfile(info, services)
                 for src in listing.entries(custody, "kms-custody-*.bin"):                           # last: every key of the above is in it
                     tar.add(src, arcname=f"{CUSTODY}/{src.name}")
             sealer.close()
@@ -179,15 +188,16 @@ def digest(path: str | os.PathLike) -> str:
 
 
 def unpack(path: str | os.PathLike, dest: str | os.PathLike, custodian: bytes, *, project: str) -> dict[str, Any]:
-    """The file's two directories into the empty directory `dest` (on an encrypted volume; the caller's to check). Its header."""
+    """The file's two directories into the empty directory `dest` (on an encrypted volume; the caller's to check). Its header. The services'
+    part is left out: only `asmh.evals.service_backup` opens it."""
     dest = Path(dest)
     try:
         with open(path, "rb") as f:
-            src = _Opener(f, custodian)
+            src = Opener(f, custodian)
             if src.head["operations_project"] != project:
                 raise PolicyDenied(f"the backup is of another deployment ({src.head['operations_project']})")
             with tarfile.open(fileobj=src, mode="r|") as tar:                                       # type: ignore[arg-type]
-                tar.extractall(dest, filter="data")
+                tar.extractall(dest, members=(m for m in tar if m.name != SERVICES), filter="data")
             while src.read(PIECE):                                       # to its end: a file cut short after the archive is refused too
                 pass
     except (tarfile.TarError, EOFError) as e:
@@ -197,6 +207,26 @@ def unpack(path: str | os.PathLike, dest: str | os.PathLike, custodian: bytes, *
         shutil.rmtree(dest, ignore_errors=True)
         raise
     return src.head
+
+
+def part_of(path: str | os.PathLike, custodian: bytes, to: BinaryIO, *, project: str) -> bool:
+    """Copy the services' part, still sealed, from the file into `to`. False: there is none. The file was then verified to its end."""
+    found = False
+    try:
+        with open(path, "rb") as f:
+            src = Opener(f, custodian)
+            if src.head["operations_project"] != project:
+                raise PolicyDenied(f"the backup is of another deployment ({src.head['operations_project']})")
+            with tarfile.open(fileobj=src, mode="r|") as tar:                                       # type: ignore[arg-type]
+                for member in tar:
+                    if member.name == SERVICES and (part := tar.extractfile(member)) is not None:
+                        shutil.copyfileobj(part, to, PIECE)
+                        found = True
+            while src.read(PIECE):
+                pass
+    except (tarfile.TarError, EOFError) as e:
+        raise PolicyDenied(f"the backup away from the computer is not whole: {e}") from None
+    return found
 
 
 def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> str | None:
@@ -209,4 +239,4 @@ def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> 
     return f"the backup away from the computer is from {at} and counts for {max_age_s / 86400:.0f} days"
 
 
-__all__ = ["MAX_AGE_S", "age_problem", "digest", "header", "make", "unpack"]
+__all__ = ["MAX_AGE_S", "age_problem", "digest", "header", "make", "part_of", "unpack"]

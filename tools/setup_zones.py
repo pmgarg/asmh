@@ -368,8 +368,8 @@ def make_seal_key(path: Path, state: Path, do: Steps) -> None:
     elif os.path.lexists(path):
         print(f"+ {path} is there and stays")
     elif (state / "kms/kms.sqlite").exists():
-        raise Refused(f"{path} is gone, and the protected tests in {state} open only with it: put it back from your backup of the custody "
-                      "volume. If it is lost, they are too: move that directory away, then install again")
+        raise Refused(f"{path} is gone, and the protected tests in {state} open only with it: put it back from your backup "
+                      "(tools/restore.md, restore-services). Without one they are lost too: move that directory away, then install again")
     else:
         store_file(path, os.urandom(KEY_BYTES), pwd.getpwnam(CONTROLLER))
         print(f"+ made {path}, {CONTROLLER}'s alone")

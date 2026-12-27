@@ -511,7 +511,8 @@ class ControllerService:
     controller; `executor`: where candidates and protected tests run, never the caller's."""
 
     def __init__(self, entry: Mapping[str, Any], *, uid: int, open_signer: Callable[[str], Any], executor: Any, lockfile: Path = DEFAULT_LOCKFILE,
-                 host: str = "127.0.0.1"):
+                 host: str = "127.0.0.1", serve: bool = True):
+        """`serve` False: only what lies in `entry["state"]` is opened, nobody is answered (asmh/verify/controller_backup.py)."""
         self.state = S.own_state(entry["state"])
         for d in ("stores", "kms", "ca", "work", "ledger", "log", "acceptance", "qa"):
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
@@ -540,6 +541,8 @@ class ControllerService:
         self.orders = threading.Lock()
         self._held: dict[str, str] = {}
         self._live: dict[str, ControllerSession | _Look] = {}
+        if not serve:
+            return
         ca = S.SignerCa(self.state / "ca", clients=[CLIENT])
         self.calls = S.CallServer(ca, self._call, host=host, name="verification-controller")
         self.ca, self._code = ca, S.code_facts()
