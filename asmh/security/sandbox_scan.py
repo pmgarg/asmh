@@ -6,7 +6,7 @@ never from inside the sandbox, so nothing the sandbox runs can hide from or answ
 
 * filesystem: the container's whole filesystem as its processes see it, read from the host through
   `/proc/<pid>/root` (image layers, writable layer, tmpfs mounts, bind mounts), every regular file streamed and
-  searched (kernel pseudo-filesystems left out); `mounts` adds host directories to scan as well;
+  searched (/proc and /sys left out); `mounts` adds host directories to scan as well;
 * environment: the container's configured environment (`docker inspect` Config.Env) and the live environment of
   every process of the container (`/proc/<host pid>/environ`);
 * memory dumps: every readable mapping of every process of the container (`/proc/<host pid>/maps` + `mem`), the
@@ -85,43 +85,47 @@ def container_pids(name: str) -> list[int]:
     return [int(x) for x in r.stdout.decode().split()[1:] if x.isdigit()]
 
 
-PSEUDO = ("proc", "sys", "dev")         # kernel pseudo-filesystems of the sandbox's namespace (not stored data)
+PSEUDO = ("proc", "sys")                # the kernel's own views at the root of the sandbox's filesystem: no stored data
+
+
+def _walk(top: str, name: str, ns: dict[bytes, str], *, leave_out: Sequence[str] = (), ended: str = "") -> tuple[list[str], list[str]]:
+    """Every regular file under the folder `top`, called `name` + its path there; devices, pipes and links hold nothing themselves. What
+    cannot be looked at, entered or read is named, never left out. `ended`: a path whose loss means that the sandbox went away."""
+    hits, unreadable = [], []
+
+    def closed(e: OSError) -> None:
+        if not isinstance(e, FileNotFoundError) or ended and not os.path.isdir(ended):
+            unreadable.append(f"{name}{os.fspath(e.filename)[len(top):]}:{type(e).__name__}")
+    for d, dirs, files in os.walk(top, onerror=closed):
+        if d == top:
+            dirs[:] = [x for x in dirs if x not in leave_out]
+        for fn in files:
+            p = os.path.join(d, fn)
+            hit, said = _look(p, f"{name}{p[len(top):]}", ns, ended)
+            hits += hit
+            unreadable += said
+    return hits, unreadable
+
+
+def _look(p: str, name: str, ns: dict[bytes, str], ended: str = "") -> tuple[list[str], list[str]]:
+    try:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            return [], []
+        return [f"{name}:{label}" for label in sorted(_scan_file(p, ns))], []
+    except FileNotFoundError:                       # removed between listing and reading: holds nothing any more
+        return [], [f"{name}:sandbox ended during the scan"] if ended and not os.path.isdir(ended) else []
+    except OSError as e:
+        return [], [f"{name}:{type(e).__name__}"]
 
 
 def scan_filesystem(pid: int, ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
     """The sandbox's whole filesystem AS IT SEES IT, read from the host through the process's root
-    (`/proc/<pid>/root`): the image layers, the writable layer, its tmpfs mounts (which `docker export` misses) and
-    every bind mount (workspace, stores, socket directories). Kernel pseudo-filesystems are left out."""
+    (`/proc/<pid>/root`): the image layers, the writable layer, its tmpfs mounts (which `docker export` misses; /dev/shm too, V-WCC-01) and
+    every bind mount (workspace, stores, socket directories). /proc and /sys are left out."""
     root = f"/proc/{pid}/root"
-    hits, unreadable = [], []
     if not os.path.isdir(root):
         return [], [f"filesystem:{pid}:root not readable"]
-
-    def closed(e: OSError) -> None:
-        if not isinstance(e, FileNotFoundError):
-            unreadable.append(f"folder:{os.fspath(e.filename)[len(root):]}:{type(e).__name__}")
-    for d, dirs, files in os.walk(root, onerror=closed):
-        if d == root:
-            dirs[:] = [x for x in dirs if x not in PSEUDO]
-        for fn in files:
-            p = os.path.join(d, fn)
-            try:
-                if os.path.islink(p) or not os.path.isfile(p):
-                    continue
-                s = _Stream(ns)
-                with open(p, "rb") as f:
-                    while chunk := f.read(CHUNK):
-                        s.feed(chunk)
-            except FileNotFoundError:
-                if os.path.isdir(f"/proc/{pid}"):
-                    continue                        # removed between listing and reading: holds nothing any more
-                unreadable.append(f"file:{p[len(root):]}:sandbox ended during the scan")
-                continue
-            except OSError as e:
-                unreadable.append(f"file:{p[len(root):]}:{type(e).__name__}")
-                continue
-            hits += [f"file:{p[len(root):]}:{label}" for label in sorted(s.found)]
-    return hits, unreadable
+    return _walk(root, "file:", ns, leave_out=PSEUDO, ended=f"/proc/{pid}")
 
 
 def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
@@ -129,29 +133,14 @@ def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> tuple[list[
     file). A program in the sandbox can close a file or folder of its own; what cannot be read is reported, never left out.
     Returns (hits, unreadable)."""
     hits, unreadable = [], []
-
-    def closed(e: OSError) -> None:
-        if not isinstance(e, FileNotFoundError):
-            unreadable.append(f"mount:{os.fspath(e.filename)}:{type(e).__name__}")
-
-    def look(p: str) -> None:
-        try:
-            if not stat.S_ISREG(os.lstat(p).st_mode):
-                return
-            found = _scan_file(p, ns)
-        except FileNotFoundError:
-            return                                  # removed between listing and reading: holds nothing any more
-        except OSError as e:
-            unreadable.append(f"mount:{p}:{type(e).__name__}")
-            return
-        hits.extend(f"mount:{p}:{label}" for label in sorted(found))
-    for root in paths:
+    for root in map(os.fspath, paths):
         if os.path.isdir(root):
-            for d, _, files in os.walk(root, onerror=closed):
-                for fn in files:
-                    look(os.path.join(d, fn))
+            hit, said = _walk(root, f"mount:{root}", ns)
         else:
-            look(os.path.realpath(root))            # one file, by itself or through the link the mount was given as
+            at = os.path.realpath(root)             # one file, by itself or through the link the mount was given as
+            hit, said = _look(at, f"mount:{at}", ns)
+        hits += hit
+        unreadable += said
     return hits, unreadable
 
 

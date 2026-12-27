@@ -26,8 +26,9 @@ An entry here and in `qa-signers.json` may name its `person`: the human who hold
 both files. It is needed wherever an author must not approve (CR-0083, CR-0091): two keys of one person are one person there, and a key whose
 entry names nobody approves no replacement. The register's own rule goes by identity: it does not refuse two identities of one `person` for
 OWNER_APPROVER and INDEPENDENT_VERIFIER, so that arrangement stays the owner's to state and to change. `python3
-tools/reviewer_cli.py person --register FILE --person NAME --identity ID` writes it (also `provision --person`); the owner puts the
-changed file on the branch in a request of their own, and it counts from its merge.
+tools/reviewer_cli.py person --register FILE --person NAME --identity ID` writes it (also `provision --person`), run in a checkout of the
+phase 1 version; the older tool on this branch does not know the command. The owner puts the changed file on the branch in a request of
+their own, and it counts from its merge.
 
 Owner procedure, on the separate evaluation account (the builder never runs these):
 
