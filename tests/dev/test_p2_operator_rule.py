@@ -16,7 +16,7 @@ from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import store  # noqa: F401
 
-GOOD = {"status": "PROPOSED", "binding_problems": [], "saw_candidate": False, "mode": "BLACK_BOX", "analysis": {"ok": True, "checks": {}},
+GOOD = {"status": "PROPOSED", "binding_problems": [], "saw_candidate": False, "mode": "BLACK_BOX", "analysis": {"ok": True, "checks": {}, "review": []},
         "vacuity": {"version": ANALYSIS_VERSION, "status": "OK", "body_digest": "sha256:x"}}
 
 
