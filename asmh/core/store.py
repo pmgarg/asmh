@@ -882,9 +882,10 @@ class _SqlProjections:
     def __init__(self, u: _SqliteUoW):
         self._u = u
 
-    def _open(self, row) -> Projection:
-        """cp23 B1: a sealed data field is opened under the project it names, bound to the row's identity."""
-        data = json.loads(row[4])
+    def _open(self, row, data: Any = None) -> Projection:
+        """cp23 B1: a sealed data field is opened under the project it names, bound to the row's identity. `data`: the row's column
+        as already parsed."""
+        data = json.loads(row[4]) if data is None else data
         cipher = self._u._s.content_cipher
         if cipher is not None and not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
             # a plaintext row is served only when the event that wrote it was itself written before per-project
@@ -916,12 +917,12 @@ class _SqlProjections:
             data = cipher.open_json(pid, projection_aad(pid, row[0], row[1], row[2], row[3], row[5]), data["sealed"])
         return Projection(row[0], row[1], row[2], row[3], freeze(data), row[5])
 
-    def _withheld(self, row) -> bool:
+    def _withheld(self, row, data: Any = None) -> bool:
         """A sealed row whose content is withheld (its project's key REVOKED or SHREDDED, its retention period ended)."""
         cipher = self._u._s.content_cipher
         if cipher is None:
             return False
-        data = json.loads(row[4])
+        data = json.loads(row[4]) if data is None else data
         return (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))
                 and not cipher.value_readable(data["sealed"].get("project"), data["sealed"]))
 
@@ -972,7 +973,7 @@ class _SqlProjections:
         if entity_type is not None:
             sql, params = sql + " WHERE entity_type=?", (entity_type,)
         rows = self._u._x(sql + " ORDER BY entity_type, entity_id", params).fetchall()
-        return [self._open(r) for r in rows if not self._withheld(r)]
+        return [self._open(r, data) for r, data in ((r, json.loads(r[4])) for r in rows) if not self._withheld(r, data)]
 
     def clear(self) -> None:
         if self._u._s.content_cipher is None:

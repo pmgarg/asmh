@@ -1098,6 +1098,14 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     return report
 
 
+def process_opts(conductor_opts: dict, generation: int) -> dict:
+    """The conductor's options for one generation. `first_process_wait_s` (a driver that shows a stop and a resume): the first
+    generation waits only that long for people and leaves the rest of `human_wait_s` to the next one."""
+    opts = dict(conductor_opts)
+    first = opts.pop("first_process_wait_s", None)
+    return opts if first is None or int(generation) > 0 else {**opts, "process_wait_s": first}
+
+
 class OrderlyStop:
     """CORE-02 (a): SIGINT and SIGTERM (Ctrl-C, a cancelled job) end the generation in order. The first one is raised as a
     KeyboardInterrupt in the main thread, so the finally of _run_generation keeps what a resume needs; one that comes while a
@@ -1242,7 +1250,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / TR.WORK_DIR, merges=True,
                                      policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
                                      persistent=True,
-                                     resume=carry, conductor_opts=dict(conductor_opts),
+                                     resume=carry, conductor_opts=process_opts(conductor_opts, meta["generation"]),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
                                      project_id=project,
