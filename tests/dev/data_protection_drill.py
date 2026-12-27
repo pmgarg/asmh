@@ -77,6 +77,7 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
     from asmh.security.api import SignerKeyRegister
     from asmh.sched.api import OwnerOperations
     from asmh.thread.api import EvidenceProducer, EvidenceVerifier
+    from tests.dev.k5_fixtures import SIGNING_OWNER
     from tests.dev.owner_signing import new_credential, owner_register
     from tests.dev.test_at_production_root import SVC, _project
     from tests.dev.test_evidence import TRUST
@@ -99,7 +100,7 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
         assert backup["files"]["evidence"] == 1 and backup["files"]["artifacts"] >= 1 and "lost" not in backup, backup
         assert dp.backups.drill()["verdict"] == "PASS"
         # the owner's own route: the plane's status file, one operation file signed with the owner's key
-        owner = new_credential(work / "credential", "drill-owner")      # synthetic, deleted with the drill
+        owner = new_credential(work / "credential", SIGNING_OWNER["id"])      # an owner of the drill's project; deleted with the drill
 
         def trust() -> Any:
             return owner_register(owner)
