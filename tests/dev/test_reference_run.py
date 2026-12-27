@@ -212,6 +212,16 @@ def test_what_is_true_of_all_entries_or_of_none_is_no_question(body, path, read)
     assert bounds(DATA["heads"][2] + HIDDEN % (body, "", path, read))[0]["status"] == R.SEES
 
 
+@pytest.mark.parametrize("path, read, said", [
+    ("/notes?include_latest=false", "", "include_latest=false"), ("/notes/older", "", "older"), ("/notes", ", None, {'X-Exclude-Current': 'true'}", "header x-exclude-current=true")])
+def test_what_may_leave_out_the_newest_needs_two_more_than_the_bound(path, read, said):
+    """V-WBC-01: with one more, a product without a bound that leaves out its newest entry shows as many as the bound allows."""
+    source = DATA["heads"][2] + MORE.replace("call('GET', '/notes')", f"call('GET', '{path}'{read})")
+    found = bounds(source % (21, "len(rows) == 20"))[0]
+    assert found["status"] == R.OPEN and f'"{said}" of the request' in found["detail"] and "at least two more than the bound allows" in found["detail"]
+    assert bounds(source % (22, "len(rows) == 20"))[0]["status"] == R.SEES
+
+
 def test_the_question_names_all_that_differs_at_once():
     """V-TCA-03: a test is written three times at most, so three differences told one by one would be the end of it."""
     source = DATA["heads"][2] + (HIDDEN % (", 'kind': 'ab'[i % 2], 'year': i", "", "/notes?since_id=600", "")).replace(
