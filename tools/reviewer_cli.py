@@ -18,7 +18,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         verify against the current registry and register (HMAC: the verifier needs the key)
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
-  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
+  reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|CHANGES_REQUESTED --decision-ref REF --out FILE
         [--protocol YAML]
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
@@ -889,7 +889,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--reason", required=True)
     p = sub.add_parser("protocol-review")
     p.add_argument("--credential-file")
-    p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
+    p.add_argument("--decision", required=True, choices=("APPROVED", "CHANGES_REQUESTED"))          # asmh.evals.protocol.REVIEW_DECISIONS
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
     p.add_argument("--scope", action="append", default=[], metavar="reservation:NAME", help="a paid run the approval is for (repeatable)")
