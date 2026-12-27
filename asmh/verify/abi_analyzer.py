@@ -29,7 +29,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,7 +111,7 @@ class InstalledPackage:
 
     def close(self) -> None:
         if self._tmp is not None:
-            shutil.rmtree(self._tmp, ignore_errors=True)
+            workdirs.remove_tree(self._tmp)
 
 
 def install_package(snapshot: FrozenCandidate, manifest: Mapping, consumer_api: Mapping | None = None,
