@@ -212,6 +212,26 @@ def test_the_author_is_told_in_the_run_what_does_not_compile():
     assert current(p) is None
 
 
+def texts_of(p):
+    with p.store.read() as u:
+        return DS.approved_criterion_texts(ReadView(u), p.prj)
+
+
+def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_and_never_to_the_owner():
+    """V-P1B-03 on a compiled design: phase 1 refused it in the run, phase 2 recorded it and asked the owner about a missing verifier."""
+    from tests.dev.test_cr0022_envelope import _with_effect
+    p, criterion = designing()
+    comp = IF.compilation(p, kind="API_OPERATION")
+    say = lambda effect: {**comp, "test_obligations": [_with_effect(o, effect) for o in comp["test_obligations"]]}  # noqa: E731
+    with pytest.raises(ValidationError, match="creates PATH in the working directory") as e:
+        submit(p, say("no new files"))
+    assert criterion in str(e.value) and current(p) is None
+    submit(p, say("none"), "s2")
+    assert not DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
+    submit(p, say("DATABASE: one row is added"), "s3")                             # said for certain: the owner's question, as before
+    assert DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
+
+
 @pytest.mark.parametrize("domain,kinds,level", [
     ("TELECOM_PROTOCOL", [("PROTOCOL_MESSAGE", {"message": "Attach", "fields": ["imsi"], "encoding": "ASN1"}),
                           ("STATE_MACHINE", {"states": ["IDLE", "ATTACHED"], "transitions": ["attach"]})],
