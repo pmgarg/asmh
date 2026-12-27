@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError
-from asmh.evals.review_files import move_aside, refuse_aside, settling, write_json_atomic
+from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 
 PACKET_FILE = "packet.json"
 SIGNED_FILE = "admission.json"
@@ -53,10 +53,10 @@ class DataAdmissionChannel:
 
     def _take(self, cp: Any, project_id: str, d: Path) -> bool:
         f = d / SIGNED_FILE
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except FileNotFoundError:
+        got = placed(f, self.log)
+        if got is None:
             return False
+        raw, mtime = got
         try:
             signed = json.loads(raw)
         except (ValueError, RecursionError) as e:

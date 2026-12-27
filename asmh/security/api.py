@@ -50,7 +50,7 @@ from asmh.security.retention_scan import Item as ContentItem, items as content_i
 from asmh.security.event_shipping import logged_projects, shipped_events, shipped_path  # noqa: F401,E402
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, make_private, restore_backup, restore_drill  # noqa: F401,E402
 from asmh.security.privacy import KeyUnavailable  # noqa: F401,E402
-from asmh.security.machine_clock import clock_problem  # noqa: F401,E402  (V-XE-03)
+from asmh.security.machine_clock import clock_problem, dated_ahead  # noqa: F401,E402  (V-XE-03)
 from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
                                           is_sealed_bytes, list_digest, scope_begins, scope_class, scope_due, unsealed_files)
 
@@ -155,9 +155,9 @@ __all__ += ["SECRET_LOCATIONS", "secret_locations"]
 from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
 
 __all__ += ["scan_container", "container_pids", "scan_microvm"]
-from asmh.security.drive_tree import NoFolder, dump_tree, listing as drive_listing  # noqa: F401,E402
+from asmh.security.drive_tree import NoFolder, dump_tree, listing as drive_listing, size_problem as drive_size_problem  # noqa: F401,E402
 
-__all__ += ["NoFolder", "drive_listing", "dump_tree"]
+__all__ += ["NoFolder", "drive_listing", "drive_size_problem", "dump_tree"]
 # SEC-09: the owner's recovery copy of the wrapping keys
 from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
 

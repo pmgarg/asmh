@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Iterable
 
 from asmh.core.api import workdirs
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import ValidationError, one_person, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
 from asmh.core.api import bounded
 
@@ -321,7 +321,7 @@ def _canary_dir(d: Path, ws: Path) -> Path:
     if at.is_symlink() or at.is_file():
         at.unlink()
     elif at.exists():
-        shutil.rmtree(at)
+        workdirs.remove_tree(at)
     at.mkdir()
     d.mkdir()
     return d
@@ -386,7 +386,7 @@ def _with_original_tests(workspace: Path, start: Path, targets: list[str], ws: P
         if at.is_symlink() or at.is_file():
             at.unlink()
         elif at.is_dir():
-            shutil.rmtree(at)
+            workdirs.remove_tree(at)
         if (start / rel).is_dir():
             shutil.copytree(start / rel, at, symlinks=True)
         elif (start / rel).is_file():
@@ -797,14 +797,14 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
       because a negative signal can only lower admission.
     Returns {"status": ABSENT | INVALID | UNSIGNED | SIGNED_UNVERIFIED | CONFIRMED | REJECTED, "problems": [...]};
     only CONFIRMED makes a VALID task eligible for acceptance-grade use."""
-    from asmh.core.api import PolicyDenied, ValidationError
+    from asmh.core.api import PolicyDenied, ValidationError, documents
     signed = task.root / RELEVANCE_RECORD_FILE
     tests = sorted(admitted if admitted is not None else (t.id for t in task.tests))
     if signed.exists():
         try:
-            rec = json.loads(signed.read_text(encoding="utf-8"))
-        except ValueError:
-            return {"status": "INVALID", "problems": ["signed relevance record is not JSON"]}
+            rec = documents.read(signed, "the signed relevance record")
+        except ValidationError as e:
+            return {"status": "INVALID", "problems": [str(e)]}
         if rec.get("task_id") != task.id:
             return {"status": "INVALID", "problems": ["signed record names another task"]}
         if trust is None:
@@ -822,16 +822,16 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
     if not path.exists():
         return {"status": "ABSENT", "problems": []}
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return {"status": "INVALID", "problems": ["relevance review is not JSON"]}
+        rec = documents.read(path, "the relevance review")
+    except ValidationError as e:
+        return {"status": "INVALID", "problems": [str(e)]}
     p = []
     if rec.get("task_id") != task.id:
         p.append("review names another task")
     if rec.get("task_digest") != task_digest(task):
         p.append("review is bound to a different task digest (task changed after review)")
     reviewer = str(rec.get("reviewer") or "")
-    if not reviewer or reviewer.lower() in BUILDER_IDENTITIES:
+    if not reviewer or one_person(reviewer) in BUILDER_IDENTITIES:
         p.append("review must be by an independent reviewer, not the builder")
     verdicts = rec.get("tests") or {}
     ids = {t.id for t in task.tests}

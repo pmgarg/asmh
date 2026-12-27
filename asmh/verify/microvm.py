@@ -39,8 +39,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.api import NoFolder, drive_listing, dump_tree, plan_vm
+from asmh.core.api import PolicyDenied, ValidationError, workdirs
+from asmh.security.api import NoFolder, drive_listing, drive_size_problem, dump_tree, plan_vm
 from asmh.core.api import bounded
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
@@ -125,12 +125,11 @@ def collect_build(job: Path, out: Path, scratch: Path, *, finished: bool = True)
     if debugfs_stat(job, folder) is None:
         return ""                                       # the build wrote nothing
     try:
-        size = job.stat().st_size
-        if sum(n for _kind, n in drive_listing(job, folder).values()) > size:
-            return f"the build output holds files larger than the {size >> 20} MB of its drive"
+        if problem := drive_size_problem(job, drive_listing(job, folder)):
+            return f"the build output holds {problem}"
         dump_tree(job, folder, scratch)
         for p in scratch.iterdir():
-            shutil.move(str(p), out / p.name)
+            shutil.move(p, out / p.name)
     except NoFolder as e:                                    # the build's own doing (V-YC-03)
         return str(e)
     except (ValidationError, OSError) as e:
@@ -550,7 +549,7 @@ class FirecrackerExecutor:
         return bool(debugfs_cat(vm.job, "/.asmh/out/started"))
 
     def _cleanup(self, vm: _Vm) -> None:
-        shutil.rmtree(vm.dir, ignore_errors=True)
+        workdirs.remove_tree(vm.dir)
 
     def _one(self, mode: str, job: dict, workspace: Path, timeout_s: int, protected: Path | None,
              junit_path: str | None, trusted: bool = False, collect: Path | None = None) -> ExecResult:

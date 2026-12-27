@@ -203,7 +203,7 @@ class Steps:
             subprocess.run([str(a) for a in argv], check=True, **kw)
 
     def write(self, path: Path, text: str) -> None:
-        print(f"{'[dry-run] ' if self.dry else '+ '}write {path}:\n" + "\n".join("    " + line for line in text.splitlines()), flush=True)
+        print(f"{'[dry-run] ' if self.dry else '+ '}write {path}:" + "".join("\n    " + line for line in text.splitlines()), flush=True)
         if not self.dry:
             tmp = path.with_name(path.name + ".new")
             tmp.write_text(text, encoding="utf-8")

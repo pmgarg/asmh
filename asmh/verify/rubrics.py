@@ -39,7 +39,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, thaw
 from asmh.schemas import k5
 
 OBSERVED_KINDS = frozenset({"TEST_RESULT", "METRIC", "LOG", "HTTP_TRACE", "SCREENSHOT"})
@@ -364,7 +364,7 @@ class RubricScorer:
             principal.get("kind") == "human" else set()
         if not roles & REVIEW_ROLES:
             raise PolicyDenied("human review needs a registered human with the qa, reviewer or owner role")
-        if str(principal.get("id")) in job.involved or who in job.involved:
+        if named_in(principal.get("id"), job.involved) or named_in(who, job.involved):
             raise PolicyDenied("separation of duties: the reviewer authored or requested the subject")
         if verdict == "PASS" and not s.would_pass:
             raise PolicyDenied("a review cannot pass a score whose mandatory items or weighted score do not pass (rules 2-4); "

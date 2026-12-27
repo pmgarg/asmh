@@ -140,7 +140,10 @@ class OwnerOperations:
         from asmh.evals.api import move_aside, refuse_aside
         if f.is_symlink() or not f.is_file():
             return True, f"{f.name}: ignored: not a file"
-        raw = f.read_bytes()
+        try:
+            raw = f.read_bytes()
+        except OSError as e:                                    # one file never stops the owner's other files
+            return True, f"{f.name}: waits: it cannot be read ({type(e).__name__}): make it readable for the account of the plane"
         if not _whole(raw):
             return True, f"{f.name}: waits: not JSON, or only a part of it: is it still being copied? Put the whole file there, or take it away"
         try:
@@ -228,7 +231,7 @@ class OwnerOperations:
         asks = {k: v for k, v in asks.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
-        if (rows or asks) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+        if (rows or asks) and not f.is_file() or f.is_file() and f.read_bytes() != text.encode("utf-8"):
             d.mkdir(parents=True, exist_ok=True)
             write_text_atomic(f, text)
 

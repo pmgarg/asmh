@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -58,6 +59,7 @@ class Correction(T.World):
 
     def give(self, approval):
         (self.d / Q.APPROVAL_FILE).write_text(approval if isinstance(approval, str) else json.dumps(approval))
+        os.utime(self.d / Q.APPROVAL_FILE, (1_700_000_000, 1_700_000_000))         # not just being copied
         return self.ch.step(self.pv, self.prj)
 
     def versions(self):
@@ -99,6 +101,7 @@ def test_the_author_never_approves_their_own_replacement(c):
 
 @pytest.mark.parametrize("people, why", [
     ({"second": {"person": " quinn  ONE"}}, "are the same person"),                  # their second key under another name
+    ({"second": {"person": "QuinnOne"}}, "are the same person"),                     # V-YB-03: names that differ by a space only
     ({"second": {"person": None}}, "do not say which person holds the key of rhea"),
     ({"author": {"person": None}}, "do not say which person holds the key of quinn"),
     ({"second": {"status": "REVOKED"}}, "not an ACTIVE QA key"),

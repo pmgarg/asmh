@@ -23,6 +23,8 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B'
 from tests.dev.test_verify_build_jobs import Build
 from tests.dev.test_verify_service import needs_grader
 
+WHO = ("-c", "user.name=t", "-c", "user.email=t@t")
+
 
 @pytest.fixture
 def b(producer, verifier, tmp_path):  # noqa: F811
@@ -44,13 +46,13 @@ def _odd_tree(b, tmp_path, kind):
     elif kind == "mark":
         (b.repo / "pay.py").write_text("CARD = '4539 1488 0343 6467'\n")
         TVS.git(b.repo, "add", "-A")
-        TVS.git(b.repo, "commit", "-qm", "a value")
+        TVS.git(b.repo, *WHO, "commit", "-qm", "a value")
         (b.repo / "pay.py").write_text("CARD = '[REDACTED_CARD]'\n")
     else:
         (b.repo / os.fsdecode(b"caf\xe9.txt")).write_text("a")
         (b.repo / "caf\\xe9.txt").write_text("b")
     TVS.git(b.repo, "add", "-A")
-    TVS.git(b.repo, "commit", "-qm", "odd")
+    TVS.git(b.repo, *WHO, "commit", "-qm", "odd")
     b.sha = TVS.git(b.repo, "rev-parse", "HEAD")
     b.result = dict(b.result, commit=b.sha)
 

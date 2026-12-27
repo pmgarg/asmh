@@ -142,11 +142,12 @@ def test_the_daily_job_does_everything_with_the_keys_of_the_service(tmp_path, mo
     with tempfile.TemporaryDirectory(prefix="wk-") as d:
         path = Z.with_key_files(Z.deployment(Path(d)), json.loads(Path(t.dep.config).read_text()))
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
-        service = Z.start_signer(path)
+        services = [Z.start_signer(path), Z.start_controller(path)]          # each deletes what is due in its own keeping
         try:
             code = T.main(["run", "--config", str(t.dep.config), "--state-root", str(t.root)])
         finally:
-            service.close()
+            for service in services:
+                service.close()
         said = capsys.readouterr()
         ran = json.loads(said.out)[t.state.name]
         assert code == 0 and ran["backup"] == ran["restore_drill"] == ran["data_lifecycle"] == "RAN" and _counts(t)["content_expiry"] == 2, said

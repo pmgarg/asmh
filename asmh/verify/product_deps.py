@@ -44,9 +44,9 @@ Installer = Callable[..., Any]     # B's DependencyController.install(admission_
 def declared_admissions(root: Path) -> list[str]:
     """The admission ids ``asmh.deps.json`` of the candidate names ([] when it declares none)."""
     f = Path(root) / DEPS_FILE
-    if not f.is_file() or f.is_symlink():
-        if f.is_symlink():
-            raise ValidationError(f"{DEPS_FILE} is a symlink")
+    if f.is_symlink():
+        raise ValidationError(f"{DEPS_FILE} is a symlink")
+    if not f.exists():
         return []
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))

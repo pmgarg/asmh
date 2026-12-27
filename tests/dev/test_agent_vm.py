@@ -8,6 +8,7 @@ in the rootfs tests is a scripted `docker` (image inspect/create/export of a tin
 the real tools."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -15,7 +16,9 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -324,6 +327,33 @@ def test_rw_drive_is_copied_back_and_replaces_the_host_tree(tmp_path):
     assert sorted(p.relative_to(host).as_posix() for p in host.rglob("*")) == ["new.txt", "pkg", "pkg/a.py"]
     assert (host / "pkg" / "a.py").read_text() == "print(1)\n"
     assert not stat.S_ISLNK(os.lstat(host / "new.txt").st_mode)
+
+
+@pytest.mark.parametrize("left,why", [("holes", "/ holds files larger than the 64 MB of its drive"), ("depth", "folders inside each other")])
+def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_path, left, why):
+    """V-YB-05, one step further: the copy wrote every hole out and filled the host's disk. The run ended in order and says why its work is missing."""
+    seed, host, d = tmp_path / "seed", tmp_path / "host", tmp_path / "vm"
+    for x in (seed, host, d):
+        x.mkdir()
+    (host / "old.txt").write_text("before the run")
+    (seed / "exit_code").write_text("0")
+    av.make_drive(d / "status.ext4", seed)
+    (seed / "exit_code").unlink()
+    if left == "depth":                                                     # V-YC-03: no host tool goes on that far
+        (seed / "/".join("d" * 210)).mkdir(parents=True)
+    av.make_drive(d / "ws.ext4", seed)
+    (seed / "big").touch()
+    for request in () if left == "depth" else (f"write {seed / 'big'} /big", f"sif /big size {200 << 30}"):
+        subprocess.run(["debugfs", "-w", "-R", request, str(d / "ws.ext4")], check=True, capture_output=True)
+    (d / "rootfs").write_bytes(b"r")
+    vm = av._Vm("n", None, d, proc=SimpleNamespace(wait=lambda: 0, returncode=0))
+    rt = av.MicrovmRuntime.__new__(av.MicrovmRuntime)
+    rt.recorder, rt._lock, rt._vms = None, threading.Lock(), {"n": vm}
+    rt._harvest(vm, {"rootfs": {"sha256": av.sha256_file(d / "rootfs")}}, d / "rootfs",
+                [{"drive_id": "ws", "kind": "dir", "read_only": False, "image": str(d / "ws.ext4"), "host": str(host)}], io.BytesIO())
+    got = rt.status("n")
+    assert got["exit_code"] == 0 and why in got["not_kept"] and "not taken over" in got["error"], got
+    assert [p.name for p in host.iterdir()] == ["old.txt"]                    # what waits for the work gets an error, never half a tree
 
 
 def test_a_folder_the_agent_writes_has_room_for_a_large_environment_and_costs_the_host_only_what_is_written(tmp_path):

@@ -687,7 +687,7 @@ class _Events:
         self.ts = ts
 
     def iter_events(self):
-        return iter([type("E", (), {"envelope": {"ts": t}})() for t in self.ts])
+        return iter([type("E", (), {"envelope": {"ts": t, "project_id": PRJ}})() for t in self.ts])
 
 
 def test_the_carried_clock_is_moved_to_the_latest_committed_event_never_backwards(tmp_path):
@@ -865,7 +865,7 @@ def test_a_trial_waits_twice_fails_in_order_is_killed_and_resumes_to_done_throug
     assert _sign_open_packets(root, cred)
     g4 = _drill(state, f"{DRILL_BASE}-resume-4", budget=5.0, spend=0.25)
     r = g4["report"]
-    assert r["resumed_from"]["recovery"] == TR.ABRUPT_PROCESS_LOSS and r["resumed_from"]["unaccounted_usd"] == 1.0
+    assert r["resumed_from"]["recovery"] == TR.ABRUPT_PROCESS_LOSS and r["resumed_from"]["unaccounted_usd"] == 1.0 and "not measured" in r["resumed_from"]["unaccounted_is"]
     clock = r["carry_reconciled"]["clock"]
     assert clock["moved_forward_s"] > 0 and clock["now"] == TR._parse_ts(max(after_kill)).isoformat(), clock
     assert r["outcome"] == "DONE", r

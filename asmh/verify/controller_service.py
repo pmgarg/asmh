@@ -538,9 +538,11 @@ class ControllerService:
             raw = self._ledger_file(project).read_bytes()
         except FileNotFoundError:
             return []
+        except OSError as e:
+            raise Unavailable(f"the ledger of {project} is there but cannot be read ({type(e).__name__})") from None
         try:
-            return [json.loads(line) for line in raw[:raw.rfind(b"\n") + 1].splitlines()]
-        except ValueError as e:
+            return [dict(json.loads(line)) for line in raw[:raw.rfind(b"\n") + 1].splitlines()]
+        except (ValueError, TypeError) as e:
             raise Unavailable(f"the ledger of {project} cannot be read ({type(e).__name__})") from None
 
     # -------------------------------------------------------------------------------------------------- sessions

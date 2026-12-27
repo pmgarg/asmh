@@ -907,15 +907,14 @@ class CandidateHelper:
             raise RuntimeError(f"candidate helper VM config: {problems}")
         (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
         make_job_drive(out / "job.ext4", expected, job=INTERFACE_JOB, timeout_s=200)
-        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
-        _run(["sudo", "-n", bench_env.NET_HELPER, "up", str(slot)], check=True)
+        bench_env.net_up(slot)
         self.proc, self.con = _start_vm(artefacts, out)
         self.ctl = InterfaceController(self.uds)
 
     def finish(self) -> dict:
         signalled = self.ctl.done()
         vm_exit, timed_out = _wait_vm(self.proc, self.con, 120)
-        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(self.slot)])
+        bench_env.net_down(self.slot)
         probe = _probe_result(self.out)
         ok = signalled and not timed_out and probe is not None and probe.get("verdict") == "PASS"
         return {"verdict": "PASS" if ok else "FAIL", "done_signalled": signalled, "probe": probe,
@@ -927,7 +926,7 @@ class CandidateHelper:
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
-        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(self.slot)])
+        bench_env.net_down(self.slot)
 
 
 def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, slot: int | None,
@@ -953,8 +952,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     controller, helper_report, relayed = None, None, None
     ti_cells, session = None, None
     if slot is not None:
-        _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
-        _run(["sudo", "-n", bench_env.NET_HELPER, "up", str(slot)], check=True)
+        bench_env.net_up(slot)
     t0 = time.monotonic()
     try:
         if slot is not None:
@@ -1004,7 +1002,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
             helper_report = helper.finish()
             helper.kill()
         if slot is not None:
-            _run(["sudo", "-n", bench_env.NET_HELPER, "down", str(slot)])
+            bench_env.net_down(slot)
     probe = _probe_result(out)
     if ti_cells is not None:
         from asmh.verify.test_interface import cell_problems

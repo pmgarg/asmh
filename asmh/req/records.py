@@ -22,7 +22,7 @@ from typing import Any, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import GuardContext, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import GuardContext, PolicyDenied, ValidationError, named_in, record_digest, thaw
 from asmh.req.linter import criterion_ids, lint_criteria
 from asmh.schemas import k5
 
@@ -422,9 +422,9 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     pid = d.get("project_id", "")
     m = view.projection(f"record:{RV.MAP_RECORD}", pid)
     smap = thaw(m.data).get("map") if m is not None else None
-    if approver is not None and approver in RV.simulated_stakeholders(smap):
+    if approver is not None and named_in(approver, RV.simulated_stakeholders(smap)):
         return f"{approver} is a simulated stakeholder: a simulated persona never approves anything (C06.7)"
-    if approver is not None and approver in RV.requirement_authors(d):
+    if approver is not None and named_in(approver, RV.requirement_authors(d)):
         return f"{approver} wrote {requirement_id} (or is not shown to be another person than its author): an author never approves it (FR-POL-06)"
     ptr = d.get("quality_review")
     if not isinstance(ptr, Mapping) or not isinstance(ptr.get("review_id"), str):
@@ -456,8 +456,8 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
         return f"requirement-quality defects block SPEC approval: {dict(list(defects.items())[:3])}"
     reviewer = rec.get("reviewer") or {}
     authors = {a for e in rec.get("set") or () for a in e.get("authors") or ()}
-    if reviewer.get("kind") != "human" or not reviewer.get("id") or reviewer["id"] in authors \
-            or reviewer["id"] in RV.simulated_stakeholders(smap):
+    if reviewer.get("kind") != "human" or not reviewer.get("id") or named_in(reviewer["id"], authors) \
+            or named_in(reviewer["id"], RV.simulated_stakeholders(smap)):
         return "the requirement-quality reviewer is not a human independent of the authors"
     want = RV.review_binding(rec)
     for a in view.projections("approval"):
