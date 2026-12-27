@@ -860,6 +860,18 @@ def _research(mp, tmp, said, applied=None):
     return d
 
 
+def test_a_research_decision_that_is_still_being_copied_waits(tmp_path, monkeypatch):
+    applied, said = [], []
+    d, f = _research(monkeypatch, tmp_path, said, applied), put(tmp_path / "prj_a" / "catalog.json", {"n": 7})
+    whole = f.read_bytes()
+    f.write_bytes(whole[:4])
+    d.step("prj_a")
+    assert f.is_file() and applied == said == []                              # it was refused at once, and the owner had to sign again
+    f.write_bytes(whole)
+    d.step("prj_a")
+    assert applied == [7] and not f.exists()
+
+
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"

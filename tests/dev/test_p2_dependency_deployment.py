@@ -141,6 +141,21 @@ def test_each_missing_piece_is_named_and_opens_nothing(world, approve, base_regi
         assert q.listing("record:dependency_admission") == []
 
 
+def test_the_age_of_a_package_or_commit_counts_in_real_time(world, approve, base_registry):  # noqa: F811
+    """Both took the plane's clock: a trial whose plane starts at an earlier date saw every new package as not yet published, one that is
+    ahead saw it as old enough."""
+    import time
+
+    from tests.dev.test_clock_register import clocks_of
+    config, fetchers, _ = world
+    approve()
+    p = _platform(base_registry)
+    st = _compose(p, config(), fetchers)
+    at = {k.split(":")[1]: v for (k, _), v in clocks_of(st.controller, st.archives).items() if k.split(".")[-2].endswith(("PypiRegistry", "GithubArchives"))}
+    assert sorted(at) == ["GithubArchives.clock", "PypiRegistry.clock"] and abs(p.cp.clock.ts() - time.time()) > 3600
+    assert all(abs(v - time.time()) < 60 for v in at.values())
+
+
 def test_the_archive_waits_for_the_owner_and_a_refusal_is_final(world, approve, base_registry):  # noqa: F811
     config, fetchers, _ = world
     approve()
