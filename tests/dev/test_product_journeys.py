@@ -70,18 +70,20 @@ def test_generative_store_faults_match_reference():
         ro, rv, oo, ov = both(lambda: G.Mutant(G.SPEC, muts), G.manifest())
         other += same(ro, rv, oo, ov, G.manifest())
         verdicts.add(ov["verdict"])
-    assert 0 < other < 20 and verdicts >= {"PASS", "FAIL"}                 # non-vacuous: the clean product passes, faults fail
+    assert not other                                 # a plain list shows every record (V-TB-01): no lost record is explained away here
+    assert verdicts >= {"PASS", "FAIL"}                                    # non-vacuous: the clean product passes, faults fail
 
 
 def test_generative_view_faults_match_reference():
-    rng = random.Random(20261210)
+    rng, other = random.Random(20261210), 0
     for _ in range(120):
         kinds = sorted(rng.sample(G.VIEW_KINDS, rng.randint(1, len(G.VIEW_KINDS))))
         muts = [(rng.choice(G.VIEW_FAULTS), rng.choice(kinds), 0) for _ in range(rng.randint(0, 2))]
         spec = G.view_spec(kinds)
         m = G.view_manifest(spec)
         ro, rv, oo, ov = both(lambda: G.ViewMutant(spec, muts, page_rows="page" in kinds), m)
-        same(ro, rv, oo, ov, m)
+        other += same(ro, rv, oo, ov, m)
+    assert 0 < other < 20                                                  # non-vacuous: some views leave out changed records
 
 
 SAMPLE_MANIFEST = {

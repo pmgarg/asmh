@@ -318,24 +318,32 @@ class RemoteSigner:
     """The deployed project signer as the verification composition uses it: `EvidenceProducer(RemoteSigner(...))`
     signs each record over mTLS with the caller's client certificate (identity and authorised projects in its SAN
     URIs) for `project_id`, with that project's key. `sign(identity, ...)` refuses an identity other than the
-    certificate's: the signer decides from the certificate, and this check only fails early."""
+    certificate's: the signer decides from the certificate, and this check only fails early.
+    `project_id` None: each record is signed for the project it names (the lifecycle manager proves deletions of every project of a
+    deployment, each with that project's own key); the signer refuses a project the certificate does not name."""
 
     def __init__(self, address: tuple[str, int], *, client_dir: Path | None = None, server_name: str, identity: str,
-                 project_id: str, register: Callable[[], list[dict[str, Any]]] | None = None, credential: Any = None):
+                 project_id: str | None, register: Callable[[], list[dict[str, Any]]] | None = None, credential: Any = None):
         """The client certificate from the files of `client_dir`, or a session's `credential` (asmh.security.zones.Credential)."""
         if (client_dir is None) == (credential is None):
             raise ValidationError("a client signs with the certificate of a directory or of a session")
         files = {} if client_dir is None else {k: Path(client_dir) / f for k, f in (("ca_pem", "ca.pem"), ("cert", "cert.pem"), ("key", "key.pem"))}
         self._tls = files or {"context": credential.context}
         self.address, self.server_name = tuple(address), server_name
-        self.identity, self.project_id, self._register = identity, _check_project(project_id), register
+        self.identity, self._register = identity, register
+        self.project_id = None if project_id is None else _check_project(project_id)
 
     def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
         if identity != self.identity:
             raise PolicyDenied(f"this client signs as {self.identity}, not {identity}")
         from asmh.security.signer_server import sign_via_mtls
-        return sign_via_mtls(self.address, payload, payload_type, server_name=self.server_name, extra={"project_id": self.project_id},
-                             **self._tls)
+        project = self.project_id
+        if project is None:
+            try:
+                project = _check_project(json.loads(payload)["predicate"]["project_id"])
+            except (ValueError, KeyError, TypeError) as e:
+                raise PolicyDenied("the record names no project it is signed for") from e
+        return sign_via_mtls(self.address, payload, payload_type, server_name=self.server_name, extra={"project_id": project}, **self._tls)
 
     def public_keys(self) -> list[dict[str, Any]]:
         if self._register is None:

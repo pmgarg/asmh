@@ -72,14 +72,14 @@ def _ends(check, seconds: float = 10.0) -> bool:
 def test_a_project_has_one_session_and_its_certificates_end_with_it(signer):
     path, service = signer
     doc = zones.deployment(path)
-    ask = {"project": PRJ, "operations": OPS}
+    ask = {"project": PRJ, "lifecycle": [OPS]}
     s = ServiceSession("signer", ask, doc=doc)
     assert s.uid == os.geteuid() and s.status() == {"signed": {}}
     _signs(s.answer)
     assert list(s.status()["signed"].values()) == [1]
     with pytest.raises(PolicyDenied, match="another session signs"):
         ServiceSession("signer", ask, doc=doc)
-    other = ServiceSession("signer", {"project": new_id("prj"), "operations": OPS}, doc=doc)       # another trial is not in the way
+    other = ServiceSession("signer", {"project": new_id("prj"), "lifecycle": [OPS]}, doc=doc)       # another trial is not in the way
     with pytest.raises(PolicyDenied):
         _signs(other.answer)                                                                       # and signs nothing of this one
     other.close()
@@ -94,24 +94,24 @@ def test_a_project_has_one_session_and_its_certificates_end_with_it(signer):
     again.close()
 
 
-@pytest.mark.parametrize("ask", [{"project": PRJ}, {"project": PRJ, "operations": PRJ}, {"project": "x", "operations": OPS},
-                                 {"project": PRJ, "operations": OPS, "identity": "asmh-build-service"}, {"project": ["a"], "operations": OPS}])
+@pytest.mark.parametrize("ask", [{"project": PRJ}, {"project": PRJ, "lifecycle": []}, {"project": "x", "lifecycle": [OPS]},
+                                 {"project": PRJ, "lifecycle": [OPS], "identity": "asmh-build-service"}, {"project": ["a"], "lifecycle": [OPS]}])
 def test_a_session_asks_for_these_two_scopes_only(signer, ask):
     path, service = signer
     with pytest.raises((PolicyDenied, ValidationError)):
         ServiceSession("signer", ask, doc=zones.deployment(path))
-    ServiceSession("signer", {"project": PRJ, "operations": OPS}, doc=zones.deployment(path)).close()     # and nothing is left held
+    ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=zones.deployment(path)).close()     # and nothing is left held
 
 
 def test_a_revoked_project_key_opens_no_session(signer):
     path, _ = signer
     doc = zones.deployment(path)
     from asmh.security.signer_deploy import keyring
-    s = ServiceSession("signer", {"project": PRJ, "operations": OPS}, doc=doc)
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=doc)
     keyring(Path(doc["signer"]["state"])).revoke(PRJ, CONTROLLER, 1, reason="test")
     s.close()
     with pytest.raises(Unavailable, match="no active key"):
-        ServiceSession("signer", {"project": PRJ, "operations": OPS}, doc=doc)
+        ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=doc)
     told = json.loads(Path(doc["signer"]["register"]).read_text())
     assert "REVOKED" in json.dumps(told), "the published register follows the service's own"
 
@@ -119,7 +119,7 @@ def test_a_revoked_project_key_opens_no_session(signer):
 def test_a_session_ends_with_a_program_that_is_killed(signer):
     path, service = signer
     code = (f"import json, sys, time; from asmh.security import zones\nd = zones.deployment({str(path)!r})\n"
-            f"s = zones.ServiceSession('signer', {{'project': {PRJ!r}, 'operations': {OPS!r}}}, doc=d)\nprint('open', flush=True); time.sleep(600)")
+            f"s = zones.ServiceSession('signer', {{'project': {PRJ!r}, 'lifecycle': [{OPS!r}]}}, doc=d)\nprint('open', flush=True); time.sleep(600)")
     p = subprocess.Popen([sys.executable, "-c", code], cwd=zones.SOURCE, stdout=subprocess.PIPE, text=True)
     assert p.stdout.readline() == "open\n" and service._live
     p.kill()
@@ -129,7 +129,7 @@ def test_a_session_ends_with_a_program_that_is_killed(signer):
 
 def test_another_user_other_code_and_a_stand_in_are_refused(signer, tmp_path, monkeypatch):
     path, service = signer
-    doc, ask = zones.deployment(path), {"project": PRJ, "operations": OPS}
+    doc, ask = zones.deployment(path), {"project": PRJ, "lifecycle": [OPS]}
     service.desk.uid = os.geteuid() + 1
     with pytest.raises(PolicyDenied, match="opens no session here"):
         ServiceSession("signer", ask, doc=doc)

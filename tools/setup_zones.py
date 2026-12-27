@@ -84,7 +84,7 @@ def prices(source: Path = SOURCE) -> dict:
 
 
 def document(runner_uid: int, custody: Path, *, total_usd: float, max_run_usd: float) -> dict:
-    s, b = custody / "signer", custody / "broker"
+    s, b = custody / SERVICES["signer"], custody / SERVICES["broker"]
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
             "signer": {"user": SERVICES["signer"], "state": str(s), "socket": str(RUN / "asmh-signer/sessions.sock"),
                        "register": str(LIB / "register.json")},

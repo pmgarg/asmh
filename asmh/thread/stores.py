@@ -101,6 +101,10 @@ class ArtifactStore:
         try:
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
         except FileExistsError:
+            if self.cipher is not None and self.cipher.expired(self.project_id, self.cipher.scope_of(p.read_bytes())):
+                # V-UB-09: its key is destroyed and only its deletion is not finished (a crash); written again, it is a new object
+                self._remove(p, str(self.cipher.scope_of(p.read_bytes())))
+                return self.put(data, data_class=data_class)
             self.get(digest)                    # existing object must still match its digest
             if self.data_class(digest) != tag:
                 raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
@@ -154,10 +158,14 @@ class ArtifactStore:
         for tag_path in sorted(self.root.glob("??/*.class")):
             p = tag_path.with_suffix("")
             if p.is_file() and self.cipher.scope_of(p.read_bytes()) == scope:
-                p.with_name(p.name + ".expired").write_text(scope)
-                p.unlink()
+                self._remove(p, scope)
                 out.append("sha256:" + p.name)
         return out
+
+    @staticmethod
+    def _remove(p: Path, scope: str) -> None:
+        p.with_name(p.name + ".expired").write_text(scope)
+        p.unlink()
 
     def get(self, digest: str) -> bytes:
         p = self._path(digest)
@@ -335,8 +343,17 @@ class EvidenceStore:
         return None if row is None else (self._text(row),)
 
     def _envelopes(self, where: str, params: tuple = ()) -> list[str]:
-        return [self._text(r) for r in self._conn.execute(
-            f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall() if not self._expired(r)]
+        rows = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall()
+        gone = [r for r in rows if self._expired(r)]
+        if gone:                                       # V-UB-03: left out only when the log lists exactly these rows as deleted
+            named: dict[str, list[str]] = {}
+            for rid, envelope in self._conn.execute("SELECT record_id, envelope FROM evidence").fetchall():
+                named.setdefault(str(self.cipher.scope_of(json.loads(envelope))), []).append(rid)
+            for scope in {str(self.cipher.scope_of(json.loads(r[7]))) for r in gone}:
+                self.cipher.require_listed(self.project_id, scope, "evidence", named[scope])
+            gone_ids = {r[0] for r in gone}
+            rows = [r for r in rows if r[0] not in gone_ids]
+        return [self._text(r) for r in rows]
 
     def unsealed_count(self) -> int:
         """cp23 B1: rows whose envelope is not sealed (0 on an encrypted store written only through it)."""

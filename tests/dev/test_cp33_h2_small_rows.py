@@ -351,9 +351,12 @@ def test_core2_06_a_denied_design_comes_back_with_the_owners_words_and_a_quote_o
         public = "withheld" not in "".join(i.text for i in ctx._withhold_quotes(p.prj, told, [body]))
         assert public is ("test_units" not in said), said                    # a test's name is never public
     assert "withheld" not in "".join(i.text for i in ctx._withhold_quotes(p.prj, items))
-    told = [dataclasses.replace(i, text=i.text + body) if i.ref.endswith("approver-words") else i for i in items]
+    told = [dataclasses.replace(i, text=i.text + "\n" + body) if i.ref.endswith("approver-words") else i for i in items]
     kept = {i.ref: i.text for i in ctx._withhold_quotes(p.prj, told)}
     assert "withheld" in kept[f"rework/{apr.entity_id}/approver-words"] and body not in "".join(kept.values())
+    # V-UC-07: only the sentence is withheld, the rest tells the agent what to correct
+    note = kept[f"rework/{apr.entity_id}/approver-words"]
+    assert "in their own words" in note and "Keep the units in one table." in note and "Do not add a second" in note
     assert kept[f"rework/{apr.entity_id}"] == text[f"rework/{apr.entity_id}"]                    # the denial itself stays
 
 

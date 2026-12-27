@@ -156,7 +156,7 @@ def test_a_trial_of_the_runners_user_signs_and_no_other_program_of_that_user_can
         attempt("replace register", lambda: os.replace(__import__("tempfile").mkstemp()[1], r))
         attempt("replace socket", lambda: os.unlink(s["socket"]))
         attempt("change deployment", lambda: open(top + "/zones.json", "w"))
-        attempt("second session", lambda: zones.ServiceSession("signer", {{"project": PRJ, "operations": OPS}}, doc=doc))
+        attempt("second session", lambda: zones.ServiceSession("signer", {{"project": PRJ, "lifecycle": [OPS]}}, doc=doc))
         attempt("trial memory", lambda: open("/proc/{pid}/mem", "rb"))
         attempt("trial files", lambda: os.listdir("/proc/{pid}/fd"))
         attempt("trial environment", lambda: open("/proc/{pid}/environ").read())
@@ -199,6 +199,6 @@ def test_the_brokers_look_says_it_speaks_with_the_provider(host):
 def test_another_user_than_the_runner_opens_no_session(host):
     top, _ = host
     got = _as(BROKER, f"from asmh.security import zones\nd = zones.deployment('{top}/zones.json')\n"
-                      f"zones.ServiceSession('signer', {{'project': None, 'operations': {OPS!r}}}, doc=d)", tools=top / "bin")
+                      f"zones.ServiceSession('signer', {{'project': None, 'lifecycle': [{OPS!r}]}}, doc=d)", tools=top / "bin")
     _, err = got.communicate(timeout=60)
     assert got.returncode and "opens no session here" in err

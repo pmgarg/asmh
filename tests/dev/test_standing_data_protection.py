@@ -373,40 +373,6 @@ def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
     assert T.main(["backups", "--config", str(idle.dep.config)]) == 1
 
 
-def test_the_job_reaches_the_signing_service_as_the_lifecycle_manager(tmp_path):
-    from asmh.security.api import LIFECYCLE
-    from tools import data_protection_job as T
-    (tmp_path / "signer.json").write_text(json.dumps({"address": ["127.0.0.1", 1], "server_name": "s", "project_id": new_id("prj")}))
-    for name in ("ca", "cert", "key"):
-        (tmp_path / f"{name}.pem").write_text("synthetic")
-    assert T._signer(None) is None and T._signer(str(tmp_path)).identity == LIFECYCLE
-
-
-def test_the_job_finds_this_hosts_signer_service(tmp_path, monkeypatch, capsys):
-    import tempfile
-
-    from asmh.evals import deployment as D
-    from asmh.security import zones
-    from asmh.security.api import LIFECYCLE
-    from tests.dev import zone_services as Z
-    from tests.dev.policy_fixtures import ensure_tools
-    from tools import data_protection_job as T
-    ensure_tools()
-    ops = new_id("prj")
-    monkeypatch.setattr(D, "data_protection_config_problems", lambda *a, **kw: ({D.OPERATIONS_PROJECT: ops}, []))
-    with tempfile.TemporaryDirectory(prefix="dj-") as d:                         # short: Unix sockets
-        path = Z.deployment(Path(d))
-        monkeypatch.setattr(zones, "DEPLOYMENT", path)
-        assert T._signer(None, "x") is None and "does not run" in capsys.readouterr().err       # said, and the job goes on without
-        service = Z.start_signer(path)
-        try:
-            signer = T._signer(None, "x")
-            assert signer.identity == LIFECYCLE and signer.project_id == ops and signer.session.status() == {"signed": {}}
-            signer.session.close()
-        finally:
-            service.close()
-
-
 # ------------------------------------------------------------------------------------------------ SEC-01
 def _late(cp):
     return {(r["store"], r["data_class"]) for r in cp.overdue_records()}

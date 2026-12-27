@@ -44,15 +44,17 @@ import hashlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 from asmh.security.privacy import LIFECYCLE, Kms
-from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, parse_scope,
+from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, RemoteSigner, parse_scope,
                                           project_principal, retire_project_keys)
 from asmh.security.signer import accepted_identities
 from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
@@ -145,10 +147,10 @@ class SignerDeployment:
 
 
 class SignerSessions:
-    """The signer zone for sessions of one permitted user. A session is for the operations project (the lifecycle manager's records)
-    and, for a trial, one project (the verification controller's evidence), which no second session holds at the same time. Every
-    signature is logged with its project; a session's `status` gives the project's signatures per key since its first one, so the
-    trial sees signatures it did not ask for."""
+    """The signer zone for sessions of one permitted user: {"project": P or null, "lifecycle": [projects]}. A session is for the lifecycle
+    manager's records of the named projects (deletion proofs) and, for a trial, the verification controller's evidence of one project,
+    which no second session holds at the same time. Every signature is logged with its project; a session's `status` gives the
+    controller's signatures for the project per key since its first one, so the trial sees signatures it did not ask for."""
 
     def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, uid: int, socket_path: Path, register: Path,
                  extra_code: Mapping[str, Path] | None = None, host: str = "127.0.0.1"):
@@ -168,7 +170,7 @@ class SignerSessions:
         self.desk = SessionDesk(socket_path, uid=uid, open_=self._open)
 
     def _count(self, entry: Mapping[str, Any]) -> None:
-        if entry["result"] == "SIGNED":
+        if entry["result"] == "SIGNED" and entry["requester"] == CONTROLLER:
             mine = self._signed.setdefault(entry["project_id"], {})
             who = f"{entry['requester']}@{entry['keyid']}"
             mine[who] = mine.get(who, 0) + 1
@@ -182,12 +184,13 @@ class SignerSessions:
 
     def _open(self, request: dict, pid: int) -> tuple[dict, Any, Any]:
         from asmh.security.zones import code_facts
-        project, operations = request.get("project"), request.get("operations")
-        if set(request) != {"project", "operations"} or project == operations:
-            raise ValidationError("a session names its project (or none) and the operations project")
-        scopes = [(LIFECYCLE, operations)] + ([(CONTROLLER, project)] if project is not None else [])
-        for who, pid_ in scopes:
-            project_principal(who, [pid_])
+        project, lifecycle = request.get("project"), request.get("lifecycle")
+        if set(request) != {"project", "lifecycle"} or not isinstance(lifecycle, list) or not lifecycle or \
+                not all(isinstance(p, str) for p in [*lifecycle, project or ""]):
+            raise ValidationError("a session names its project (or none) and the projects of the lifecycle manager's records")
+        scopes = {LIFECYCLE: lifecycle, **({CONTROLLER: [project]} if project is not None else {})}
+        for who, projects in scopes.items():
+            project_principal(who, projects)
         with self._lock:
             if project in self._held:
                 raise PolicyDenied(f"another session signs for {project} now")
@@ -200,9 +203,10 @@ class SignerSessions:
                 self._held.discard(project)
         try:
             clients = {}
-            for who, pid_ in scopes:
-                self.keyring.ensure(pid_, who)                       # refused after a revocation or a retirement (CP17-04)
-                clients[who], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=who, projects=[pid_])
+            for who, projects in scopes.items():
+                for p in projects:
+                    self.keyring.ensure(p, who)                      # refused after a revocation or a retirement (CP17-04)
+                clients[who], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=who, projects=projects)
                 prints.add(mark)
             with self._lock:
                 self._live |= prints
@@ -229,6 +233,57 @@ def _serve_until_stopped(service: Any) -> int:
     stop.wait()
     service.close()
     return 0
+
+
+TRUST_FILE = Path(__file__).resolve().parents[2] / "governance" / "policies" / "asmh-trust-policy-v3.json"
+START_WAIT_S = 120.0
+
+
+class LocalZone:
+    """The signer zone as a process of its own that this process starts, uses and ends (`--until-stdin-closes`: also when this
+    process is killed). `clients`: signing identity -> the projects it signs for; with more than one, each record is signed for
+    the project it names. `command`: how a module of this checkout is
+    started, as (module, *arguments) -> the command line."""
+
+    def __init__(self, state: Path, clients: Mapping[str, Sequence[str]], *, command: Any = None, cwd: Path | None = None):
+        self.state, self.scopes = _private_dir(Path(state)), {k: list(v) for k, v in clients.items()}
+        ready = self.state / "ready.json"
+        ready.unlink(missing_ok=True)
+        args = ["serve", "--state", str(self.state), "--trust-policy", str(TRUST_FILE), "--until-stdin-closes"]
+        for identity, projects in self.scopes.items():
+            args += ["--client", f"{identity}@{','.join(projects)}"]
+        start = command or (lambda module, *a: [sys.executable, "-B", "-m", module, *a])
+        with open(self.state / "zone.log", "ab") as log:
+            self.proc = subprocess.Popen(start("asmh.security.signer_deploy", *args), cwd=cwd or TRUST_FILE.parents[2], stdin=subprocess.PIPE,
+                                         stdout=log, stderr=log, start_new_session=True)
+        try:
+            until = time.monotonic() + START_WAIT_S
+            while not ready.exists():
+                if self.proc.poll() is not None or time.monotonic() > until:
+                    raise Unavailable(f"the signer zone did not start (exit {self.proc.poll()}); its log is {self.state / 'zone.log'}")
+                time.sleep(0.1)
+            self.ready = json.loads(ready.read_text(encoding="utf-8"))
+            if self.ready["pid"] != self.proc.pid:
+                raise PolicyDenied("another process answers as this trial's signer zone")
+            if self.ready["without_active_key"]:
+                raise PolicyDenied(f"the signer zone has no active key for {self.ready['without_active_key']}: revoked or retired")
+        except BaseException:
+            self.close()
+            raise
+
+    def client(self, identity: str, *, register: Any = None) -> RemoteSigner:
+        doc, projects = self.ready, self.scopes[identity]
+        return RemoteSigner(tuple(doc["address"]), client_dir=Path(doc["clients"][identity]), server_name=doc["server_name"],
+                            identity=identity, project_id=projects[0] if len(projects) == 1 else None, register=register)
+
+    def close(self) -> None:
+        if self.proc.stdin is not None and not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=30)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -3,7 +3,7 @@
 
 * **Evidence is signed by the signer service**, which runs under its own operating system user (asmh/security/zones.py), never by the test
   fixtures' keys. The trial holds certificates for exactly two scopes (the verification controller for the trial's project, the lifecycle
-  manager for the operations project), in memory, for as long as its session is open: :class:`SignerZone`.
+  manager for the operations project and the trial's own, whose deletion proofs it signs), in memory, for as long as its session is open: :class:`SignerZone`.
 * **The provider's key and the connection to the provider are the broker service's**, under a user of its own: :class:`Broker`. The trial
   sends its calls through it; both keep books, which must agree.
 * **The separation is asked for on this host** (:func:`require_zones`) and **the limits of signer, broker and egress proxy are shown**
@@ -94,14 +94,14 @@ class SignerZone:
         from asmh.thread.api import EvidenceProducer, EvidenceVerifier, register_file
         policy = verified_trust_policy(json.loads(TRUST_FILE.read_text(encoding="utf-8")))
         self.project, self.before = project, signed_before
-        self.session = zones.ServiceSession("signer", {"project": project, "operations": operations},
+        self.session = zones.ServiceSession("signer", {"project": project, "lifecycle": [operations, project]},
                                             doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
         try:
             a = self.session.answer
             records = register_file(a["register"])
             clients = {who: RemoteSigner(tuple(a["address"]), credential=zones.Credential(a["ca_pem"], c["cert"], c["key"]),
                                          server_name=a["server_name"], identity=who, project_id=pid, register=records)
-                       for who, pid in ((CONTROLLER, project), (LIFECYCLE, operations)) for c in (a["clients"][who],)}
+                       for who, pid in ((CONTROLLER, project), (LIFECYCLE, None)) for c in (a["clients"][who],)}
         except BaseException:
             self.close()
             raise
@@ -165,7 +165,7 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
     uids: dict[str, int] = {}
     if not problems:
         doc = zones.deployment(zones.DEPLOYMENT)
-        for name, ask in (("signer", lambda: zones.ServiceSession("signer", {"project": None, "operations": operations_project()}, doc=doc,
+        for name, ask in (("signer", lambda: zones.ServiceSession("signer", {"project": None, "lifecycle": [operations_project()]}, doc=doc,
                                                                   checkout=ROOT)),
                           ("broker", lambda: open_broker(doc, reservation=LOOK, budget_usd=budget_usd, prices=prices, checkout=ROOT))):
             try:

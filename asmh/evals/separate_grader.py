@@ -9,7 +9,9 @@ file adds what the hidden tests of the evaluation corpus need besides plain data
 What the test process believes of the candidate: only the values it returns, as data of the exact standard types, and three facts about
 its own objects that Python answers inside the candidate's process (which object it is, `isinstance`, the parameters of a function).
 A candidate object compared with a value is a failed test, so nothing of the candidate's ever answers a comparison. An audit hook of a
-hidden test hears the events the candidate's process reports about itself: that process could hide one, never invent a pass elsewhere.
+hidden test hears the events the candidate's process reports about itself, and that process could hide one. So a run of tests that
+listen is `sealed` (V-UC-05): the kernel ends the candidate's process at the first program it starts, connection it opens or file it
+writes, whatever it says about it. What is left to its own word is that it evaluated text inside itself, which reaches nothing.
 What the test process refuses, because it would bring the candidate's code or files into it: starting a program, running text or a code
 object that is not the interpreter's or the tests' own, loading a pickle or a module from the workspace. A test that asks for one fails,
 also when it swallows the refusal, so a test that cannot be judged from outside is never passed.
@@ -22,13 +24,16 @@ import decimal
 import doctest
 import fractions
 import importlib.machinery
+import importlib.util
 import inspect
 import io
 import json
 import os
+import signal
 import sys
 import tarfile
 import types
+import unittest
 
 sys.path.insert(0, "/grader")
 import inproc_runner as base  # noqa: E402
@@ -41,7 +46,9 @@ STREAM = {"write", "writelines", "flush", "read", "readline", "readlines", "getv
           "close", "encoding", "errors", "newlines", "readable", "writable", "seekable"}
 MAX_EVENTS = 50_000
 STARTED = b"asmh-grader-started\n"                   # said before any candidate code: a container without it never ran
+SEALED = os.environ.pop("ASMH_SEALED", "") == "1"
 MAX_ASKS = int(os.environ.pop("ASMH_MAX_ASKS", 20_000))   # requests of one test: a count, so that a test always ends the same way
+MAX_SECONDS = float(os.environ.pop("ASMH_MAX_SECONDS", 0))   # and, where the controller says so, its time (0: the whole run's)
 
 
 class Refused(BaseException):
@@ -316,6 +323,55 @@ class GivenZone(Given, datetime.tzinfo):
         return self.__getattr__("tzname")(dt)
 
 
+# ------------------------------------------------------------------ what a sealed candidate may not do, by the kernel (V-UC-05)
+# system call numbers of (x86_64, aarch64); None: the machine has no such call
+_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_ENDS = {"execve": (59, 221), "execveat": (322, 281), "fork": (57, None), "vfork": (58, None), "connect": (42, 203), "bind": (49, 200),
+         "ptrace": (101, 117), "process_vm_writev": (311, 271), "io_uring_setup": (425, 425), "openat2": (437, 437), "creat": (85, None),
+         "unlink": (87, None), "unlinkat": (263, 35), "rename": (82, None), "renameat": (264, 38), "renameat2": (316, 276),
+         "mkdir": (83, None), "mkdirat": (258, 34), "rmdir": (84, None), "link": (86, None), "linkat": (265, 37), "symlink": (88, None),
+         "symlinkat": (266, 36), "mknod": (133, None), "mknodat": (259, 33), "truncate": (76, 45), "chmod": (90, None),
+         "fchmodat": (268, 53), "seccomp": (317, 277)}
+_MACHINES = {"x86_64": (0, 0xC000003E), "aarch64": (1, 0xC00000B7)}
+
+
+def _seal():
+    """End this process, by a filter of the kernel that nothing in it can take off, at the first call of `_ENDS`, a file opened for
+    writing, an internet socket, and a new process (a thread is none). Refuses (exit 71) where the filter cannot be put on."""
+    import ctypes
+    import struct
+    column, arch = _MACHINES.get(os.uname().machine, (None, None))
+    if column is None:
+        os._exit(71)
+    end, deny, fine = 0x80000000, 0x00050000 | 38, 0x7FFF0000          # kill the process; "no such call"; allow
+    load = lambda at: (0x20, 0, 0, at)  # noqa: E731
+    out = lambda what: (0x06, 0, 0, what)  # noqa: E731
+    number, arch_at, first, second, third = 0, 4, 16, 24, 32            # of struct seccomp_data; an argument's low half
+    code = [load(arch_at), (0x15, 1, 0, arch), out(end), load(number), (0x35, 0, 1, 0x40000000), out(end)]
+    for numbers in _ENDS.values():
+        if numbers[column] is not None:
+            code += [(0x15, 0, 1, numbers[column]), out(end)]
+
+    def when(nr, *check):
+        if nr is not None:
+            code.extend([(0x15, 0, len(check), nr), *check])
+    when((435, 435)[column], out(deny))                                 # clone3: its flags cannot be read, the C library then uses clone
+    when((56, 220)[column], load(first), (0x45, 1, 0, 0x00010000), out(end), out(fine))                    # clone: threads only
+    when((2, None)[column], load(second), (0x45, 0, 1, _WRITES), out(end), out(fine))                      # open
+    when((257, 56)[column], load(third), (0x45, 0, 1, _WRITES), out(end), out(fine))                       # openat
+    when((41, 198)[column], load(first), (0x15, 2, 0, 2), (0x15, 1, 0, 10), out(fine), out(end))           # socket: IPv4, IPv6
+    code.append(out(fine))
+    raw = b"".join(struct.pack("=HBBI", *line) for line in code)
+    held = ctypes.create_string_buffer(raw, len(raw))
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+    libc = ctypes.CDLL(None, use_errno=True)
+    program = Program(len(code), ctypes.addressof(held))
+    if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, ctypes.byref(program), 0, 0):       # NO_NEW_PRIVS; SECCOMP_MODE_FILTER
+        os._exit(71)
+
+
 def _standard(module, name):
     """A function or class of the standard library, by name: each side has its own."""
     if module.split(".")[0] not in sys.stdlib_module_names:
@@ -332,13 +388,37 @@ class Tests:
         self.handles, self.raised = {}, {}           # the candidate's number -> handle; -> exception class made here
         self.numbers = {}                            # id(exception class made here) -> the candidate's number
         self.given, self.known = {}, {}              # number -> object of the tests' that the candidate may use; id(object) -> number
-        self.listeners, self.spaces, self.asks, self.guard = [], 0, 0, Guard()
+        self.listeners, self.spaces, self.asks, self.guard, self.lost = [], 0, 0, Guard(), False
+
+    def heard(self):
+        """The candidate's next message. A wait that was cut short leaves half a conversation: nothing is asked after it."""
+        whole = False
+        try:
+            rep = base._recv(self.rfd)
+            whole = True
+            return rep
+        finally:
+            self.lost = self.lost or not whole
+
+    def late(self, *_):
+        """The test in the main thread waits for something that never comes, as one that lets two of its threads meet (V-UC-04)."""
+        self.guard.refuse(f"more than {MAX_SECONDS:g} seconds in one test")
+
+    def timed(self, item):
+        """Around the call of a test."""
+        signal.setitimer(signal.ITIMER_REAL, MAX_SECONDS, 5 if MAX_SECONDS else 0)
+        try:
+            return (yield)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
     def ask(self, op, ref=None, *args, **more):
         self.count()
+        if self.lost:
+            raise RuntimeError("the conversation with the candidate process was cut short")
         base._send(self.wfd, {"op": op, "ref": ref, "args": [self.enc(a) for a in args], **more})
         while True:
-            rep = base._recv(self.rfd)
+            rep = self.heard()
             if not isinstance(rep, dict):
                 raise RuntimeError("candidate process ended")
             if "back" not in rep:
@@ -362,6 +442,15 @@ class Tests:
         self.asks += 1
         if self.asks > MAX_ASKS:
             self.guard.refuse(f"more than {MAX_ASKS} requests in one test")
+
+    def part(self, sub_test):
+        """`TestCase.subTest`: a test past its count ends here. Its parts swallow the refusal, and a report of each of a thousand
+        parts took all the time of a run (V-UC-04)."""
+        def subTest(case, *args, **kwargs):
+            if self.asks > MAX_ASKS:
+                self.count()
+            return sub_test(case, *args, **kwargs)
+        return subTest
 
     def exception(self, d):
         module, _, name = str(d["name"]).rpartition(".")
@@ -556,6 +645,8 @@ class Guard:
         why = None
         if event in STARTS:
             why = event
+        elif event == "open" and self.outside(args[0]) and self.loads():
+            why = f"loading of {args[0]}"
         elif event in ("exec", "code.__new__") and not self.trusted(args[0]):
             why = f"{event} of {getattr(args[0], 'co_filename', 'a code object')}"
         elif event == "import" and len(args) > 1 and args[1] and self.outside(str(args[1])):
@@ -570,8 +661,21 @@ class Guard:
 
     @staticmethod
     def outside(path):
-        at = os.path.realpath(path) if path.startswith(("/", ".")) else ""       # "<string>" is no file
+        """Whether `path` is a file of the workspace that is not the tests' own, so one the candidate can write."""
+        path = os.fsdecode(path) if isinstance(path, (str, bytes)) else ""
+        at = os.path.realpath(path) if not path.startswith("<") else ""          # "<string>" is no file
         return at.startswith("/ws/") and not at.startswith(TESTS + "/")
+
+    @staticmethod
+    def loads():
+        """Whether what opens a file is the import system or pytest's own loader. The place it reads from decides, not the name in the
+        code it finds there: that name is written by whoever wrote the file (V-UC-02)."""
+        f, seen = sys._getframe(2), 0
+        while f is not None and seen < 6:
+            if f.f_code.co_filename.startswith(("<frozen importlib", "<frozen zipimport", "<frozen runpy", f"{LIBRARY}/site-packages/_pytest/assertion/")):
+                return True
+            f, seen = f.f_back, seen + 1
+        return False
 
     def trusted(self, code):
         caller = sys._getframe(2).f_code.co_filename
@@ -615,6 +719,12 @@ def examples(remote):
     return run
 
 
+def _installed(name):
+    spec = importlib.util.find_spec(name)
+    return spec is not None and not (spec.origin or "").startswith("/ws/") and (spec.origin is not None or not any(
+        str(p).startswith("/ws") for p in spec.submodule_search_locations or ()))
+
+
 def _drop(uid):
     os.setgroups([])
     os.setgid(uid)
@@ -642,6 +752,8 @@ def main():
             sys.argv = [""]
             sys.path[:0] = [os.path.join("/ws", p) for p in pythonpath]
             side = Candidate(ask_r, rep_w)
+            if SEALED:
+                _seal()
             while True:
                 side.reply(side.heard())
         finally:
@@ -656,18 +768,24 @@ def main():
     os.makedirs("/out/res", mode=0o755)
     import pytest
     import _pytest.python  # noqa: F401
+    import ctypes  # noqa: F401 - opening a library is refused while tests run, and freezegun imports these two
+    import uuid  # noqa: F401
     remote = Tests(ask_w, rep_r)
     own = {n.removesuffix(".py") for n in os.listdir(TESTS) if n.endswith(".py") or (os.path.isdir(os.path.join(TESTS, n)) and any(
         f.endswith(".py") and f != "__init__.py" for f in os.listdir(os.path.join(TESTS, n))))}
     sys.path.append(TESTS)                           # `from tests.helpers import x` is the tests' own, never the candidate's
-    tops = {t for t in base._candidate_tops(pythonpath) if t not in sys.modules} - own - {os.path.basename(TESTS)}
+    # a name that a library of the grader's image has stays the library's (V-UC-06), as in inproc_runner
+    tops = {t for t in base._candidate_tops(pythonpath) if t not in sys.modules and not _installed(t)} - own - {os.path.basename(TESTS)}
     sys.meta_path.insert(0, Finder(remote, tops))
     guard, hook = remote.guard, sys.addaudithook
     guard.remote = remote
     around = pytest.hookimpl(wrapper=True, tryfirst=True)
     guard.pytest_runtest_makereport = around(lambda item, call: (yield from guard.judged(item, call)))
     guard.pytest_make_collect_report = around(lambda collector: (yield from guard.judged(collector=collector)))
+    guard.pytest_runtest_call = around(lambda item: (yield from remote.timed(item)))
+    signal.signal(signal.SIGALRM, remote.late)
     doctest.DocTestRunner.run = examples(remote)
+    unittest.TestCase.subTest = remote.part(unittest.TestCase.subTest)
     hook(guard)
 
     def listen(f):

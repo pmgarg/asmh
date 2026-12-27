@@ -75,7 +75,7 @@ def test_repo_integration_is_said_by_the_original_tests(states):
 
     def integrated(snap):
         return pb.grade_attempt(task, {1: snap}, start, ids)[1]["project"]["REPO_INTEGRATION"]
-    assert integrated(make("good", PRODUCT.format(2))) is True
+    assert integrated(make("good", PRODUCT.format(2))) is None                 # test_inside is not judged from outside (V-UC-01)
     assert integrated(make("emptied", BAD, EMPTY)) is False
     assert integrated(make("half", HALF, EMPTY)) is False                    # only the test beside the product can tell
     assert integrated(make("own_fails", PRODUCT.format(2), tests__test_own="def test_x(): assert 0\n")) is False

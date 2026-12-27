@@ -94,5 +94,5 @@ the services' messages.
 * **For another commit:** `git fetch` and `checkout` in `/opt/asmh-zones/src` as above, then `install` and `start` again. Keys, books and logs
   stay. A trial whose code differs from the services' says so and does not start.
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
-* **What each trial spent:** `sudo cat /srv/asmh/custody/broker/spend.json`; every call without its text: `calls.jsonl` beside it.
+* **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).

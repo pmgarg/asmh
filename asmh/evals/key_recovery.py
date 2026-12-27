@@ -6,7 +6,7 @@ paid trial included:
 1. both key files (the KMS wrapping key and the KMS custodian key) lie on an encrypted volume that is not the volume of the
    data, evidence, artifacts, logs, backups or drills;
 2. the recovery copy was tried: `demonstrate` opened it and, with the keys FROM THE COPY alone, opened the KMS file in use and
-   restored the newest backup with its content;
+   restored the newest backup with its content: state, evidence and artifacts;
 3. the owner attested it: a KEY_RECOVERY record signed with their own key (tools/reviewer_cli.py owner-operation) that names this
    demonstration and where they keep the copy.
 
@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, workdirs
 from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems
 
 DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/1"
@@ -195,6 +195,9 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         Kms(work / "kms.sqlite", master=keys[MASTER_KEY_FILE])                       # refuses another wrapping key
         (work / "restored").mkdir(mode=0o700)
         out = SM.restore(config, taken[-1]["backup"], work / "restored", checkout=checkout, keys=(keys[KEY_FILE], keys[MASTER_KEY_FILE]))
+        if out["content_problems"]:
+            raise PolicyDenied("the state was restored, but not everything it needs: " + "; ".join(out["content_problems"][:5]),
+                               issues=out["content_problems"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     demo = {"format": DEMONSTRATION_FORMAT, "operations_project": doc[OPERATIONS_PROJECT], "keys": names, "copy": _digest(raw),
@@ -204,6 +207,33 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     path.unlink(missing_ok=True)                       # an older demonstration; its attestation names it and stops counting
     _write_new(path, json.dumps(demo, indent=1, sort_keys=True).encode() + b"\n")
     return {**demo, "written": os.fspath(path)}
+
+
+def _foreign(doc: Mapping[str, Any], keys: Mapping[str, bytes], config: Path) -> list[str]:
+    """V-UB-07: why the keys of a recovery copy are not this deployment's, by what they are for: the KMS file in use, the custodian's
+    copies and the demonstration. Nothing of the three is there: nothing to compare with."""
+    from asmh.security.api import Kms, KmsCustody, copy_database, key_fingerprint
+    out, live = [], Path(doc["data_root"]) / "kms.sqlite"
+    if live.is_file():
+        with workdirs.held("keys") as d:
+            copy_database(live, d / "kms.sqlite")
+            try:
+                if Kms.holds_unmarked_keys(d / "kms.sqlite"):
+                    raise PolicyDenied("it is not wrapped under any key")
+                Kms(d / "kms.sqlite", master=keys[MASTER_KEY_FILE])
+            except AsmhError as e:
+                out.append(f"{MASTER_KEY_FILE} of the copy does not open {live}: {e}")
+    if Path(doc[CUSTODY_ROOT]).is_dir():
+        custody = KmsCustody(doc[CUSTODY_ROOT], keys[KEY_FILE], master=keys[MASTER_KEY_FILE])
+        if custody.backups() and len(custody.unreadable()) == len(custody.backups()):
+            out.append(f"{KEY_FILE} of the copy opens none of the custodian's copies in {doc[CUSTODY_ROOT]}")
+    try:
+        known = _demonstration(config.expanduser().parent / DEMONSTRATION_FILE)["keys"]
+    except (OSError, ValueError, ValidationError):
+        known = None
+    if known is not None and not out and not live.is_file() and known != {n: key_fingerprint(n, k) for n, k in keys.items()}:
+        out.append("the copy holds other keys than the ones whose recovery was demonstrated")
+    return out
 
 
 def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
@@ -218,6 +248,7 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     bad = unencrypted_paths({n: Path(doc[n]).parent for n in KEY_FILES}, status=encryption_status)
     bad += [f"{n} ({doc[n]}) is there and is another key" for n in KEY_FILES if Path(doc[n]).exists()
             and key_fingerprint(n, Path(doc[n]).read_bytes()) != key_fingerprint(n, keys[n])]
+    bad = bad or _foreign(doc, keys, Path(config))
     if bad:
         raise PolicyDenied("nothing was written: " + "; ".join(bad), issues=bad)
     out = {}
