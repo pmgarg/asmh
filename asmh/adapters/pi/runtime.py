@@ -179,10 +179,14 @@ class Runtime:
         self.outputs: dict[str, dict[str, Any]] = {}
         self.ws = Path(cfg.get("workspace", "/workspace"))
         self.pi: subprocess.Popen | None = None
+        # the harness's own files (.asmh/: long outputs): in the outputs of a run whose workspace is read-only
+        self.files: tuple[Path, str] = (self.ws, "") if cfg.get("workspace_mode") != "ro" else \
+            (OUTPUTS, "outputs/" if cfg.get("outputs") else f"{OUTPUTS}/")
         self.shim = Shim(ShimConfig(run_id=cfg["run_id"], task_id=cfg["task_id"], project_id=cfg["project_id"],
                                     lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
-                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
+                                    output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
+                                    files_root=self.files[0], files_prefix=self.files[1]),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)
@@ -210,6 +214,15 @@ class Runtime:
             flush = len(self._spans) >= 25
         if flush:
             self.flush_spans()
+
+    def step_span(self, step: str, details: Mapping[str, Any], *, failed: bool = False) -> None:
+        """A step of the harness itself in the run's trace. K1's telemetry batch has a closed list of span names, and a batch with any
+        other name is refused whole, the model calls in it too: the step is an `asmh.tool` span that took no time of the agent's."""
+        now, args = time.time(), json.dumps(details, sort_keys=True, default=str)
+        self.span("asmh.tool", now, now, {
+            "asmh.tool.name": step, "asmh.tool.args_digest": f"sha256:{hashlib.sha256(args.encode()).hexdigest()}",
+            "asmh.tool.exit_code": int(failed), "asmh.tool.output_bytes": 0,
+            **{f"{step}.{k}": ",".join(map(str, v)) if isinstance(v, (list, tuple)) else v for k, v in details.items()}})
 
     def flush_spans(self) -> None:
         with self._span_lock:
@@ -703,11 +716,14 @@ class Runtime:
         if failure is not None:
             self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
                                                                "asmh.error.detail": failure["detail"]})
-        self.span("asmh.run" if attempt == 0 else "asmh.completion_attempt", self._t_run, time.time(), {
-            "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
-            "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
-            "asmh.startup_s": round(self._t_run - self._t_warm, 3), "asmh.completion_attempt": attempt},
-            root=attempt == 0)
+        if attempt == 0:                                # one run span a run (FR-EV-11)
+            self.span("asmh.run", self._t_run, time.time(), {
+                "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+                "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
+                "asmh.startup_s": round(self._t_run - self._t_warm, 3)}, root=True)
+        else:
+            self.step_span("asmh.completion_attempt", {"attempt": attempt, "status": status, "tool_calls": len(self.calls),
+                                                       "telemetry_errors": self.telemetry_errors}, failed=status == "FAILED")
         self.flush_spans()
         key = f"{self.cfg['run_id']}:result"            # one key per completion attempt and per gate-ended FAILED
         if attempt:

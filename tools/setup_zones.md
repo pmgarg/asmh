@@ -1,7 +1,7 @@
 # Signer and broker under users of their own (HLD section 8, owner decision 12)
 
-You run this on the paid computer **DESKTOP-OTPPC3L** (runner label `asmh-paid`; WSL2, Ubuntu 24.04), not on `pmgarg`, which is the free
-one: `hostname` must print `DESKTOP-OTPPC3L`. It takes about 30 minutes. The builder never runs it and never sees the key.
+You run this on the computer that runs the paid trials, **DESKTOP-OTPPC3L** (WSL2, Ubuntu 24.04), about 30 minutes; not on `pmgarg`, which
+runs the free microVM jobs: `hostname` must print `DESKTOP-OTPPC3L`. The builder never runs it and never sees the key.
 A protected trial (E05, E07) is refused, before anything is opened or spent, until the check at the end finds no problem.
 
 | Service | User | Holds | Does |
@@ -28,6 +28,9 @@ The trial's process holds neither a signing key nor the provider's key. Your lim
 
 ## 1. Close the ways to root
 
+Section 1 does not depend on the trial's commit, so it can be done on an earlier day. First copy what you still need from Windows into your
+home directory (the private suites in `~/asmh-private`): `/mnt/c` is gone afterwards.
+
 Your runner's user can become root without a password as long as one of these is open, and then no user boundary holds.
 
 **Windows interop.** In `/etc/wsl.conf` (with sudo), then `wsl --shutdown` in Windows:
@@ -45,7 +48,8 @@ enabled=false
 ```
 
 Windows programs and `/mnt/c` are then not reachable from this Ubuntu; use `~/asmh-exchange`. Take `automount` out again if you need `/mnt/c`
-for other work; the check names it as long as it is there.
+for other work; the check names it as long as it is there. `wsl --shutdown` also stops the GitHub runner: start it again as you did the
+first time.
 
 **Docker without root.** The Docker daemon that Ubuntu installs runs as root, and whoever may use it can read every file.
 
@@ -89,11 +93,12 @@ sudo apt-get install -y python3.12-venv
 sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src
 sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
 sudo chmod -R go-w /opt/asmh-zones
-sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --dry-run
-sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M --dry-run
+sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
 ```
 
-`N` is the most the broker ever spends over all trials; `--max-run-usd` (5) is the highest budget of one trial. The broker counts from the
+`N` is the most the broker ever spends over all trials; `M` is the highest budget of one trial (5 when you leave it out; the E07 trial has a
+budget of USD 10, so it needs `--max-run-usd 10`, and is refused before its first call without it). The broker counts from the
 day you install it, so give what is still open of the approved amount.
 
 ## 3. The provider's key
@@ -123,8 +128,16 @@ the services' messages.
 ## Later
 
 * **After a reboot:** `setup_data_protection.sh open`, then `setup_zones.py start`. Before `close`: `setup_zones.py stop`.
-* **For another commit:** `git fetch` and `checkout` in `/opt/asmh-zones/src` as above, then `install` and `start` again. Keys, books and logs
-  stay. A trial whose code differs from the services' says so and does not start.
+* **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about two minutes, with the
+  same `N` and `M` as before. Keys, books and logs stay. A trial whose code differs from the services' says so and does not start.
+
+  ```bash
+  sudo git -C /opt/asmh-zones/src fetch origin COMMIT
+  sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
+  sudo chmod -R go-w /opt/asmh-zones
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py install --runner "$USER" --total-usd N --max-run-usd M
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
+  ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).
