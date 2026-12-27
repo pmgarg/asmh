@@ -66,6 +66,8 @@ class _Reader:
         self.row: dict[ast.AST, ast.AST] = {}             # the row of a table that a loop is followed for
         self.at: dict[Any, ast.Call] = {}                 # the call of a function that is being followed: its arguments, not another call's
         self.unread: list[str] = []                      # repetitions round a call that makes something, which the file does not state
+        self.inside: dict[ast.AST, Any] = {}              # the file does not change while it is read: a node's function,
+        self.waiting: dict[ast.AST, bool] = {}            # and whether a loop waits
         self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         self.nodes = list(ast.walk(tree))
         self.defs = {n.name: n for n in self.nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -100,10 +102,13 @@ class _Reader:
                         self.loops.setdefault(t.id, []).append((n.target, n.iter))
 
     def function(self, n: ast.AST) -> Any:
-        while (n := self.parent.get(n)) is not None:
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return n
-        return None
+        if n in self.inside:
+            return self.inside[n]
+        up = self.parent.get(n)
+        while up is not None and not isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            up = self.parent.get(up)
+        self.inside[n] = up
+        return up
 
     def calls_of(self, fn: Any) -> list[ast.Call]:
         """The calls of a function of the file, by its name or by the name of the fixture that hands it out."""
@@ -449,8 +454,13 @@ class _Reader:
         return max((self.number(x) + (1 if isinstance(op, (ast.LtE, ast.GtE)) else 0) for c in ast.walk(test) if isinstance(c, ast.Compare)
                     for op, x in [*zip(c.ops, c.comparators), (c.ops[0], c.left)]), default=0)
 
+    def _waits(self, loop: ast.AST) -> bool:
+        if loop not in self.waiting:
+            self.waiting[loop] = self._left_by_waiting(loop)
+        return self.waiting[loop]
+
     @staticmethod
-    def _waits(loop: ast.AST) -> bool:
+    def _left_by_waiting(loop: ast.AST) -> bool:
         """Not one that is left only when the candidate refuses (``except HTTPError: break``)."""
         inner = [x for b in loop.body for x in ast.walk(b)]
         refused = {id(x) for h in inner if isinstance(h, ast.ExceptHandler) for x in ast.walk(h)}
