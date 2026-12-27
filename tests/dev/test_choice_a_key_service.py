@@ -115,12 +115,18 @@ def test_what_is_from_before_the_service_is_refused_by_it_and_brought_up_to_date
     c.execute("UPDATE kek SET key=? WHERE project=?", (aes_key_wrap(M, kms._kek(A)), A))     # wrapped, but without its project's name
     c.close()
     mine = _client(A)
-    with pytest.raises(PolicyDenied, match="OWNER: .*update-keys"):
+    with pytest.raises(PolicyDenied, match="OWNER: .*wrapping-keys"):
         Kms(tmp_path / "kms.sqlite", master=mine)
-    with pytest.raises(PolicyDenied, match="OWNER: .*update-keys"):
+    with pytest.raises(PolicyDenied, match="OWNER: .*wrapping-keys"):
         KmsCustody(tmp_path / "c", mine, master=mine).content_keys(custody.backups()[0])
-    kms = Kms(tmp_path / "kms.sqlite", master=M)
-    assert custody.update(kms) == 1 and custody.update(kms) == 0
+    old, M2, C2 = _stored(tmp_path / "kms.sqlite", A), os.urandom(32), os.urandom(32)
+    assert Kms(tmp_path / "kms.sqlite", master=M).renew_master(M2) == [] and custody.renew(C2, M2) == 1 and custody.renew(C2, M2) == 0
+    assert _stored(tmp_path / "kms.sqlite", A) != old
+    with pytest.raises(KeyUnavailable, match="another master key"):
+        Kms(tmp_path / "kms.sqlite", master=M)
+    assert custody.unreadable() == custody.backups()                                        # nothing is left under the old keys
+    handle = wrapping_service(WrappingKeys(M2, C2))
+    mine = RemoteWrappingKeys(lambda n, b: handle(n, b, projects=frozenset({A})))
     assert ProjectCipher(Kms(tmp_path / "kms.sqlite", master=mine)).open(A, {}, sealed) == b"content"
     back = KmsCustody(tmp_path / "c", mine, master=mine).restore(custody.backups()[0], tmp_path / "back.sqlite")
     assert ProjectCipher(back).open(A, {}, sealed) == b"content"
@@ -128,7 +134,7 @@ def test_what_is_from_before_the_service_is_refused_by_it_and_brought_up_to_date
 
 def test_a_file_with_keys_in_clear_is_not_taken_over_by_the_service(tmp_path):
     ProjectCipher(Kms(tmp_path / "kms.sqlite")).seal(A, {}, b"x")
-    with pytest.raises(PolicyDenied, match="OWNER: .*update-keys"):
+    with pytest.raises(PolicyDenied, match="OWNER: .*wrapping-keys"):
         Kms(tmp_path / "kms.sqlite", master=_client(A))
     c = sqlite3.connect(tmp_path / "kms.sqlite")
     assert c.execute("SELECT count(*) FROM master_check").fetchone() == (0,) and len(_stored(tmp_path / "kms.sqlite", A)) == 32

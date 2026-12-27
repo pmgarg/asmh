@@ -351,7 +351,8 @@ def test_the_passphrase_is_never_read_from_a_pipe(tmp_path, cmd):
     (tmp_path / "config.json").write_text("{}")
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "data_protection_job.py"), *cmd, "--config", str(tmp_path / "config.json")],
                        input=PASS + "\n" + PASS + "\n", capture_output=True, text=True, timeout=60, cwd=tmp_path)
-    assert r.returncode == 1 and "typed on a terminal" in r.stderr and os.listdir(tmp_path) == ["config.json"]
+    first = "not root's alone" if cmd[0] == "recover-keys" and os.geteuid() == 0 else "typed on a terminal"      # it stays root to its end
+    assert r.returncode == 1 and first in r.stderr and os.listdir(tmp_path) == ["config.json"]
 
 
 def test_the_owner_signs_what_the_demonstration_says(dep, tmp_path):

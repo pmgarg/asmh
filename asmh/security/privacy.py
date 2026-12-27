@@ -190,6 +190,27 @@ class Kms:
         # rotate_backups) left the journal's pages with the keys as they were
         self._scrub_journal()
 
+    def renew_master(self, new: bytes) -> list[str]:
+        """V-RAA-03: wrap every project key under another wrapping key, all or none. Returns the projects whose key did not open under the old
+        one: forged or damaged, so it opened nothing before either, and stays as it is."""
+        keys, bad = WrappingKeys(master=new), []
+        with self._lock:
+            self._c.execute("BEGIN IMMEDIATE")
+            try:
+                for project, key in self._c.execute("SELECT project, key FROM kek").fetchall():
+                    try:
+                        self._c.execute("UPDATE kek SET key=? WHERE project=?", (keys.wrap(project, self._plain(project, key)), project))
+                    except KeyUnavailable:
+                        bad.append(project)
+                self._c.execute("INSERT OR REPLACE INTO master_check VALUES (1, ?)", (keys.mark(),))
+                self._c.execute("COMMIT")
+            except BaseException:
+                self._c.execute("ROLLBACK")
+                raise
+            self._keys = keys
+        self._scrub_journal()
+        return bad
+
     def serves(self, project: str) -> bool:
         """Whether this process may have the project's key at all (asmh.security.wrapping: a session is for its own projects)."""
         return self._keys.serves(project)
@@ -910,15 +931,22 @@ class KmsCustody:
         """Replace a copy's content under the custodian key, atomically."""
         self._write(name, self._key.seal(canonical_json(dict(body))))
 
-    def update(self, kms: "Kms") -> int:
-        """Owner choice A: wrap the project keys in the copies from before, once, with the key files at hand. Returns how many."""
-        n = 0
+    def renew(self, custodian: bytes, master: bytes) -> int:
+        """V-RAA-03: every copy that opens, sealed and its project keys wrapped under two other keys; a copy from before its project keys were
+        wrapped as well. The others are named by `unreadable` of a custody with the new keys. Returns how many."""
+        new, seal, n = WrappingKeys(master=master), WrappingKeys(custodian=custodian), 0
+        old = WrappingKeys.of(self._master)
         with self._alone():
             for name in [*self.readable()]:
-                body = self._open(name)
-                if not body.get(WRAPPED):
-                    self._rewrite(name, {**body, "master": True, WRAPPED: True, "kek": [[p, kms._from_copy(body, p, k).hex()] for p, k in body["kek"]]})
-                    n += 1
+                body, kek = self._open(name), []
+                for p, k in body["kek"]:
+                    raw = bytes.fromhex(k)
+                    try:
+                        kek.append([p, new.wrap(p, old.unwrap(p, raw) if body.get(WRAPPED) else raw).hex()])
+                    except (NotWrapped, ValidationError):             # it opened nothing before either
+                        log.warning("the key of %s in the custodian's copy %s does not open: left out", p, name)
+                self._write(name, seal.seal(canonical_json({**body, "master": True, WRAPPED: True, "kek": kek})))
+                n += 1
         return n
 
 

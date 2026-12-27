@@ -273,3 +273,6 @@ from asmh.verify.controller_bodies import body_text, packet_test, test_bodies  #
 __all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suite_problems", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
 from asmh.verify.controller_backup import kept_tests  # noqa: F401,E402
 __all__ += ["kept_tests"]
+from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
+
+__all__ += ["SHRED_DAYS"]
