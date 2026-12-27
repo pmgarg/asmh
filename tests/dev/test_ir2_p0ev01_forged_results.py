@@ -771,6 +771,9 @@ def test_one_repository_test_that_never_ends_does_not_cost_the_others(tmp_path, 
     judged, leave = V._judged_from_outside(task, ws, ("test_a.py", "test_b.py"))
     assert {t.split("::")[-1] for t in judged} >= {"test_1", "test_4", "test_5", "test_7"}
     assert {t.split("::")[-1] for t in leave} == {"test_2_waits_for_itself", "test_6_the_candidate_never_answers"}
+    monkeypatch.setattr(V, "_original_names", lambda *a: (frozenset(), frozenset()))
+    took, told = V.measure_original_tests(task, ws, ["test_a.py", "test_b.py"])
+    assert took > 0 and set(told) == leave                                # a test that is left out is named, not dropped (V-YC-02)
 
 
 @needs_grader
@@ -795,3 +798,25 @@ def test_a_slow_machine_judges_the_same_tests_and_one_that_cannot_says_so_before
     with pytest.raises(V.GraderUnavailable, match="did not end in 4 s"):
         V._judged_from_outside(task, ws, ("test_a.py",))
     assert ("too-slow-probe", ("test_a.py",)) not in V._JUDGED
+
+
+@needs_grader
+def test_a_slow_machine_runs_the_repositorys_tests_beside_the_candidate_to_their_end(tmp_path, monkeypatch):
+    """V-YC-02: these runs kept the usual limit. Without a result on the reference no test "had to pass", so any product held them all."""
+    task = _probe_task(tmp_path, brownfield=False)[0]
+    good, broken = tmp_path / "ws", tmp_path / "broken"
+    for d, value in ((good, 1), (broken, 2)):
+        d.mkdir()
+        (d / "m.py").write_text(f"import time\ndef f():\n    time.sleep(1.5)\n    return {value}\n")
+        (d / "test_a.py").write_text("import m\n" + "".join(f"def test_{n}(): assert m.f() == 1\n" for n in range(4)))
+    monkeypatch.setattr(V, "apply_solution", lambda *a: None)
+    monkeypatch.setattr(V, "run_limit", lambda t: 5)
+    monkeypatch.setattr(V, "task_digest", lambda t: "slow-beside")
+    assert len(V._original_names(task, good, ("test_a.py",))[1]) == 4
+    assert V.original_tests_hold(good, task, good, ["test_a.py"]) and not V.original_tests_hold(broken, task, good, ["test_a.py"])
+    monkeypatch.setattr(V, "task_digest", lambda t: "no-reference")
+    monkeypatch.setattr(V, "apply_solution", lambda task, n, ref: (ref / "conftest.py").write_text("import os\nos._exit(0)\n"))
+    monkeypatch.setattr(V, "_with_original_tests", lambda ref, start, targets, ws: shutil.copytree(ref, ws))
+    with pytest.raises(V.GraderUnavailable, match="on the reference of .* gave no result"):
+        V._original_names(task, good, ("test_a.py",))
+    assert ("no-reference", ("test_a.py",)) not in V._NAMES
