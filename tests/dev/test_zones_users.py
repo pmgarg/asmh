@@ -105,7 +105,7 @@ class Host:
         self.state, self.runtime = self.top / "data/controller", self.top / "run-user"
         self.log = self.top.with_name(self.top.name + ".engine")
         self.docker_groups: list[int] = []
-        self.rootless = False
+        self.rootless = self.limits = False                     # an engine without root rights runs here; it keeps a container's limits
 
     def argv(self, uid: int, *argv: object, env: dict | None = None, umask: str = "0022") -> list[str]:
         groups = [*GROUPS, *(self.docker_groups if uid == CONTROLLER else [])]
@@ -127,7 +127,8 @@ class Host:
         return subprocess.run(self.argv(uid, "docker", *argv), capture_output=True, text=True, timeout=300)
 
     def engine(self) -> None:
-        """The setup's own Docker unit, started without systemd, and the runner's image in it; else the computer's own daemon."""
+        """The setup's own Docker unit, started without systemd, and the runner's image in it. The service works with it when it keeps a
+        container's limits (control groups version 2, delegated); else with the computer's own daemon."""
         programs = all(shutil.which(p, path="/usr/sbin:/usr/bin:/sbin:/bin") for p in S.ENGINE_PROGRAMS)
         if programs and os.access("/dev/net/tun", os.F_OK) and os.stat("/dev/net/tun").st_mode & 0o006 == 0o006:
             start = re.search(r"^ExecStart=(.*)$", S.ENGINE_UNIT.format(user="t-controller", state=self.state), re.M)[1].split()
@@ -141,12 +142,17 @@ class Host:
             if self.rootless:
                 self.started.append(p)
                 self.docker(CONTROLLER, "context", "create", "rootless", "--docker", f"host=unix://{self.runtime}/docker.sock")
-                self.docker(CONTROLLER, "context", "use", "rootless")
                 save = subprocess.Popen(["docker", "save", RUNNER_IMAGE], stdout=subprocess.PIPE)
-                loaded = subprocess.run(self.argv(CONTROLLER, "docker", "load"), stdin=save.stdout, capture_output=True, text=True, timeout=300)
+                loaded = subprocess.run(self.argv(CONTROLLER, "docker", "--context", "rootless", "load"), stdin=save.stdout, capture_output=True, text=True, timeout=300)
+                save.stdout.close()                                     # a load that ended early ends the save too
                 assert save.wait() == 0 and loaded.returncode == 0, loaded.stderr
-                return
-            p.terminate()
+                said = self.docker(CONTROLLER, "--context", "rootless", "info", "--format", "{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}")
+                self.limits = said.stdout.split() == ["true"] * 3
+                if self.limits:
+                    assert self.docker(CONTROLLER, "context", "use", "rootless").returncode == 0
+                    return
+            else:
+                p.terminate()                                          # without limits the service refuses it (its own test below)
         for sock in ("/run/docker.sock", "/var/run/docker.sock"):
             if os.path.exists(sock) and not os.stat(sock).st_mode & 0o002:
                 self.docker_groups = [os.stat(sock).st_gid]
@@ -285,7 +291,7 @@ def test_a_candidate_is_verified_and_its_evidence_signed_by_the_controllers_user
 
 
 def test_no_other_program_of_the_runners_user_gets_at_the_services(host, trial):
-    got = _says(host.runner(f"PRJ, pid, pids, rootless = {trial.project!r}, {trial.pid}, {host.pids!r}, {host.rootless}\n" + ATTEMPTS + """
+    got = _says(host.runner(f"PRJ, pid, pids, rootless = {trial.project!r}, {trial.pid}, {host.pids!r}, {host.limits}\n" + ATTEMPTS + """
 import signal, socket, subprocess, tempfile
 from pathlib import Path
 s, b, c, r = doc["signer"], doc["broker"], doc["controller"], doc["signer"]["register"]
@@ -316,7 +322,7 @@ print(json.dumps(tried))
 """))
     assert "WORKED" not in got.values(), {k: v for k, v in got.items() if v == "WORKED"}
     allowed = r"PermissionError|FileNotFoundError.*/run-user|PolicyDenied"
-    assert len(got) == 21 + 7 + 9 + (2 if host.rootless else 1) and all(re.match(allowed, v) for v in got.values()), got
+    assert len(got) == 21 + 7 + 9 + (2 if host.limits else 1) and all(re.match(allowed, v) for v in got.values()), got
 
 
 def test_no_program_of_the_runners_user_signs_or_speaks_for_the_controller(host, trial):
@@ -416,12 +422,25 @@ def test_the_separation_is_real_here_but_for_the_ways_to_root(host):
 def test_the_controllers_docker_has_no_root_rights(host):
     if not host.rootless:
         pytest.skip("this computer lacks a program for Docker without root rights: its own daemon stood in")
-    said = host.docker(CONTROLLER, "info", "--format", S.ENGINE_ASKED)
+    said = host.docker(CONTROLLER, "--context", "rootless", "info", "--format", S.ENGINE_ASKED)
     problems = S.engine_problems(said.stdout, str(host.state))
     assert [p for p in problems if "limits" not in p] == [], (said.stdout, said.stderr)       # the limits need systemd: setup_zones.py check
-    root = host.docker(CONTROLLER, "run", "--rm", "--user", "0:0", "-v", "/:/host:ro", RUNNER_IMAGE, "sh", "-c",
+    root = host.docker(CONTROLLER, "--context", "rootless", "run", "--rm", "--user", "0:0", "-v", "/:/host:ro", RUNNER_IMAGE, "sh", "-c",
                        f"cat /host{host.top}/custody/broker/key; ls /host{host.top}/custody/signer; cat /host/etc/shadow")
     assert root.returncode != 0 and not root.stdout and root.stderr.count("Permission denied") == 3, root       # root there is only the controller
+
+
+def test_the_service_opens_nothing_while_its_engine_keeps_no_limits(host):
+    if not host.rootless or host.limits:
+        pytest.skip("no engine here that starts containers without keeping their limits")
+    ask = ("from asmh.core.api import AsmhError\ntry:\n    s = zones.ServiceSession('controller', {'project': None, 'harness_version': 'x'}, doc=doc)\n"
+           "    s.close()\n    got = 'opened'\nexcept AsmhError as e:\n    got = f'{type(e).__name__}: {e}'\nprint(json.dumps(got))")
+    assert host.docker(CONTROLLER, "context", "use", "rootless").returncode == 0
+    try:
+        assert re.search(r"Unavailable: .*OWNER: the Docker engine does not keep .*memory", _says(host.runner(ask)))
+    finally:
+        assert host.docker(CONTROLLER, "context", "use", "default").returncode == 0
+    assert _says(host.runner(ask)) == "opened"                                             # and goes on once it does
 
 
 def test_the_brokers_look_says_it_speaks_with_the_provider(host):
