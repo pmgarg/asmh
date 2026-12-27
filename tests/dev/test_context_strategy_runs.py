@@ -1,5 +1,5 @@
 """S1.8.2 (FR-CX-02, AT-FR-CX-02) on the production run path: the context strategy comes from configuration, the Pi
-runtime adapter applies it to Pi's own session settings, and it is recorded per run (record:run_context_strategy)
+runtime applies it to the run (Pi's own compaction stays off), and it is recorded per run (record:run_context_strategy)
 before the run starts. A strategy the runtime cannot apply refuses the start; Pi configuration shipped in the
 workspace (a repository's `.pi/`) is never merged over the harness settings: the run is refused."""
 from __future__ import annotations
@@ -23,14 +23,14 @@ from tests.dev.test_scripted_agent import _debug, _trial
 def test_the_strategy_comes_from_configuration_and_says_how_pi_applies_it():
     rec = context_strategy(DEFAULT_CONTEXT_CONFIG, model_id="m", task_kind="IMPLEMENTATION")
     assert rec["strategy"] == "compact" and rec["source"] == "default" and rec["runtime"] == "pi"
-    assert pi_settings(rec) == {"compaction": {"enabled": True}, "retry": PI_RETRY} and "not C12.2" in rec["mechanism"]
+    assert pi_settings(rec) == {"compaction": {"enabled": False}, "retry": PI_RETRY} and "C12.2 staged" in rec["mechanism"]
     cfg = {"context.strategy": {"default": "compact", "per_task_kind": {"DISCOVERY": "continue"}}}
     rec = context_strategy(cfg, model_id="m", task_kind="DISCOVERY")
     assert rec["strategy"] == "continue" and rec["source"] == "per_task_kind:DISCOVERY"
     assert pi_settings(rec) == {"compaction": {"enabled": False}, "retry": PI_RETRY}
     with pytest.raises(LaunchRefused, match="CONTEXT_STRATEGY_UNSUPPORTED"):
-        context_strategy({"context.strategy": "reset"}, model_id="m", task_kind="IMPLEMENTATION")
-    assert set(PI_STRATEGIES) == {"continue", "compact"}
+        context_strategy({"context.strategy": "summarise"}, model_id="m", task_kind="IMPLEMENTATION")
+    assert set(PI_STRATEGIES) == {"continue", "compact", "reset"}      # applied by the harness on the run (test_run_context.py)
     with pytest.raises(SystemExit):
         pi_settings({})                                    # the runtime never falls back to Pi's own default
 
@@ -96,7 +96,7 @@ def test_a_repository_shipping_pi_configuration_is_refused_before_pi_runs(contin
 
 
 def test_a_strategy_the_runtime_cannot_apply_refuses_the_start(tmp_path, pi_image):  # noqa: F811
-    for t, p, agent, merges in _trial(tmp_path, lambda store: AllowAll(), context_config={"context.strategy": "reset"}):
+    for t, p, agent, merges in _trial(tmp_path, lambda store: AllowAll(), context_config={"context.strategy": "summarise"}):
         rid, impl = to_implementation(p, budget=BUDGET)
         p.tick()
         run = p.proj("task", impl).data["current_run_id"]

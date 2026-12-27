@@ -17,14 +17,17 @@ DATA = json.loads((Path(__file__).with_name("data") / "asserted_values_cases.jso
 CASES = {c["what"]: c for c in DATA["cases"]}
 
 
-def checks(criterion, operation, body, head=DATA["head"], record=None):
+def analysis(criterion, operation, body, head=DATA["head"], record=None):
     f = criterion_facets(criterion)
     contract = {"trigger": {"kind": "CALL", "ref": "IF-1"}, "assertions": []}
     ob = {"id": "TO-1", "tier": 2, "level": 2, "criteria": ["r.AC1"], "interfaces": ["IF-1"], "contract": contract}
     design = {"interfaces": [{"id": "IF-1", "kind": "API_OPERATION", "signature": {"operation": operation}}]}
-    a = analyse({"mode": "BLACK_BOX", "criterion": "r.AC1", "interface": "IF-1", "contract": contract, **(record or {})}, (head + body).encode(), ob, design,
-                criteria_texts={"r.AC1": criterion}, values=f["then_values"], polarity=(f["polarity"] or [None])[0])
-    return {k: c["detail"] for k, c in a["checks"].items() if c["ok"] is False and k != "route"}
+    return analyse({"mode": "BLACK_BOX", "criterion": "r.AC1", "interface": "IF-1", "contract": contract, **(record or {})}, (head + body).encode(), ob, design,
+                   criteria_texts={"r.AC1": criterion}, values=f["then_values"], polarity=(f["polarity"] or [None])[0])
+
+
+def checks(*args, **kw):
+    return {k: c["detail"] for k, c in analysis(*args, **kw)["checks"].items() if c["ok"] is False and k != "route"}
 
 
 @pytest.mark.parametrize("what", CASES)
@@ -35,6 +38,7 @@ def test_a_body_is_taken_exactly_when_it_asserts_the_criterion(what):
 
 
 def test_a_call_that_cannot_be_followed_is_named():
+    """V-UA-06: a check that cannot be followed is a question for the review of the test, no refusal. What fails no test is none."""
     crit = {"given": "the service is running", "when": "a client sends GET /convert?c=100", "then": "the response is HTTP 200 with the text \"boils\""}
     body = """
 class Client:
@@ -45,7 +49,9 @@ CLIENTS = {'a': Client()}
 def test_c():
     CLIENTS['a'].expect('/convert?c=100', 200, 'boils')
 """
-    said = checks(crit, "GET /convert", body)["values"]
+    said = analysis(crit, "GET /convert", body)["checks"]["values"]
+    assert said["ok"] and "for the review of the test: CLIENTS['a'].expect() in line" in said["detail"] and "'boils'" in said["detail"]
+    said = checks(crit, "GET /convert", body.replace("assert got", "return got"))["values"]
     assert "not followed: CLIENTS['a'].expect() in line" in said and "'boils'" in said
 
 
@@ -125,6 +131,16 @@ def test_every_request_of_a_when_is_sent_and_its_answer_asserted(group):
     op = "GET /fib" if group == "fib" else "POST /items"
     assert {k: c for k, b in g["sends_all"].items() if (c := checks(crit, op, b))} == {}
     assert [k for k, b in g["misses"].items() if [*checks(crit, op, b)] != ["request"]] == []
+
+
+SENT = json.loads((Path(__file__).with_name("data") / "sent_requests_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", SENT, ids=[c["what"] for c in SENT])
+def test_the_ordinary_ways_to_send_a_request_count_and_a_loop_that_leaves_some_out_does_not(case):
+    """V-VA-02 and the rest of V-TB-03: numbers with a minus, names of keywords, texts put together; `break`, `continue`, a slice, the last answer."""
+    refused = checks(case["criterion"], case["operation"], case["body"])
+    assert bool(refused) is not case["taken"], refused
 
 
 def test_the_requests_that_are_missing_are_named():

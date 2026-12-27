@@ -124,26 +124,26 @@ def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any
             "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
 
 
-# S1.8.2 (FR-CX-02): the strategies the Pi runtime can apply to its own session. `continue`: Pi's auto-compaction off
-# (the session grows; an overflow fails the run). `compact`: Pi's auto-compaction on (Pi 0.73 summarises older turns
-# with the run's own model, through the same gateway and budget; NOT the deterministic C12.2 compaction of
-# asmh.context.strategy). `reset` (fresh session + handoff template) is not supported by this runtime: refused.
-PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": True}}
-PI_MECHANISM = {"continue": "pi session continued, auto-compaction off",
-                "compact": "pi auto-compaction (model-written summary of older turns; not C12.2 deterministic)"}
-DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}     # Pi's own default before S1.8.2 (behaviour unchanged)
+# S1.8.2 (FR-CX-02): the strategies the Pi runtime applies to its session, all of them by asmh.context.run_context (C12.2) in the
+# runtime. Pi's own auto-compaction is off for each: it keeps no archive, looks only when a prompt ends, and leaves older turns with
+# their thinking behind a new beginning, which the provider refuses.
+PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": False}, "reset": {"enabled": False}}
+PI_MECHANISM = {"continue": "the session only grows; a request that is too long fails the run",
+                "compact": "C12.2 staged deterministic compaction on the provider's token count or refusal; history archived",
+                "reset": "C12.2 fresh session from the handoff template at the first threshold; history archived"}
+DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}
 # request bytes per input token at most (prose and JSON run ~3.5-4.5; escaping adds more): Pi's context window is
-# capped at the gateway's max_request_bytes / this, so Pi compacts before the gateway refuses the request
+# capped at the gateway's max_request_bytes / this, so the run compacts before the gateway refuses the request
 GATEWAY_BYTES_PER_TOKEN = 5
 
 
 def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
     """The run's context strategy: asmh.context.api.select_strategy over the configuration, plus how Pi applies it.
-    A strategy Pi cannot apply refuses the start (never silently replaced)."""
-    rec = select_strategy(config, model_id=model_id, task_kind=task_kind)
-    if rec["strategy"] not in PI_STRATEGIES:
-        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: the pi runtime cannot apply context strategy "
-                            f"{rec['strategy']!r} (supported: {sorted(PI_STRATEGIES)})")
+    A strategy the runtime cannot apply refuses the start (never silently replaced)."""
+    try:
+        rec = select_strategy(config, model_id=model_id, task_kind=task_kind)
+    except ValidationError as e:
+        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: {e} (supported: {sorted(PI_STRATEGIES)})") from e
     return {**rec, "runtime": "pi", "mechanism": PI_MECHANISM[rec["strategy"]],
             "pi_settings": {"compaction": dict(PI_STRATEGIES[rec["strategy"]])}}
 
@@ -353,7 +353,7 @@ class PiAdapter(ContainerAdapter):
         if isinstance(gateway_bytes, int) and gateway_bytes > 0 and gateway_bytes // GATEWAY_BYTES_PER_TOKEN < \
                 out["context_window"]:
             # cp21 scale preflight: the route refuses a request body over max_request_bytes (B's floor, 2,000,000 on
-            # the paid route), which a conversation reaches near a quarter of a 1M-token window; Pi compacts only
+            # the paid route), which a conversation reaches near a quarter of a 1M-token window; the run compacts
             # near its context window, so it is told the window the gateway can carry (recorded with both inputs)
             out.update(context_window=gateway_bytes // GATEWAY_BYTES_PER_TOKEN, gateway_max_request_bytes=gateway_bytes)
         return out

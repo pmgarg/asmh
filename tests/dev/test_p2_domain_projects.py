@@ -41,7 +41,7 @@ WRONG = [(pid, n) for pid, pr in W.PROJECTS.items() for n in pr["wrong"]]
                                        for p, n in WRONG])
 def test_a_wrong_variant_is_refused_by_the_protected_test_that_sees_it(store, evidence, base_registry, tmp_path, monkeypatch, pid, name):  # noqa: F811
     pr = W.PROJECTS[pid]
-    p, rec, op, agents = W.run(monkeypatch, pr, store, evidence, base_registry, tmp_path / "w", wrong=name, rounds=12)
+    p, rec, op, agents = W.run(monkeypatch, pr, store, evidence, base_registry, tmp_path / "w", wrong=name, rounds=14)
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and "level 1" not in refused[0], (rec.outcome, rec.errors, rec.actions[-12:])      # it builds, and its own tests pass
     comp, key = p.cp._compilation(p.prj), W.keys(p, pr)

@@ -63,7 +63,7 @@ def verify_owner_authorization(envelope: Mapping[str, Any], trust: PolicyTrust) 
     """Verifies the signature against human `owner` keys of the register and returns the parsed authorization."""
     if envelope.get("payloadType") != IN_TOTO_PAYLOAD_TYPE:
         raise PolicyDenied("owner authorization is not an in-toto DSSE envelope")
-    owners = {k: e for k, e in trust.entries.items() if e.kind == "human" and "owner" in e.roles}
+    owners = {k: e for k, e in trust.current().items() if e.kind == "human" and "owner" in e.roles}
     if not owners:
         raise PolicyDenied("no human owner key in the signer register (owner key ceremony pending)")
     v = verify_envelope(envelope, {k: e.public_key_pem for k, e in owners.items()})
@@ -93,6 +93,7 @@ class WaiverAuthority:
     def __init__(self, authorization: Mapping[str, Any], trust: PolicyTrust,
                  trusted_records: Callable[[], Any], *, clock: Callable[[], datetime] | None = None):
         self.auth = verify_owner_authorization(authorization, trust)
+        self.trust = trust
         if self.auth.capability != CAPABILITY:
             raise PolicyDenied(f"the owner authorization is for {self.auth.capability}, not {CAPABILITY}")
         self.trusted_records = trusted_records
@@ -102,6 +103,8 @@ class WaiverAuthority:
         now = self.clock()
         if not (self.auth.granted_at <= now < self.auth.expires_at):
             return False, "the owner's waiver authorization is not in force"
+        if self.auth.keyid not in self.trust.current():
+            return False, "the key that signed the owner's waiver authorization has ended"
         if project_id not in self.auth.projects:
             return False, f"the owner's waiver authorization does not cover project {project_id}"
         if self.trusted_records() is None:

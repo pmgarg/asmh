@@ -20,6 +20,7 @@ a synthetic owner key."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, bytes_digest, new_id, record_digest
+from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, bytes_digest, extract_tree, new_id, record_digest, tree_archive
 from asmh.evals import slice_archive as SA
 from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
 from asmh.evals.arm_runner import ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
@@ -113,13 +114,15 @@ SUITE_DIGEST = bytes_digest(SUITE.encode())
 
 def grade(repo: Path, commit: str | None) -> dict[str, Any]:
     """SUITE on the committed tree, in a container without network. A product or a container that does not answer fails."""
-    crit = dict.fromkeys(CRITERIA, "FAIL")
+    crit, left_out = dict.fromkeys(CRITERIA, "FAIL"), []
     if commit:
         with tempfile.TemporaryDirectory() as t:
             tree = Path(t) / "tree"
             tree.mkdir()
-            tar = subprocess.run(["git", "--git-dir", str(repo), "archive", commit], capture_output=True, check=True).stdout
-            subprocess.run(["tar", "-x", "-C", str(tree)], input=tar, check=True)
+            # V-VA-06: the product's own .gitattributes decide nothing, as in the verifier; a link that leaves the tree is left out of either arm's
+            data, _tree, paths = tree_archive(repo, commit)
+            extract_tree(data, tree, outside=False)
+            left_out = [p for p in paths if not os.path.lexists(tree / p)]
             Path(t).chmod(0o755)
             tree.chmod(0o755)
             r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:exec", "--cap-drop", "ALL",
@@ -131,7 +134,8 @@ def grade(repo: Path, commit: str | None) -> dict[str, Any]:
         except (ValueError, IndexError):
             got = {}
         crit = {k: "PASS" if got.get(k) is True else "FAIL" for k in CRITERIA}
-    return {"grader": "asmh-research-slice/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit}
+    return {"grader": "asmh-research-slice/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit,
+            **({"links_left_out": left_out} if left_out else {})}
 
 
 def _smoke_tree(start: Path) -> None:

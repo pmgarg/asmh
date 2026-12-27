@@ -150,7 +150,7 @@ def test_the_deployments_dependency_file_reaches_the_plane_of_a_project(start, w
     d = start(deps=config(admission_policy=str(V5), source_archives=[]))                                       # a plane with a project
     IF.to_implementation(made[0])
     assert d.problems == []
-    monkeypatch.setattr("asmh.sched.api.verification_plane", lambda cp, pid, **kw: type("Plane", (), kw)())
+    monkeypatch.setattr("asmh.sched.api.verification_plane", lambda cp, pid, **kw: type("Plane", (), {"controller": None, **kw})())
     qa = D.ProtectedQaSigners(_register(tmp_path / "qa.json", [dict(e) for e in IF.qa_register().entries]), checkout=ROOT, require_use=None)
     pid = made[0].prj
     plane = d.verification_plane_of(qa_signers=qa, dependency_fetchers=fetchers)(pid)

@@ -81,10 +81,14 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             jobs = cp.maintenance(cp.data_protection.project)
             for name in set(jobs.jobs) - set(JOBS):              # the project's other jobs belong to its control plane
                 del jobs.jobs[name]
-            ran = jobs.run_due()
+            ran = jobs.run_due()                                 # its data_lifecycle takes the signed holds out of the inbox first
             for project in sorted({f.parent.name for f in inbox.glob("prj_*/*.json")} - {cp.data_protection.project}):
                 ran[f"owner_operations of {project}"] = _said(cp.owner_operations.step(project))      # V-SB-03
             anchor.anchor(store)
+            kept = cp.kept_in_use()
+            if kept:                                             # V-UB-01: said on every run, and no failure
+                ran["kept_because_in_use"] = "; ".join(f"{r['records']} {r['data_class']} records of {r['project_id']} are older than "
+                                                       f"{r['days']} days" for r in kept)
             return {**ran, **_unprotected(cp)}
 
 
@@ -187,7 +191,8 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
     """Restore `backup` (a name from `backups`) and everything shipped after it into the empty directory `dest`, laid out as the
     deployment's own directories. The keys come from the custodian copy that holds this log's projects. Nothing outside `dest` is written.
     `keys`: (custodian key, wrapping key) to use instead of the deployment's files (asmh.evals.key_recovery.demonstrate)."""
-    from asmh.security.api import KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
+    from asmh.sched.api import restored_tree_problems
+    from asmh.security.api import Kms, KmsCustody, ProjectCipher, logged_projects, make_private, restore_backup, shipped_path
     doc = _config(config, checkout)
     b = Path(doc["backups_root"]) / backup
     if "/" in backup or not (b / "manifest.json").is_file():
@@ -210,6 +215,8 @@ def restore(config: str | os.PathLike, backup: str, dest: str | os.PathLike, *, 
     (dest / "data.db").rename(dest / "data" / "protected.sqlite")
     for f in dest.glob("kms.sqlite*"):
         f.rename(dest / "data" / f.name)
+    # V-UB-06: the evidence and the artifacts, which lie under other keys than the state, open too; what does not is said
+    out["content_problems"] = restored_tree_problems(dest, ProjectCipher(Kms(dest / "data" / "kms.sqlite", master=master), trust_destroyed=True))
     (dest / "restore.json").write_text(json.dumps(out, indent=1, sort_keys=True))
     make_private(dest)
     return out

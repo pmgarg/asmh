@@ -519,7 +519,8 @@ def _applies(trials: list[dict]) -> set[tuple[str, str]]:
     out = set()
     for t in trials:
         p = (t.get("metrics") or {}).get("project") or {}
-        out |= {(t.get("task", ""), k) for k in _PROJECT_KEYS if p.get(k) is not None or k in p.get("required_obligations", ())}
+        out |= {(t.get("task", ""), k) for k in _PROJECT_KEYS
+                if p.get(k) is not None or k in (*p.get("required_obligations", ()), *(["COMPLETE_PRODUCT_SUCCESS"] if p else ()))}
     return out
 
 
@@ -529,7 +530,8 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
     of trials where an applicable obligation held; trials where it does not apply are not counted).
 
     P0A-05: a trial that did not finish (budget, wall clock, infrastructure) has no metrics and succeeded in nothing: it counts in every
-    success rate, as it counts zero in the score (C17.3). An obligation that applies and was not established did not hold. The regression
+    success rate, as it counts zero in the score (C17.3). An obligation that applies and that a finished trial did not establish has no
+    rate: neither success nor failure is known (`not_established` says in how many trials; V-UC-01). The regression
     rate is of the measured trials only (`n_trials_with_metrics` of `n_trials`): what never ran shows no regression and no absence of one.
     `comparison`: the trials of every configuration, which show what applies to a task that no trial of this one finished."""
     comparison = trials if comparison is None else comparison
@@ -545,8 +547,10 @@ def metrics_summary(trials: list[dict], comparison: list[dict] | None = None) ->
     out["REQUIREMENT_COVERAGE"] = math.fsum(m["project"]["REQUIREMENT_COVERAGE"] for m in ms) / n if n else 0.0
     applies = _applies(comparison)
     for k in _PROJECT_KEYS:
-        held = [(t.get("metrics") or {}).get("project", {}).get(k) is True for t in trials if (t.get("task", ""), k) in applies]
-        out[k] = {"rate": sum(held) / len(held) if held else None, "applicable": len(held)}
+        held = [t["metrics"]["project"].get(k) if t.get("metrics") else False for t in trials if (t.get("task", ""), k) in applies]
+        unknown = sum(h is None for h in held)
+        out[k] = {"rate": sum(h is True for h in held) / len(held) if held and not unknown else None, "applicable": len(held),
+                  **({"not_established": unknown} if unknown else {})}
     return out
 
 
@@ -602,7 +606,8 @@ def render_markdown(report: dict) -> str:
             m = c.get("metrics_summary")
             if not m:
                 continue
-            f = lambda k: "-" if m[k]["rate"] is None else f"{m[k]['rate']:.2f} ({m[k]['applicable']})"  # noqa: E731
+            f = lambda k: f"not established ({m[k]['not_established']} of {m[k]['applicable']})" if m[k].get("not_established") \
+                else "-" if m[k]["rate"] is None else f"{m[k]['rate']:.2f} ({m[k]['applicable']})"  # noqa: E731
             regression = "-" if m["cumulative_regression_rate"] is None else f"{m['cumulative_regression_rate']:.2f}"
             measured = f"{m['n_trials_with_metrics']} of {m.get('n_trials', c['n_trials'])}"
             lines.append(f"| {c['id']} | {measured} | {m['strict_sequence_success_rate']:.2f} | {m['final_state_success_rate']:.2f} "

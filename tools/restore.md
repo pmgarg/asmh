@@ -37,7 +37,8 @@ its period, stay gone.
    `sudo tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
 2. `.venv/bin/python tools/data_protection_job.py recover-keys --copy FILE` writes the two keys. A key that is there is never replaced.
 3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
-4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run`. The KMS copies on the lost volume are
+4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new
+   signing key; the old proofs of deletion stay bound in the logs, but their signature can no longer be checked. The KMS copies on the lost volume are
    gone; this makes new ones from the KMS file on the data volume.
 
 If both volumes are lost (they are files on the same disk), the backups are lost too, and the recovery copy alone brings nothing
@@ -61,6 +62,7 @@ git clone https://github.com/pmgarg/asmh.git ~/asmh-data-protection
 cd ~/asmh-data-protection
 git checkout --detach COMMIT            # a commit of main that has decisions 9 and 10 (the job here)
 uv sync --frozen                        # makes .venv, which the unit uses
+.venv/bin/python tools/fetch_policy_tools.py    # cosign, which the signing service uses, by its pinned digest
 ```
 
 After a later change of the data protection is merged, run the last two commands again with the new commit (`git fetch` first). Do
@@ -73,8 +75,11 @@ this before trials of that commit run: an older job may not know what the newer 
 Type=oneshot
 EnvironmentFile=%h/actions-runner/.env
 WorkingDirectory=%h/asmh-data-protection
-ExecStart=%h/asmh-data-protection/.venv/bin/python tools/data_protection_job.py run
+ExecStart=%h/asmh-data-protection/.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer
 ```
+
+`--signer-zone` names a directory on the custody volume (`/srv/asmh/custody` unless you gave `setup` another `--base`). The job starts its
+signing service there and ends it again; the first run makes the directory and the key. Without this option nothing is ever deleted.
 
 `~/.config/systemd/user/asmh-data-protection.timer`
 
@@ -94,10 +99,18 @@ systemctl --user status asmh-data-protection.service     # failed = a store was 
 ```
 
 Hourly is only how often it looks. A backup is still made once a day and the restore drill once a month.
-The job `data_lifecycle` deletes what is past its retention period: the content, its key in the KMS file, and that key in every KMS
-copy at the custodian. A legal hold keeps it. Each deletion ends with a signed proof, so it needs the signing service of the
-lifecycle manager (`--signer DIR`). Without it the job fails when something is due, and nothing is deleted.
-An older backup that is restored afterwards does not open the deleted content.
+The job `data_lifecycle` deletes what is at the end of its retention period: the content, its key in the KMS file, and that key in
+every KMS copy at the custodian. An older backup that is restored afterwards does not open the deleted content.
+
+* A period begins with the day (UTC) something was written, and the content of a day goes during the last day of the period, never
+  later while the timer runs. If the machine was off, or a volume was closed, it goes with the first run after that.
+* A signed legal hold keeps it. The job applies every hold file in `owner-operations/` first. While one of them cannot be applied, for
+  example because its hours are over, nothing is deleted and the job says which file it is: sign it again or take it away.
+* A trial that waits, was stopped or was killed is not touched until it is resumed. If you give such a trial up, its content stays for
+  good; the job names it on every run.
+* The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
+  (`kept_because_in_use`). This is no failure.
+* Each deletion ends with a signed proof. If the signing service does not start, the job fails and nothing is deleted.
 
 ## Restore after a loss
 
@@ -108,12 +121,13 @@ The commands run in `~/asmh-data-protection` (above).
 3. `.venv/bin/python tools/data_protection_job.py backups` lists the backups. `log` tells the trials apart. Take the last one of
    the log you need.
 4. `.venv/bin/python tools/data_protection_job.py restore --backup backup-... --to /srv/asmh/data/restored`. The target must be
-   empty and on an encrypted volume. The command checks every file, the event chain, and that the content opens with the
-   custodian's keys. If anything does not verify it says so and ends with 1: do not use the result, take the backup before.
+   empty and on an encrypted volume. The command checks every file, the event chain, and that the state, the newest evidence and
+   artifacts open with the custodian's keys. If anything does not verify it says so and ends with 1: take the backup before. Lines
+   that begin with `PROBLEM` name evidence or artifacts that are missing or do not open, while the rest is whole.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the
    verification has to run again.
-6. Move the old directories aside (do not delete them), and put the restored ones in their place. They are readable for the
+6. Move the old directories aside (delete them in step 9), and put the restored ones in their place. They are readable for the
    runner user only (0700, files 0600); keep it so, or the protected tests are refused:
 
 | Restored | Goes to |
@@ -128,8 +142,10 @@ The commands run in `~/asmh-data-protection` (above).
    on purpose: whoever can write the backups must not be able to make an older log look current. If the anchor is
    still there and is not ahead of the restored log, the trial starts. Otherwise the plane stays read-only until the owner
    signs a LOG_ANCHOR_RECOVERY authorization for exactly this store. A development trial accepts none: begin a new trial.
-8. Start the runner service, then `.venv/bin/python tools/data_protection_job.py run` once. It ends with 0 when the restored trial's
+8. Start the runner service, then `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer` once. It ends with 0 when the restored trial's
    directory still has its `trial-identity.json`.
+9. When that worked, delete the old directories, the old `data_root` with its `kms.sqlite` before all others. That file still holds the
+   content keys, and no later deletion reaches it: with it, content could be opened after its proof of deletion was signed.
 
 After the loss of the whole disk it does not: a trial's directory also holds `trial-identity.json` and the product repository
 (`w/product.git`), and neither is in the backup. The log, the evidence, the artifacts and the protected tests are back and can be

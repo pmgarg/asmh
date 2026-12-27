@@ -48,7 +48,7 @@ from asmh.verify.jcs_values import encode
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists, plain_lists
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists
 
 PROFILE = "product_explorer"
 GENESIS = "sha256:" + "0" * 64
@@ -256,10 +256,10 @@ class _Index:
 
     def showed(self) -> ShownSoFar:
         """What every view showed until the end of the log, and whether the record had been changed by then."""
-        out = ShownSoFar(plain_lists(self.api.values()))
+        out = ShownSoFar(self.api.values())
         for e in self.log:
             if (rid := self.changed(e)) is not None:
-                out.change(self.write_entity(e)[0], rid, e["action"].get("body"))
+                out.change(self.write_entity(e)[0], rid, e["action"].get("body"), self.operation(e))
             if (made := self.made(e)) is not None:
                 out.make(*made)
             ent, view, ids = self.read_view(e)
@@ -270,10 +270,14 @@ class _Index:
                 out.hold(one["entity"], one["name"], [rid])
         return out
 
+    def operation(self, e: Mapping) -> str | None:
+        """The operation an action asked for, by its own surface or by a control of a page."""
+        a = e["action"]
+        return a.get("name") if a.get("op") == "api" else self.control_op.get(str(a.get("control"))) if a.get("op") == "click" else None
+
     def write_entity(self, e: Mapping) -> tuple[str | None, str | None]:
         """(entity, effect) of a write action, or (None, None)."""
-        a = e["action"]
-        name = a.get("name") if a.get("op") == "api" else self.control_op.get(str(a.get("control"))) if a.get("op") == "click" else None
+        name = self.operation(e)
         o = self.api.get(name) if name else None
         eff = effect_of(o) if o else None
         return ((o or {}).get("entity"), eff) if eff not in (None, "read") else (None, None)
@@ -470,7 +474,7 @@ def _evidences(cls: str, where: str, log: list[dict], ix: _Index) -> Iterator[li
         known: dict[str, set] = {}                             # every record any view showed
         listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
-        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(plain_lists(ix.api.values())), ix.showed()
+        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(ix.api.values()), ix.showed()
 
         def odd(ent: str, view: str, missing: set) -> set:
             """The records whose absence from the view nothing explains (V-RE-02, asmh.verify.partial_views)."""
@@ -480,7 +484,7 @@ def _evidences(cls: str, where: str, log: list[dict], ix: _Index) -> Iterator[li
         for e in log:
             ent, eff = ix.write_entity(e)
             if (rid := ix.changed(e)) is not None:
-                views.change(ent, rid, e["action"].get("body"))
+                views.change(ent, rid, e["action"].get("body"), ix.operation(e))
             if (made := ix.made(e)) is not None:
                 views.make(*made)
             if ent and _ack_id(e["observation"]):

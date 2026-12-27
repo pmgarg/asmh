@@ -6,6 +6,7 @@ tree on the controller's host is called here on one that tries to run a command 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -178,7 +179,9 @@ def test_a_checkpoint_is_taken_and_restored(run, tmp_path):
     assert nothing_ran(ran)
 
 
-def test_a_nested_repository_runs_nothing_either(run):
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_nested_repository_runs_nothing_either(run, committed):
+    """V-VA-01: for a nested repository the last commit names, `git add` ran `git status` inside it, under its own settings."""
     tree, _commit, ran = run
     part = tree / "part"
     part.mkdir()
@@ -187,6 +190,12 @@ def test_a_nested_repository_runs_nothing_either(run):
     (part / "c.py").write_text("z = 1\n")
     git(part, "add", "-A")
     git(part, "commit", "-qm", "nested")
+    if committed:                                                # by the agent: its last commit names the nested one
+        git(tree, "add", "part")
+        git(tree, "commit", "--no-gpg-sign", "-qm", "with part")
+        assert git(tree, "ls-tree", "HEAD", "part").startswith("160000 ")
+        for f in ran.iterdir():                                  # what the agent's own git ran in its sandbox
+            f.unlink()
     poison(part, ran)
     snap = CP.snapshot(tree, "refs/asmh/checkpoints/run_1/1", None, "one")
     (part / "c.py").write_text("z = 2\n")
@@ -196,6 +205,33 @@ def test_a_nested_repository_runs_nothing_either(run):
     except LaunchRefused:
         pass                                                     # the snapshot does not hold the nested files
     assert nothing_ran(ran)
+
+
+def test_a_checkpoint_records_what_became_of_a_submodule(tmp_path):
+    """A submodule that was never fetched stays; one that is at another commit, that is gone or that became plain files is recorded so."""
+    tree = tmp_path / "t"
+    tree.mkdir()
+    git(tree, "init", "-q")
+    for name in ("unfetched", "moved", "gone", "plain"):
+        at = tree / name
+        at.mkdir()
+        git(at, "init", "-q")
+        (at / "f").write_text(name)
+        git(at, "add", "-A")
+        git(at, "commit", "-qm", "one")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "all")
+    first = git(tree, "ls-tree", "HEAD")
+    shutil.rmtree(tree / "unfetched")
+    (tree / "unfetched").mkdir()
+    (tree / "moved" / "f").write_text("two")
+    git(tree / "moved", "commit", "-qam", "two")
+    shutil.rmtree(tree / "gone")
+    shutil.rmtree(tree / "plain" / ".git")
+    snap = CP.snapshot(tree, "refs/asmh/checkpoints/run_1/1", None, "one")
+    rows = {r.split("\t")[1]: r.split()[0:3] for r in git(tree, "ls-tree", "-r", snap).splitlines()}
+    assert set(rows) == {"unfetched", "moved", "plain/f"}
+    assert rows["unfetched"][2] in first and rows["moved"] == ["160000", "commit", git(tree / "moved", "rev-parse", "HEAD")]
 
 
 def test_a_candidate_is_fetched_frozen_and_read(run, tmp_path):

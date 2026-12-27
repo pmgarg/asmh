@@ -376,7 +376,7 @@ def test_a_bad_library_build_is_refused_and_never_merged(store, evidence, base_r
     f, old, new = change
     assert files[f].count(old) == 1
     files[f] = files[f].replace(old, new)
-    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=12, work=tmp_path / "w", merges=True, policy_registry=base_registry,
+    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=14, work=tmp_path / "w", merges=True, policy_registry=base_registry,
                                   script=_script(IMPLEMENTATION=_builder(lambda p, t: files)))
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and why in refused[0], (rec.outcome, rec.actions[-12:])

@@ -641,4 +641,4 @@ def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
     order = [text.index(x) for x in ("owner_signed_protocol(K.", "require_protected_runner()", "owner_admits(", "evaluate(")]
     assert order == sorted(order)
     for mod in (E, L):
-        assert "owner_signed_protocol(os.environ[\"ASMH_LEDGER_RUN\"])" in inspect.getsource(mod)
+        assert f"require_owner(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"])" in inspect.getsource(mod)

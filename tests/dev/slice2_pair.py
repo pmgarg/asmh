@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from asmh.core.api import bytes_digest
+from asmh.core.api import bytes_digest, extract_tree, tree_archive
 from asmh.evals import slice_archive as SA
 from asmh.verify.native_verify import NATIVE_IMAGE
 from tests.dev import kvm_real_model_trial as K
@@ -167,13 +167,15 @@ def qa_manifest(criteria, *, prohibitions=(), interfaces=None) -> dict:
 
 
 def grade(repo: Path, commit: str | None) -> dict[str, Any]:
-    crit = dict.fromkeys(CRITERIA, "FAIL")
+    crit, left_out = dict.fromkeys(CRITERIA, "FAIL"), []
     if commit:
         with tempfile.TemporaryDirectory() as t:
             tree = Path(t) / "tree"
             tree.mkdir()
-            tar = subprocess.run(["git", "--git-dir", str(repo), "archive", commit], capture_output=True, check=True).stdout
-            subprocess.run(["tar", "-x", "-C", str(tree)], input=tar, check=True)
+            # V-VA-06: the product's own .gitattributes decide nothing, as in the verifier; a link that leaves the tree is left out of either arm's
+            data, _tree, paths = tree_archive(repo, commit)
+            extract_tree(data, tree, outside=False)
+            left_out = [p for p in paths if not os.path.lexists(tree / p)]
             Path(t).chmod(0o755)
             r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:exec,size=2g", "--cap-drop",
                                 "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "4g", "--user", "65534:65534",
@@ -185,7 +187,8 @@ def grade(repo: Path, commit: str | None) -> dict[str, Any]:
         except (ValueError, IndexError):
             got = {}
         crit = {k: "PASS" if got.get(k) is True else "FAIL" for k in CRITERIA}
-    return {"grader": "asmh-slice2-development/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit}
+    return {"grader": "asmh-slice2-development/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit,
+            **({"links_left_out": left_out} if left_out else {})}
 
 
 def case(task_id: str) -> S.Case:

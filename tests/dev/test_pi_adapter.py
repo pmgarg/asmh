@@ -115,6 +115,7 @@ class Env:
 
     def seed(self, files):
         for rel, text in files.items():
+            (self.ws / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.ws / rel).write_text(text)
         g = ["git", "-C", str(self.ws), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(g + ["add", "-A"], check=True)
@@ -605,8 +606,8 @@ def test_pi_limits_are_exactly_the_run_model_profile_and_never_guessed():
             limits(bad)
     with pytest.raises(LaunchRefused, match="MODEL_PROFILE_UNRESOLVED"):
         PiAdapter.model_limits(SimpleNamespace(model_profile_of=None), {})
-    # cp21 scale preflight: Pi compacts only near its context window, and the route refuses a body over its
-    # max_request_bytes first, so the window Pi is told is the one the gateway carries (both inputs recorded)
+    # cp21 scale preflight: the run compacts only near its context window, and the route refuses a body over its
+    # max_request_bytes first, so the window the run is told is the one the gateway carries (both inputs recorded)
     prof = SimpleNamespace(model_profile_of=lambda r: {"max_output_tokens": 128000, "context_window": 1000000})
     assert PiAdapter.model_limits(prof, {}, 64000, 2_000_000) == {
         "max_tokens": 64000, "context_window": 400000, "profile_max_output_tokens": 128000,

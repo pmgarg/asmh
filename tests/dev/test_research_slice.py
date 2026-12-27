@@ -252,6 +252,50 @@ def test_a_paid_baseline_without_qualified_isolation_stops_the_slice_before_anyt
     assert not started and not (tmp_path / "archive").exists() and not (tmp_path / "s" / "trial.db").exists()
 
 
+SERVER = """import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urlsplit(self.path); q = parse_qs(u.query)
+        if u.path == "/health": code, b = 200, {"status": "ok"}
+        elif u.path == "/add":
+            try: code, b = 200, {"sum": int(q["a"][0]) + int(q["b"][0])}
+            except (KeyError, ValueError): code, b = 400, {"error": "bad"}
+        else: code, b = 404, {"error": "no"}
+        d = json.dumps(b).encode(); self.send_response(code); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def log_message(self, *a): pass
+HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+"""
+
+
+@needs_grader
+@pytest.mark.parametrize("attributes", ["", "* text=auto eol=crlf\n", "install.sh export-ignore\n.gitattributes export-ignore\n"])
+def test_both_arms_are_graded_on_the_committed_bytes_whatever_the_product_says_of_archives(tmp_path, attributes):
+    """V-VA-06: the baseline's store (no attributes) and the full run's repository gave two trees of the same product."""
+    import subprocess
+
+    from asmh.evals.arm_runner import GitCandidateStore
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / "server.py").write_text(SERVER)
+    (tree / "build.sh").write_text('set -e\nout="${ASMH_BUILD_OUT:-.}/dist"\nmkdir -p "$out"\ntar -czf "$out/product.tar.gz" server.py\n')
+    (tree / "install.sh").write_text('set -e\nmkdir -p "$2"\ntar -xzf "$1" -C "$2"\n')
+    (tree / "python").symlink_to("/usr/bin/python3")
+    if attributes:
+        (tree / ".gitattributes").write_text(attributes)
+    store = GitCandidateStore(tmp_path / "a.git")
+    baseline = S.grade(store.root, store.publish("k", tree))
+    git = lambda *a: subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a], check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "the same product")
+    full = S.grade(tree / ".git", git("rev-parse", "HEAD"))
+    assert baseline["criteria"] == full["criteria"] == dict.fromkeys(S.CRITERIA, "PASS")
+    assert baseline["links_left_out"] == full["links_left_out"] == ["python"]
+
+
 @needs_grader
 def test_the_grader_fails_a_product_that_is_absent_empty_or_does_not_answer(tmp_path):
     import subprocess

@@ -264,7 +264,8 @@ ARCHIVE_OP_SIGNER_ROLES = ("OWNER_APPROVER",)
 # committed archive retired; retire_key: archives of a retired or lost seal key (a lost key is replaced); migrate_root:
 # every committed archive of one archive root moved to another (the old root's committed set closes)
 ARCHIVE_OPS = ("first_bootstrap", "adopt_inventory", "record_inventory", "retire_archive", "retire_key",
-               "migrate_root")
+               "migrate_root", "late_anchor")
+# late_anchor (CR-0094): the anchor of a killed, unarchived generation, as asmh.evals.late_recovery stated it
 # the operations that vouch for the inventory chain itself (a gate pass needs one, verified, in the chain)
 ARCHIVE_ROOT_OF_TRUST_OPS = ("first_bootstrap", "adopt_inventory", "record_inventory", "retire_key")
 ARCHIVE_OP_MAX_VALID_S = 24 * 3600
@@ -536,6 +537,23 @@ def governance_checkpoints(path: Any, *, checkout: Path | str) -> tuple[list | N
     if not isinstance(m, dict) or m.get("format") != CHECKPOINTS_FORMAT or not isinstance(m.get("checkpoints"), list):
         return None, [f"the owner archive chain checkpoint list is not a {CHECKPOINTS_FORMAT} document"]
     return list(m["checkpoints"]), []
+
+
+LATE_RECOVERY = "late_recovery"
+LATE_RECOVERY_ACCEPTED = "ACCEPTED"
+
+
+def late_recovery_problems(path: Any, *, checkout: Path | str) -> list[str]:
+    """CR-0094 clause 1: why a killed, unarchived paid generation may not be recovered yet ([]: the owner accepted it). The word is in the
+    same file as the owner's checkpoints on the protected governance ref (``"late_recovery": "ACCEPTED"``), which only a governance
+    PR of the owner changes; the code cannot switch it on."""
+    _records, problems = governance_checkpoints(path, checkout=checkout)
+    if problems:
+        return problems
+    said = json.loads(Path(str(path)).expanduser().read_text(encoding="utf-8")).get(LATE_RECOVERY)
+    return [] if said == LATE_RECOVERY_ACCEPTED else [
+        "LATE_RECOVERY_OFF: recovery of a paid generation killed before its archive is off until the owner accepts it on the governance "
+        f"ref ({CHECKPOINTS_GOVERNANCE_PATH}: \"{LATE_RECOVERY}\": \"{LATE_RECOVERY_ACCEPTED}\"; CR-0094 clause 1)"]
 
 
 def checkpoint_signature_problems(entry: Any, trust: Any) -> list[str]:
@@ -1133,7 +1151,7 @@ def require_paid_composition(reservation: str | None, *, what: str, repo: Path |
     return require_gate_pass(repo=_REPO if repo is None else repo, reservation=reservation)   # a blank one is refused
 
 
-__all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIVE_ROOT_OF_TRUST_OPS",
+__all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "late_recovery_problems", "LATE_RECOVERY", "LATE_RECOVERY_ACCEPTED", "ARCHIVE_OP_MAX_VALID_S", "ARCHIVE_ROOT_OF_TRUST_OPS",
            "archive_op_body", "archive_op_phrase", "archive_op_problems", "archive_op_signature_problems",
            "archive_op_summary", "sign_archive_op",
            "GATE_PASS_FILE", "GATE_PASS_FORMAT", "GATE_PASS_MAX_AGE_S", "INVALIDATION_BINDING", "INVALIDATION_FORMAT",

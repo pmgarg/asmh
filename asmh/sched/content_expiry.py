@@ -1,8 +1,9 @@
 """Deletion of content at the end of its retention period (NFR-PR-02, NFR-PR-03; LLD C19.4; review finding SEC-01).
 
-Every value the plane's stores hold is sealed under the key of one retention scope: a data class and either the project's state or the
-day of writing (asmh.security.project_crypto). `ContentExpiry.run()`, part of the daily `data_lifecycle` job, ends every scope whose
-period is over. For each one, and each step safe to repeat after a crash:
+Every value the plane's stores hold is sealed under the key of one retention scope: a data class and the day of writing, or for a
+project's specification and audit records the project's state (asmh.security.project_crypto). `ContentExpiry.run()`, part of the daily `data_lifecycle` job, ends every scope whose
+period is over. The owner's signed holds that wait in the inbox are applied first, and nothing is destroyed while one is unread
+(`OwnerOperations.take_holds`). For each scope, and each step safe to repeat after a crash:
 
 1. a legal hold on it (the project, the class, or anything the scope holds) keeps it: the conflict is logged, nothing changes;
 2. the intent is recorded in the operations project's hash-chained log (`record:content_expiry`, PENDING), with the count and the digest of
@@ -19,7 +20,8 @@ What is trusted: the log alone says that a scope expired (never the KMS file, wh
 volume can change). A key that comes back with an older KMS file or custodian copy is destroyed again by the next run.
 
 What it does not reach: the state of the operations project (holds, key decisions and proofs outlive what they are about), content sealed before there were scopes (only the whole project's deletion ends it), the state of a project that is still
-in use (its period counts from the project's last event), and copies nobody told the plane of (a copy of the disk)."""
+in use (specification and audit records: their period counts from the project's last event; `ControlPlane.kept_in_use` reports what
+is older), and copies nobody told the plane of (a copy of the disk)."""
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import NotFound, canonical_json, new_id
-from asmh.security.api import RetentionIncomplete, content_items, in_use, last_events, scope_class, scope_ends
+from asmh.security.api import RetentionIncomplete, SealRefused, content_items, in_use, last_events, list_digest, scope_class, scope_due
 
 RECORD = "content_expiry"
 PENDING, DONE, HELD = "PENDING", "DONE", "RETAINED_LEGAL_HOLD"
@@ -57,7 +59,7 @@ class ContentExpiry:
         """Withhold every scope the log says is deleted, or being deleted."""
         for (project, scope), r in self.records().items():
             if r["status"] in (PENDING, DONE):
-                self.dp.cipher.expire(project, scope)
+                self.dp.cipher.expire(project, scope, r.get("lists") or {})
 
     def _record(self, project: str, scope: str, status: str, data: Mapping[str, Any]) -> str:
         rid = new_id("art")
@@ -121,8 +123,8 @@ class ContentExpiry:
         there |= {(p, s) for p in last for s in self.dp.kms.scopes(p)}
         out = []
         for project, scope in sorted(there - done):
-            begin = scope_ends(scope, used(project, scope_class(scope), scope))
-            if project not in gone and begin is not None and begin + self.dp.store._days(project, scope_class(scope)) * 86400 <= now:
+            at = scope_due(scope, used(project, scope_class(scope), scope), self.dp.store._days(project, scope_class(scope)))
+            if project not in gone and at is not None and at <= now:
                 out.append((project, scope))
         return out
 
@@ -169,12 +171,12 @@ class ContentExpiry:
             what = sorted([x.store, x.ident] for x in self.items() if (x.project, x.scope) == (project, scope))
             counts = {s: sum(1 for x in what if x[0] == s) for s in sorted({x[0] for x in what})}
             intent = self._record(project, scope, PENDING, {
-                "records": counts, "list_digest": "sha256:" + hashlib.sha256(canonical_json(what)).hexdigest()})
+                "records": counts, "lists": {s: list_digest(i for st, i in what if st == s) for s in counts}, "list_digest": "sha256:" + hashlib.sha256(canonical_json(what)).hexdigest()})
         rec = next(r for r in self.records().values() if r["_id"] == intent)
         with dp.hold_lock:
             hold = self.held(project, scope, tag) if dp.kms.scope_copies(project, scope) else None      # a hold came in between
             if hold is None:
-                dp.cipher.expire(project, scope)
+                dp.cipher.expire(project, scope, rec.get("lists"))
                 destroyed = dp.kms.destroy_scope(project, scope)
         if hold is not None:
             dp.kms.keep_scope(project, scope)
@@ -193,7 +195,7 @@ class ContentExpiry:
             "scope": scope, "records_by_store": dict(rec["records"]), "list_digest": rec["list_digest"], "keys_left": copies},
             dp.lifecycle.signer)
         done = self._record(project, scope, DONE, {
-            "intent": intent, "records": dict(rec["records"]), "list_digest": rec["list_digest"], "destroyed": destroyed,
+            "intent": intent, "records": dict(rec["records"]), "list_digest": rec["list_digest"], "lists": rec.get("lists"), "destroyed": destroyed,
             "emptied": emptied, "keys_left": copies, "proof_id": proof_id,
             "proof_envelope_sha256": hashlib.sha256(canonical_json(proof["envelope"])).hexdigest()})
         return {"project": project, "scope": scope, "outcome": "DELETED", "proof_id": proof_id, "record": done}
@@ -227,6 +229,15 @@ class ContentExpiry:
         out += [f"KMS: the key of {s} of project {p} is destroyed in the KMS file but no deletion of it is recorded in the log: a "
                 f"forged or swapped KMS file; recover it from the custodian copy" for p, s in sorted(self.dp.kms.destroyed_scopes())
                 if (p, s) not in records and self.cp._of_this_log(p)]
+        named: dict[tuple[str, str, str], list[str]] = {}
+        for x in self.items():                                          # V-UB-03: what names a deleted scope is what was deleted
+            if x.store in ("evidence", "logs") and records.get((x.project, x.scope), {}).get("status") in (PENDING, DONE):
+                named.setdefault((x.project, x.scope, x.store), []).append(x.ident)
+        for (project, scope, store), idents in sorted(named.items()):
+            try:
+                self.dp.cipher.require_listed(project, scope, store, idents)
+            except SealRefused as e:
+                out.append(f"project {project}: {e}")
         return out
 
 

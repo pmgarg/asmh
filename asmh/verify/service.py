@@ -100,6 +100,9 @@ BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; im
 
 
 # ------------------------------------------------------------------ frozen candidate (FR-VR-14)
+UNREAD_TREE = "not established: the repository was refused"
+
+
 @dataclass(frozen=True)
 class FrozenCandidate:
     commit: str
@@ -836,6 +839,9 @@ class VerificationPlan:
     # S2.2.3 (phase 2): (obligation id, its criteria) of the quality targets this merge completes, beside the task's own: level 2 runs
     # their protected tests on the merge tree too, as a target is measured over ALL its obligations on one exact tree
     target_obligations: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # CR-0088: the commit the change under verification began with (build_jobs.start_commit; the merge check: the target branch's
+    # head); None: the commit before the candidate
+    start_commit: str | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -1102,11 +1108,16 @@ class VerifierService:
             raise ExecutorUnavailable("a native product needs the C++ toolchain sandbox, which this verifier does not compose")
         if plan.native is not None and self._session is None:       # the whole verification uses one build of the candidate
             pre = Path(tempfile.mkdtemp(prefix="native-", dir=self.workdir))
-            with self.native.open(freeze(repo, commit, pre / "candidate"), plan.native, timeout_s=plan.timeout_s) as session:
-                return replace(self, _session=session).verify(
-                    repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
-                    verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                    protected_handles=protected_handles, release_scope=release_scope)
+            try:
+                frozen = freeze(repo, commit, pre / "candidate")
+            except TreeRefused:
+                frozen = None                                       # nothing to build: _verify_in refuses the candidate, with the reason
+            if frozen is not None:
+                with self.native.open(frozen, plan.native, timeout_s=plan.timeout_s) as session:
+                    return replace(self, _session=session).verify(
+                        repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                        verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                        protected_handles=protected_handles, release_scope=release_scope)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         if plan.native is not None:
             ident = {**ident, **self.native.identity()}           # the toolchain that built and ran this candidate
@@ -1125,12 +1136,16 @@ class VerifierService:
         refused = None
         try:
             fc = freeze(repo, commit, base / "candidate")
-            require_no_mark_for_a_value(repo, commit)
+            require_no_mark_for_a_value(repo, plan.start_commit, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
-            with agent_repository(repo) as own:
-                fc = FrozenCandidate(commit, _git(own.dir, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
+            try:
+                with agent_repository(repo) as own:
+                    tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+            except TreeRefused:        # V-VA-07: the repository itself is refused, so nobody can say which tree the commit has
+                tree = UNREAD_TREE
+            fc = FrozenCandidate(commit, tree, base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []

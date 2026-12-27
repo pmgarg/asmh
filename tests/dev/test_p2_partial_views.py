@@ -202,7 +202,8 @@ def test_what_explains_a_record_that_is_left_out():
 
 def test_only_a_change_without_values_or_another_view_explains_a_record_that_disappears():
     def shown(body, plain=()):
-        s = ShownSoFar(plain)
+        s = ShownSoFar([{"name": "make_e", "kind": "create", "entity": "e", "required": ["amount", "note"]}])
+        s.plain = set(plain)
         s.make("e", "a")
         for v in ("list_e", "page:e"):
             s.show("e", v, ["a"])
@@ -224,6 +225,21 @@ def test_only_a_change_without_values_or_another_view_explains_a_record_that_dis
     assert shown({"id": "a"}, plain=["page:e"]).left("e", "page:e", "a") and shown(None).left("e", "page:e", "a")
     s = shown({"id": "a", "amount": 3})
     assert not s.explains("e", "page:e", "older", False)                                    # that it lost one explains no other
+
+
+@pytest.mark.parametrize("made,name,body,explained", [
+    (["amount", "note"], "close_e", {"id": "a", "reason": "x"}, True), (["amount"], "update_e", {"id": "a", "amount": 1, "status": "x"}, True),
+    (["amount", "isActive"], "setActive", {"id": "a", "isActive": 0}, True), (["amount"], "close_e", {"id": "a", "amount": 1, "reason": "x"}, False),
+    (["statement"], "edit_e", {"id": "a", "statement": "x"}, False), (["amount"], "renameE", {"id": "a", "title": "x"}, False),
+    (["amount"], None, {"id": "a", "reason": "x"}, False)],
+    ids=["a reason", "a state", "a state it is made with", "an edit with a reason", "a word that only begins so", "a rename", "nobody knows what changed it"])
+def test_a_plain_list_may_drop_a_record_whose_state_changed_and_no_edited_one(made, name, body, explained):
+    """V-VA-03: closing takes a reason, and the list shows the open ones."""
+    s = ShownSoFar([op("list_e", "e"), {"name": "make", "entity": "e", "kind": "create", "required": made}])
+    s.make("e", "a")
+    s.show("e", "list_e", ["a"])
+    s.change("e", "a", body, name)
+    assert s.left("e", "list_e", "a") is explained
 
 
 def test_a_plain_list_is_named_after_its_entity_alone():

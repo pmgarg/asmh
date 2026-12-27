@@ -159,6 +159,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target usage_record=art_... --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability CONSULTATION --operation answer --project prj_...
         --target consultation=evd_... --target digest=sha256:... --target choice=OPTION --ref REF --credential-file PATH --out FILE
+        agents read the option you choose, in full, and it becomes a source of the specification: choose none that names a protected
+        test or tells a value only a test holds
   reviewer_cli.py owner-operation --capability DEFECT_TICKET --operation close --project prj_...
         --target ticket=dt-... --target session=pvs-... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a defect ticket whose own tree passes now is closed, or one whose journey or check QA replaced: the list of pending items
@@ -433,7 +435,7 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
 
 # V-SDD-04: said where the words are written (asmh.context.task_context words_reveal checks them)
 NOTES_HELP = ("why, in your own words. After a denial an agent reads them to correct its work, so name no protected test and no "
-              "value only a test holds: such notes are withheld from the agent as a whole")
+              "value only a test holds: such sentences are withheld from the agent")
 
 
 def _ask_verdict(item: str) -> str:
