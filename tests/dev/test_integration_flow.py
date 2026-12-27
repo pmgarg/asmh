@@ -1207,7 +1207,7 @@ def test_api_runs_on_the_same_composition(store):
     tokens = {"t-owner": HumanToken("olivia", project_roles={p.prj: frozenset({"owner"})})}
     app = p.cp.api(verify_token=tokens.get)
     ok = app.handle("GET", f"/v1/projects/{p.prj}", headers={"Authorization": "Bearer t-owner"})
-    assert ok.status == 200 and ok.body["state"] == "REQUIREMENTS"             # the state the flow reached
+    assert ok.status == 200 and ok.body["lifecycle_state"] == "REQUIREMENTS"             # the state the flow reached
     assert app.handle("GET", f"/v1/projects/{p.prj}", headers={}).status == 401
     rel = new_id("rel")
     assert app.handle("GET", f"/v1/projects/{p.prj}/releases/{rel}",
@@ -3820,11 +3820,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                "verification": sandbox_worker(lambda pid: said(vc.work(pid, build_job=build_job)))}
     if evidence is not None:
         tm = p.cp.trace_maintainer()
-        system, system_job = plane.system, plane.system_job
+        turns = plane.workers()           # V-SDD-02: the plane's own workers, as every plane runs them; here only their wording differs
+        workers["verification"] = sandbox_worker(lambda pid: said(turns["verification"](pid)))
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
             pv = p.pv = plane.product
-            integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
             if qa_review is not None:                  # CP33-IR04: a person's signed manifest, or the project waits
@@ -3840,10 +3840,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   + (f" cli_evidence={a['cli_evidence']}" if a.get("cli_evidence") else "")
                                                   + (f" cli_evidence_missing={a['cli_evidence_missing']}"
                                                      if a.get("cli_evidence_missing") else "")
-                                                  for a in integ.work(pid)])
+                                                  for a in turns["integration"](pid)])
         workers["system"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason")
                                                                  if a.get(k))
-                                                        for a in system.work(pid, system_job=system_job)])
+                                                        for a in turns["system"](pid)])
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None

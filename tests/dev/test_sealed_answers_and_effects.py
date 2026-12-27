@@ -54,7 +54,7 @@ def api(w):  # noqa: F811
     pid = created.body["id"]
     roles[pid] = frozenset({"owner", "product_owner", "contributor"})
     asked = call(f"/v1/projects/{pid}/requests", "key-00002", {"text": TEXT})
-    assert asked.status == 201, asked.body
+    assert asked.status == 202, asked.body
     w.pid, w.call, w.new = pid, call, new
     return w
 

@@ -116,7 +116,7 @@ def test_regrade_reuses_retained_single_step_attempts_only_with_provenance(tmp_p
     each is bound to the earlier report by its host-written usage log; a mismatch is refused, never re-scored."""
     from types import SimpleNamespace
     from asmh.evals.corpus import materialise_start
-    from asmh.evals.runner import TrialResult
+    from asmh.evals.runner import GRADING, TrialResult
     T = "invoice-incident"
     run_dir = tmp_path / "old"
     task = load_task(ROOT / "evals/corpus" / T)
@@ -133,7 +133,7 @@ def test_regrade_reuses_retained_single_step_attempts_only_with_provenance(tmp_p
             n = 2 if c.id == "harness_scaling" and trial == 1 else 1        # tampered log for one trial
             (d / "usage.jsonl").write_text("".join(json.dumps({"charged_usd": 0.001}) + "\n" for _ in range(n)))
             det = json.dumps({"samples": [{"calls": 1, "spend": 0.001, "visible_passed": 0}]})
-            return TrialResult({t: "passed" for t in admitted}, 0.001, "OK", det, ENV)
+            return TrialResult({t: "passed" for t in admitted}, 0.001, "OK", det, ENV, grading=GRADING)
 
     spec_, verifier = pb.build_spec([T], "m-small", 1.0, 5, "api.anthropic.com", ENV)
     old = pb.run_comparison(spec_, OldRun(), verifier)

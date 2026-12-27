@@ -6,7 +6,7 @@ PROMOTE only when ALL of these hold; anything missing or failing is REJECT with 
    (verified with ReviewerTrust, never on the caller's word), binding the report digest and spec digest (both
    recomputed here), the candidate id and configuration digest, the sealed-set use (state RETIRED, bound to this
    report digest, identical to the report's own sealed_use) and the candidate and baseline source trees.
-2. The report: COMPLETE, ACCEPTANCE purpose, digest verifies.
+2. The report: COMPLETE, ACCEPTANCE purpose, digest verifies, graded where the candidate cannot reach (P0EV-01).
 3. Control changes derived here, not supplied: the candidate's and the plain baseline's configuration documents
    must reproduce the configuration digests in the report (validate_config, which also enforces the mandatory
    floors and ACTIVE policies); the changed keys are computed from the two documents and must all be optimisable
@@ -31,7 +31,7 @@ import yaml
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, validate_config
 from asmh.evals.admission import _mac
 from asmh.evals.reviewers import EVALUATION_SERVICE, LoadedCredential, ReviewerTrust
-from asmh.evals.runner import verify_report_digest
+from asmh.evals.runner import grading_problem, verify_report_digest
 from asmh.evals.stats import ACCEPTANCE_MIN_TASKS, paired_lower_bound_t
 
 SR23_BASELINES = ("BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
@@ -140,6 +140,8 @@ def sr23_promotion(report: Mapping, candidate: str, *, evidence: Mapping | None 
         errors.append(f"SR-23: report status {report.get('status')!r}, not COMPLETE")
     if report.get("purpose") != "ACCEPTANCE":
         errors.append(f"SR-23: report purpose {report.get('purpose')!r}; only an ACCEPTANCE comparison can promote")
+    if grading_problem(report):
+        errors.append(f"SR-23: {grading_problem(report)}")
     changed, cerr = _config_changes(report, candidate, candidate_config, baseline_config)
     errors += cerr
     by_role: dict[str, list[dict]] = {}

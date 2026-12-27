@@ -338,13 +338,15 @@ def _draft_review(view, task, kind, body) -> list[str]:
 
 
 def _constraint_entity(view, task, kind, body) -> list[str]:
-    """constraint.add: refused while no evaluator for its check is registered (CR-0023: none in phase 1); then the
+    """constraint.add: a constraint whose check has no registered evaluator (CR-0023: none in phase 1) goes on to its
+    committer, which refuses it AND keeps it for its one rewrite (CR-0024). V-SDD-01: refused here, it was never kept, so no
+    real run could rewrite it and the owner was never asked. For the others the
     checker name must be one the K5 constraint entity allows (the proposal body schema does not carry the enum)."""
     from asmh.req.api import constraint_refusal
     why = constraint_refusal(body)                       # CR-0023: refused while no evaluator is registered
-    if why:
-        return [why]
     b = thaw(body) if isinstance(body, Mapping) else {}
+    if why:
+        return [] if str(b.get("statement") or "").strip() else [why]       # nothing stated: nothing to keep
     name = (b.get("checker") or {}).get("name") if isinstance(b.get("checker"), Mapping) else None
     allowed = CONSTRAINT_CHECKERS()
     if name is not None and name not in allowed:
