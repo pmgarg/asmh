@@ -19,7 +19,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
   reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|CHANGES_REQUESTED --decision-ref REF --out FILE
-        [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL]...
+        [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]]...
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
   reviewer_cli.py audit-resolution --credential-file PATH --completion COMPLETION.json --decision ID
@@ -346,13 +346,14 @@ def run_scope(text: str) -> dict:
     from asmh.evals.protocol import checkout_scope
     reservation, *rest = text.split(",")
     named = dict(x.partition("=")[::2] for x in rest)
-    if not reservation or len(named) != len(rest) or set(named) != {"usd", "program", "model"} or not all(named.values()):
-        raise ValidationError(f"--scope is RESERVATION,usd=USD,program=PATH,model=MODEL, not {text!r}")
+    if not reservation or len(named) != len(rest) or not {"usd", "program", "model"} <= set(named) or not all(k and v for k, v in named.items()):
+        raise ValidationError(f"--scope is RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...], not {text!r}")
     try:
         usd = float(named["usd"])
     except ValueError:
         raise ValidationError(f"--scope {text!r}: usd is a number") from None
-    return checkout_scope(ROOT, reservation=reservation, budget_usd=usd, program=named["program"], model=named["model"])
+    return checkout_scope(ROOT, reservation=reservation, budget_usd=usd, program=named.pop("program"), model=named.pop("model"),
+                          settings={k: v for k, v in named.items() if k != "usd"})
 
 
 def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm, scope: Sequence[Mapping] = ()) -> dict:
@@ -364,7 +365,8 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
                                 decision_ref=decision_ref, closed_items=closed, scope=scope)
     d = protocol_digest(proto)
     runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
-                   f"{e['execution']['model']}\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
+                   f"\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
                    f"    under policy {e['policy_digest']}" for e in body.get("scope") or [])
     summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
                f"closes {closed or 'nothing'}; reference {decision_ref}\n"
@@ -954,8 +956,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--decision", required=True, choices=("APPROVED", "CHANGES_REQUESTED"))          # asmh.evals.protocol.REVIEW_DECISIONS
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
-    p.add_argument("--scope", action="append", default=[], metavar="RESERVATION,usd=USD,program=PATH,model=MODEL",
-                   help="a run the approval is for, on the candidate this checkout holds (repeatable; model=none: no provider)")
+    p.add_argument("--scope", action="append", default=[], metavar="RESERVATION,usd=USD,program=PATH,model=MODEL[,SETTING=VALUE...]",
+                   help="a run the approval is for, on the candidate this checkout holds (repeatable; model=none: no provider; settings: what the program is told, "
+                        "such as request=full; its refusal shows the whole line)")
     p.add_argument("--out", required=True)
     p = sub.add_parser("audit-resolution")
     p.add_argument("--credential-file")

@@ -57,9 +57,9 @@ QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
 # asmh packages besides asmh/verify whose code or contracts decide a verdict: the commit's tree and digests (core), the
 # K5 shapes a result must have (schemas), design facts (arch), the evidence it is signed as (thread)
 # checks and gate bindings (gates), signatures and the microVM plan (security), the limits and approval bindings (policy), the
-# requirement bindings (req), what counts as a source (repo), the secret patterns a redaction mark is judged by (context). Every package
-# asmh/verify imports; a test keeps the list equal to its imports.
-VERDICT_ROOTS = ("arch", "context", "core", "gates", "policy", "repo", "req", "schemas", "security", "thread")
+# requirement bindings (req), what counts as a source (repo), the secret patterns a redaction mark is judged by (context), the recorded
+# checkout a task's work began with (adapters). Every package asmh/verify imports; a test keeps the list equal to its imports.
+VERDICT_ROOTS = ("adapters", "arch", "context", "core", "gates", "policy", "repo", "req", "schemas", "security", "thread")
 
 
 def verifier_version(executor: Any) -> str:

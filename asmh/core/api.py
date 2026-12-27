@@ -94,5 +94,7 @@ __all__ += ["bounded", "documents", "line_log", "listing", "patterns", "workdirs
 from asmh.core.authority import check_proposal, violations as authority_violations  # noqa: F401,E402
 
 __all__ += ["authority_violations", "check_proposal"]
-from asmh.core.signer_keys import check_expiry, expired, key_counts, named_in, one_person, utc_of  # noqa: F401,E402
-__all__ += ["check_expiry", "expired", "key_counts", "named_in", "one_person", "utc_of"]
+from asmh.core.signer_keys import check_expiry, check_name, expired, key_counts, named_in, one_person, utc_of  # noqa: F401,E402
+__all__ += ["check_expiry", "check_name", "expired", "key_counts", "named_in", "one_person", "utc_of"]
+from asmh.core.http_post import post as http_post  # noqa: F401,E402
+__all__ += ["http_post"]

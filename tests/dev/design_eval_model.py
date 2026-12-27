@@ -113,14 +113,16 @@ def test_the_set_with_the_configured_model(tmp_path, base_registry):
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     run = paid_run(os.environ)
     # EV2-09, CR-0098: signed for exactly this run, or nothing is opened
-    protocol = owner_signed_protocol(PaidRun(K.base_reservation(run["reservation"]), run["budget_usd"], "tests/dev/design_eval_model.py", K.MODEL_ID))
+    cases = os.environ.get("ASMH_DESIGN_EVAL_CASES", "")
+    protocol = owner_signed_protocol(PaidRun(K.base_reservation(run["reservation"]), run["budget_usd"], "tests/dev/design_eval_model.py", K.MODEL_ID,
+                                             {"cases": "+".join(c for c in cases.split(",") if c) or "all"}))        # a comma parts the owner's line
     PC.with_deployed_keys(K.require_protected_runner)
     kept = os.environ.get("ASMH_KVM_REPORT")
     out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or (Path(kept).parent / "design-eval" if kept else tmp_path / "out"))
     try:
         with paid_gateway(protocol, classes=CLASSES) as g:      # no way to the provider: nobody is asked to sign
             owner_admits(protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
-            report = evaluate(Completion(g), out, tmp_path / "w", base_registry, os.environ.get("ASMH_DESIGN_EVAL_CASES", ""))
+            report = evaluate(Completion(g), out, tmp_path / "w", base_registry, cases)
     finally:
         if kept and (out / "report.json").is_file():      # the workflow prints this file, also of a run that broke off
             Path(kept).write_text((out / "report.json").read_text())

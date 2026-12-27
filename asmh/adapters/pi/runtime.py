@@ -200,7 +200,7 @@ class Runtime:
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
         self.last_model_call: dict[str, Any] | None = None   # the last call the model taps saw end, and when it began
-        self._last_asked, self._taps = float("-inf"), []
+        self._last_asked, self._taps = 0, []
         self._answered: dict[str, str | None] = {}           # tool call id -> why its call must not run (None: it may)
         self._answers = threading.Condition()
         self.calls: list[dict[str, Any]] = []
@@ -261,8 +261,8 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
-        if call["start"] >= self._last_asked:          # a connection's end can report a call after the one that repeated it
-            self._last_asked = call["start"]
+        if call["asked"] >= self._last_asked:          # a connection's end can report a call after the one that repeated it
+            self._last_asked = call["asked"]
             self.last_model_call = {k: call.get(k) for k in ("status", "error", "error_message", "stop_reason", "lost")}
         cut = call.get("stop_reason") in CUT_OFF
         if cut:                                        # run 20: a cut-off answer is never silent

@@ -86,7 +86,8 @@ class Model:
         assert 0 < BUDGET <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
         assert os.environ["ASMH_LEDGER_RUN"], "a paid run names its ledger reservation"
         # owner decisions 4 and 21: the protocol and the data, signed for exactly this run
-        protocol, _signed = owner_signed_run("research_level1_run", os.environ["ASMH_LEDGER_RUN"], budget_usd=BUDGET, model=MODEL_ID)
+        protocol, _signed = owner_signed_run("research_level1_run", os.environ["ASMH_LEDGER_RUN"], budget_usd=BUDGET, model=MODEL_ID,
+                                             settings={"fetch": "live" if LIVE_FETCH else "recorded"})
         with paid_gateway(protocol, classes=frozenset({"SPEC", "SOURCE_CODE"})) as g:
             yield cls(g)
 
