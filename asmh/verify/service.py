@@ -37,6 +37,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -90,6 +91,7 @@ DRIVER_BOOT = ("import os, socket, sys, time\n"
                "    if time.time() > end: sys.exit(3)\n"
                "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
+REMOVE_S = 2.0
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
 
@@ -327,6 +329,19 @@ def _trusted_report(out: Path) -> str | None:
         return None
 
 
+def remove_container(name: str, env: Mapping[str, str]) -> None:
+    """End a container whose client was ended (a time limit, too much output, a cancelled job): the engine goes on without its client,
+    and may still be making the container, so it is asked until it removed one, for REMOVE_S at most."""
+    until = time.monotonic() + REMOVE_S
+    try:
+        while name.encode() not in subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60).stdout.split():
+            if time.monotonic() > until:
+                return
+            time.sleep(0.1)
+    except subprocess.TimeoutExpired:
+        pass                                              # the engine is asked next
+
+
 @dataclass
 class DockerExecutor:
     image: str = RUNNER_IMAGE
@@ -350,11 +365,14 @@ class DockerExecutor:
         try:
             r = BOUNDED.run(cmd, timeout=timeout_s + 60, env=env)
         except subprocess.TimeoutExpired:
-            self._remove(name, env)
+            remove_container(name, env)
             self._engine_answers(env)
             return ExecResult(None, True, None, "host timeout")
+        except BaseException:                             # this process is being stopped (CORE-02)
+            remove_container(name, env)
+            raise
         if isinstance(r, BOUNDED.Flooded):               # its own fault, as a time or memory limit is (VM-04)
-            self._remove(name, env)
+            remove_container(name, env)
             return ExecResult(None, True, None, BOUNDED.FLOODED + "\n" + r.stdout[-1500:].decode(errors="replace"))
         if r.returncode != 0:
             self._engine_answers(env)
@@ -365,14 +383,6 @@ class DockerExecutor:
             junit = BOUNDED.read_text(out / "junit.xml")          # candidate code wrote it: no link is followed
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
-
-    @staticmethod
-    def _remove(name: str, env: Mapping[str, str]) -> None:
-        """The client of this container was ended, the container was not."""
-        try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60)
-        except subprocess.TimeoutExpired:
-            pass                                          # the engine is asked next
 
     @staticmethod
     def _engine_answers(env: Mapping[str, str]) -> None:
@@ -412,11 +422,8 @@ class DockerExecutor:
         uid = ISOLATION_FLAGS[ISOLATION_FLAGS.index("--user") + 1].split(":")[0]
         # root in the container holding ONLY CAP_FOWNER (chmod of files it does not own) and CAP_DAC_READ_SEARCH (walk
         # the controller's 0700 work directories); it changes modes only of files the sandbox uid owns
-        r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "FOWNER",
-                            "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
-                            "--read-only", "--env-file", "/dev/null",
-                            "-v", f"{root}:/ws", self.image, "find", "/ws", "-user", uid, "-exec", "chmod",
-                            "u+rwX,go+rwX", "{}", ";"], capture_output=True, timeout=300)
+        r = self._maintain(["--cap-add", "FOWNER", "--cap-add", "DAC_READ_SEARCH", "--user", "0:0", "-v", f"{root}:/ws"],
+                           ["find", "/ws", "-user", uid, "-exec", "chmod", "u+rwX,go+rwX", "{}", ";"], os.environ)
         if r.returncode != 0:
             raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
                                       + r.stderr.decode(errors="replace")[-300:])
@@ -428,10 +435,18 @@ class DockerExecutor:
         candidate made unreadable to others); "populate": the sandbox uid (copies the candidate tree in)."""
         user, ro = {"list": (["--user", "0:0", "--cap-add", "DAC_READ_SEARCH"], True),
                     "populate": (["--user", "10001:10001"], False)}[role]
-        return subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", *user,
-                               "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null",
-                               "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra, self.image, *argv],
-                              capture_output=True, timeout=timeout_s, env=dict(env))
+        return self._maintain([*user, "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra], argv, env, timeout_s)
+
+    def _maintain(self, flags: list[str], argv: list[str], env: Mapping[str, str], timeout_s: int = 300) -> subprocess.CompletedProcess:
+        """A trusted maintenance container; it ends with its client, however that ends."""
+        name = f"asmh-vk-{os.urandom(6).hex()}"
+        try:
+            return subprocess.run(["docker", "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
+                                   "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null", *flags,
+                                   self.image, *argv], capture_output=True, timeout=timeout_s, env=dict(env))
+        except BaseException:
+            remove_container(name, env)
+            raise
 
     def _disk_list(self, vol: str, env: Mapping[str, str]) -> Mapping:
         r = self._disk_tool(vol, ["python", "-I", "/opt/asmh/disk_list.py", "/work", str(DISK.LIST_MAX_ENTRIES),
@@ -515,11 +530,14 @@ class DockerExecutor:
             try:
                 r = BOUNDED.run(cmd, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
-                self._remove(f"{cand}-driver", env)
+                remove_container(f"{cand}-driver", env)
                 self._engine_answers(env)
                 return ExecResult(None, True, None, "host timeout")
+            except BaseException:                         # its network could not be removed while it runs
+                remove_container(f"{cand}-driver", env)
+                raise
             if isinstance(r, BOUNDED.Flooded):
-                self._remove(f"{cand}-driver", env)
+                remove_container(f"{cand}-driver", env)
                 return ExecResult(None, True, None, BOUNDED.FLOODED)
             if r.returncode != 0:
                 self._engine_answers(env)
@@ -544,10 +562,10 @@ class DockerExecutor:
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
                               listing)
         finally:
-            subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
+            remove_container(cand, env)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
             if vol:
-                subprocess.run(["docker", "rm", "-f", f"{vol}-hold"], capture_output=True, env=env, timeout=60)
+                remove_container(f"{vol}-hold", env)
                 subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
             shutil.rmtree(out, ignore_errors=True)
 

@@ -67,8 +67,10 @@ DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
 REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to finish its own exit
 # FR-RT-06 (checkpoint 24 round 3): the destroys of a run that missed its cancel deadline (the cancellation
 # controller's K2 R11 timeout guard, the adapter manager's K1 s7 forced cancel). The run already had its K1 cancel
-# deadline plus grace: its VMM is killed at once, with no further grace for a guest exit.
-FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result"})
+# deadline plus grace: its VMM is killed at once, with no further grace for a guest exit. TRIAL_STOPPED: the whole trial is being
+# stopped by a signal, and a cancelled job leaves it about ten seconds (CORE-02).
+TRIAL_STOPPED = "the trial was stopped"
+FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result", TRIAL_STOPPED})
 DESTROY_WAIT_S = 120.0          # destroy(): how long the VMM may take to be reaped and the run's record to end
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})\Z")

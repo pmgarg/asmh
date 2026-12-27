@@ -149,6 +149,11 @@ def tests_of(tree: ast.Module) -> list[tuple[ast.AST, ast.ClassDef | None]]:
     return out
 
 
+def _names(h: ast.AST) -> set[str]:
+    a = h.args
+    return {x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if x is not None}
+
+
 def _calls_in(body: Iterable[ast.AST]) -> list[ast.Call]:
     return [x for st in body for x in ast.walk(st) if isinstance(x, ast.Call)]
 
@@ -190,9 +195,24 @@ class Scope:
         self.sets: dict[str, list[tuple[int, int]]] = {}                  # name -> lines of the statements that always set it anew
         self.loops: list[tuple[int, int]] = []
         self.updates: dict[str, list[tuple[ast.AST, Scope]]] = {}         # name -> what was written over its entries
+        self.placed: dict[tuple[int, int], int] = {}                      # what a called function put here: the line of the call
+        self.apart: set[str] = set()                                      # lists that only a thread fills: its failure is not raised
+        self.slots: dict[int, ast.AST] = {}                               # {key: value} of name[key] = value -> the value
         if node is not None:
             self._collect(node)
             self._always(getattr(node, "body", ()))
+            for name in self.defs:
+                self._listed(name)
+
+    def _listed(self, name: str) -> None:
+        """``out = [None] * 3; out[i] = answer``: an entry of a list, not of a dictionary with the key i."""
+        rows = self.defs[name]
+        if any(isinstance(e, (ast.List, ast.ListComp)) or isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mult)
+               and isinstance(e.left, ast.List) for e, i, _s, m in rows if not i and not m):
+            for n, (e, i, s, m) in enumerate(rows):
+                if id(e) in self.slots:
+                    rows[n] = (self.slots[id(e)], i, s, m)
+                    self.placed[(id(rows[n][0]), id(s))] = self.placed.get((id(e), id(s)), 0)
 
     def add(self, name: str, expr: ast.AST, idx: tuple = (), scope: "Scope | None" = None, mode: str = "") -> None:
         self.defs.setdefault(name, []).append((expr, idx, scope or self, mode))
@@ -213,7 +233,9 @@ class Scope:
             if isinstance(base, ast.Name):
                 if isinstance(target, ast.Subscript) and not idx and not (
                         isinstance(target.slice, ast.Constant) and isinstance(target.slice.value, int)):
-                    self.add(base.id, ast.copy_location(ast.Dict([target.slice], [expr]), expr), (), scope)
+                    entry = ast.copy_location(ast.Dict([target.slice], [expr]), expr)
+                    self.slots[id(entry)] = expr
+                    self.add(base.id, entry, (), scope)
                     self.updates.setdefault(base.id, []).append((ast.Dict([target.slice], [expr]), scope or self))
                     return
                 self.add(base.id, expr, idx, scope)
@@ -236,7 +258,7 @@ class Scope:
         first = max((a for a, b in self.sets.get(name, ()) if b < line), default=0)
 
         def holds(e: ast.AST, s: "Scope") -> bool:
-            at = getattr(e, "lineno", 0) if s is self else 0
+            at = getattr(e, "lineno", 0) if s is self else self.placed.get((id(e), id(s)), 0)
             return at >= first and (at <= line or any(a <= line <= b and a <= at <= b for a, b in self.loops))
         return [d for d in self.defs.get(name, ()) if holds(d[0], d[2])] if line else self.defs.get(name, [])
 
@@ -363,6 +385,7 @@ class Flow:
             sc = Scope(f, self.module if cls is None else objects.setdefault(cls.name, self._test_object(cls)))
             if self._parameters(f, sc, cls):
                 continue                                                    # every case of it is marked so
+            self._poured(f, sc)
             self._running, before = f.name, self.steps
             credits.append(self._block(f.body, sc, frozenset(), set())[0])
             self.steps = max(before, self.steps - self.BUDGET // 4)
@@ -593,7 +616,70 @@ class Flow:
         if a.kwarg is not None:                                             # check(answer, f=212.0): {"f": 212.0}
             keys = [ast.Constant(k.arg) if k.arg else None for k in more]
             inner.add(a.kwarg.arg, ast.copy_location(ast.Dict(keys, [k.value for k in more]), call), (), sc)
+        self._poured(h, inner)
         return inner
+
+    def _poured(self, h: ast.AST, sc: Scope) -> None:
+        """What a function called here puts into a list or dictionary of this scope, by its name or through a parameter:
+        ``def go(): out.append(post(body))`` with ``go()``, ``Thread(target=go)`` or ``pool.submit(go)``."""
+        if sc.depth > 4 or isinstance(h, ast.Lambda):
+            return
+        for call in (x for x in _own_nodes(h) if isinstance(x, ast.Call)):
+            name, args = call_name(call.func), {k.arg: k.value for k in call.keywords if k.arg}
+            run, given = call.func, call
+            if name in ("Thread", "Process") and "target" in args or name == "Timer" and (len(call.args) > 1 or "function" in args):
+                run = args.get("target") or args.get("function") or call.args[1]
+                put = args.get("args") or (call.args[2] if name == "Timer" and len(call.args) > 2 else None)
+            elif name in ("submit", "run_in_executor", "map", "to_thread", "starmap") and call.args:
+                first = 1 if name == "run_in_executor" else 0
+                run = call.args[first] if len(call.args) > first else run
+                put = ast.Tuple([ast.Subscript(a, ast.Name("_each"), ast.Load()) if name.endswith("map") else a
+                                 for a in call.args[first + 1:]], ast.Load())
+            else:
+                put = None
+            target = self._callable(run, sc) if isinstance(run, ast.Name) else None
+            if target is None or target[0] is h or isinstance(target[0], ast.Lambda) or not self._writes(target[0]):
+                continue
+            if run is not call.func:
+                kw = args.get("kwargs")
+                more = [ast.keyword(k.value, v) for k, v in zip(kw.keys, kw.values) if isinstance(k, ast.Constant)] \
+                    if isinstance(kw, ast.Dict) else [k for k in call.keywords if name == "submit"]
+                given = self._keep(("poured", id(call)), lambda run=run, put=put, more=more: ast.copy_location(
+                    ast.Call(run, list(put.elts) if isinstance(put, (ast.Tuple, ast.List)) else [], more), call))
+            inner = self._call_scope(target, given, sc)
+            for n in self._writes(target[0]):
+                at = inner.defs.get(n, ())
+                held = next((e for e, i, s, _m in at if s is sc and not i and isinstance(e, ast.Name)), None) if n in _names(target[0]) else None
+                to = held.id if held is not None else n if n not in _names(target[0]) else None
+                hit = sc.find(to) if to is not None else None
+                if hit is None:
+                    continue
+                for e, i, s, m in at:
+                    if e is not held:
+                        hit[0].add(to, e, i, s, m)
+                        hit[0].placed[(id(e), id(s))] = call.lineno if hit[0] is sc else 0
+                        hit[0].slots |= {k: v for k, v in inner.slots.items() if k == id(e)}
+                hit[0]._listed(to)
+                hit[0].updates.setdefault(to, []).extend(inner.updates.get(n, ()))
+                if run is not call.func and any(isinstance(e, (ast.List, ast.Dict)) and not (getattr(e, "elts", None) or getattr(e, "keys", None))
+                                                for e, *_ in hit[1]):
+                    hit[0].apart.add(to)
+
+    def _writes(self, h: ast.AST) -> list[str]:
+        """The names of lists, dictionaries and outer variables that a function changes in its own body."""
+        def made() -> list[str]:
+            outer = {n for x in _own_nodes(h) if isinstance(x, (ast.Nonlocal, ast.Global)) for n in x.names}
+            local = {x.id for x in _own_nodes(h) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)} - outer
+            out = {n for n in outer}
+            for x in _own_nodes(h):
+                at = x.func.value if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr in _ADDS else \
+                    x.value if isinstance(x, ast.Subscript) and isinstance(x.ctx, ast.Store) else None
+                while isinstance(at, ast.Subscript):
+                    at = at.value
+                if isinstance(at, ast.Name):
+                    out.add(at.id)
+            return sorted(out - local)
+        return self._keep(("writes", id(h)), made)
 
     # ---- statements: what is sure when the test passes
     def _block(self, body: list[ast.stmt], sc: Scope, seen: frozenset, known: set[str]) -> tuple[Credit, str]:
@@ -724,7 +810,18 @@ class Flow:
                     or isinstance(x, ast.Call) and call_name(x.func) == "filter") and self._answers(x, s):
                 name = e.id if isinstance(e, ast.Name) else None
                 return name is None or not any(re.search(rf"\b{name}\b", k) for k in known)
+        for n in (n for n in ast.walk(e) if isinstance(n, ast.Name)):
+            if self._incomplete(n, sc, known):
+                return True
         return False
+
+    def _incomplete(self, e: ast.AST, sc: Scope, known: Iterable[str] = ()) -> bool:
+        """A list that threads fill, looked at entry by entry: a request that failed in its thread is just not in it."""
+        hit = sc.find(e.id) if isinstance(e, ast.Name) else None
+        if hit is None or e.id not in hit[0].apart or any(re.search(rf"(?<!\w){e.id}(?!\w)", k) for k in (*known, *self.counted)):
+            return False
+        self._loosely(e, f"a request that fails in its thread is missing from {e.id}: assert its length too")
+        return True
 
     def _cut_short(self, call: ast.Call, sc: Scope) -> bool:
         """zip(answer, want) ends with the shorter one: an answer without the last entry passes, unless its length is asserted."""
@@ -918,6 +1015,8 @@ class Flow:
             if isinstance(items, (ast.GeneratorExp, ast.ListComp)):
                 if any(g.ifs for g in items.generators) and self._answers(items, sc):
                     return NOTHING                                          # perhaps none is left to be checked
+                if (name == "all") is holds and any(self._incomplete(n, sc) for n in ast.walk(items.generators[0].iter)):
+                    return NOTHING
                 if (name == "all") is holds or self._answers(items.generators[0].iter, sc):
                     return self._check(items.elt, sc, holds, deep + 1)
                 return NOTHING

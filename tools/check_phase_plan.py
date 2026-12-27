@@ -303,7 +303,7 @@ def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]
     gov = [v for r, v in by_ref.items() if r.startswith("origin/governance/")]
     for group in ("risks", "phase_reviews", "baseline"):
         if after.get(group) != before.get(group) and not any(v.get(group) == after.get(group) for v in gov):
-            errs.append(f"integration ledger: {group} as on no governance branch")
+            errs.append(f"integration ledger: {group} differs from the merged governance line")
     owner = {s: v["ws"] for s, v in plan["stories"].items()}
     rank = {s: i for i, s in enumerate(("NOT_STARTED", "BLOCKED", "DEFERRED", "IN_PROGRESS", "IMPLEMENTED",
                                         "CANDIDATE_READY", "ACCEPTED"))}
