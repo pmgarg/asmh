@@ -66,6 +66,8 @@ from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, Enti
                                  k5_record as entity_k5_record, problems as entity_problems)
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
+from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
+__all__ += ["AGENT_GIT_ENV", "AgentRepository", "agent_repository", "commit_product"]
 __all__ += ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
 # checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement
 from asmh.core.data_admission import (ADMISSION_RECORD, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
