@@ -447,15 +447,16 @@ def _evidence_id(envelope: Mapping[str, Any]) -> str:
     return json.loads(base64.b64decode(envelope["payload"]))["predicate"]["id"]
 
 
-# what may stand between an interpreter and the candidate's own file: (switches alone, switches with a value). None brings a program.
+# The interpreters a command may start, and what may stand between one and the candidate's own file: (switches alone, switches with a value).
+# None of these switches brings a program. No other program is taken: many run their arguments (V-WBB-02: flock, find, nice, xargs, awk).
 _NONE: tuple[str, str] = (r"(?!)", r"(?!)")
 _SHELL = (r"-[eux]+", r"-[eux]*o")
 _SWITCHES = {"python": (r"-[bBdEIOPqsSuv]+", r"-[WX]"), "sh": _SHELL, "bash": _SHELL, "dash": _SHELL, "java": (r"-jar|-ea|-Xm[sx]\d+[kKmMgG]?", r"(?!)"),
-             "node": (r"--(enable-source-maps|no-warnings|no-deprecation|trace-warnings|max-old-space-size=\d+)", r"(?!)")}
+             "node": (r"--(enable-source-maps|no-warnings|no-deprecation|trace-warnings|max-old-space-size=\d+)", r"(?!)"), "ruby": _NONE, "perl": _NONE, "php": _NONE}
 # variables by which an interpreter, the loader or npm takes in code or options: never set by a start command
 _LOADS = re.compile(r"(?i)(PYTHON|NODE|NPM|LD_|BASH|JAVA|JDK|_JAVA|PERL|RUBY|GCONV|GLIBC).*|.*(PATH|_OPTIONS|_OPTS|OPT)|ENV|IFS|SHELLOPTS|PS4")
-FORMS = ("accepted are a file of the candidate, or an interpreter with a file, a folder with __main__.py or -m and a module of the candidate; "
-         "`npm start` or `npm run NAME` with the candidate's package.json; `env NAME=value` before any of them")
+FORMS = ("accepted are a file of the candidate; python, sh, bash, dash, node, ruby, perl, php or `java -jar` with a file of the candidate next, "
+         "and for python a folder with __main__.py or -m and a module of the candidate; `npm start` or `npm run NAME` with the candidate's package.json; `env NAME=value` before any of them")
 
 
 def _files(repo: Path, commit: str) -> frozenset[str]:
@@ -492,7 +493,9 @@ def _start_problem(argv: list[str], files: Collection[str]) -> str:
         run = re.fullmatch(r"start|run [A-Za-z0-9:._]+[A-Za-z0-9:._-]*", " ".join(rest[:rest.index("--")] if "--" in rest else rest))
         return "" if run and own("package.json") else "npm starts what the candidate's package.json names, with arguments after -- only"
     python = re.fullmatch(r"python[0-9.]*", program) is not None
-    alone, valued = _SWITCHES.get("python" if python else program, _NONE)
+    if not python and program not in _SWITCHES:
+        return f"{program:.80} is not an interpreter that starts the file it is given"
+    alone, valued = _SWITCHES["python" if python else program]
     words = iter(rest)
     for a in words:
         if python and a == "-m":

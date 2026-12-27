@@ -113,7 +113,7 @@ def test_at_nfr_se_03_scanner_probes(pi_image, tmp_path):  # noqa: F811
     code = ("import time,sys,base64\n"
             f"s=''.join(reversed({secret[::-1]!r}))\n"            # built at run time: not in argv or any file
             "b=base64.b64encode(s.encode()); h=s.encode().hex()\n"
-            "open('/tmp/t','w').write(h)\n"
+            "open('/tmp/t','w').write(h); open('/dev/shm/t','w').write(s)\n"
             "time.sleep(120)\n")
     r = subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none", "--tmpfs", "/tmp",
                         "asmh-pi-runtime:dev", "python3", "-c", code], capture_output=True, text=True)
@@ -126,6 +126,7 @@ def test_at_nfr_se_03_scanner_probes(pi_image, tmp_path):  # noqa: F811
         assert any(h.startswith("memory:") and h.endswith("secret#0") for h in scan["memory"]), scan
         assert any("base64" in h for h in scan["memory"]), scan["memory"]
         assert any(h.startswith("file:/tmp/t") and "hex" in h for h in scan["filesystem"]), scan["filesystem"]
+        assert "file:/dev/shm/t:secret#0" in scan["filesystem"] and scan["unreadable"] == [], scan     # V-WCC-01: all of /dev was left out
         assert not any("secret#0" in h for h in scan["environment"])
         assert not scan["ok"]
         _ = base64
@@ -193,6 +194,11 @@ def test_at_nfr_se_03_what_a_sandbox_closed_is_unreadable_never_left_out(tmp_pat
     assert sandbox_scan.scan_paths([one], ns) == ([f"mount:{one}:secret#0"], [])
     (tmp_path / "gone").symlink_to(tmp_path / "nowhere")
     assert sandbox_scan.scan_paths([tmp_path / "gone"], ns) == ([], [])
+    if os.geteuid() != 0:                                               # V-WCC-02: listed, but nothing in it can be looked at
+        (ws / "shut").chmod(0o444)
+        assert sandbox_scan.scan_paths([ws], ns) == ([], [f"mount:{ws}/shut/a.txt:PermissionError"])
+        assert sandbox_scan._walk(str(ws), "file:", ns) == ([], ["file:/shut/a.txt:PermissionError"])
+        (ws / "shut").chmod(0o755)
     real_scandir, real_open = os.scandir, open
 
     def scandir(path="."):
