@@ -340,10 +340,10 @@ def test_a_paid_trial_that_was_interrupted_is_not_paid_again(tmp_path, monkeypat
         f.write('{"charged_')                              # cut off: what the call cost is not known, so the whole reservation is
     lost = ex._lost(SimpleNamespace(id="plain_agent"), T, 4, 0.05)
     assert lost.spend_usd == 0.05 and ex._lost(SimpleNamespace(id="plain_agent"), T, 9, 0.05) is None
-    j.unlink()
+    (tmp_path / "out/starts.jsonl").unlink()               # nothing says what was begun: paid trials are not used unseen
     with pytest.raises(SystemExit, match="new --out folder"):
-        pb.resumed(tmp_path / "out")
-    assert pb.resumed(tmp_path / "fresh") == tmp_path / "fresh/trials.jsonl"
+        _executor(tmp_path, monkeypatch)
+    assert j.is_file() and pb.resumed(tmp_path / "fresh") == tmp_path / "fresh/trials.jsonl"
 
 
 def test_the_usage_summary_names_a_trial_it_cannot_read(tmp_path):

@@ -2,11 +2,13 @@
 
 The public surface of a tree is what a caller can import and call: every public top-level function and class of every public module
 (tests, private modules and docs excluded), the public methods of those classes, and the names a package offers from its own modules
-(in ``__init__``, or listed in ``__all__``). A later state is compatible when each of these names is still there, wherever it is
-defined now (another module, a base class, a branch of a try or an if), and every call the earlier signature allowed is still allowed.
+(in ``__init__``, or listed in ``__all__``; a plain value too, whatever it is). A later state is compatible when each of these names is still there, wherever it is
+defined now (another module, a base class, a branch of a try or an if), is still used the same way (called, awaited, read as a
+property, called on the class or on an object), and every call the earlier signature allowed is still allowed. A class without
+``__init__`` is called with nothing.
 
 What the source does not settle (a name made by a call or by ``__getattr__``, a base class or a star import from outside the tree,
-branches that differ) is reported as undecided, never as kept and never as broken."""
+a decorator this file does not know, branches that differ) is reported as undecided, never as kept and never as broken."""
 from __future__ import annotations
 
 import ast
@@ -19,6 +21,12 @@ _SKIP_PARTS = {".asmh", "_asmh_hidden_tests", ".git", "__pycache__", "tests", "t
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _FOLLOW = 20                                    # names followed from one to the next (an import cycle ends here)
 UNKNOWN: dict = {"unknown": True}
+VALUE: dict = {"value": True}
+# decorators that leave the call as the source shows it, and those that say how a method is used
+_PLAIN = {"abstractmethod", "cache", "deprecated", "final", "lru_cache", "no_type_check", "overload", "override", "wraps"}
+_KINDS = {"abstractclassmethod": "class method", "abstractproperty": "property", "abstractstaticmethod": "static method",
+          "cached_property": "property", "classmethod": "class method", "property": "property", "staticmethod": "static method"}
+_FROM = {"abc", "builtins", "functools", "typing", "typing_extensions", "warnings"}
 
 
 @dataclass
@@ -32,12 +40,40 @@ class _Module:
     all: set[str] | None = None
 
 
-def _sig(fn) -> dict:
+def _decorator(node: ast.expr, names: dict[str, list[Any]]) -> str | None:
+    """The standard library's name of a decorator, "setter" for `x.setter`, or None: one this file does not know."""
+    node = node.func if isinstance(node, ast.Call) else node
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if node.attr in ("setter", "getter", "deleter"):
+            return "setter"
+        held = names.get(node.value.id, [])
+        return node.attr if held == [("module", node.value.id, 0)] and node.value.id in _FROM else None
+    if not isinstance(node, ast.Name):
+        return None
+    held = names.get(node.id)
+    if held is None:
+        return node.id if hasattr(builtins, node.id) else None
+    v = held[0] if len(held) == 1 else None
+    return v[3] if isinstance(v, tuple) and v[0] == "from" and v[1] in _FROM and not v[2] else None
+
+
+def _sig(fn, names: dict[str, list[Any]]) -> dict:
     a = fn.args
     pos = [x.arg for x in a.posonlyargs + a.args]
-    return {"params": pos, "required": pos[:len(pos) - len(a.defaults)], "by_name": sorted(x.arg for x in a.args + a.kwonlyargs),
-            "kwonly_required": [k.arg for k, d in zip(a.kwonlyargs, a.kw_defaults) if d is None],
-            "varargs": a.vararg is not None, "varkw": a.kwarg is not None}
+    out = {"params": pos, "required": pos[:len(pos) - len(a.defaults)], "by_name": sorted(x.arg for x in a.args + a.kwonlyargs),
+           "kwonly_required": [k.arg for k, d in zip(a.kwonlyargs, a.kw_defaults) if d is None],
+           "varargs": a.vararg is not None, "varkw": a.kwarg is not None}
+    if isinstance(fn, ast.AsyncFunctionDef):
+        out["async"] = True
+    for d in fn.decorator_list:
+        name = _decorator(d, names)
+        if name == "setter" or _KINDS.get(name) == "property":
+            return {"params": pos[:1], "kind": "property"}          # read without a call: what its functions take is nobody's concern
+        if name in _KINDS:
+            out["kind"] = _KINDS[name]
+        elif name not in _PLAIN:
+            out.setdefault("decorated", []).append(ast.unparse(d))
+    return out
 
 
 def _never(test) -> bool:
@@ -61,6 +97,8 @@ def _bind(body, env: dict[str, list[Any]], stars: list) -> dict[str, list[Any]]:
         elif isinstance(n, (ast.Try, ast.TryStar)):
             branches([*n.body, *n.orelse], *(h.body for h in n.handlers))
             env = _bind(n.finalbody, env, stars)
+        elif isinstance(n, ast.Match):
+            branches([], *(c.body for c in n.cases))
         elif isinstance(n, (ast.With, ast.For, ast.While)):
             branches(n.body, getattr(n, "orelse", []))
         elif isinstance(n, ast.Import):
@@ -76,12 +114,19 @@ def _bind(body, env: dict[str, list[Any]], stars: list) -> dict[str, list[Any]]:
             for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
                 for x in ast.walk(t):
                     if isinstance(x, ast.Name):
-                        env[x.id] = [n.value if x is t else ast.Constant(None)]
+                        env[x.id] = [n.value if x is t else ast.Pass()]                # a part of the value: not settled
         elif isinstance(n, ast.Delete):
             for t in n.targets:
                 if isinstance(t, ast.Name):
                     env.pop(t.id, None)
     return env
+
+
+def _is_value(v: Any) -> bool:
+    try:
+        return isinstance(v, ast.expr) and (ast.literal_eval(v), True)[1]
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
 
 
 def _listed(value) -> set[str] | None:
@@ -143,7 +188,7 @@ class _Tree:
 
     def _entry(self, v: Any, m: _Module, depth: int) -> list[dict]:
         if isinstance(v, _FUNCTIONS):
-            return [_sig(v)]
+            return [_sig(v, m.names)]
         if isinstance(v, ast.ClassDef):
             return [{"class": True, "methods": self._methods(v, m, depth)}]
         if isinstance(v, tuple):
@@ -163,14 +208,14 @@ class _Tree:
                         source = self.modules.get(f"{full}.{held[3]}")
                     if source is not None:
                         return self.look(source, v.attr, depth + 1)
-        return [UNKNOWN]
+        return [VALUE if _is_value(v) else UNKNOWN]
 
     def _methods(self, c: ast.ClassDef, m: _Module, depth: int) -> dict[str, list[dict]]:
         """name -> entries, with what the bases in the tree give; "*" when something else can give any name."""
         own = _bind(c.body, {}, [])
         out: dict[str, list[dict]] = {}
         for name, held in own.items():
-            out[name] = [e for v in held for e in ([_sig(v)] if isinstance(v, _FUNCTIONS) else
+            out[name] = [e for v in held for e in ([_sig(v, m.names)] if isinstance(v, _FUNCTIONS) else
                                                    out.get(v.id, [UNKNOWN]) if isinstance(v, ast.Name) else [UNKNOWN])]
         if c.decorator_list or c.keywords or "__getattr__" in own:
             out["*"] = [UNKNOWN]                            # a dataclass's __init__, a metaclass
@@ -183,6 +228,9 @@ class _Tree:
                 given = found[0]["methods"] if len(found) == 1 and "methods" in found[0] else {"*": [UNKNOWN]}
             for name, entries in given.items():
                 out.setdefault(name, entries)
+        if not {"*", "__init__", "__new__"} & set(out):
+            out["__init__"] = [{"params": ["self"], "required": ["self"], "by_name": ["self"], "kwonly_required": [], "varargs": False,
+                                "varkw": False}]
         return out
 
 
@@ -206,7 +254,8 @@ def public_interface(root) -> dict:
             entries = tree.look(m, name)
             here = any(isinstance(v, (*_FUNCTIONS, ast.ClassDef)) for v in m.names.get(name, []))
             offered = here or m.package or name in (m.all or ())
-            called = any("params" in e or "class" in e for e in entries)
+            called = any("params" in e or "class" in e for e in entries) or (
+                m.all is None or name in m.all) and VALUE in entries
             if entries:
                 out[f"{m.label}:{name}"] = {"is": [{"class": True} if "class" in e else e for e in entries],
                                             "public": offered and called}
@@ -219,17 +268,40 @@ def public_interface(root) -> dict:
     return out
 
 
-def _call_problem(sb: dict, sa: dict) -> str | None:
-    """Why a call the signature `sb` allows is refused by `sa`; None when none is."""
-    if any(k in sb for k in ("class", "module")) or any(k in sa for k in ("class", "module")):
-        return None if [k for k in ("class", "module") if k in sb] == [k for k in ("class", "module") if k in sa] else "kind changed"
-    if sa["params"][:len(sb["params"])] != sb["params"] and not sa["varargs"]:
+def _kind(e: dict) -> str:
+    return next((k for k in ("class", "module", "value") if k in e), "call")
+
+
+def _called(e: dict, method: bool) -> dict:
+    """The signature as a caller sees it: a method without the object or class it is called on."""
+    if not method or e.get("kind") == "static method" or not e["params"]:
+        return e
+    first = e["params"][0]
+    return {**e, "params": e["params"][1:], "required": e["required"][1:], "by_name": [x for x in e["by_name"] if x != first]}
+
+
+def _call_problem(sb: dict, sa: dict, method: bool = False) -> str | None:
+    """Why a use the entry `sb` allows is refused by `sa`; None when none is."""
+    if (_kind(sb), _kind(sa)) != ("call", "call"):
+        return None if _kind(sb) == _kind(sa) else f"kind changed ({_kind(sb)} -> {_kind(sa)})"
+    kb, ka = sb.get("kind", "method"), sa.get("kind", "method")
+    if "property" in (kb, ka):
+        return None if kb == ka else f"kind changed ({kb} -> {ka})"
+    if method and kb != "method" and ka == "method":
+        return f"kind changed ({kb} -> {ka}): it is no longer called on the class"
+    if sb.get("async") != sa.get("async"):
+        return "now returns something to await" if sa.get("async") else "no longer returns something to await"
+    sb, sa = _called(sb, method), _called(sa, method)
+    by_name = set(sb["by_name"])
+    if any((name != sa["params"][i] and name in by_name) if i < len(sa["params"]) else not sa["varargs"]
+           for i, name in enumerate(sb["params"])):
         return f"positional parameters changed {sb['params']} -> {sa['params']}"
-    if len(sa["required"]) > len(sb["required"]):
-        return f"new required parameters {sa['required'][len(sb['required']):]}"
+    new = [x for x in sa["required"][len(sb["required"]):] if x not in sb["kwonly_required"]]
+    if new:
+        return f"new required parameters {new}"
     if set(sa["kwonly_required"]) - set(sb["kwonly_required"]):
         return "new required keyword-only parameters"
-    gone = sorted(set(sb["by_name"]) - set(sa["by_name"]))
+    gone = sorted(by_name - set(sa["by_name"]))
     if gone and not sa["varkw"]:
         return f"parameters no longer accepted by name {gone}"
     if (sb["varargs"] and not sa["varargs"]) or (sb["varkw"] and not sa["varkw"]):
@@ -251,16 +323,14 @@ def compare_interfaces(before: dict, after: dict) -> tuple[list[str], list[str]]
                 continue                                    # its class is reported
             if f"{module}:*" in after or (dot and (f"{module}:{owner}.*" in after or UNKNOWN in after[f"{module}:{owner}"]["is"])):
                 open_.append(f"{name}: not found in the source, which can make it when it runs")
-            elif meth == "__init__" and all(len(e.get("params", ())) <= 1 and not e.get("kwonly_required") and
-                                            not e.get("by_name", ["self"])[1:] for e in sb["is"]):
-                continue                                    # the inherited one takes the same call
             else:
                 breaks.append(f"{name}: removed")
             continue
-        if sa["is"] == sb["is"]:
-            continue
-        found = [[_call_problem(b, a) for a in sa["is"] if a != UNKNOWN] for b in sb["is"] if b != UNKNOWN]
-        unsettled = UNKNOWN in sa["is"] or UNKNOWN in sb["is"]
+        if sa["is"] == sb["is"] or (all(b == VALUE for b in sb["is"]) and all(a in (VALUE, UNKNOWN) for a in sa["is"])):
+            continue                                        # which value it is, no caller was promised
+        found = [[_call_problem(b, a, bool(dot)) for a in sa["is"] if a != UNKNOWN] for b in sb["is"] if b != UNKNOWN]
+        unsettled = UNKNOWN in sa["is"] or UNKNOWN in sb["is"] or any(
+            a.get("decorated") != b.get("decorated") for a in sa["is"] for b in sb["is"])
         bad = [p for row in found for p in row if p]
         if bad and not unsettled and all(all(row) and row for row in found):
             breaks.append(f"{name}: {bad[0]}")
