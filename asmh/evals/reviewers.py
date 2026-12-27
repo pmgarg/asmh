@@ -347,14 +347,14 @@ class ReviewerRegister:
             if len(active) != len(set(active)):
                 raise ValidationError(f"an identity has two ACTIVE {role} keys; revoke the old one first")
         def holders(role):
-            return {e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
+            return {e["identity"].strip().casefold() for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
-            (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
+            (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE) | holders(OWNER_APPROVER))) | \
             (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE))
         if both:
             raise ValidationError(f"the same identity holds conflicting roles {sorted(both)}: the held-out task author "
-                                  "and the relevance reviewer, and the independent verifier and the author or the "
-                                  "evaluation service, and the owner approver and the evaluation service, must be separate signers")
+                                  "and the relevance reviewer, and the independent verifier and the author, the "
+                                  "evaluation service or the owner approver, and the owner approver and the evaluation service, must be separate signers")
 
     @classmethod
     def load(cls, path: Path) -> "ReviewerRegister":
