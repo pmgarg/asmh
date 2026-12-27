@@ -162,16 +162,32 @@ class OwnerOperations:
         move_aside(f, raw, "applied")
         return False, f"{f.name}: applied ({rid})"
 
+    def holds(self) -> bool:
+        """Whether something in the inbox may be a legal hold or a release (`take_holds` says what); writes nothing."""
+        files, unread = self._hold_files()
+        return bool(files or unread)
+
     def take_holds(self) -> list[str]:
         """V-UB-02: apply every legal hold that lies in the inbox, whichever project's directory it was put into (the signed record
         names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
         there unapplied: nothing may be destroyed until it is gone."""
-        dp, out = self.cp.data_protection, []
+        dp = self.cp.data_protection
+        files, out = self._hold_files()
+        for f in files:
+            left, said = self._file(dp.project, f.parent, f)
+            if left:
+                out.append(f"{f.parent.name}/{said}")
+        return out
+
+    def _hold_files(self) -> tuple[list[Path], list[str]]:
+        """The files of the inbox that are, or may be, a legal hold or a release, and what of the inbox cannot be read."""
+        found: list[Path] = []
         files: list[Path] = []
+        out: list[str] = []
         try:
             boxes = listing.entries(self.dir, "prj_*")
         except OSError as e:
-            return [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
+            return [], [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
         for d in boxes:                                     # V-XE-02: what cannot be read is not empty
             try:
                 files += listing.entries(d, "*.json")
@@ -189,10 +205,8 @@ class OwnerOperations:
             except OSError:
                 hold = True                                 # cannot be read, so nobody knows
             if hold:
-                left, said = self._file(dp.project, f.parent, f)
-                if left:
-                    out.append(f"{f.parent.name}/{said}")
-        return out
+                found.append(f)
+        return found, out
 
     def _owners_hold(self, raw: bytes) -> bool:
         """Whether a refused file is a legal hold on this plane that the owner did sign and that was never applied: its hours are over
@@ -349,20 +363,20 @@ class OwnerOperations:
     def other_person(self, who: str, author: str) -> str | None:
         """Why ``who`` is not shown to be another person than ``author``, by the owner's register as it is now; None if they are two
         (CR-0083, V-ZA-02: asked at the proposal, at the review and at the approval). An author whose keys ended is still who they were."""
-        from asmh.core.api import key_counts, one_person
+        from asmh.core.api import key_counts, named_in
         from asmh.verify.api import persons_problem
         wrote, checks = self.entries_of(author), [e for e in self.entries_of(who) if key_counts(e)]
-        if not checks and one_person(who) != one_person(author):
+        if not checks and not named_in(who, [author]):
             return f"{who} has no key in use in the register"
         return persons_problem(author, wrote, who, checks)
 
     def entries_of(self, who: str) -> list[Mapping]:
         """Every entry of the identity in the owner's register as it is now."""
-        from asmh.core.api import one_person
+        from asmh.core.api import named_in
         trust = self.trust_of()
         if trust is None:
             raise Unavailable("the register of the owner's keys cannot be read")
-        return [e for e in trust.register.entries if one_person(e["identity"]) == one_person(who)]
+        return [e for e in trust.register.entries if named_in(who, [e["identity"]])]
 
     def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.req.api import withdraw_owner_change

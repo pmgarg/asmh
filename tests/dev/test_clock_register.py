@@ -45,7 +45,7 @@ CLOCKS: dict[str, dict[str, int]] = {
     MACHINE: {
         # retention (owner choice G): the machine's owner_clock, handed to all three by ControlPlane.compose_data_protection
         "asmh/security/privacy.py:Kms.__init__": 1, "asmh/security/privacy.py:KmsCustody.__init__": 1, "asmh/security/privacy.py:ProtectedStore.__init__": 1,
-        "asmh/evals/standing_maintenance.py:maintain_store": 1,
+        "asmh/evals/standing_maintenance.py:maintain_store": 1, "asmh/security/machine_clock.py:clock_offset": 2,
         "asmh/evals/key_recovery.py:make_away_backup": 1, "asmh/evals/key_recovery.py:make_copy": 1, "asmh/evals/key_recovery.py:demonstrate": 1,
         # what a person signed, and the keys they signed with
         "asmh/core/signer_keys.py:expired": 1, "asmh/evals/protocol.py:review_problems": 1, "asmh/policy/waiver_authority.py:log_anchor_recovery_authorizer": 1,
@@ -115,9 +115,10 @@ def test_every_use_of_the_time_of_day_names_its_clock():
 
 @pytest.mark.parametrize("line", [
     "time.time()", "datetime.now(timezone.utc)", "dt.datetime.now()", "_dt.datetime.utcnow()", "datetime.date.today()", "time.strftime('%Y')", "time.gmtime()",
-    "clock or time.time", "wall()", "t.time_ns()"])
+    "clock or time.time", "wall()", "t.time_ns()", "time.asctime()", "DT.now()", "T.time()", "db.execute('SELECT unixepoch()')",
+    "db.execute(\"SELECT strftime('%s', 'now')\")", "db.execute('INSERT INTO t VALUES (CURRENT_TIMESTAMP)')"])
 def test_the_scan_catches_a_planted_use(tmp_path, line):
-    head = "import time\nimport time as t\nimport datetime as dt\nimport datetime as _dt\nfrom time import time as wall\n"
+    head = "import time\nimport time as t\nimport datetime as dt\nimport datetime as _dt\nfrom time import time as wall\nDT = dt.datetime\nT = time\n"
     head += "import datetime\n" if "datetime.date" in line else "from datetime import datetime, timezone\n"
     (tmp_path / "asmh").mkdir()
     (tmp_path / "asmh" / "m.py").write_text(head + f"class A:\n    def b(self, clock=None):\n        return {line}\n")

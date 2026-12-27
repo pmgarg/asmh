@@ -113,12 +113,6 @@ def docker_image_id(tag: str) -> str:
     return r.stdout.strip()
 
 
-def _rm(path: Path) -> None:
-    for dirpath, dirnames, _files in os.walk(path):
-        os.chmod(dirpath, 0o755)
-    workdirs.remove_tree(path)
-
-
 def product_environment(sandbox: Mapping, image: str | None, image_id: str, browser: str | None, browser_id: str | None,
                         services: Mapping[str, ServiceSpec]) -> dict:
     """The identity of a product-validation environment; ``sandbox``: its engine's own."""
@@ -702,7 +696,7 @@ class ProductValidation:
             alone = freeze(host.repo, candidate, work / "candidate")
             return svc.validate(snap, "MERGE_CANDIDATE", req, environment=env, subject=tree, candidate_alone=alone)
         finally:
-            _rm(work)
+            workdirs.remove_tree(work)
 
 
 __all__ = ["PRODUCT_SUITE_ID", "ProductValidation", "RUNTIME_INTERFACE_KINDS", "criteria_texts", "requirements_view"]

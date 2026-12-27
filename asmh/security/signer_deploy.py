@@ -67,9 +67,14 @@ CLIENT_FORMAT = "asmh-signer-client/1"   # clients/<identity>/client.json: what 
 
 
 def keyring(state: Path) -> ProjectKeyring:
-    """The zone's project keyring (KMS opened as the `signer` identity)."""
+    """The zone's project keyring (KMS opened as the `signer` identity). The KMS file is made with the first key only: beside keys that it
+    locked a missing one is a loss, and a new one would lead to new signing keys in the place of the old ones (V-ZF-01)."""
     state = _private_dir(Path(state))
-    kms = ProjectKms(Kms(_private_dir(state / "kms") / "kms.sqlite"), "signer")
+    file = _private_dir(state / "kms") / "kms.sqlite"
+    if any((state / "keys").glob("prj_*")) and not (file.is_file() and file.stat().st_size):
+        raise Unavailable(f"OWNER: {file}, which opens the signing keys, is gone or empty, but there are keys: put it back from a backup "
+                          "(tools/setup_zones.md says what to do without one); nothing is signed and no key is made until then")
+    kms = ProjectKms(Kms(file), "signer")
     return ProjectKeyring(_private_dir(state / "keys"), kms)
 
 
@@ -245,13 +250,17 @@ class SignerSessions:
             self._count(doc)
 
     def _key_call(self, fingerprint: str, name: str, body: bytes) -> bytes:
-        from asmh.security.wrapping import summary
+        from asmh.security.wrapping import project_of, summary
         session = self._live.get(fingerprint)
         projects, name = self._scope.get(session or ""), name.replace("_", "-")
         out, answer = "REFUSED", None
         try:
             if projects is None:
                 raise PolicyDenied("the wrapping keys work for an open session of the runner's user only")
+            with self._lock:                                         # V-YAA-03: while a trial runs, its project's keys are that trial's alone
+                holder = self._held.get((project_of(name, body), LIFECYCLE), session)
+            if holder != session:
+                raise PolicyDenied("another session works with this project now")
             answer = self._wrapping(name, body, projects=projects)
             out = "DONE"
         finally:                                                     # no answer without its line

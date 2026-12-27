@@ -44,12 +44,16 @@ def _now() -> str:
 
 # ------------------------------------------------------------------------------------------ requirement review
 def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mapping[str, Mapping[str, Any]],
-                 binding: str, ask: str | None = None, questions: Any = ()) -> dict:
+                 binding: str, ask: str | None = None, questions: Any = (),
+                 parents: Mapping[str, Mapping[str, Any]] | None = None) -> dict:
     """What the reviewer is shown and signs for: the OPEN review of the project's current set (record
     ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content, and
     the ASK it answers (checkpoint 23 pass 2 P2-RV-03: the REVIEW approval id now requested; a signed decision answers
     exactly that ask, once: a re-ask after an expiry or an owner's revocation needs a NEW signed decision). ``questions``: what
-    the request coverage check left to this person (V-XB-04); shown, and no part of what the signature binds."""
+    the request coverage check left to this person (V-XB-04); shown, and no part of what the signature binds. ``security`` (CR-0084): the
+    rule's answer for each requirement whether it is security-relevant; the decision carries each answer, as proposed or corrected.
+    ``parents``: requirement id -> data of the requirement it derives from."""
+    from asmh.req import security
     from asmh.req.records import spec_content
     r = thaw(dict(review))
     # everything the set digest binds, so the reviewer signs only what the packet shows (CP33-IR03; packet_problems)
@@ -59,6 +63,7 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
             "checklist": [{"item": i} for i in r["items"]], "ask": ask,
             # decision 14: what an agent proposes to withdraw, and what the owner refused before for the same content
+            "security": [security.proposal(e["id"], thaw(dict(requirements.get(e["id"]) or {})), (parents or {}).get(e["id"])) for e in r.get("set") or ()],
             **({"questions": [dict(q) for q in questions]} if questions else {}),
             **({"withdrawal_proposals": r["withdrawal_proposals"]} if r.get("withdrawal_proposals") else {})}
 
@@ -79,9 +84,12 @@ def packet_problems(packet: Mapping[str, Any]) -> list[str]:
 
 
 def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str, str]], *, identity: str, role: str,
-                  key_id: str, notes: str = "", reviewed_at: str | None = None, withdraw: Any = ()) -> dict:
+                  key_id: str, notes: str = "", reviewed_at: str | None = None, withdraw: Any = (),
+                  security: Mapping[str, Mapping[str, Any]] | None = None) -> dict:
     """The unsigned decision: a verdict and evidence for every item of exactly this packet's review. ``withdraw`` (RUN-09): the
-    requirements the owner takes out of the set for good (K2 Q05) instead of asking for a revision; see withdrawal_problem."""
+    requirements the owner takes out of the set for good (K2 Q05) instead of asking for a revision; see withdrawal_problem. ``security`` (CR-0084):
+    {requirement: {relevant, why}}, the answers the person corrects; the others are signed as the packet shows them. A packet that shows
+    none gives a decision without them, which counts as yes for every requirement."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a requirement review packet")
     if bad := packet_problems(packet):
@@ -98,6 +106,12 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
             "ask": packet.get("ask"),
             "verdicts": v, "notes": str(notes)[:2000],
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
+    if packet.get("security") or security:
+        from asmh.req.security import corrected
+        try:
+            body["security"] = corrected(packet.get("security") or (), security)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise ValidationError(f"security answers refused: {e}") from None
     if withdraw:
         body["withdraw"] = sorted({str(r) for r in withdraw})
     from asmh.req.withdrawal import answers
@@ -163,6 +177,8 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
         raise ValidationError("not a requirement review decision")
     lines = [f"Requirement review {body['review_id']} (project {body['project_id']}, set {body['set_digest']})",
              "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(body["verdicts"].items())]
+    lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(body.get("security"))
+    lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((body.get("security") or {}).items())]
     lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in body.get("withdrawal_answers") or ()]
     lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in body.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
@@ -205,6 +221,10 @@ def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str,
         raise PolicyDenied("the signed requirement review does not answer the withdrawals proposed in this review: sign its current packet")
     if why := withdrawal_problem(body):
         raise PolicyDenied(f"the signed requirement review is refused: {why}")
+    if "security" in body:
+        from asmh.req.security import answers_problem
+        if why := answers_problem(body["security"], {i.partition(":")[0] for i in items} - {"SET"}):
+            raise PolicyDenied(f"the signed requirement review is refused: {why}")
     return body
 
 
@@ -293,6 +313,8 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
                                    proposals=rec.get("withdrawal_proposals"))
             got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]}
                    for i in rec["items"]}
+            if body.get("security") != rec.get("security"):
+                raise PolicyDenied("the record does not hold the security answers its reviewer signed")
             if got != rec.get("verdicts") or (rec.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:
                 raise PolicyDenied("the record is not what its reviewer signed")
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:

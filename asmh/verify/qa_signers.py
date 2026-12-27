@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, key_counts, one_person, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, check_name, documents, key_counts, named_in, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -143,7 +143,7 @@ class QaSignerRegister:
 
     def of(self, identity: str) -> list[Mapping[str, Any]]:
         """Every entry of the identity, ended ones too: they say who the person is, not that a signature counts."""
-        return [e for e in self.entries if one_person(e["identity"]) == one_person(identity)]
+        return [e for e in self.entries if named_in(identity, [e["identity"]])]
 
 
 def person_of(entry: Mapping | None) -> str:
@@ -155,7 +155,7 @@ def person_of(entry: Mapping | None) -> str:
 def persons_problem(author: str, wrote: Iterable[Mapping], approver: str, approves: Iterable[Mapping]) -> str | None:
     """Why ``approver`` is not shown to be another human than ``author``, None if they are two. ``wrote`` and ``approves``: their
     register entries as they are now; one entry that names the author's person is enough."""
-    if one_person(author) == one_person(approver):
+    if named_in(approver, [author]):
         return f"{approver} wrote it: the author never approves it"
     a, b = ({person_of(e) for e in entries} - {""} for entries in (wrote, approves))
     if not a or not b:

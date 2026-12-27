@@ -13,7 +13,8 @@ A trial that waits for a person, was stopped or was killed gets a full copy of i
 until the retention period of something in it is over. Then that is deleted as anywhere else (owner choice G of 27 December 2026).
 A resume still works: it takes the trial's clock from the trial's own events only, and the store's new log anchor gets its entry in
 the archive inventory when the one before was there (CR-0070; the owner signs a new checkpoint before that resume). Its drill and
-the owner's files wait for its resume, except a legal hold, which is applied before anything is deleted; what waits is said.
+the owner's files wait for its resume, except a legal hold and its release: an owner's signature counts for a day, so the first run that
+finds one applies it (V-ZB-01). What waits is said.
 
 `restore(...)` and `backups(...)` are the operator's side (tools/restore.md): a backup and the events shipped after it,
 opened with the custodian's keys, into an empty directory."""
@@ -136,38 +137,52 @@ def _owners(owner_trust_of: Callable[[], Any]) -> tuple[Callable[[], Any], Any]:
 
 
 def _unprotected(cp: Any) -> dict[str, str]:
-    """V-RB-03: what does not hold for this store after its jobs, e.g. that it lies on no encrypted volume."""
-    bad = cp.data_protection_problems()
-    return {"data_protection": "FAILED: " + "; ".join(bad)} if bad else {}
+    """V-RB-03: what does not hold for this store after its jobs, e.g. that it lies on no encrypted volume; and what it holds that
+    was written while the clock could not be believed (V-ZB-03: said on every run, and no failure)."""
+    bad, undated = cp.data_protection_problems(), cp.data_protection.expiry.undated()
+    out = {"data_protection": "FAILED: " + "; ".join(bad)} if bad else {}
+    if undated:
+        out["undated_content"] = ("written while the machine's clock could not be believed, so its retention period counts from the first run with a "
+                                  "right clock: " + "; ".join(f"{scope} of {project}" for project, scope in undated))[:500]
+    return out
 
 
 def _retention_of_waiting(cp: Any, state: Path, store: Any, anchor: Any, inbox: Path, owner_trust_of: Callable[[], Any]) -> dict[str, str]:
     """Owner choice G: retention does not wait for a trial's resume. The store is written to only when there is something to delete and
-    it can be deleted."""
+    it can be deleted, or a legal hold or its release to apply."""
     from asmh.evals import replay_gate as RG
     from asmh.evals import run_archive as RA
     from asmh.sched.api import OwnerOperations
     unfinished = "upkeep" in TR.read_record(state)
     dp, said = cp.data_protection, None
-    try:
-        pending = dp.expiry.pending()
-    except Unavailable as e:                                 # the verification controller's service: the backups and checks go on
-        return {"data_lifecycle": f"FAILED: nobody can say what is past its retention period, nothing was deleted: {e}"}
+    cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
+    if cp.owner_operations.holds():
+        TR.begin_upkeep(state, RA.log_anchor_summary(anchor))
+        unfinished, said = True, "RAN"
+        waiting = cp.owner_operations.take_holds()
+        if waiting:
+            said = f"FAILED: nothing was deleted: a signed legal hold or release waits in the inbox and could not be applied: {'; '.join(waiting)}"[:500]
+    pending = False
+    if not (said or "").startswith("FAILED"):
+        try:
+            pending = dp.expiry.pending()
+        except Unavailable as e:                             # the verification controller's service: the backups and checks go on
+            said = f"FAILED: nobody can say what is past its retention period, nothing was deleted: {e}"
     if pending:
         why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
         if why is None and getattr(dp.lifecycle.signer, "absent", False):
             why = "no signing service for the proof of deletion is given (--signer-zone)"
         if why is not None:
-            return {"data_lifecycle": f"FAILED: content past its retention period, nothing was deleted: {why}"}
-        TR.begin_upkeep(state, RA.log_anchor_summary(anchor))
-        unfinished, said = True, "RAN"
-        cp.owner_operations = OwnerOperations(cp, inbox, trust_of=owner_trust_of)
-        try:
-            cp.run_data_lifecycle()
-        except Exception as e:  # noqa: BLE001 - said, as a job's failure is; the anchor below covers what was written before it
-            said = f"FAILED: {type(e).__name__}: {e}"[:500]
+            said = f"FAILED: content past its retention period, nothing was deleted: {why}"
+        else:
+            TR.begin_upkeep(state, RA.log_anchor_summary(anchor))
+            unfinished, said = True, "RAN"
+            try:
+                cp.run_data_lifecycle()
+            except Exception as e:  # noqa: BLE001 - said, as a job's failure is; the anchor below covers what was written before it
+                said = f"FAILED: {type(e).__name__}: {e}"[:500]
     if not unfinished:
-        return {}
+        return {} if said is None else {"data_lifecycle": said}
     try:
         anchor.anchor(store)
         if TR.end_upkeep(state, RA.log_anchor_summary(anchor), recorded=lambda: RA.recorded_log_anchor(anchor.store_id), write=lambda s:

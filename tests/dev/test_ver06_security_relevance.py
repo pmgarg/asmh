@@ -16,13 +16,19 @@ from asmh.verify.service import RISKS, select_levels  # noqa: E402
 from test_threat_model import model  # noqa: E402
 
 
+RULED = {"relevant": False, "why": "the rule", "by": "RULE", "who": "olivia"}      # nobody signed: the words answer
+
+
 def _req(statement="Notes are listed.", when="the list is opened", then="the notes are shown", given="a user", **kw):
     return {"title": "R", "statement": statement, "acceptance_criteria": [{"id": "r.AC1", "given": given, "when": when, "then": then},
                                                                          {"id": "r.AC2", "given": "g", "when": "a user logs in", "then": "ok"}], **kw}
 
 
+SAID_NO = {"r": {"relevant": False, "why": "read and answered", "by": "PERSON", "who": "vera"}}
+
+
 def _ask(req, *, comp=None, models=(), criteria=("r.AC1",), **kw):
-    return relevance({"r": req}, criteria, comp=comp, models=models, **kw)
+    return relevance({"r": req}, criteria, comp=comp, models=models, **{"answers": {"r": RULED}, **kw})
 
 
 def _design(mine=("list",), others=(("other",),)):
@@ -117,22 +123,36 @@ def test_medium_data_alone_does_not_count_and_an_operation_on_high_data_does(sen
     tm = _web()
     tm["assets"].append({"id": "roster", "name": "roster", "sensitivity": sensitivity})
     assert _ask(_req("The roster is sorted by day."), comp=_design(("report",)), models=[tm])[0] is counts
-    assert _ask(_req("The roster is sorted by day."), comp=None, models=[tm])[0] is counts
+    assert _ask(_req("The roster is sorted by day."), comp=None, models=[tm], answers=SAID_NO)[0] is counts
+
+
+@pytest.mark.parametrize("comp", [_design(("api",), (("api",), ("api", "x"))), _design(("IF-7",), (("IF-8",),)), _design((), (("api",),)), None],
+                         ids=["shared by all", "other names", "no interface named", "no design"])
+def test_where_the_interface_does_not_tell_the_tasks_apart_the_answer_of_a_person_decides(comp):
+    """V-ZD-03, choice C: the rule's words miss "the server ignores the price sent by the browser", so its "no" is none here."""
+    change = _req("The server ignores the number sent by the browser.")
+    got, why = _ask(change, comp=comp, models=[_web()])
+    assert got is True and "no person has answered for r" in why
+    assert _ask(change, comp=comp, models=[_web()], answers=SAID_NO)[0] is False
+    assert _ask(change, comp=comp, models=[_web()], answers={"r": {**SAID_NO["r"], "relevant": True}})[0] is True
+    assert _ask(change, comp=comp, models=[_web()], answers={})[0] is True
+    assert _ask(_req("An employee submits an expense."), comp=comp, models=[_web()], answers=SAID_NO)[0] is True         # an asset at the boundary
+    assert _ask(change, comp=comp, models=[_web(data_flows=[], abuse_cases=[])])[0] is False                            # nothing to affect
 
 
 def test_an_interface_that_every_task_shares_counts_only_for_the_change_that_is_about_the_sensitive_asset():
     comp = _design(("api",), (("api",), ("api", "x")))
-    got, why = _ask(_req("The page shows the version number."), comp=comp, models=[_web()])
+    got, why = _ask(_req("The page shows the version number."), comp=comp, models=[_web()], answers=SAID_NO)
     assert got is False and "shared by every obligation" in why
     got, why = _ask(_req("An employee submits an expense."), comp=comp, models=[_web()])
     assert got is True and "expense claims" in why
-    assert _ask(_req("The help texts are listed."), comp=comp, models=[_web(interfaces=_web()["interfaces"] + [{"id": "x", "kind": "JOB", "exposure": "INTERNAL"}])])[0] is False
+    assert _ask(_req("The help texts are listed."), comp=comp, models=[_web(interfaces=_web()["interfaces"] + [{"id": "x", "kind": "JOB", "exposure": "INTERNAL"}])], answers=SAID_NO)[0] is False
     assert _ask(_req("The page shows the version number."), comp=_design(("api",), ()), models=[_web()])[0] is True    # the whole design
 
 
 def test_a_design_with_other_interface_names_is_decided_by_what_the_change_is_about():
     comp = _design(("IF-7",), (("IF-8",),))
-    got, why = _ask(_req("The page shows the version number."), comp=comp, models=[_web()])
+    got, why = _ask(_req("The page shows the version number."), comp=comp, models=[_web()], answers=SAID_NO)
     assert got is False and "does not use the threat model's interface names ['about', 'api']" in why
     assert _ask(_req("Expenses are approved."), comp=comp, models=[_web()])[0] is True
     assert _ask(_req("A manager signs in."), comp=comp, models=[_web()])[0] is True
@@ -141,7 +161,7 @@ def test_a_design_with_other_interface_names_is_decided_by_what_the_change_is_ab
 def test_the_requirement_counts_without_a_design_and_whatever_the_model_says():
     quiet = _web(data_flows=[], abuse_cases=[])
     assert _ask(_req("Only the owner can delete a note."), comp=None, models=[quiet])[0] is True
-    got, why = _ask(_req(), comp=None, models=[_web()])
+    got, why = _ask(_req(), comp=None, models=[_web()], answers=SAID_NO)
     assert got is False and "no design in force" in why
 
 

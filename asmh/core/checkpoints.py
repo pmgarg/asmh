@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.agent_repo import agent_repository
+from asmh.core.handback import close_again, open_to_owner
 from asmh.core.frozen import thaw
 from asmh.core.gittree import TreeRefused
 from asmh.core.interfaces import Conflict, NotFound, ValidationError
@@ -202,7 +203,16 @@ def _is_empty_dir(repo: Path, name: str) -> bool:
 
 def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
     """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
-    index. HEAD, branches, the real index and the work tree are left as they were."""
+    index. HEAD, branches, the real index and the work tree are left as they were. What the agent closed against its own user is
+    open while git reads it (V-YDD-02: a closed folder was left out without a word)."""
+    was = open_to_owner(repo)
+    try:
+        return _snapshot(repo, ref, parent, message)
+    finally:
+        close_again(was)
+
+
+def _snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
         nested = []

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError,
 from asmh.security import zones
 from asmh.verify import wire
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
+from asmh.verify.controller_service import start_command_problem
 from tests.dev import protected_composition as PC
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
@@ -146,6 +148,63 @@ def test_evidence_is_signed_for_what_ran(zone, verified, change, why):
     with pytest.raises(PolicyDenied, match="its own runs only"):
         _publish(verified, forged)
     assert zone.cz.report()["signatures"]["by_signer"] == 0
+
+
+def test_evidence_names_the_version_its_tests_were_made_for(zone, verified):
+    """V-YAA-02: with no change announced, the caller's number was compared with itself."""
+    run = verified.verify()
+    with pytest.raises(PolicyDenied, match="are of its version 1, not 7"):
+        _publish(verified, run, requirement_versions={TVS.REQ: 7})
+    verified.store.requirement_changed(CONTROLLER, TVS.REQ, 2)               # announced, and no test reviewed again for it
+    with pytest.raises(PolicyDenied, match="are of its version 1, not 2"):
+        _publish(verified, run, requirement_versions={TVS.REQ: 2})
+    assert zone.cz.report()["signatures"]["by_signer"] == 0
+
+
+def test_one_attempt_has_the_evidence_of_one_run_also_at_the_same_moment(zone, verified):
+    """V-YAA-05: the attempt was looked up in the ledger, whose line comes after the lock."""
+    good, bad = verified.verify(), verified.verify(calc=TVS.GOOD.replace("a * b", "a + b"), name="b")
+    attempt, gate, said = new_id("art"), threading.Barrier(2), []
+
+    def publish(run):
+        gate.wait()
+        try:
+            said.append(sorted(_publish(verified, run, attempt_id=attempt)))
+        except PolicyDenied as e:
+            said.append(str(e))
+    both = [threading.Thread(target=publish, args=(r,)) for r in (good, bad)]
+    [t.start() for t in both], [t.join() for t in both]
+    assert sorted(map(type, said), key=str) == [list, str] and "this attempt has evidence of another run" in next(x for x in said if isinstance(x, str))
+    assert zone.cz.report()["signatures"]["by_signer"] == 2
+
+
+FILES = {"server.py", "app/main.py", "pkg/__main__.py", "start.sh", "dist/x.jar"}
+
+
+@pytest.mark.parametrize("argv", [
+    ["python", "-I", "/ws/server.py"], ["python3", "server.py", "--port", "8080", "-c", "conf"], ["/usr/bin/python3", "-u", "app/main.py"],
+    ["python", "-m", "app.main"], ["python", "-m", "pkg"], ["./start.sh"], ["sh", "start.sh"], ["java", "-jar", "dist/x.jar"]])
+def test_a_start_command_of_the_candidates_own_program(argv):
+    assert start_command_problem(argv, FILES) == ""
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["python", "-I", "-c", "print(1)"], ["python", "-c", "print(1)", "server.py"], ["python", "-Ic", "print(1)", "server.py"],
+    ["python", "-m", "http.server"], ["python", "/protected/x.py"], ["python", "../server.py"], ["python"], ["sh", "-c", "python server.py"],
+    ["/tmp/evil", "server.py"], ["awk", "BEGIN{}", "server.py"], ["node", "-e", "1", "server.py"], ["env", "-S", "python -c 1", "server.py"],
+    ["python", "-i", "server.py"], ["node", "--require=/x.js", "server.py"], ["python", "/ws/../etc/server.py"]])
+def test_a_start_command_that_brings_another_program_is_refused(argv):
+    assert start_command_problem(argv, FILES)
+
+
+def test_the_plan_starts_the_candidate_and_stays_in_the_sealed_log(zone, verified):
+    """V-YAA-01: with an honest test and a wrong candidate, a plan that carried a right program got a signed PASS."""
+    server = "import http.server\nhttp.server.HTTPServer(('', 8080), http.server.SimpleHTTPRequestHandler).serve_forever()\n"
+    for n, argv in enumerate((("python", "-I", "-c", server), ("python", "-m", "http.server", "8080"), ("python", "-I", "no_such_file.py"))):
+        with pytest.raises(PolicyDenied, match="start command .* is refused"):
+            verified.verify(name=str(n), service_command=argv)
+    assert verified.verify(service_command=("python", "-I", "/ws/calc/__init__.py")).outcome == "PASS"
+    assert "/ws/calc/__init__.py" in json.dumps(list(zone.controller.details.read(PRJ))[-1]["plan"])
 
 
 def test_another_environment_and_a_repository_nobody_can_read(verified, tmp_path):
