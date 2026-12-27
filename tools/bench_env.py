@@ -19,7 +19,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -31,7 +33,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from asmh.core.api import ValidationError  # noqa: E402
 from asmh.evals import execution_identity as EI  # noqa: E402
+from asmh.security.drive_tree import NoFolder, dump_tree  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, load_ledger  # noqa: E402
 from asmh.security.reservation_rules import BENCHMARK, evaluate  # noqa: E402
@@ -107,7 +111,12 @@ def fetch(d: Path) -> int:
 
 
 def _debugfs_cat(image: Path, path: str) -> str:
+    """The text of a file on the drive, "" when there is none. debugfs exits 0 whatever happened (P0A-03): anything else it says means
+    that the text may be a part of the file, which must not pass for the whole (the search for the provider key reads it)."""
     r = subprocess.run(["debugfs", "-R", f"cat {path}", str(image)], capture_output=True, text=True, errors="replace")
+    said = [ln for ln in r.stderr.splitlines() if ln.strip() and not re.match(r"debugfs \d", ln) and "File not found" not in ln]
+    if said or r.returncode:
+        raise ValidationError(f"{path} of the drive {Path(image).name} could not be read: {'; '.join(said)[:300] or r.returncode}")
     return r.stdout
 
 
@@ -483,10 +492,29 @@ def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: 
             "vm": {"exit": vm_exit, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 1)}}
 
 
-def debugfs_rdump(image: Path, src: str, dest: Path) -> None:
-    """Copy directory `src` out of an ext4 image into `dest` (created), rootless."""
-    dest.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["debugfs", "-R", f"rdump {src} {dest}", str(image)], capture_output=True, check=True)
+def take_tree(image: Path, src: str, dest: Path) -> bool:
+    """The folder `src` of a finished VM's drive as the new folder `dest`: complete or an error (P0A-03, drive_tree.py), never a part of
+    it. False when the drive holds no such folder: the agent removed it or put something else in its place.
+
+    The agent's files keep who may read them, seen from the agent: what it could read itself, the grader's user can; what it had
+    closed even to itself only the controller can, so that one such file cannot stop a run (P0A-01)."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dump_tree(image, src, dest)
+    except NoFolder:
+        return False
+    def open_up(p: Path) -> None:
+        mode = p.lstat().st_mode
+        if not stat.S_ISLNK(mode):
+            mine = stat.S_IMODE(mode)
+            p.chmod(mine | (mine & 0o500) >> 3 | (mine & 0o500) >> 6 | (0o700 if stat.S_ISDIR(mode) else 0o600))
+    open_up(dest)
+    for at, folders, files in os.walk(dest):                 # topdown: a folder is opened before it is walked
+        for name in folders + files:
+            open_up(Path(at) / name)
+    return True
 
 
 def check_key(key_file: str) -> int:

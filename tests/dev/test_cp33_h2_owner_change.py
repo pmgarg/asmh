@@ -170,3 +170,75 @@ def test_the_cli_signs_the_content_of_the_change_file(tmp_path):
                            target=["requirement=req_1", "version=1", f"change=@{f}", "reason=the rule changed"])
     got = reviewer_cli.owner_operation_predicate(args, datetime.now(timezone.utc))["target"]
     assert json.loads(got["change"]) == {"statement": NEW}
+
+
+# ---------------------------------------------------------------- V-TA-03 (CR-0083 clauses 3 and 5)
+def _granted(p):
+    return {a.entity_id: (a.data["kind"], a.data["subject"]["id"]) for a in p.listing("approval") if a.state == "GRANTED"}
+
+
+def _maintain(p):
+    p.clock.advance(minutes=30)
+    p.cp.maintenance(p.prj).run_due()
+
+
+def test_a_proposed_change_leaves_the_approvals_in_force_and_a_withdrawn_one_too(w):
+    p = w.p
+    _maintain(p)
+    before = _granted(p)
+    assert ("SPEC", w.old) in before.values()
+    w.change()
+    _maintain(p)
+    for i in set(before) - set(_granted(p)):
+        a = [x for x in p.listing("approval") if x.entity_id == i][0]
+        print("LOST", a.state, thaw(a.data))
+        for x in p.listing("artifact"):
+            if x.entity_id == a.data["subject"]["id"]: print("SUBJ", x.state, str(thaw(x.data))[:600])
+    assert _granted(p) == before
+    w.sign("withdraw", requirement=w.next().entity_id)
+    _maintain(p)
+    assert _granted(p) == before and p.state("requirement", w.old) == "APPROVED"
+
+
+def test_an_approved_change_still_ends_the_approval_of_the_old_version(w):
+    p = w.p
+    w.change()
+    new = w.next()
+    IF.quality_review(p, reviewer=IF.OWNER)
+    apr = new.data["pending_spec_approval"]
+    p.cp.approvals.grant(apr, AUTHOR, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.triggers.advance(p.prj)
+    _maintain(p)
+    held = _granted(p)
+    assert p.state("requirement", w.old) == "SUPERSEDED" and ("SPEC", w.old) not in held.values() and ("SPEC", new.entity_id) in held.values()
+
+
+def test_a_report_of_an_approved_requirement_is_stale_for_every_other_change(w, monkeypatch):
+    """The negative side: only a pending next version is looked past. Another requirement, a change of the request or of a
+    resolution, and the report of a requirement that is not approved are judged as before."""
+    from asmh.core.api import ReadView
+    from asmh.req import coverage as C
+    p = w.p
+
+    def stale(**kw):
+        with p.store.read() as u:
+            return C.report_stale(ReadView(u), p.prj, report, **kw)
+    with p.store.read() as u:
+        report = thaw(u.projections.get("requirement", w.old).data)["review"].get("coverage")
+    if report is None:                                          # the fixture's project was reviewed without the coverage pass
+        with p.store.read() as u:
+            view = ReadView(u)
+            report = {"requirements": sorted((C.requirement_reading(r) for r in C.project_requirements(view, p.prj)), key=lambda x: x["id"]),
+                      "resolutions": {}, "request_digest": "sha256:r"}
+        monkeypatch.setattr(C, "accepted_request", lambda *a: ("r", "text"))
+        monkeypatch.setattr(C, "request_digest", lambda t: "sha256:r")
+        monkeypatch.setattr(C, "resolutions_of", lambda *a, **k: {})
+    assert stale(of_approved=True) is None and stale() is None
+    w.change()
+    assert stale(of_approved=True) is None and "requirements changed" in stale()
+    real = C.project_requirements
+    monkeypatch.setattr(C, "project_requirements", lambda *a, **k: [*real(*a, **k), {"id": "req_zzz", "version": 1}])
+    assert "requirements changed" in stale(of_approved=True)
+    monkeypatch.setattr(C, "project_requirements", real)
+    monkeypatch.setattr(C, "request_digest", lambda t: "sha256:other")
+    assert "request changed" in stale(of_approved=True)

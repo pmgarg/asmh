@@ -34,7 +34,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from asmh.policy.shell_text import CLOSERS as _CLOSERS, KEYWORDS, Command, Word, parse
@@ -511,15 +511,26 @@ def _makefile_lines(text: str) -> str:
     return "\n".join(re.sub(r"^\s+[@+-]*\s*", "", x).replace("$$", "$") for x in lines if x[:1] in "\t ")
 
 
+_DOCUMENTS = re.compile(r"\.(?:md|rst|txt|html?|css|csv|tsv|json|ya?ml|toml|xml|svg|ini|cfg)$", re.I)
+
+
 class _Written:
     """The texts a command line writes to files (V-RC-03), by file name: read as commands where the same line runs them."""
 
     def __init__(self) -> None:
         self.texts: dict[str, str] = {}
         self.named: set[str] = set()                         # texts whose paths were already collected
+        self.vars: dict[str, str] = {}                       # F=a.sh
+        self.piped: list[str] = []                           # the written texts that earlier stages of the pipe print
 
     def note(self, c: Command, name: str, args: list[Word], fed: list[Word]) -> None:
-        """What command `c` writes: a here-document or the text the pipe feeds it, or an echo's words."""
+        """What command `c` writes: a here-document or the text the pipe feeds it, or an echo's words. And what it hands on:
+        a variable that names a file, a written file it prints into the pipe."""
+        for w in c.words:
+            if not (m := re.fullmatch(r"(\w+)=(.*)", w, re.S)):
+                break
+            self.vars[m[1]] = m[2]
+        self.piped = [*(self.piped if c.piped else ()), *(self._texts([*args, *c.reads]) if c.pipes_on else ())]
         files = [*c.writes, *([a for a in args if not a.startswith("-")] if name == "tee" else ())]
         text = " ".join(a for a in args if not re.fullmatch(r"-[neE]+", a)).replace("\\n", "\n") if name in ("echo", "printf") else \
             "\n".join([*c.stdin, *(fed if c.piped else ())]) if name in ("cat", "tee") else ""
@@ -530,9 +541,41 @@ class _Written:
             if len(given) > 1 and (t := self.texts.get(_base(given[-2]))):
                 self.texts[_base(given[-1])] = t
 
+    def _texts(self, files: Iterable[str]) -> list[str]:
+        """The written texts of these files. A name that only the run knows (`$f`, `{}`, `*.sh`) can be any written file but a
+        document: LIMIT, a script under a document's name that is run so is not seen."""
+        out = []
+        for f in files:
+            f = re.sub(r"\$\{?(\w+)\}?", lambda m: self.vars.get(m[1], m[0]), f)
+            if (t := self.texts.get(_base(f))) is not None:
+                out.append(t)
+            elif re.search(r"[$`{*?]", _base(f)):
+                out += [t for k, t in self.texts.items() if not _DOCUMENTS.search(k)]
+        return out
+
+    def _handed(self, c: Command, name: str, args: list[Word]) -> list[str]:
+        """The written texts an interpreter (or `eval`) gets by another way than its file argument: `sh < a.sh`, `cat a.sh | sh`,
+        `ls *.sh | xargs sh`, `sh -c "$(cat a.sh)"`."""
+        out = self._texts(w for b in c.subs for w in re.findall(r"[^\s;|&<>()'\"]+", b))
+        if _lang(name) and _invocation(name, args)[0] == "stdin":
+            out += self._texts(["$"]) if any(_base(w) == "xargs" for w in c.words) else [*self._texts(c.reads), *(self.piped if c.piped else ())]
+        return out
+
     def run_by(self, c: Command, name: str, words: list[Word]) -> Iterator[tuple[str, str]]:
         """(language, text) of the written files this command runs. A makefile's recipes count as shell text."""
         args = words[1:]
+        if name == "find":
+            for i, a in enumerate(args):
+                if a in ("-exec", "-execdir", "-ok", "-okdir") and (run := _unwrap(list(args[i + 1:]))):
+                    run = run[:next((k for k, x in enumerate(run) if x in (";", "+")), len(run))]
+                    if run:
+                        yield from self.run_by(Command(words=run), _base(run[0]), run)
+            return
+        if name == "parallel" and args:
+            yield from (("sh", t) for t in self._texts(args) if _lang(_base(args[0])))
+            return
+        if _lang(name) or name in ("eval", "source", "."):
+            yield from ((_lang(name) or "sh", t) for t in self._handed(c, name, args))
         if name in ("make", "gmake"):
             given = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-f", "--file", "--makefile")] + \
                     [a.split("=", 1)[1] if "=" in a else a[2:] for a in args if re.match(r"^-f.|^--(?:make)?file=", a)]
@@ -547,10 +590,9 @@ class _Written:
             file = prog if how == "file" else None
         elif name in ("source", ".") and args:
             lang, file = "sh", args[0]
-        elif words and "/" in words[0]:
+        elif words and ("/" in words[0] or "$" in words[0] or words[0] == "{}"):
             file = words[0]
-        text = self.texts.get(_base(file), "") if file else ""
-        if text:
+        for text in self._texts([file]) if file else ():
             m = None if lang else re.match(r"#!\s*\S*?([\w.]+)(?:\s+([\w.]+))?\s*\n", text)
             yield lang or _lang(m[2] if m and m[1] == "env" and m[2] else m[1] if m else "sh") or "python", text
 
@@ -645,7 +687,9 @@ def _command_reason(command: str, depth: int = 0, place: _Place | None = None) -
         words = _unwrap(c.words)
         if not c.piped:
             fed = []
-        if words:
+        if not words:
+            written.note(c, "", [], [])                      # F=a.sh
+        else:
             r = _simple_reason(c, words, fed, depth, place)
             for lang, t in () if r else written.run_by(c, _base(words[0]), words):
                 place.read.append(None)

@@ -100,6 +100,8 @@ _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact
                     "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route",
                     "performance_calibration", "performance_measurement", "http_timing_calibration")     # decision 9: the bound and the candidate it was used for
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
+# V-TA-02 (CR-0081): a further run that waited for an open approval request (asmh.policy.approvals.wait_for)
+_EVIDENCE_AUDIT += ("approval_waiter",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

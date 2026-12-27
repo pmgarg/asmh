@@ -19,7 +19,7 @@ record, an open or recovered reservation, an uncertain (MAXIMUM-basis) or overru
 recorded, a superseded protocol, a draft.3 record (migrated as settlement.basis UNRECORDED, never qualified) or a call
 the producer could not record (`record:usage_gap`) is reported (`ok` False) and blocks paid-run authorization
 (`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner (CR-0074: a signed
-USAGE_RESOLUTION for an uncertain charge; no such charge is tolerated without it). Every reader
+USAGE_RESOLUTION for an uncertain or overrun charge; no such charge is tolerated without it). Every reader
 also checks CR-0028 rule 2 (checkpoint 27 cold review 2): the record's pinned `settlement.pricing.profile_ref` resolves
 in the plane's model-profile store (C05.2, the `profiles=` argument; ControlPlane.model_profiles) to the profile whose
 digest is `profile_digest` and whose pricing of the tokens is `estimated_cost_usd`; a record whose profile cannot be
@@ -58,8 +58,11 @@ GAP_RECORD = "usage_gap"                  # a reserved call the producer could n
 SETTLEMENT_RECORD = "usage_settlement"    # the pre-CR interim's side record (legacy; no longer written)
 # CR-0074 (owner decision 15, 2026-12-26): a call no complete usage proves (a lost answer, or one that cannot be measured) stays booked at
 # its maximum and stops every further paid call and run of the plane until the owner resolves it with a signed USAGE_RESOLUTION
-# (asmh.sched.owner_operations). None is tolerated without it.
+# (asmh.sched.owner_operations). None is tolerated without it. A charge above its reservation (CR-0028: "an uncertain or overrun charge ...
+# until resolved by the owner") is held, shown to him and resolved in the same way: one signature for the charge, whatever is wrong with it.
 UNCERTAIN = "settled at the reserved MAXIMUM or unmeasured"
+OVERRUN = "settled above its reservation"
+OWNER_RESOLVES = (UNCERTAIN, OVERRUN)     # the record problems one USAGE_RESOLUTION settles; every other one it does not
 RESOLUTION = "USAGE_RESOLUTION"
 TERMINAL_RUN_STATES = ("REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED")
 _ID = re.compile(r"^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}\Z")
@@ -239,6 +242,15 @@ def _protocol_version() -> str:
     return USAGE_PROTOCOL_VERSION
 
 
+def _overrun(st: Mapping[str, Any]) -> bool:
+    return bool(st.get("over_reservation")) or float(st.get("charged_usd") or 0) > float(st.get("reserved_usd") or 0) + EXACT_USD
+
+
+def _for_the_owner(st: Mapping[str, Any]) -> bool:
+    """A gateway settlement only the owner can accept: not measured, or above what was reserved. A migrated record has no settlement."""
+    return st.get("basis") == "MAXIMUM" or st.get("basis") == "MEASURED" and _overrun(st)
+
+
 def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str]:
     """Why one usage record is not a clean, reconcilable settlement on its own (before its ledger reservation is
     read); [] when it is. Schema issues first; then the record rules (structural_problems, the pinned profile resolved
@@ -264,8 +276,8 @@ def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str
     if st["basis"] != "MEASURED" or st["usage_status"] != "COMPLETE" or st["uncertain_usd"] > 0:
         out.append(f"{UNCERTAIN} (basis {st['basis']}, usage {st['usage_status']}): "
                    f"an uncertain charge of {st['uncertain_usd']} USD that no complete usage proves")
-    if st["over_reservation"] or st["charged_usd"] > st["reserved_usd"] + EXACT_USD:
-        out.append(f"settled above its reservation (charged {st['charged_usd']} > reserved {st['reserved_usd']} USD): "
+    if _overrun(st):
+        out.append(f"{OVERRUN} (charged {st['charged_usd']} > reserved {st['reserved_usd']} USD): "
                    f"an overrun of the pre-execution cap")
     if not st["aggregate_settlement_recorded"]:
         out.append("the reservation's aggregate account did not record this settlement: held at its maximum there, "
@@ -721,7 +733,7 @@ def _ledger_problems(rec: Mapping[str, Any], res: Any, run_id: str) -> list[str]
 
 def resolution_problem(view: Any, project_id: str, target: Mapping[str, Any]) -> str | None:
     """Why the owner cannot resolve the usage record ``target`` names ({usage_record, digest, reason}), or None: one valid
-    record of the project, with that content, whose only fault is that its answer was not measured."""
+    record of the project, with that content, whose charge was not measured or lies above its reservation."""
     if set(target) != {"usage_record", "digest", "reason"} or not str(target.get("reason") or "").strip():
         return "a usage resolution names exactly its usage_record, that record's digest and the reason"
     p = view.projection(f"record:{USAGE_RECORD}", str(target["usage_record"]))
@@ -729,8 +741,8 @@ def resolution_problem(view: Any, project_id: str, target: Mapping[str, Any]) ->
         return f"project {project_id} has no usage record {str(target['usage_record'])[:60]!r}"
     if record_digest(_body(p)) != target["digest"]:
         return f"usage record {p.entity_id} has other content than the one signed for"
-    if (p.data.get("settlement") or {}).get("basis") != "MAXIMUM":
-        return f"usage record {p.entity_id} is not a charge at the maximum: there is nothing to resolve"
+    if not _for_the_owner(p.data.get("settlement") or {}):
+        return f"usage record {p.entity_id} is a measured charge within its reservation: there is nothing to resolve"
     return None
 
 
@@ -740,7 +752,7 @@ def _body(p: Any) -> dict[str, Any]:
 
 
 def owner_resolved(view: Any) -> set[str]:
-    """The usage records whose uncertain charge the owner accepted with a signed USAGE_RESOLUTION; the record is still the one signed for."""
+    """The usage records whose charge the owner accepted with a signed USAGE_RESOLUTION; the record is still the one signed for."""
     signed = {o.data["target"]["usage_record"]: o.data["target"]["digest"] for o in view.projections("record:owner_operation")
               if o.data.get("capability") == RESOLUTION}
     return {p.entity_id for p in view.projections(f"record:{USAGE_RECORD}")
@@ -748,16 +760,17 @@ def owner_resolved(view: Any) -> set[str]:
 
 
 def uncertain_charges(view: Any) -> list[dict[str, Any]]:
-    """The charges booked at their maximum that the owner has not resolved: while there is one, no paid call or run is authorized.
+    """The charges nobody can prove or that exceed their reservation, not resolved by the owner: while there is one, no paid call or run
+    is authorized.
     Each with what the owner's USAGE_RESOLUTION names (the record and its digest) and what he needs to judge it."""
     done, out = owner_resolved(view), []
     for p in view.projections(f"record:{USAGE_RECORD}"):
         st = p.data.get("settlement") or {}
-        if st.get("basis") == "MAXIMUM" and p.entity_id not in done:
+        if _for_the_owner(st) and p.entity_id not in done:
             out.append({"usage_record": p.entity_id, "digest": record_digest(_body(p)), "project": p.data.get("project_id"),
                         "call": p.data.get("call_id"), "run": p.data.get("run_id"), "reserved_usd": st.get("reserved_usd"),
                         "charged_usd": st.get("charged_usd"),
-                        "problem": st.get("usage_status")})
+                        "problem": st.get("usage_status"), "over_reservation": _overrun(st)})
     return out
 
 
@@ -768,7 +781,7 @@ def settlement_problems(view: Any, run_id: str, *, profiles: Any = None, accepte
     actual within EXACT_USD, the token count); one record per call and per reservation; every model reservation of
     the run settled and named by a record; every usage gap of the run; each record's pinned profile resolved from the
     plane's model-profile store ``profiles`` (CR-0028 rule 2). [] only when every call reconciles exactly. ``accepted``: the
-    records whose uncertain charge is not named (paid_accounting_problems; a report names every one)."""
+    records whose accepted charge is not named (paid_accounting_problems; a report names every one)."""
     entries, ledger = _run_state(view, run_id, profiles)
     out: list[str] = []
     calls: dict[str, str] = {}
@@ -778,7 +791,7 @@ def settlement_problems(view: Any, run_id: str, *, profiles: Any = None, accepte
         if cid in calls:
             out.append(f"call {cid}: a second usage record for the same call ({p.entity_id}; first {calls[cid]})")
         calls.setdefault(cid, p.entity_id)
-        out += [f"call {cid}: {x}" for x in probs if not (p.entity_id in accepted and x.startswith(UNCERTAIN))]
+        out += [f"call {cid}: {x}" for x in probs if not (p.entity_id in accepted and x.startswith(OWNER_RESOLVES))]
         if rec is None:
             continue
         ref = rec["settlement"]["ledger_reservation_ref"]
@@ -811,15 +824,15 @@ def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
     paid gateway while this is not empty; CR-0028 C17.4): every usage record on the plane that is rewritten, misbound,
     not a valid draft.4 record or not a clean settlement (UNRECORDED, uncertain, overrun, aggregate not recorded,
     superseded protocol), every usage gap, and every ENDED run whose calls do not reconcile exactly
-    (settlement_problems; a run still in flight is checked record by record). CR-0074: an uncertain charge the owner resolved
-    stays booked at its maximum and blocks nothing."""
+    (settlement_problems; a run still in flight is checked record by record). CR-0074: a charge the owner resolved stays booked
+    as it is and blocks nothing."""
     out: list[str] = []
     accepted = owner_resolved(view)
     runs: set[str] = set()
     for p in view.projections(f"record:{USAGE_RECORD}"):
         _, _, probs = _load(p, profiles)
         for x in probs:
-            if x.startswith(UNCERTAIN):
+            if x.startswith(OWNER_RESOLVES):
                 if p.entity_id in accepted:
                     continue
                 x += f"; the owner resolves it with a signed {RESOLUTION} for digest {record_digest(_body(p))}"

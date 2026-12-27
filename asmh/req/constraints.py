@@ -143,13 +143,24 @@ _THINGS = re.compile(r"^\s+(?!(?:is|was|has|as|this|its|does|less|plus|across|un
                      r"(?:(?!(?:is|was|has|as|this|its|does|less|plus|across|unless)\b)[a-z-]+s|people|children|data|media|entry)\b", re.IGNORECASE)
 
 
+# where the bound says when a result holds, and not how much the product gives out (V-UA-04): "applies to orders below 50",
+# "the game ends after at most 9 moves", "the tax is 0 below 10000", "the bill is free with fewer than 3 items"
+_HOLDS_FOR = re.compile(r"\b(?:because|since|until|before|after|provided|given|appl(?:y|ies) (?:to|for|from)|(?:is|are|costs?|stays?|remains?|be) "
+                        r"(?:free|zero|nothing|(?P<n>[$€£]?\d[\d.,]*)\s*(?:%|percent|eur|usd|euros?|dollars?)?)(?: (?:with|for|at|on))?\W*$)", re.IGNORECASE)
+_ROUNDED = re.compile(r"\bround\w*\b|\bprecision\b", re.IGNORECASE)
+_DECIMALS = re.compile(r"^\s*(?:decimals?|decimal (?:places?|digits?)|fraction(?:al)? digits?|significant)\b", re.IGNORECASE)
+_MEASURED = re.compile(r"\b(?:temperature|humidity|pressure|speed|battery|voltage|signal|cpu load)\b", re.IGNORECASE)     # no input of a test raises it
+_STATUS_SAID = re.compile(r"\b(?:https?\s+)?(?:status(?:\s+code)?\s+)?[2-5]\d\d\b", re.IGNORECASE)
+
+
 def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
     """The caps a Then puts on an output: [{"limit": number, "strict": bool (the limit itself is over it), "kind": "THINGS" ("at
     most 20 notes") | "SIZE" (characters, bytes) | "AMOUNT" ("the discount is at most 50"), "text"}]. A test of one creates
     what would exceed it and looks at the answer; no refusal is asked for. [] for a Then that shows a refusal (its negative
     case sends the refused input) and for the range of an input. Read from the words of the approved criterion, so a sentence
     may be read wrongly. Not read, a reviewer's question: a bound on what the product itself uses or does (time, memory, its
-    retries), a lower bound ("at least 1"), an exact number ("the 20 newest notes"), a limit that is not a number."""
+    retries), a lower bound ("at least 1"), an exact number ("the 20 newest notes", "only the first 5 matches"), a
+    measured quantity ("the temperature shown is below 100"), a limit that is not a number."""
     from asmh.req import coverage as C
     text = " ".join(_observed(str(then or "")).split())
     if refused_outcome(text, about):
@@ -167,8 +178,8 @@ def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
                 side = ("max", False)                       # "never shows more than 20"
             if side[0] not in ("max", "below") or (side[0] == "below" and negated):
                 continue
-            if _INPUT_RANGE.search(before) or _TAKEN_IN.search(t) or _MAY_UP_TO.search(before) or _OWN_USE.search(t) \
-                    or _OWN_UNIT.match(after):
+            if _INPUT_RANGE.search(before) or _TAKEN_IN.search(t) or _MAY_UP_TO.search(before) or _OWN_USE.search(_STATUS_SAID.sub(" ", t)) \
+                    or _OWN_UNIT.match(after) or _DECIMALS.match(after) or _ROUNDED.search(before):
                 continue
             try:
                 limit = float(num.replace(",", ""))
@@ -186,6 +197,10 @@ def output_capacities(then: Any, about: Any = "") -> list[dict[str, Any]]:
             u = size or (_THINGS if kind == "THINGS" else _AMOUNT_UNIT).match(after)
             start = re.search(r"(?:at most|up to|(?:no|not) (?:more|over)[\w ]*?|(?:fewer|less) than|under|below|a? ?max\w*(?: of)?)\W*$", before, re.IGNORECASE)
             named = before[:start.start()] if start else before
+            when = None if _CUT_TO.search(before) else _HOLDS_FOR.search(named)
+            if when and when["n"] not in statuses or kind == "AMOUNT" and _MEASURED.search(named) \
+                    or re.match(r"\W*(?:with|and) (?:at most|up to|no more than|not more than)\b", after, re.IGNORECASE):
+                continue
             if named.strip() and not _SAID.search(named) and not _CUT_TO.search(before) and _VERB_NEXT.match(after[u.end() if u else 0:]):
                 continue
             if limit <= 0 or (kind == "AMOUNT" and limit == 100 and re.match(r"\s*(?:%|percent)", after)):

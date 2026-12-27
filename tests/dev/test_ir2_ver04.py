@@ -7,6 +7,7 @@ import copy
 
 import pytest
 
+from asmh.verify import journeys as J
 from asmh.verify.api import ProductValidation
 from asmh.verify.manifest import RequirementsView
 from tests.dev import test_product_validation as TPV
@@ -66,7 +67,7 @@ def test_a_wrong_journey_that_was_replaced_waits_for_a_person_and_then_blocks_no
     rt = s.tickets[tid].record["regression_test"]
     did = again.record["comparisons"]["replaced_obligations"][rt]
     assert did == {"obligation": "J-wrong", "of_manifest": 1, "by": [name], "manifest": 2, "decided_by": QA, "reason": "wrong control",
-                   "replacement": "PASS", "original": "FAIL"}
+                   "replacement": "PASS", "original": "FAIL", "shown": False}
     assert again.record["regressions"][rt] == "RECURRED" and tid in s.open_mandatory_defects(tree) and not s.merge_check(REQV, ENV)("t", tree)[0]
     history = copy.deepcopy(s.tickets[tid].record)
     close(s, tree)
@@ -88,8 +89,12 @@ def replaced_after(faults, right=None):
     return x, tid
 
 
-def test_the_ticket_closes_by_the_replacement_when_the_old_journey_passes_too_on_a_new_build():
-    s, tid = replaced_after({"T": {"LOST_ON_RESTART"}, "T-alone": {"LOST_ON_RESTART"}})
+REAL = {"T": {"LOST_ON_RESTART"}, "T-alone": {"LOST_ON_RESTART"}}
+
+
+def test_the_ticket_closes_by_a_replacement_that_found_the_defect_when_the_old_journey_passes_too_on_a_new_build():
+    s, tid = replaced_after(REAL)
+    assert session(s, "T").verdict == "FAIL"                             # the replacement finds the same defect on the defective build
     before = copy.deepcopy(s.tickets[tid].record)
     fixed = session(s, "T2")
     r = s.tickets[tid].record
@@ -100,8 +105,54 @@ def test_the_ticket_closes_by_the_replacement_when_the_old_journey_passes_too_on
     assert s.merge_check(REQV, ENV)("t", "T2")[0]
 
 
+def waits_for_a_person(s, tid, tree, shown=False):
+    """The ticket stays open, blocks nothing on the good build, both obligations go on being run there, and a person is asked."""
+    good = session(s, tree)
+    did = good.record["comparisons"]["replaced_obligations"][s.tickets[tid].record["regression_test"]]
+    assert good.verdict == "PASS" and (did["replacement"], did["original"], did["shown"]) == ("PASS", "PASS", shown), did
+    assert s.tickets[tid].status == "OPEN" and s.merge_check(REQV, ENV)("t", tree)[0] and (tid, good.id) in {(t.id, x.id) for t, x in s.closable_tickets()}
+
+
+def test_a_replacement_nobody_saw_find_the_defect_waits_for_a_person_on_the_fixed_build():
+    s, tid = replaced_after(REAL)
+    waits_for_a_person(s, tid, "T2")
+    close(s, "T2")
+    assert s.tickets[tid].status == "CLOSED" and s.tickets[tid].record["closed_by_human"] == QA
+
+
+def test_a_replacement_that_missed_the_defect_never_closes_its_ticket():
+    """V-UA-05: "GET / answers 200" replaced the check that failed, passed on the next defective build and closed the ticket on the fixed one.
+    The defect could come back and nothing looked at it."""
+    s = service(manifest=manifest(journey("J-wrong")))
+
+    def run(snapshot, m, packaged, inner=s.runner):
+        obs, _, *rest = inner(snapshot, m, packaged)
+        for j in obs["journeys"]:                                        # a defect of these builds that only this journey looks at
+            if j["id"] == "J-wrong" and snapshot.commit.removesuffix("-alone") in ("T", "T2", "T4"):
+                j.update(verdict="FAIL", reason="step 1: no version")
+        return obs, J.derive_product_verdict(obs, m), *rest
+    s.runner = run
+    assert session(s, "T").verdict == "FAIL"
+    tid, = s.open_mandatory_defects("T")
+    replace(s, journey("J-right"))
+    for bad, good in (("T2", "T3"), ("T4", "T5")):                       # after T3 the defect comes back in T4: both are still run
+        assert session(s, bad).verdict == "PASS"
+        assert tid in s.open_mandatory_defects(bad) and not s.merge_check(REQV, ENV)("t", bad)[0]
+        waits_for_a_person(s, tid, good)
+
+
+def test_another_definition_of_the_replacement_shows_nothing_for_the_one_in_force():
+    s, tid = replaced_after(REAL)
+    assert session(s, "T").verdict == "FAIL"
+    m = manifest(journey("J-right"), replacements=[{"obligation": x, "by": ["J-right"], "reason": "easier"} for x in ("J-wrong", "J-right")])
+    s.registry.attest_obligations(m["journeys"], QA)
+    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QA, reason="easier")
+    waits_for_a_person(s, tid, "T2")
+
+
 def test_another_stage_closes_nothing():
-    s, tid = replaced_after({"T": {"LOST_ON_RESTART"}, "T-alone": {"LOST_ON_RESTART"}})
+    s, tid = replaced_after(REAL)
+    assert session(s, "T").verdict == "FAIL"
     assert s.validate(Snap("T2"), "INCREMENT", REQV, environment=ENV).verdict == "PASS"
     assert s.tickets[tid].status == "OPEN" and s.closable_tickets() == []
     assert s.tickets[tid].record["verified_fixed_in"] == ["T2"]

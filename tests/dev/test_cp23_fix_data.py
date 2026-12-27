@@ -98,6 +98,8 @@ def _install_owner_authorizer(w, **trust_kw):
     from tests.dev.test_approvals import owner_trust
     trust = owner_trust(**trust_kw)
     w.dp.owner_authorizer = data_protection_authorizer(lambda: trust)
+    who = w.p.cp.directory                                                    # P0B-01: the signer is also an owner of this plane
+    w.p.cp.directory = type(who)({**who.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})
     return w
 
 

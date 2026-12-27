@@ -356,7 +356,7 @@ class ProductValidationService:
                     # still there is a person's decision (closable_tickets), and until then the ticket is about this build too
                     if subject not in tk.record["affected"]:
                         tk.record["affected"].append(subject)
-                elif stage == tk.record["stage"] and subject in tk.record.get("verified_fixed_in", []):
+                elif rep["shown"] and stage == tk.record["stage"] and subject in tk.record.get("verified_fixed_in", []):
                     tk.status = "CLOSED"
                     tk.record.update(closed_by=sid, closed_by_human=dict(rep["decided_by"]),
                                      close_reason=f"OBLIGATION_REPLACED by {', '.join(rep['by'])}: {rep['reason']}")
@@ -404,8 +404,10 @@ class ProductValidationService:
         QA replaced since the ticket last occurred (the ACTIVE manifest lists the replacement with its human QA or owner decision and
         reason, covers every criterion the old one showed, and no longer has that definition). `replacement`: how the listed
         replacements did in this session; `original`: how the replaced obligation itself does on this build (:meth:`_replay_originals`).
+        `shown`: the replacement has seen this defect itself (:meth:`_has_seen`).
         The ticket closes by the replacement decision only where both PASS on a build the defect was not seen on, in a session of the
-        ticket's stage: a passing replacement alone does not show that the defect is gone."""
+        ticket's stage, and the replacement is `shown`: a passing replacement alone shows neither that the defect is gone nor that it
+        would be found again. Every other one waits for a person (closable_tickets), and until then both are run on every build."""
         obligations = lambda m: {o.get("id"): (k, o) for k in ("journeys", "checks") for o in m.get(k) or []}  # noqa: E731
         decision = ma.manifest.get("replacement_decision") or {}
         listed = {r.get("obligation"): r for r in ma.manifest.get("replacements") or [] if isinstance(r, Mapping)}
@@ -426,8 +428,24 @@ class ProductValidationService:
             out[t["regression_test"]] = {
                 "obligation": where, "of_manifest": seen.version, "by": by, "manifest": ma.version, "decided_by": dict(decision["by"]),
                 "reason": str((listed.get(where) or {}).get("reason") or decision["reason"]), "old": (kind, old),
-                "replacement": "FAIL" if "FAIL" in got else "PASS" if got == {"PASS"} else "NOT_RUN", "original": "NOT_RUN"}
+                "replacement": "FAIL" if "FAIL" in got else "PASS" if got == {"PASS"} else "NOT_RUN", "original": "NOT_RUN",
+                "shown": self._has_seen(t, [now[b] for b in by if b in now], versions)}
         return out
+
+    def _has_seen(self, t: Mapping, by: list[tuple[str, Mapping]], versions: Mapping) -> bool:
+        """Equivalent coverage, demonstrated (V-UA-05, owner decision 13): one of the replacements, defined as it is now, FAILED on a build this
+        ticket's defect was seen on, and none of the sessions saw the replacement pass where the replaced obligation failed."""
+        want, seen = {digest(o) for _, o in by}, False
+        for s in self.sessions:
+            did = replacement_of(s, t["regression_test"])
+            if did.get("replacement") == "PASS" and did.get("original") == "FAIL":
+                return False
+            m = versions.get(s.record["binding"]["manifest"]["version"])
+            if m is None or s.record["binding"]["artifact"] not in t.get("affected", [t["subject"]]):
+                continue
+            failed = {x["id"] for k in ("journeys", "checks") for x in s.record.get(k) or [] if x.get("verdict") == "FAIL"}
+            seen = seen or any(o.get("id") in failed and digest(o) in want for k in ("journeys", "checks") for o in m.manifest.get(k) or [])
+        return seen
 
     def _replay_originals(self, snapshot: FrozenCandidate, m: Mapping, stage: str, replaced: Iterable[dict]) -> list:
         """Run each replaced obligation of an OPEN ticket as it was, on this session's build in a sandbox of its own, and note how it did (`original`).
@@ -517,7 +535,7 @@ class ProductValidationService:
     def closable_tickets(self) -> list[tuple[Ticket, Session]]:
         """The OPEN mandatory tickets only a person's decision still keeps open, each with the PASS session that decision is about
         (FR-VR-38: the same artifact passed after its manifest was corrected, or a build passed QA's replacement of the obligation and
-        not the replaced one; nothing else ever closes such a ticket)."""
+        the replaced one failed there, or nothing shows that the replacement finds this defect; nothing else ever closes such a ticket)."""
         return [(t, later[-1]) for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
                 for later in [self._not_recurred(t)] if later]
 

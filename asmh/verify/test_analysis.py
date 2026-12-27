@@ -56,7 +56,7 @@ from asmh.verify.testhost_tests import analyse_checks, is_testhost, null_library
 from asmh.verify.test_capacity import not_exceeded, not_exceeded_by
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/10"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02
+ANALYSIS_VERSION = "cr0024-test-analysis/11"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -761,13 +761,15 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    + (f" (the status {' or '.join(states)}, compared with == or in)" if states else "")}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
-    checks["capacity"] = _capacity(caps, not_exceeded(tree, caps))
+    unread: list[str] = []
+    checks["capacity"] = _capacity(caps, not_exceeded(tree, caps, unread), unread)
     return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing)
 
 
-def _capacity(caps: list, under: list[str]) -> dict:
+def _capacity(caps: list, under: list[str], unread: Iterable[str] = ()) -> dict:
     return {"ok": not under if caps else None, "detail": "not applicable" if not caps else
-            f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else ""}
+            f"the test never creates what would exceed the bound {'; '.join(under)}; no refusal is asked for" if under else
+            f"not read, for the review of the test: {'; '.join(unread)}; does it exceed the bound?" if unread else ""}
 
 
 def _with_route(checks: dict[str, dict], record: Mapping, obligation: Mapping, compilation: Mapping | None,

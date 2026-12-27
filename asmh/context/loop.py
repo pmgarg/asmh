@@ -4,11 +4,11 @@ Fingerprint = sha256(tool name || canonical JSON of the arguments) over a slidin
 The third identical fingerprint in the window queues a warning that is injected at the START of the next model turn
 (warnings appended to tool output are ignored by models, P22 App C); the fourth suspends the run with reason
 LOOP_DETECTED. Progress (CR-0075, owner decision 16): identical calls count together only while the work is in the same state, so
-edit, test, edit, test ... is not a loop. The state is what the files of the work say (:class:`WorkState`): blank space, comments, caches
-and logs are no state, and a state the run was in before is that same state again, so a trivial edit or going back and forth counts as
-standing still. The runtime sees the files. The control plane sees only the calls and judges the change by its text
-(:func:`change_of`): new for the whole run, more than blank space and comments, in a file of the work. Identical changes are counted
-like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
+edit, test, edit, test ... is not a loop. The state is what the files of the work say (:class:`WorkState`): blank space, comments, caches,
+reports and logs are no state, so a trivial edit counts as standing still. Going back is no progress either: the same call made each time
+the run comes back to a state it had left is counted over the whole run, not only the window (:meth:`LoopDetector._returned`). The runtime
+sees the files. The control plane sees only the calls and judges the change by its text (:func:`change_of`): new for the whole run, more
+than blank space and comments, in a file of the work. Identical changes are counted like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
 malformed model responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is
 deterministic code; no model call decides a loop.
 """
@@ -58,33 +58,75 @@ def fingerprint(tool: str, args: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(tool.encode() + b"\x00" + canonical_json(dict(args))).hexdigest()
 
 
-# what a run writes beside its work: never a state of it
-_NO_WORK_DIRS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".venv", "venv", "tmp", "logs"})
-_NO_WORK_FILES = re.compile(r"\.(?:log|tmp|temp|pyc|swp|bak|orig|rej|pid)$|~$|^nohup\.out$", re.I)
-_HASH = re.compile(r"(?:^|[ \t])#(?!!)[^'\"\n]*$", re.M)                # a comment to the end of the line; one with a quote may be data
-_SLASH = re.compile(r"/\*.*?\*/|(?:^|[ \t])//[^'\"\n]*$", re.M | re.S)
-_COMMENTS = {**dict.fromkeys((".py", ".sh", ".bash", ".rb", ".pl", ".toml", ".yaml", ".yml", ".cfg", ".ini", ".mk", ".r", ".dockerfile"), _HASH),
-             **dict.fromkeys((".js", ".mjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".cxx", ".java", ".go", ".rs", ".cs",
-                              ".kt", ".swift", ".scala", ".css", ".scss", ".php"), _SLASH)}
-_PROSE = frozenset({"", ".md", ".rst", ".txt", ".adoc"})
+# what a run writes beside its work, never a state of it: caches, logs, what a test command reports, a finished build, its own notes
+_NO_WORK_DIRS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".venv", "venv", "htmlcov",
+                           ".nyc_output"})
+_NO_WORK_TOP = frozenset({"tmp", "logs", "dist", "coverage"})               # only at the top: src/logs is a source folder
+_NO_WORK_FILES = re.compile(r"\.(?:log|tmp|temp|pyc|swp|bak|orig|rej|pid)$|~$|^nohup\.out$|^\.coverage"
+                            r"|^(?:junit|coverage|test[-_]?results?)[\w.-]*\.(?:xml|json|info)$", re.I)
+_OWN_NOTES = re.compile(r"^(?:my[-_ ]?)?(?:notes?|to-?do|progress|scratch(?:pad)?|attempts?|journal|work-?log)(?:\.(?:md|rst|txt))?$", re.I)
+
+# how a kind of file writes a comment. A string is matched first, so what only looks like a comment inside one is left alone. Written by
+# an agent and read inside a permission decision: what is never closed runs to the end of the text, so every pattern stays linear
+_QUOTED = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\."""
+_LONG = r"""(?>"{3}(?:\\.|[^\\])*?(?:"{3}|\Z)|'{3}(?:\\.|[^\\])*?(?:'{3}|\Z))"""
+_BLOCK = r"/\*.*?(?:\*/|\Z)"
+_HASHES = re.compile(rf"(?P<said>{_QUOTED})|(?:^|(?<=[\s;]))\#(?!!)[^\n]*", re.M)
+_PYTHON = re.compile(rf"(?P<said>{_LONG}|{_QUOTED})|\#(?!!)[^\n]*", re.S)
+_SLASHES = re.compile(rf"(?P<said>{_QUOTED}|`(?:\\.|[^`\\])*(?:`|\Z))|{_BLOCK}|(?<!:)//[^\n]*", re.S)
+_BLOCKS = re.compile(rf"(?P<said>{_QUOTED})|{_BLOCK}", re.S)
+_DASHES = re.compile(rf"(?P<said>{_QUOTED})|{_BLOCK}|--[^\n]*", re.S)
+_TAGS = re.compile(r"(?P<said>(?!))|<!--.*?(?:-->|\Z)", re.S)
+_COMMENTS = {**dict.fromkeys((".sh", ".bash", ".rb", ".pl", ".toml", ".yaml", ".yml", ".cfg", ".ini", ".conf", ".mk", ".r", ".tf", ".graphql", ".cmake"), _HASHES),
+             ".py": _PYTHON, ".css": _BLOCKS, ".sql": _DASHES,
+             **dict.fromkeys((".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".cxx", ".java", ".go", ".rs", ".cs",
+                              ".kt", ".swift", ".scala", ".scss", ".less", ".php", ".proto"), _SLASHES),
+             **dict.fromkeys((".html", ".htm", ".xml", ".svg", ".vue", ".svelte", ".md"), _TAGS)}
+_FREE_SPACE = frozenset({_PYTHON, _SLASHES})                                 # space between two signs says nothing there
+_HASH_NAMES = re.compile(r"^(?:Dockerfile|Containerfile|Makefile|\.env)\b|^(?:requirements|constraints)[\w.-]*\.(?:txt|in)$|^CMakeLists\.txt$", re.I)
+_PROSE = frozenset({".md", ".rst", ".adoc"})
+_PROSE_NAMES = re.compile(r"^(?:README|LICEN[CS]E|CHANGELOG|CHANGES|AUTHORS|CONTRIBUTING|NOTICE)$", re.I)
+_DOCSTRING = re.compile(rf"(?<![(\[{{,=+%\\:])(?P<gap>\n|\A|^[ \t]*(?:(?:async[ ]+)?def\b|class\b|\))[^\n]*:[ \t]*\n)[ \t]*[rRuU]?{_LONG}[ \t]*(?=\n|\Z)", re.M)
 MAX_TEXT, MAX_FILES = 1 << 20, 20_000
 
 
 def of_the_work(path: str) -> bool:
     p = PurePosixPath(path)
-    return not _NO_WORK_DIRS & set(p.parts[:-1]) and not _NO_WORK_FILES.search(p.name)
+    return not (_NO_WORK_DIRS & set(p.parts[:-1]) or (len(p.parts) > 1 and p.parts[0] in _NO_WORK_TOP) or _NO_WORK_FILES.search(p.name)
+                or (len(p.parts) == 1 and _OWN_NOTES.match(p.name)))
+
+
+def _rule_of(path: str) -> re.Pattern | None:
+    p = PurePosixPath(path)
+    if _HASH_NAMES.match(p.name) or (not p.suffix and not _PROSE_NAMES.match(p.name)):
+        return _HASHES
+    return _COMMENTS.get(p.suffix.lower())
 
 
 def meaning(path: str, text: str) -> str:
-    """`text` of a file without what changes nothing: comments, blank lines, space at the end or inside a line (the indentation stays),
-    and in prose which number it says."""
-    kind = PurePosixPath(path).suffix.lower()
-    if kind in _COMMENTS:
-        text = _COMMENTS[kind].sub("", text)
-    elif kind in _PROSE:
+    """`text` of a file without what changes nothing: comments, a Python file's docstrings, blank lines, space at the end or inside a
+    line (the indentation stays), and in prose which number it says. A value anywhere else is a change, whatever the file is called."""
+    p, rule = PurePosixPath(path), _rule_of(path)
+    if rule is not None:
+        text = "".join(_said_in(rule, _DOCSTRING.sub(r"\g<gap>", text) if rule is _PYTHON else text))
+    if p.suffix.lower() in _PROSE or _PROSE_NAMES.match(p.name):
         text = re.sub(r"\d+", "0", text)
     lines = (re.sub(r"(?<=\S)[ \t]+", " ", x.rstrip()) for x in text.splitlines())
-    return "\n".join(x for x in lines if x)
+    return "\n".join(x for x in lines if x.strip())
+
+
+def _said_in(rule: re.Pattern, text: str):
+    """The pieces of `text` that are no comment; strings as they stand, the code between them without idle space."""
+    at = 0
+    for m in rule.finditer(text):
+        yield _tight(rule, text[at:m.start()])
+        yield m.group("said") or ""
+        at = m.end()
+    yield _tight(rule, text[at:])
+
+
+def _tight(rule: re.Pattern, code: str) -> str:
+    return re.sub(r"(?<=[^\s\w])[ \t]+(?=\S)|(?<=\S)[ \t]+(?=[^\s\w])", "", code) if rule in _FREE_SPACE else code
 
 
 def change_of(args: Mapping[str, Any]) -> tuple | None:
@@ -166,11 +208,22 @@ class LoopDetector:
         self._changes: set[str] = set()              # the fingerprints seen that change a file
         self._made: set[tuple] = set()               # what those changes were (change_of), for the whole run
         self._shell_writes: set[str] = set()         # the shell commands seen that write files
+        self._state: str | None = None               # the state of the work at the last call
+        self._comings: Counter[str] = Counter()      # state -> how often the run came to it
+        self._made_at: dict[str, set[int]] = {}      # a call in one state -> at which of its comings it was made
+        self._again = 0                              # without the files: changes made before that were made again since the last new one
         self.suspended: LoopVerdict | None = None
 
     def _suspend(self, v: LoopVerdict) -> LoopVerdict:
         self.suspended = v
         return v
+
+    def _returned(self, fp: str, coming: int) -> int:
+        """At how many comings to this state (now the `coming`th) the call was made: over the whole run, because a cycle of many states, or
+        one with reads between, is longer than the window. A call made often during one stay is the window's matter."""
+        seen = self._made_at.setdefault(fp, set())
+        seen.add(coming)
+        return len(seen)
 
     def observe_tool_call(self, tool: str, args: Mapping[str, Any], state: str | None = None) -> LoopVerdict:
         """`state`: the state of the work before the call (WorkState.digest), None where it is not seen."""
@@ -183,25 +236,37 @@ class LoopDetector:
         by_tool, by_shell = tool in FILE_CHANGES, tool not in FILE_CHANGES and shell_write(args)
         if by_tool:
             self._changes.add(fp)
+        returned = 0
         if state is not None:
-            fp = fp if by_tool else f"{fp}@{state}"
+            if state != self._state:
+                self._state = state
+                self._comings[state] += 1
+            if not by_tool:
+                fp = f"{fp}@{state}"
+                returned = self._returned(fp, self._comings[state])
         else:
             change = change_of(args) if by_tool else None
             if (change is not None and change not in self._made) or (by_shell and fp not in self._shell_writes):
                 self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
                 self._warned &= self._changes
+                self._again = 0
+                self._made_at.clear()
+            elif change is not None or by_shell:
+                self._again += 1
+            if not by_tool and not by_shell and self._again:
+                returned = self._returned(fp, self._again)
             if change is not None:
                 self._made.add(change)
             if by_shell:
                 self._shell_writes.add(fp)
         self._window.append(fp)
-        n = Counter(self._window)[fp]
+        n = max(Counter(self._window)[fp], returned)
         if n >= SUSPEND_AT:
             return self._suspend(LoopVerdict("SUSPEND", "LOOP_DETECTED", fp, n))
         if n == WARN_AT and fp not in self._warned:
             self._warned.add(fp)
             self._pending.append(f"[asmh reminder] You have called {tool} with identical arguments {n} times in the "
-                                 f"last {self._window.maxlen} calls without progress. Change approach; a fourth "
+                                 f"last {self._window.maxlen} calls, or each time you came back to the same state of the work, without progress. Change approach; a fourth "
                                  f"identical call suspends the run.")
             return LoopVerdict("WARN", "REPEATED_CALL", fp, n)
         return LoopVerdict("CONTINUE", None, fp, n)

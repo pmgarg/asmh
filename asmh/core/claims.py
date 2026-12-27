@@ -234,6 +234,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::reask_lapsed": (
         "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
                          "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/lapsed.py::needless": (
+        "NON_AUTHORITY", "V-SEE-03 report only: a newer escalation of the same stop, REQUESTED or GRANTED on the digest that "
+                         "is current now, makes an older open one nobody's pending work; nothing is authorised by it"),
     "asmh/sched/lapsed.py::due": (
         "NON_AUTHORITY", "SW3-01 trigger only: a question that lapsed (EXPIRED, STALE, or GRANTED past expires_at) is asked "
                          "again as a new REQUESTED approval; the sweep grants nothing"),
@@ -243,9 +246,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::_refused_questions": (
         "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
                          "content is in force; authorises nothing"),
-    "asmh/sched/lapsed.py::needless": (
-        "NON_AUTHORITY", "V-SEE-03: a task question whose budget stop or ended state is over is withdrawn; a GRANTED one is "
-                         "only read to say that the subject has its answer; it grants nothing"),
     "asmh/policy/approvals.py::renew": (
         "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
     "asmh/sched/composition.py::_discovery_grants": (

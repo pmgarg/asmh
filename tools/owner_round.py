@@ -297,7 +297,13 @@ def _ticket_argv(t: dict, ask) -> list[str]:
     if r is not None:
         text += (f"  replaced by: {', '.join(map(str, r.get('by') or ())) or '?'}\n  QA's reason: {r.get('reason')}\n"
                  f"  the replaced check itself: {_ORIGINAL.get(str(r.get('original')), 'nobody knows how it does on the new build.')}\n")
-    text += "Closing it says that this was no defect of the product. To leave it open press Ctrl-D.\n"
+    gone = r is not None and r.get("original") == "PASS"
+    if gone and r.get("shown") is False:
+        text += ("The replaced check passes too on this build, but the replacement was never seen finding this defect. After closing, only the "
+                 "replacement is run.\nClosing it says that the defect is gone and the replacement is good enough to find it again. ")
+    else:
+        text += f"Closing it says that {'the defect is gone' if gone else 'this was no defect of the product'}. "
+    text += "To leave it open press Ctrl-D.\n"
     note = ""
     while (a := ask(f"{note}{text}Type CLOSE and why, on the same line ")).partition(" ")[0].upper() != "CLOSE" or not a.partition(" ")[2].strip():
         note = _not_taken(a, ("CLOSE",))
@@ -334,11 +340,13 @@ def _budget_argv(b: dict, ask) -> list[str]:
 
 
 def _charge_argv(c: dict, ask) -> list[str]:
-    """The owner operation that accepts one charge whose real amount is not known. It changes no amount."""
-    text = (f"\nThe cost of one model call is not known: {c['problem']}\n"
-            f"  call: {c['call']} of run {c['run']}\n  record: {c['usage_record']}\n"
-            f"  booked: USD {c['charged_usd']} (the highest this call could cost: USD {c['reserved_usd']})\n"
-            "Accepting it keeps the amount booked at its maximum. It only lets the run go on. To leave it open press Ctrl-D.\n")
+    """The owner operation that accepts one charge whose real amount is not known, or that is above what was reserved. It changes no amount."""
+    over = c.get("over_reservation") is True
+    text = (("\nThis call cost more than was reserved: booked USD {charged_usd}, reserved USD {reserved_usd}\n  the usage the provider reported: {problem}\n"
+             if over else "\nThe cost of one model call is not known: {problem}\n").format(**c)
+            + f"  call: {c['call']} of run {c['run']}\n  record: {c['usage_record']}\n"
+            + ("" if over else f"  booked: USD {c['charged_usd']} (the highest this call could cost: USD {c['reserved_usd']})\n")
+            + f"Accepting it keeps the amount {'as booked' if over else 'booked at its maximum'}. It only lets the run go on. To leave it open press Ctrl-D.\n")
     note = ""
     while (a := ask(f"{note}{text}Type ACCEPT and why, on the same line ")).partition(" ")[0].upper() != "ACCEPT" or not a.partition(" ")[2].strip():
         note = _not_taken(a, ("ACCEPT",))

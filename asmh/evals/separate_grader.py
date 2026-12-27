@@ -40,6 +40,7 @@ TESTS = "/ws/_asmh_hidden_tests"
 STREAM = {"write", "writelines", "flush", "read", "readline", "readlines", "getvalue", "seek", "tell", "truncate", "isatty", "closed",
           "close", "encoding", "errors", "newlines", "readable", "writable", "seekable"}
 MAX_EVENTS = 50_000
+STARTED = b"asmh-grader-started\n"                   # said before any candidate code: a container without it never ran
 MAX_ASKS = int(os.environ.pop("ASMH_MAX_ASKS", 20_000))   # requests of one test: a count, so that a test always ends the same way
 
 
@@ -624,6 +625,7 @@ def _drop(uid):
 
 def main():
     pythonpath = [p for p in sys.argv[1].split(":") if p]
+    os.write(1, STARTED)                             # the candidate's process has no way to this output
     os.umask(0o022)
     ask_r, ask_w = os.pipe()
     rep_r, rep_w = os.pipe()

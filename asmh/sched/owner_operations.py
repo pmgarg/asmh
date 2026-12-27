@@ -195,6 +195,7 @@ class OwnerOperations:
             raise Unavailable("the register of the owner's keys cannot be read")
         grant = owner_operation_authorizer(trust, clock=self.now)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
+        self._owner(grant)                                 # P0B-01: for every operation, not only where a handler asks
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):
                 if p.data.get("nonce") == grant["nonce"] or p.data.get("authorization") == grant["authorization"]:

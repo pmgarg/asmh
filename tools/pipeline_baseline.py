@@ -23,6 +23,8 @@ admission authority is an ephemeral pipeline key (descriptive only).
 
   pipeline_baseline.py plan  --tasks ... [--trials 5]          print trials and per-trial budget, spend nothing
   pipeline_baseline.py run   --artefacts DIR --rootfs F --out DIR --model M --budget-usd X [--upstream anthropic]
+                             every finished trial is in DIR/trials.jsonl at once; the same command again after an interruption runs
+                             only the others (one that was interrupted after a model call counts as INFRA_FAILURE with its spend)
 """
 from __future__ import annotations
 
@@ -31,7 +33,9 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,19 +46,22 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_env as be  # noqa: E402
-from asmh.core.interfaces import record_digest  # noqa: E402
+from asmh.core.interfaces import ValidationError, record_digest  # noqa: E402
 from asmh.evals.admission import AdmissionAuthority, AdmissionVerifier  # noqa: E402
 from asmh.evals.corpus import load_task, materialise_start  # noqa: E402
 from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
                                verify_report_digest)
-from asmh.evals.scoring import interface_breaks, multi_step_scores, project_metrics, public_interface  # noqa: E402
-from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
-                                 run_repo_suite, run_repo_tests)
+from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
+from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
+from asmh.evals.validity import (grader_identity, original_tests_hold, require_grader, run_build_check,  # noqa: E402
+                                 run_hidden_tests, run_original_tests, run_repo_suite, run_repo_tests)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ScriptedTransport  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+# what a host fault around one trial raises (a full disk, a drive that cannot be read whole): that trial is lost, the run is not
+HOST_FAULTS = (OSError, subprocess.SubprocessError, ValidationError, RecursionError)
 ROLES = ("PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
 N_SAMPLES = 2
 ROUNDS = 2
@@ -167,9 +174,9 @@ def _tree_digest(root: Path) -> str:
         dirnames.sort()
         for name in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
             p = Path(dirpath) / name
-            rel = p.relative_to(root).as_posix()
+            rel = os.fsencode(p.relative_to(root).as_posix()).decode("utf-8", "backslashreplace")     # any name a guest can give
             if p.is_symlink():
-                entries.append(["L", rel, os.readlink(p)])
+                entries.append(["L", rel, os.fsencode(os.readlink(p)).decode("utf-8", "backslashreplace")])
             elif p.is_file():
                 entries.append(["F", rel, hashlib.sha256(p.read_bytes()).hexdigest()])
     return record_digest(entries)
@@ -186,27 +193,11 @@ def _original_visible_tests(task, start: Path) -> list[str]:
 
 
 def visible_score(snapshot: Path, task, start: Path) -> int:
-    """Passed count of the original visible tests on `snapshot`, with those test files restored from the start
-    state first (an agent cannot weaken them), run by the controller in the isolated grader. It only chooses which of an
-    agent's own samples is graded, as visible feedback does; it is no grade (P0EV-01: the sample could write this count)."""
-    targets = _original_visible_tests(task, start)
-    if not targets:
-        return 0
-    with tempfile.TemporaryDirectory(prefix="asmh-visible-") as td:
-        ws = Path(td) / "ws"
-        shutil.copytree(snapshot, ws, symlinks=True)
-        for t in targets:
-            src = start / t
-            if src.is_file():
-                dst = ws / t
-                if dst.is_symlink() or dst.is_file():
-                    dst.unlink()
-                elif dst.is_dir():
-                    shutil.rmtree(dst)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-        res = run_repo_suite(ws, task, targets=targets)
-    return res["passed"] if res["ran"] else 0
+    """How many of the original visible tests pass on `snapshot`: the test files and folders are put back from the start state first,
+    and only the names they hold there count, so tests an agent emptied, weakened or added change nothing (P0A-02). It only chooses
+    which of an agent's own samples is graded, as visible feedback does; it is no grade (P0EV-01: the sample could write it)."""
+    got = run_original_tests(snapshot, task, start, _original_visible_tests(task, start))
+    return sum(o == "passed" for o in got.values())
 
 
 def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str, ...]) -> tuple[dict, dict]:
@@ -233,25 +224,58 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
     seq = multi_step_scores(task, outcomes, admitted)
     final_snap = snaps.get(task.steps)
     build_ok = bool(final_snap and final_snap.is_dir() and run_build_check(final_snap, task))
-    interface_ok = None
+    left = bool(final_snap and final_snap.is_dir())      # nothing left to grade: every obligation that applies is not met
+    interface_ok, interface = None if left else False, None
     if "PUBLIC_INTERFACE_COMPATIBILITY" in task.project_metrics and final_snap and final_snap.is_dir():
         after = public_interface(final_snap)
-        breaks = interface_breaks(public_interface(start), after)
-        for s in range(1, task.steps):
-            if snaps.get(s) and snaps[s].is_dir():
-                breaks += interface_breaks(public_interface(snaps[s]), after)
-        interface_ok = not breaks
-    repo_ok = None
+        found = [compare_interfaces(public_interface(d), after)
+                 for d in (start, *(snaps[s] for s in range(1, task.steps) if snaps.get(s) and snaps[s].is_dir()))]
+        breaks, undecided = [sorted({x for one in found for x in one[i]}) for i in (0, 1)]
+        interface_ok = False if breaks else None if undecided else True         # P0A-06: undecided is said, never taken for kept
+        interface = {"breaks": breaks[:20], "undecided": undecided[:20]}
+    repo_ok = None if left else False
     if (task.brownfield or "REPO_INTEGRATION" in task.project_metrics) and final_snap and final_snap.is_dir():
         # P0EV-01: what passes is said by the original tests judged where the candidate cannot reach; its own whole suite,
-        # which runs beside it, can only speak against it. No test that can be judged: not established (None), never True.
+        # and the original tests beside it can only speak against it. No test that can be judged: not established (None), never True.
         rs = run_repo_suite(final_snap, task)
-        judged = run_repo_tests(final_snap, task, start, _original_visible_tests(task, start))
-        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0)
+        original = _original_visible_tests(task, start)
+        judged = run_repo_tests(final_snap, task, start, original)
+        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0
+                        and original_tests_hold(final_snap, task, start, original))
         repo_ok = (reported and judged["passed"] == judged["judged"]) if judged["judged"] else None if reported else False
     proj = project_metrics(task, outcomes.get(task.steps, {}), build_ok, interface_ok, repo_ok, admitted)
     return final_out, {"sequence": {**seq, "per_step_success": {str(k): v for k, v in seq["per_step_success"].items()}},
-                       "project": proj, "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
+                       "project": proj, **({"interface": interface} if interface else {}), "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
+
+
+def _plain_folder(out: Path) -> None:
+    if re.search(r'[\s"\\<>]', str(out)):              # else every trial would be lost after it was paid (drive_tree.dump_tree)
+        raise SystemExit(f"refused: the output folder {str(out)!r} needs a plain path (no blanks, quotes or angle brackets)")
+
+
+def _logged(log: Path) -> tuple[int, float | None]:
+    """(calls, charged USD) of a gateway usage log; None when its last line was cut off, so that what the call cost is not known."""
+    lines = log.read_text().splitlines() if log.exists() else []
+    try:
+        return len(lines), sum(json.loads(x).get("charged_usd", 0.0) for x in lines)
+    except ValueError:
+        return len(lines), None
+
+
+def _graded(task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
+    """(outcomes, metrics, the graded sample): the best by visible feedback of the samples that ended (ties: the first). A sample that
+    hit the wall clock has no result and hides none of the others (P0A-01); when all did, every test is `timeout`."""
+    ended = [s for s in samples if not s["timed_out"]]
+    if not ended:
+        return {t: "timeout" for t in admitted}, None, None
+    for s in ended:
+        snap = s["snaps"].get(task.steps)
+        s["visible_passed"] = visible_score(snap, task, s["start"]) if snap else -1          # it removed its task folder
+    best = max(ended, key=lambda s: s["visible_passed"])
+    outcomes, metrics = grade_attempt(task, best["snaps"], best["start"], admitted)
+    metrics["selected_sample"] = best["n"]
+    metrics["snapshot_digests"] = best["snapshot_digests"]
+    return outcomes, metrics, best
 
 
 # ------------------------------------------------------------------ executor
@@ -269,6 +293,7 @@ class VmExecutor:
             be.require_paid_identity()           # cold review 1 C1-02: before the provider key is read
         if session is None:                      # checkpoint 24 review CP23-06: the paid executor's composition is gated
             be.require_replay_gate(reservation)  # itself (not only main), before the provider key is read
+        _plain_folder(out)
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
@@ -292,7 +317,8 @@ class VmExecutor:
     def _sample(self, c, task, k: int, n: int, budget: float, role: str, slot: int | None = None) -> dict:
         """One attempt: one microVM per step. The controller seeds each step's workspace from ITS OWN copy of the
         previous step's result, releases only that step's instruction, and after the VM has exited copies the task
-        tree out of the workspace image into a controller-held snapshot (digest recorded)."""
+        tree out of the workspace image into a controller-held snapshot (digest recorded). The attempt ends early when a VM hits the
+        wall clock, when the guest left no task folder, and on a fault of the host (`fault`), always with its spend."""
         slot = self.slot if slot is None else slot
         d = self.out / c.id / task.id / f"trial-{k}" / f"sample-{n}"
         d.mkdir(parents=True, exist_ok=True)
@@ -305,7 +331,21 @@ class VmExecutor:
         start = self._start(task, self.out / "_start" / task.id)
         snaps: dict[int, Path] = {}
         digests: dict[str, str] = {}
-        envs, vms, leaked = set(), [], False
+        envs, vms = set(), []
+        fault, leaked = None, False
+        try:
+            leaked = self._steps(task, role, d, slot, gw, start, snaps, digests, envs, vms)
+        except HOST_FAULTS as e:
+            fault = f"{type(e).__name__}: {e}"[:300]
+        (d / "snapshot-digests.json").write_text(json.dumps(digests, indent=1, sort_keys=True))
+        spend = sum(r.charged_usd for r in gw.records)
+        return {"n": n, "dir": d, "snaps": snaps, "snapshot_digests": digests, "start": start, "spend": spend, "fault": fault,
+                "envs": envs, "vms": vms, "leaked": leaked, "timed_out": any(v["timed_out"] for v in vms),
+                "calls": len(gw.records), "refused": [r.refused for r in gw.records if r.refused][:3]}
+
+    def _steps(self, task, role: str, d: Path, slot: int, gw, start: Path, snaps: dict, digests: dict, envs: set, vms: list) -> bool:
+        """The VMs of one attempt, one after the other; what each left goes into `snaps`, `digests`, `envs` and `vms` as soon as it is
+        there. True: the provider key was found in what a guest wrote."""
         prev = start
         vis = " ".join(task.run.get("repo_tests", [])) or "."
         for s in range(1, task.steps + 1):
@@ -328,28 +368,23 @@ class VmExecutor:
                 res = self.session(self.artefacts, self.rootfs, sd, slot, seed, gw, self.timeout_s)
             envs.add(res["environment_digest"])
             vms.append(res["vm"])
-            snap = d / "snapshots" / f"step-{s}"
-            shutil.rmtree(snap, ignore_errors=True)
-            be.debugfs_rdump(res["workspace"], "/task", snap.parent / f".rdump-{s}")
-            (snap.parent / f".rdump-{s}" / "task").rename(snap)
-            shutil.rmtree(snap.parent / f".rdump-{s}", ignore_errors=True)
-            snaps[s] = snap
-            digests[str(s)] = _tree_digest(snap)
             if self.session is be.agent_vm_session:
                 key = read_secret_file(self.profile["key_file"])
                 texts = [be._debugfs_cat(res["workspace"], "/.asmh/out/stdout"),
                          be._debugfs_cat(res["workspace"], "/.asmh/out/agent.log"),
                          (sd / "console.log").read_text(errors="replace")]
-                leaked |= any(key in t for t in texts)
+                leaked = any(key in t for t in texts)
                 del key
-            if leaked or res["vm"]["timed_out"]:
+                if leaked:
+                    return True
+            if res["vm"]["timed_out"]:                    # no result: the VM was stopped while it wrote
                 break
-            prev = snap
-        (d / "snapshot-digests.json").write_text(json.dumps(digests, indent=1, sort_keys=True))
-        spend = sum(r.charged_usd for r in gw.records)
-        return {"dir": d, "snaps": snaps, "snapshot_digests": digests, "start": start, "spend": spend,
-                "envs": envs, "vms": vms, "leaked": leaked, "timed_out": any(v["timed_out"] for v in vms),
-                "calls": len(gw.records), "refused": [r.refused for r in gw.records if r.refused][:3]}
+            snap = d / "snapshots" / f"step-{s}"
+            if not be.take_tree(res["workspace"], "/task", snap):
+                break
+            snaps[s] = prev = snap
+            digests[str(s)] = _tree_digest(snap)
+        return False
 
     def _env(self, vm_envs: set[str]) -> str | None:
         if len(vm_envs) != 1:
@@ -361,28 +396,46 @@ class VmExecutor:
 
     def run(self, c: EvalConfiguration, task_id: str, trial: int, budget_usd: float, admitted: tuple[str, ...]):
         task = load_task(ROOT / "evals" / "corpus" / task_id)
+        lost = self._lost(c, task_id, trial, budget_usd)
+        if lost is not None:
+            return lost
         n = N_SAMPLES if c.role == "BEST_OF_N" else 1
-        slot = self.slots.get()
+        slot, samples = self.slots.get(), []
         try:
-            samples = [self._sample(c, task, trial, i, budget_usd / n, c.role, slot) for i in range(1, n + 1)]
+            for i in range(1, n + 1):
+                samples.append(self._sample(c, task, trial, i, budget_usd / n, c.role, slot))
+                if samples[-1]["leaked"]:
+                    raise RuntimeError("provider key found in guest output: run stopped")
+                if samples[-1]["fault"] and not samples[-1]["timed_out"]:
+                    break                                 # the trial is lost: the others would be paid for nothing
         finally:
             self.slots.put(slot)
         spend = sum(s["spend"] for s in samples)
         env = self._env(set().union(*(s["envs"] for s in samples)))
-        if any(s["leaked"] for s in samples):
-            raise RuntimeError("provider key found in guest output: run stopped")
-        if any(s["timed_out"] for s in samples):
-            # a graded zero: the runner knows no status for it, and an unknown one ended the whole comparison
-            return TrialResult({t: "timeout" for t in admitted}, spend, "OK", "VM wall clock exceeded", env, grading=GRADING)
-        for s in samples:          # controller-computed selection signal on the original visible tests
-            s["visible_passed"] = visible_score(s["snaps"][task.steps], task, s["start"])
-        best = max(samples, key=lambda s: s["visible_passed"])          # ties: the first sample
-        outcomes, metrics = grade_attempt(task, best["snaps"], best["start"], admitted)
-        metrics["selected_sample"] = samples.index(best) + 1
-        metrics["snapshot_digests"] = best["snapshot_digests"]
-        detail = json.dumps({"samples": [{k: v for k, v in s.items() if k in ("visible_passed", "spend", "calls",
-                                                                              "refused", "vms")} for s in samples]})
-        return TrialResult(outcomes, spend, "OK", detail[:2000], env, metrics, GRADING)
+        outcomes, metrics = {}, None
+        why = next((s["fault"] for s in samples if s["fault"] and not s["timed_out"]), None)
+        if why is None:
+            try:
+                outcomes, metrics, _ = _graded(task, samples, admitted)
+            except HOST_FAULTS as e:
+                why = f"grading: {type(e).__name__}: {e}"[:300]
+        detail = {"samples": [{k: s.get(k) for k in ("visible_passed", "spend", "calls", "refused", "vms", "timed_out")}
+                              for s in samples], **({"why": why} if why else {})}
+        if why:
+            return TrialResult({}, spend, "INFRA_FAILURE", json.dumps(detail), env)
+        return TrialResult(outcomes, spend, "OK", json.dumps(detail), env, metrics, GRADING)
+
+    def _lost(self, c, task_id: str, trial: int, budget_usd: float) -> TrialResult | None:
+        """A trial that an earlier start of this run began and did not finish: it is not in the journal and has called the model. Run
+        again it could spend its reservation twice, so it is a failure of the infrastructure with what it spent."""
+        logs = sorted((self.out / c.id / task_id / f"trial-{trial}").glob("sample-*/usage.jsonl"))
+        seen = [_logged(p) for p in logs]
+        if not any(calls for calls, _ in seen):
+            return None
+        spend = budget_usd if any(charged is None for _, charged in seen) else sum(charged for _, charged in seen)
+        return TrialResult({}, spend, "INFRA_FAILURE", json.dumps({
+            "samples": [{"calls": calls, "spend": charged} for calls, charged in seen],
+            "why": "the run was interrupted during this trial; a call in flight then is not in the usage log"}), None)
 
 
 def build_spec(tasks: list[str], model: str, total_budget: float, trials: int, upstream_host: str,
@@ -422,6 +475,9 @@ def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
         task = load_task(ROOT / "evals" / "corpus" / tid)
         smp = ex._sample(cfg, task, 1, 1, cap, "PLAIN_AGENT")
         leaked |= smp["leaked"]
+        if smp["fault"] and not smp["timed_out"]:
+            print(f"{tid}: {smp['fault']}: calibration stopped after USD {smp['spend']:.4f} for this task", file=sys.stderr)
+            return 1
         rows.append({"task": tid, "steps": task.steps, "spend_usd": round(smp["spend"], 6), "calls": smp["calls"],
                      "refused": smp["refused"], "vm_s": sum(v.get("seconds") or 0 for v in smp["vms"]),
                      "timed_out": smp["timed_out"]})
@@ -452,6 +508,7 @@ class RegradeExecutor:
     report's trial record, else the trial is refused (INFRA_FAILURE, never re-scored)."""
 
     def __init__(self, run_dir: Path, report: dict, out: Path, cache: Path):
+        _plain_folder(out)
         self.run_dir, self.out, self.cache = run_dir, out, cache
         self.trials = {(c["id"], t["task"], t["trial"]): t for c in report["configurations"] for t in c["trials"]}
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
@@ -465,6 +522,8 @@ class RegradeExecutor:
         if task.steps != 1 or orig is None:
             return TrialResult({}, 0.0, "INFRA_FAILURE", "not regradable (multi-step or no original trial)")
         detail = json.loads(orig["detail"]) if orig.get("detail", "").startswith("{") else {"samples": []}
+        if orig["status"] != "OK":
+            return TrialResult({}, orig["spend_usd"], "INFRA_FAILURE", json.dumps({"why": f"the original trial is {orig['status']}"}))
         start = self.out / "_start" / task.id
         with self._lock:                         # concurrent trials of one task share one start tree
             if not start.exists():
@@ -472,7 +531,8 @@ class RegradeExecutor:
         samples, problems = [], []
         for n, ds in enumerate(detail.get("samples", []), start=1):
             d = self.run_dir / c.id / task_id / f"trial-{trial}" / f"sample-{n}"
-            img, log = d / "workspace.ext4", d / "usage.jsonl"
+            img = next((p for p in (d / "step-1" / "workspace.ext4", d / "workspace.ext4") if p.is_file()), d / "workspace.ext4")
+            log = d / "usage.jsonl"
             recs = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
             charged = sum(r.get("charged_usd", 0.0) for r in recs)
             if not img.exists() or len(recs) != ds.get("calls") or abs(charged - ds.get("spend", -1)) > 1e-9:
@@ -481,24 +541,24 @@ class RegradeExecutor:
                 continue
             snap = self.out / c.id / task_id / f"trial-{trial}" / f"sample-{n}" / "final"
             shutil.rmtree(snap.parent, ignore_errors=True)
-            snap.parent.mkdir(parents=True)
-            be.debugfs_rdump(img, "/task", snap.parent / ".rdump")
-            (snap.parent / ".rdump" / "task").rename(snap)
-            shutil.rmtree(snap.parent / ".rdump", ignore_errors=True)
-            samples.append({"n": n, "snap": snap, "image_sha256": be.file_sha256(str(img)),
-                            "tree": _tree_digest(snap), "visible_passed": visible_score(snap, task, start)})
+            sample = {"n": n, "snaps": {}, "start": start, "image_sha256": be.file_sha256(str(img)), "snapshot_digests": {},
+                      "timed_out": any(v.get("timed_out") for v in ds.get("vms") or [])}
+            samples.append(sample)
+            try:
+                if not sample["timed_out"] and be.take_tree(img, "/task", snap):
+                    sample["snaps"][1], sample["snapshot_digests"] = snap, {"1": _tree_digest(snap)}
+            except HOST_FAULTS as e:
+                problems.append(f"sample {n}: {type(e).__name__}: {e}"[:300])
+        outcomes, metrics, best = ({}, None, None) if problems or not samples else _graded(task, samples, admitted)
         rec = {"configuration": c.id, "task": task_id, "trial": trial, "problems": problems,
-               "samples": [{k: v for k, v in s.items() if k != "snap"} for s in samples]}
+               "samples": [{"n": s["n"], "image_sha256": s["image_sha256"], "timed_out": s["timed_out"], "tree": s["snapshot_digests"].get("1"),
+                            "visible_passed": s.get("visible_passed")} for s in samples]}
         self.provenance.append(rec)
         env = environment_digest(orig["environment_digest"], self.grader)
         self.env_digests.add(env)
         if problems or not samples:
-            return TrialResult({}, orig["spend_usd"], "INFRA_FAILURE", "; ".join(problems)[:2000], env)
-        best = max(samples, key=lambda s: s["visible_passed"])
-        outcomes, metrics = grade_attempt(task, {1: best["snap"]}, start, admitted)
-        metrics["selected_sample"] = best["n"]
-        metrics["snapshot_digests"] = {"1": best["tree"]}
-        return TrialResult(outcomes, orig["spend_usd"], "OK", json.dumps(rec)[:2000], env, metrics, GRADING)
+            return TrialResult({}, orig["spend_usd"], "INFRA_FAILURE", json.dumps(rec), env)
+        return TrialResult(outcomes, orig["spend_usd"], "OK", json.dumps(rec), env, metrics, GRADING)
 
 
 def regrade(a) -> int:
@@ -532,6 +592,16 @@ def regrade(a) -> int:
     (a.out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True, default=str))
     print(json.dumps({k: rep[k] for k in ("status", "environment_digest")}, indent=1))
     return 0 if rep.get("status") == "COMPLETE" else 1
+
+
+def resumed(out: Path) -> Path:
+    """The journal of the run in `out` (asmh/evals/trial_journal.py): the same command again goes on with it. A folder in which trials
+    called the model and no journal names a finished one is refused: nothing in it can be used and nothing is paid twice unseen."""
+    journal = out / "trials.jsonl"
+    begun = any(log.stat().st_size for log in out.glob("*/*/trial-*/sample-*/usage.jsonl"))
+    if begun and (not journal.is_file() or len(journal.read_bytes().splitlines()) < 2):
+        raise SystemExit(f"refused: {out} holds trials that called the model and no finished one ({journal.name}); use a new --out folder")
+    return journal
 
 
 def main(argv=None) -> int:
@@ -594,7 +664,7 @@ def main(argv=None) -> int:
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
     ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,
                     reservation=a.reservation, ledger_path=a.ledger_path)
-    report = run_comparison(spec, ex, verifier, parallel=a.parallel)
+    report = run_comparison(spec, ex, verifier, parallel=a.parallel, journal=resumed(a.out))
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",
                                                    "SEQUENTIAL_REFINEMENT": f"{ROUNDS} test-feedback rounds per step",

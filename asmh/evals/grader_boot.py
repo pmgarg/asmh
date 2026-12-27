@@ -8,6 +8,7 @@ added (a candidate pytest.py is never the grader's), and after the run this comp
     class's bases;
   * the test files: every function and name of a collected module against the file, compiled before any candidate code ran;
   * the collected items: no callable set on one of them afterwards.
+Before the candidate's paths are added it says STARTED: a container that never came so far has run no candidate code.
 Anything changed: exit TAMPERED_EXIT. Nothing changed: the word is printed, so a candidate that ends the process before the
 comparison leaves a run without it (the caller calls that tampered too)."""
 import ast
@@ -29,6 +30,7 @@ for _plugin in _pytest.config.default_plugins:       # what a run loads later is
 unittest.IsolatedAsyncioTestCase                       # unittest adds this name to itself at its first use
 
 TAMPERED_EXIT = 97
+STARTED = "asmh-grader-started"
 WATCHED = ("pytest", "_pytest", "pluggy", "unittest", "xml")
 
 
@@ -171,6 +173,8 @@ def run(snapshot=snapshot, same=same, main=pytest.main, leave=sys.exit, say=sys.
     held, names = snapshot()
     collected = Collected()
     unchanged = collected.unchanged
+    say(f"{STARTED}\n")
+    flush()
     sys.path[:0] = [p for p in sys.argv[1].split(":") if p]
     code = main(args, plugins=[collected])
     now, now_names = snapshot()

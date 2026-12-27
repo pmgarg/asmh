@@ -116,7 +116,7 @@ from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadV
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arm_guest import _DIR_OPEN, _LEAF, IsolationRefused, WorkspaceFiles
 from asmh.evals.arms import ArmMechanism, mechanism_problems
-from asmh.evals.protocol import MATCHED_SPEND_KINDS
+from asmh.evals.protocol import MATCHED_SPEND_KINDS, require_separated_grader
 from asmh.core.api import bounded
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
@@ -1054,6 +1054,7 @@ class ArmRunner:
             raise PolicyDenied(f"trial {spec.trial_id} was interrupted after its start (committed spend "
                                f"{self.committed_spend(spec.project_id)} USD is kept): an arm trial is executed once "
                                f"and never re-run on a fresh budget; it stays open")
+        require_separated_grader(self.c.grader)              # P0EV-01: before the trial's record and any spend
         start_identity = mechanism.config_digest()
         head = {"trial_id": spec.trial_id, "arm": spec.arm, "project_id": spec.project_id, "kind": mechanism.kind,
                 "task": spec.task.task_id,
@@ -1466,7 +1467,9 @@ class ArmRunner:
         tox.ini / setup.cfg / pyproject.toml / pytest.toml, sitecustomize.py / usercustomize.py, a .pth file, a module
         shadowing a test import or the runner, a link, bytecode) is not there: it changes neither best-of-N selection
         nor refinement feedback, and is reported in the run's entry (`visible_tests.ignored`). The run changes nothing
-        in the product workspace."""
+        in the product workspace.
+        NOT a grade (P0EV-01): the product is imported by the tests' process and could write their result. The answer only tells the
+        session about itself and chooses among the arm's own samples; what a trial scores comes from the grader port alone."""
         argv = list(t.spec.task.visible_tests)
         d, entry = self._decide(t, rec, run, "run_tests", {"argv": argv}, "harness")
         if d.get("decision") != "ALLOW":
