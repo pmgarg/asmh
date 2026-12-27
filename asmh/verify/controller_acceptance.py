@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, record_digest, thaw, workdirs
 from asmh.security import api as S
 from asmh.verify import oracles as OR
 from asmh.verify.acceptance_suite import ANSWER_FORMAT, load_suite, outline, resolved, suite_problems
@@ -70,7 +70,10 @@ def answer(session: Any, *, packet: Mapping, sha256: str) -> dict[str, Any] | No
     except (AsmhError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         if isinstance(e, (NotFound, Unavailable)):                 # nothing the person did: the answer stays
             raise
-        file.unlink()                                              # the person has their own copy; here it would lie unsealed for good
+        if file.is_dir() and not file.is_symlink():
+            workdirs.remove_tree(file)
+        else:
+            file.unlink()                                          # the person has their own copy; here it would lie unsealed for good
         # what a parser says may quote the file: only this service's own words go out
         why = e.detail if isinstance(e, AsmhError) else f"it cannot be read ({type(e).__name__})" if isinstance(e, OSError) else "it is damaged"
         raise PolicyDenied(f"the signed QA manifest was refused: {why}"[:2000]) from None
