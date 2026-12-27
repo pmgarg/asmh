@@ -839,6 +839,9 @@ class Conductor:
                  "action": "the owner re-opens it (tools/reviewer_cli.py owner-operation, WAIT_ESCALATION reopen, targets "
                            f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
+        if callable(getattr(waits, "other_hold", None)):
+            out["project on hold"] = lambda pid: [{**d, "action": "whoever holds the project releases it (K4 release-hold)"}
+                                                  for d in waits.other_hold(pid)]                   # V-SDD-05
         return out
 
     def _budget_needs(self, project_id: str) -> list[dict]:
@@ -861,6 +864,9 @@ class Conductor:
         pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
+        waits = getattr(self.cp, "waits", None)
+        if callable(getattr(waits, "release_holds", None)):       # V-SDD-05: the owner answered what the project was held for
+            self._turn(rec, "answered holds", lambda: [f"hold of {k} released" for k in waits.release_holds(pid)])
         stops = getattr(self.cp, "lapsed_questions", None)
         if callable(getattr(stops, "reopen_granted", None)):      # V-RD-01: T17 of a granted FAILED_TERMINAL escalation
             self._turn(rec, "granted reopens", lambda: [f"T17 {t}" for t in stops.reopen_granted(pid)])

@@ -110,8 +110,10 @@ def _errors(repo):
     return cpp.check_changes(plan, "claude/x", cpp.changed_files("origin/main", "HEAD"), "origin/main", "HEAD", target="main")
 
 
-@pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", True), ("mine\n", False), ("older\n", False)])
+@pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", False), ("mine\n", False), ("older\n", False)])
 def test_a_protected_file_is_the_current_governance_copy(governed, text, ok):
+    """"next": on a governance branch made on top of the line and never merged. Only main and the line are protected on the host, so
+    the builder can push such a branch himself (P0C-02)."""
     if text == "older\n":                              # a version only a stale governance branch ever had
         governed("checkout", "-q", "origin/governance/cr-old")
         governed("update-ref", "refs/remotes/origin/governance/cr-old", governed.commit({CI: text}))
@@ -124,11 +126,10 @@ def test_a_mode_change_of_a_protected_file_is_a_change(governed):
     assert _errors(governed) == []
     os.chmod(governed.path / CI, 0o755)
     governed("commit", "-q", "-am", "mode")
-    assert "differs from the governance line" in _errors(governed)[0]
+    assert "differs from the merged governance line" in _errors(governed)[0]
 
 
 def test_without_the_governance_line_nothing_counts_as_current(governed):
-    governed.commit({CI: "next\n"})
     assert _errors(governed) == []
     governed("update-ref", "-d", "refs/remotes/origin/governance/phase1-controls")
     assert _errors(governed)

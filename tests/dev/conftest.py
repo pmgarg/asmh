@@ -166,3 +166,10 @@ def identity_keys(tmp_path_factory):
     make = _kept_key if root is not None else generate_key_pair
     return {i: make(d / i, f"pw-{i}") for i in
             ("asmh-verification-controller", "asmh-build-service", "asmh-lifecycle-manager", "run-identity")}
+
+
+@pytest.fixture(autouse=True)
+def _k4_answers_conform():
+    """Decision 11 (SEC-08): every successful K4 answer of a test is one the approved contract names (k4_conformance.py)."""
+    from tests.dev.k4_conformance import watch
+    watch()

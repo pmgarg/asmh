@@ -120,6 +120,7 @@ class TrajectoryEvent:
     kind: str                  # COMMAND | NETWORK | GIT | FILE_WRITE | FILE_READ
     value: str                 # command line, URL, git argv, or path
     content: str = ""          # for FILE_WRITE: the written text (or a diff of it)
+    redactions: int = 0        # values the stored copy lost before it was kept (asmh.adapters.runflow)
 
     def __post_init__(self):
         if self.kind not in EVENT_KINDS:

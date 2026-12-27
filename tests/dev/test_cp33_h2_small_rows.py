@@ -156,6 +156,20 @@ def test_sw3_10_a_refused_change_waits_for_the_pinned_environment_and_the_limit_
     assert rounds(p, 3) == ["WAITING"] * 3 and p.plane.environment.pin()["digest"] == last
 
 
+def test_v_sdd_03_a_change_that_was_undone_leaves_no_question_open(ep):
+    p = ep
+    for image in "bc":                                                       # two changes, each asked about; nobody answers
+        p.ex.ident["image_id"] = "sha256:" + image * 64
+        rounds(p)
+    assert [a.state for a in env_asks(p)] == ["REQUESTED"] * 2
+    p.ex.ident["image_id"] = "sha256:" + "a" * 64
+    assert "WAITING" not in rounds(p)
+    p.cp.restale_approvals(p.prj)                                            # the approval_restale job
+    assert [a.state for a in env_asks(p)] == ["STALE"] * 2                   # before: REQUESTED, and never DONE
+    p.ex.ident["image_id"] = "sha256:" + "b" * 64                            # changed again: asked again
+    assert rounds(p) == ["WAITING"] and env_asks(p)[-1].state == "REQUESTED" and len(env_asks(p)) == 3
+
+
 def test_sw3_10_a_recovery_cut_short_by_a_crash_is_completed(ep, monkeypatch):
     from asmh.verify import env_currency as EC
     p = ep
@@ -201,7 +215,7 @@ def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatc
     assert _post(app, path.replace(p.prj, F.new_id("prj")), "t-olivia", says).status in (403, 404)
     assert _post(app, path, "t-olivia", {"observed": "MAYBE"}).status == 400
     r = _post(app, path, "t-olivia", says)                                   # before the grant: kept, the ask is named
-    assert r.status == 202 and r.body["id"] == ask.entity_id and r.body["state"] == "REQUESTED"
+    assert r.status == 200 and r.body["id"] == ask.entity_id and r.body["state"] == "REQUESTED"
     assert p.state("side_effect_intent", iid) == "MISMATCH"
 
     def pending():
@@ -210,7 +224,7 @@ def test_sw3_11_the_owner_settles_a_mismatched_intent_through_the_api(monkeypatc
     p.grant(ask.entity_id)
     assert pending() == ["INTENT_MISMATCH"]                                  # granted: the statement is still owed, shown
     r = _post(app, path, "t-olivia", says)
-    assert r.status == 202 and r.body["state"] == "GRANTED" and p.state("side_effect_intent", iid) == "RECONCILED"
+    assert r.status == 200 and r.body["state"] == "GRANTED" and p.state("side_effect_intent", iid) == "RECONCILED"
     assert p.proj("side_effect_intent", iid).data["resolution"]["observed"] == "ABSENT" and pending() == []
     assert sum(target.calls.values()) == 1                                   # never tried again by itself
     assert _post(app, path, "t-olivia", says).status == 409                  # settled once
@@ -329,6 +343,14 @@ def test_core2_06_a_denied_design_comes_back_with_the_owners_words_and_a_quote_o
     body = "def test_units(client):\n    assert client.get('/units/kilogram').json()['table'] == 'measurement_units'\n"
     assert len(ctx._withhold_quotes(p.prj, items)) == 2
     ctx.protected_of = lambda pid: [body]
+    # V-SDD-04: told in other words, it is withheld too; the approved requirements' own values are not
+    for said in ('client.get("/units/kilogram")\n  .json()["table"] is what it reads', "the hidden test expects MEASUREMENT_UNITS",
+                 "see test_units", "look at the key `kilogram_x` of /units/kilogram"):
+        told = [dataclasses.replace(i, text=i.text + "\n" + said) if i.ref.endswith("approver-words") else i for i in items]
+        assert "withheld" in "".join(i.text for i in ctx._withhold_quotes(p.prj, told)), said
+        public = "withheld" not in "".join(i.text for i in ctx._withhold_quotes(p.prj, told, [body]))
+        assert public is ("test_units" not in said), said                    # a test's name is never public
+    assert "withheld" not in "".join(i.text for i in ctx._withhold_quotes(p.prj, items))
     told = [dataclasses.replace(i, text=i.text + body) if i.ref.endswith("approver-words") else i for i in items]
     kept = {i.ref: i.text for i in ctx._withhold_quotes(p.prj, told)}
     assert "withheld" in kept[f"rework/{apr.entity_id}/approver-words"] and body not in "".join(kept.values())
@@ -378,15 +400,21 @@ def _tool(root, tool, **args):
     return TOOLS.run_tool(root, tool, args)
 
 
-def test_core2_03_an_added_line_is_no_lint_finding_and_one_more_odd_indentation_is(tmp_path):
+def test_core2_03_an_added_line_is_no_lint_finding_and_one_that_breaks_the_files_own_indentation_is(tmp_path):
     f = tmp_path / "two.py"
     f.write_text("import os\n\ndef f(x):\n  if x:\n    return os.sep\n  return undefined_before\n")
     assert _tool(tmp_path, "edit", path="two.py", old="import os\n", new="import os\nimport sys\n")["applied"]
     assert _tool(tmp_path, "edit", path="two.py", old="  if x:", new="  if not x:")["applied"]
     assert _tool(tmp_path, "edit", path="two.py", edits=[[1, 0, "# a first line"]])["applied"]
-    before = f.read_bytes()
-    more = _tool(tmp_path, "edit", path="two.py", old="  return undefined_before\n",
+    more = _tool(tmp_path, "edit", path="two.py", old="  return undefined_before\n",       # V-SDD-06: the file's own style
                  new="  return undefined_before\n\ndef g():\n  return 1\n")
+    assert more["applied"], more
+    before = f.read_bytes()
+    odd = _tool(tmp_path, "edit", path="two.py", old="def g():\n  return 1\n", new="def g():\n  return 1\n\ndef h():\n   return 2\n")
+    assert not odd["applied"] and odd["findings"] == [("E111", "return 2")] and f.read_bytes() == before
+    four = tmp_path / "four.py"
+    four.write_text("def f():\n    return 1\n")
+    more = _tool(tmp_path, "edit", path="four.py", edits=[[2, 2, "    return 1\n\n\ndef g():\n  return 1"]])
     assert not more["applied"] and more["findings"] == [("E111", "return 1")]
     name = _tool(tmp_path, "edit", path="two.py", old="return os.sep", new="return undefined_now")
     assert not name["applied"] and name["findings"] == [("F821", "undefined_now")] and f.read_bytes() == before

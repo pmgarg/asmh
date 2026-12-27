@@ -25,8 +25,10 @@ env:
 jobs:
   gate:
     # Owner 2026-12-14 18:59 UTC (no CI twice): a branch push whose branch has an open PR runs nothing here, because
-    # that PR's run tests the same head commit. Job names carry " [push]" on push runs, so a skipped push job can never
-    # stand in for a required check (the required checks come from the PR run). If the lookup fails, the push runs.
+    # that PR's run tests the same head commit. If the lookup fails, the push runs.
+    # P0C-01: only a pull request's run reports the names of the required checks. Every other run (push, dispatch, nightly)
+    # carries its event in the job names: it skips the steps that compare with the base branch (protected paths, lanes), so
+    # its green must never stand in for a required check, also not when a PR gets another base branch.
     # P0EV-02: only an explicit run=false skips the jobs below. GitHub reports a job skipped by its condition as passed
     # to a required check, so a gate job that failed or was lost (no output) must let them run, never skip them. They
     # use !cancelled(), not always(), because always() would also keep a superseded run going; `python` alone is
@@ -49,7 +51,7 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
   baseline-integrity:
-    name: ${{ github.event_name == 'push' && 'baseline-integrity [push]' || 'baseline-integrity' }}
+    name: ${{ github.event_name == 'pull_request' && 'baseline-integrity' || format('baseline-integrity [{0}]', github.event_name) }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
@@ -76,7 +78,7 @@ jobs:
           BASE_BRANCH: ${{ github.base_ref }}
         run: python3 -I -B tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
   python-shard:
-    name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
+    name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name != 'pull_request' && format(' [{0}]', github.event_name) || '') }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # The developer and acceptance suite in 20 parallel shards (owner 2026-12-14 18:14 and 2026-12-22 05:42 UTC: CI wall
@@ -144,7 +146,7 @@ jobs:
             test-results-${{ matrix.shard }}.scenario-hits.json
   python:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
-    name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
+    name: ${{ github.event_name == 'pull_request' && 'python' || format('python [{0}]', github.event_name) }}
     needs: [gate, python-shard]
     if: always() && needs.gate.outputs.run != 'false'
     runs-on: ubuntu-24.04
@@ -153,7 +155,7 @@ jobs:
         env: { RESULT: "${{ needs.python-shard.result }}" }
         run: test "$RESULT" = success
   eval-corpus:
-    name: ${{ github.event_name == 'push' && 'eval-corpus [push]' || 'eval-corpus' }}
+    name: ${{ github.event_name == 'pull_request' && 'eval-corpus' || format('eval-corpus [{0}]', github.event_name) }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
@@ -175,7 +177,7 @@ jobs:
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:
-    name: ${{ github.event_name == 'push' && 'formal [push]' || 'formal' }}
+    name: ${{ github.event_name == 'pull_request' && 'formal' || format('formal [{0}]', github.event_name) }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
@@ -195,7 +197,7 @@ jobs:
         if: always()
         with: { name: formal, path: "formal-*.json" }
   ajv-differential:
-    name: ${{ github.event_name == 'push' && 'ajv-differential [push]' || 'ajv-differential' }}
+    name: ${{ github.event_name == 'pull_request' && 'ajv-differential' || format('ajv-differential [{0}]', github.event_name) }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
@@ -206,7 +208,7 @@ jobs:
       - run: npm ci --prefix tools/ajv_check
       - run: node tools/ajv_check/check.js .
   contract-validator:
-    name: ${{ github.event_name == 'push' && 'contract-validator [push]' || 'contract-validator' }}
+    name: ${{ github.event_name == 'pull_request' && 'contract-validator' || format('contract-validator [{0}]', github.event_name) }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
@@ -221,6 +223,7 @@ jobs:
         if: always()
         with: { name: contract-validator, path: "validator.*" }
   contract-validator-full:
+    name: ${{ format('contract-validator-full ({0}){1}', matrix.shard, github.event_name != 'pull_request' && format(' [{0}]', github.event_name) || '') }}
     # Review 2026-12-12 item 2: a PR into main runs the full validator on GitHub's merge ref (the exact merge result of
     # the PR head with current main); stacked PRs between workstream branches keep the fast checks. Branch protection
     # "require branches to be up to date" keeps that merge result current at promotion.

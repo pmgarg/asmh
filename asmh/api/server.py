@@ -16,7 +16,9 @@ in-process transport the `asmh` CLI uses in tests) goes through. The order is fi
    approval service, requirements service, project lifecycle, run endpoints). Components enforce their own guards;
    the API never decides a state change itself. A component that is not wired fails closed with 503.
 
-Errors are RFC 9457 problem details from `AsmhError.problem()`.
+Errors are RFC 9457 problem details from `AsmhError.problem()`. A success answers with the status and the K5 schema the
+frozen contract names for the operation (decision 11, SEC-08): a core entity as its K5 record (`entity_k5_record`, never the
+controller's bookkeeping such as lease tokens), a list as a JSON array.
 """
 from __future__ import annotations
 
@@ -28,12 +30,13 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Unavailable, ValidationError,
-                           new_id, refusal, thaw)
+                           entity_k5_record, new_id, refusal, thaw)
 from asmh.policy.api import ApiAuthorizer, Authorized, HumanToken, Operation, RunToken, operations
-from asmh.req.api import request_ref_of
+from asmh.req.api import request_ref_for, request_ref_of
 
 PROBLEM_JSON = "application/problem+json"
 CANCEL_RUNNING = ("LEASED", "RUNNING", "VERIFYING")        # K2 T19; any other cancellable state is T18
+EVENTS_PER_ANSWER = 5000        # one events answer; the caller goes on with afterSeq = the last seq it got
 RELEASE_PATHS = re.compile(r"^/v1/projects/\{projectId\}/releases(/|$)")
 
 
@@ -175,9 +178,33 @@ def _created_project(resp: Response) -> str | None:
 
 
 def _view(p) -> dict[str, Any]:
-    if p is None:
-        return {}
-    return {**thaw(p.data), "id": p.entity_id, "state": p.state, "version": p.version}
+    """The K5 record of a core entity (FR-DT-01)."""
+    return entity_k5_record(p.entity_type, p.entity_id, p.state, p.version, p.data)
+
+
+@dataclass(frozen=True)
+class ArtifactType:
+    """A record type a person reads as a K5 artifact (K4 artifacts/{id}): `digest(id, data)` is the digest an artifactRef or
+    an approval of it names; a typed record names the K5 schema `$id` of its content."""
+    kind: str
+    digest: Callable[[str, Mapping[str, Any]], str]
+    schema: str | None = None
+
+
+# what this module writes itself; the plane names the typed records it keeps (component `artifact_types`)
+PROJECT_REQUEST = ArtifactType("PROJECT_REQUEST", lambda rid, data: request_ref_for(rid, data)["digest"])
+
+
+def artifact_record(store: Any, p: Any, kind: ArtifactType, project_id: str) -> dict[str, Any]:
+    """The K5 artifact of a stored record: who made it and when is its first committed version."""
+    first = store.entity_history(p.entity_type, p.entity_id)[0]
+    data = thaw(p.data)
+    out = {"id": p.entity_id, "version": p.version, "project_id": project_id, "data_class": data.get("data_class") or "SPEC",
+           "created_at": first.ts, "created_by": thaw(first.actor), "kind": kind.kind,
+           "artifact_digest": kind.digest(p.entity_id, data),
+           "uri": f"asmh:{project_id}/{p.entity_type.removeprefix('record:')}/{p.entity_id}@{p.version}",
+           "media_type": "application/json"}
+    return {**out, "artifact_schema": kind.schema} if kind.schema else out
 
 
 class ApiApp:
@@ -190,7 +217,8 @@ class ApiApp:
     statements (asmh.sched phase2_statements.Statements; phase 2),
     owner_operations (asmh.sched phase2_owner_ops.OwnerOperations; phase 2, overlay of owner decisions 12 and 13),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
-    trace (callable project_id, query -> dict), trace_validation (callable project_id -> dict).
+    trace (callable project_id, query -> dict), trace_validation (callable project_id -> K5 trace-validation-report; the
+    independent validator is story S2.5.2, phase 2), artifact_types (mapping record type -> ArtifactType).
     """
 
     def __init__(self, *, authorizer: ApiAuthorizer, verify_token: TokenVerifier, components: Mapping[str, Any],
@@ -230,6 +258,9 @@ class ApiApp:
             self.authorizer.match(method, path)
             raise Unauthenticated("missing or unverifiable bearer token")
         auth = self.authorizer.authorize(method, path, token, headers=headers, body=body)
+        unknown = sorted(set(query) - auth.operation.query)
+        if unknown:                                 # a misspelt parameter is told, never ignored
+            raise ValidationError(f"{operation_key(auth.operation)} has no query parameter {', '.join(unknown)}")
         why = phase_refusal(auth.operation)
         if why is not None:
             raise Unavailable(why, disabled=True)
@@ -320,10 +351,10 @@ class ApiApp:
             raise NotFound(f"{machine} {eid} not found in this project")
         return p
 
-    def _list(self, machine: str, project_id: str) -> list[dict[str, Any]]:
+    def _list(self, machine: str, project_id: str) -> list:
         with self.engine.store.read() as u:
             items = [p for p in u.projections.list(machine) if self._project_of(u, p) == project_id]
-        return [_view(p) for p in sorted(items, key=lambda p: p.entity_id)]
+        return sorted(items, key=lambda p: p.entity_id)
 
     def _fire(self, machine: str, eid: str, tid: str, req: Request, *, guard_inputs: Mapping[str, Any] | None = None,
               payload: Mapping[str, Any] | None = None) -> Response:
@@ -350,7 +381,7 @@ class ApiApp:
         if "org_admin" not in getattr(tok, "org_roles", frozenset()):
             mine = set(getattr(tok, "project_roles", {}) or {})
             items = [p for p in items if p.entity_id in mine]
-        return Response(200, {"items": [_view(p) for p in sorted(items, key=lambda p: p.entity_id)]})
+        return Response(200, [_view(p) for p in sorted(items, key=lambda p: p.entity_id)])
 
     def h_get_v1_projects_projectid(self, req: Request) -> Response:
         return Response(200, _view(self._get("project", req.project_id, None)))
@@ -358,13 +389,13 @@ class ApiApp:
     def h_post_v1_projects_projectid_hold(self, req: Request) -> Response:
         p = self._get("project", req.project_id, None)
         self._need("lifecycle").hold(req.project_id, req.body["reason"], actor=req.actor, expected_version=p.version)
-        return Response(202, _view(self._get("project", req.project_id, None)))
+        return Response(200, _view(self._get("project", req.project_id, None)))
 
     def h_post_v1_projects_projectid_release_hold(self, req: Request) -> Response:
         p = self._get("project", req.project_id, None)
         self._need("lifecycle").release_hold(req.project_id, actor=req.actor, expected_version=p.version,
                                              reason=req.body["reason"])
-        return Response(202, _view(self._get("project", req.project_id, None)))
+        return Response(200, _view(self._get("project", req.project_id, None)))
 
     # ------------------------------------------------------------------ requests
     def h_post_v1_projects_projectid_requests(self, req: Request) -> Response:
@@ -373,7 +404,8 @@ class ApiApp:
                 "status": "SUBMITTED", **dict(req.body)}
         self.engine.put_record("project_request", rid, data, project_id=req.project_id, actor=req.actor,
                                idempotency_key=f"api:{req.idempotency_key}")
-        return Response(201, _view(self._get("record:project_request", rid, req.project_id)))
+        return Response(202, artifact_record(self.engine.store, self._get("record:project_request", rid, req.project_id),
+                                             PROJECT_REQUEST, req.project_id))
 
     def h_post_v1_projects_projectid_requests_id_accept(self, req: Request) -> Response:
         r = self._get("record:project_request", req.params["id"], req.project_id)
@@ -405,13 +437,13 @@ class ApiApp:
                                                                 "comment": req.body.get("comment", "")},
                                project_id=req.project_id, actor=req.actor, expected_version=r.version,
                                idempotency_key=f"api:{req.idempotency_key}:record", then=start)
-        return Response(202, _view(self._get("project", req.project_id, req.project_id)))
+        return Response(200, _view(self._get("project", req.project_id, req.project_id)))
 
     # ------------------------------------------------------------------ requirements and spec
     def h_get_v1_projects_projectid_requirements(self, req: Request) -> Response:
         items = self._list("requirement", req.project_id)
-        superseded = {i.get("supersedes") for i in items if i.get("supersedes")}
-        return Response(200, {"items": [i for i in items if i["id"] not in superseded]})
+        superseded = {p.data.get("supersedes") for p in items if p.data.get("supersedes")}
+        return Response(200, [_view(p) for p in items if p.entity_id not in superseded])
 
     def h_get_v1_projects_projectid_requirements_id_versions_version(self, req: Request) -> Response:
         p = self._get("requirement", req.params["id"], req.project_id)
@@ -424,20 +456,25 @@ class ApiApp:
         report each requirement links, and the BLOCKING-ambiguity check reads that RECORDED report (resolved by the
         service, as for the evaluation operator), never the reference itself (cp22 F-runtime-01)."""
         svc = self._need("requirements")
-        out = []
         for ref in req.body["requirement_versions"]:
             p = self._get("requirement", ref["id"], req.project_id)
             if p.data.get("version") != ref.get("version"):
                 raise Conflict(f"requirement {ref['id']} is at version {p.data.get('version')}, not {ref.get('version')}")
             # the review of the CURRENT content (FR-RQ-07); Q01 runs as the service, the owner may grant
-            out.append(svc.submit_attached_spec(ref["id"], actor=req.actor, version=ref.get("version"),
-                                                report_ref=req.body["elicitation_report"],
-                                                idempotency_key=f"api:{req.idempotency_key}:{ref['id']}"))
-        return Response(202, {"approval_requests": out})
+            svc.submit_attached_spec(ref["id"], actor=req.actor, version=ref.get("version"),
+                                     report_ref=req.body["elicitation_report"],
+                                     idempotency_key=f"api:{req.idempotency_key}:{ref['id']}")
+        # K4 answers with ONE approval; each requirement version has its own, the others are in approvals (list)
+        first = req.body["requirement_versions"][0]["id"]
+        asks = [a for a in self._list("approval", req.project_id) if a.state == "REQUESTED" and a.data.get("kind") == "SPEC"
+                and thaw(a.data).get("subject") == {"type": "requirement", "id": first}]
+        if not asks:                                            # decided or replaced since: never an invented record
+            raise Conflict(f"requirement {first} was submitted; its SPEC approval is no longer open")
+        return Response(200, _view(max(asks, key=lambda a: a.last_seq)))
 
     # ------------------------------------------------------------------ tasks and runs
     def h_get_v1_projects_projectid_tasks(self, req: Request) -> Response:
-        return Response(200, {"items": self._list("task", req.project_id)})
+        return Response(200, [_view(p) for p in self._list("task", req.project_id)])
 
     def h_get_v1_projects_projectid_tasks_id(self, req: Request) -> Response:
         return Response(200, _view(self._get("task", req.params["id"], req.project_id)))
@@ -475,25 +512,25 @@ class ApiApp:
 
     # ------------------------------------------------------------------ approvals, verification, intents
     def h_get_v1_projects_projectid_approvals(self, req: Request) -> Response:
-        return Response(200, {"items": self._list("approval", req.project_id) + self._list("waiver", req.project_id)})
+        return Response(200, [_view(p) for m in ("approval", "waiver") for p in self._list(m, req.project_id)])
 
     def h_post_v1_projects_projectid_approvals_id_grant(self, req: Request) -> Response:
         svc = self._need("approvals")
         self._get("approval", req.params["id"], req.project_id)
         svc.grant(req.params["id"], req.actor, req.body["expected_binds_digest"],
                   acknowledged_assumptions=req.body.get("acknowledged_assumptions", ()))
-        return Response(202, svc.record(req.params["id"]))
+        return Response(200, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_approvals_id_deny(self, req: Request) -> Response:
         svc = self._need("approvals")
         self._get("approval", req.params["id"], req.project_id)
         svc.deny(req.params["id"], req.actor, notes=req.body["reason"])
-        return Response(202, svc.record(req.params["id"]))
+        return Response(200, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_verification_jobs_id_human_decision(self, req: Request) -> Response:
         decide = self._need("verification")                      # unwired: 503 (fail closed)
         self._get("task", req.params["id"], req.project_id)     # the job of THIS project (404 otherwise)
-        return Response(202, decide(req.params["id"], req.body["verdict"], req.body["rationale"], req.actor))
+        return Response(200, decide(req.params["id"], req.body["verdict"], req.body["rationale"], req.actor))
 
     # ------------------------------------------------------------------ threat models (CR-0040 K4 overlay)
     def h_post_v1_projects_projectid_threat_models(self, req: Request) -> Response:
@@ -552,7 +589,10 @@ class ApiApp:
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         resolve = self._need("intents")                          # unwired: 503 (fail closed)
         self._get("side_effect_intent", req.params["id"], req.project_id)       # an intent of THIS project (404 otherwise)
-        return Response(202, resolve(req.params["id"], dict(req.body), req.actor))
+        ask = resolve(req.params["id"], dict(req.body), req.actor)
+        if not ask:                                             # settled earlier, and its approval is no longer in force
+            raise Conflict(f"intent {req.params['id']} has no approval in force: it was resolved before")
+        return Response(200, _view(self._get("approval", ask["id"], req.project_id)))
 
     # ------------------------------------------------------------------ evidence, artifacts, trace, events
     def h_get_v1_projects_projectid_evidence_id(self, req: Request) -> Response:
@@ -560,12 +600,13 @@ class ApiApp:
 
     def h_get_v1_projects_projectid_artifacts_id(self, req: Request) -> Response:
         aid = req.params["id"]
-        for machine in ("artifact", "record:project_request"):
+        types = {"record:project_request": PROJECT_REQUEST, **self.c.get("artifact_types", {})}
+        for machine, kind in types.items():
             with self.engine.store.read() as u:
                 p = u.projections.get(machine, aid)
                 owner = None if p is None else self._project_of(u, p)
             if p is not None and owner == req.project_id:
-                return Response(200, _view(p))
+                return Response(200, artifact_record(self.engine.store, p, kind, req.project_id))
         said = self.c.get("statements")                 # S2.8.3: the regression scenario a reviewer decides
         view = None if said is None else said.scenario(req.project_id, aid, req.actor)
         if view is not None:
@@ -576,14 +617,19 @@ class ApiApp:
         return Response(200, self._need("trace")(req.project_id, dict(req.query)))
 
     def h_get_v1_projects_projectid_trace_validation(self, req: Request) -> Response:
-        return Response(200, self._need("trace_validation")(req.project_id))
+        report = self.c.get("trace_validation")
+        if report is None:
+            raise Unavailable("the independent trace validation report comes with story S2.5.2 (FR-DT-05, phase 2); until then "
+                              "the P10 guard checks the validated links, and `trace` shows them", disabled=True)
+        return Response(200, report(req.project_id))
 
     def h_get_v1_projects_projectid_events(self, req: Request) -> Response:
-        after = int(req.query.get("after", 0) or 0)
-        limit = min(int(req.query.get("limit", 500) or 500), 5000)
+        after = req.query.get("afterSeq", "0")
+        if not re.fullmatch(r"[0-9]{1,18}", after):
+            raise ValidationError("afterSeq is the seq of the last event already read (an integer)")
         with self.engine.store.read() as u:
-            evs = u.events.since(after, project_id=req.project_id, limit=limit)
-        return Response(200, {"items": [e.as_dict() for e in evs]})
+            evs = u.events.since(int(after), project_id=req.project_id, limit=EVENTS_PER_ANSWER)
+        return Response(200, [e.as_dict() for e in evs])
 
     # ------------------------------------------------------------------ run endpoints (B2)
     def _run(self, req: Request, endpoint: str) -> Response:
@@ -608,5 +654,5 @@ class ApiApp:
         return self._run(req, "result")
 
 
-__all__ = ["ApiApp", "IdempotencyCache", "Request", "Response", "StoreIdempotencyCache", "TokenVerifier", "Unauthenticated", "human_operations",
+__all__ = ["ApiApp", "ArtifactType", "IdempotencyCache", "Request", "Response", "StoreIdempotencyCache", "TokenVerifier", "Unauthenticated", "human_operations",
            "operation_key", "phase_refusal"]

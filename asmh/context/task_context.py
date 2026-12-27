@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
@@ -626,6 +627,50 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
     return out
 
 
+# V-SDD-04: a person who saw a protected test writes about it in other words than its lines. Their words are compared by
+# token and by value. What an APPROVED requirement holds is public, and so are these, which any test or product holds.
+_TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
+_STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+_COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
+QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
+
+
+def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[str] = ()) -> bool:
+    """Whether a person's words tell something of the protected material that no approved requirement says: QUOTED_TOKENS
+    tokens of one protected line in a row (whatever the quotation marks, case or line breaks), the name of a protected test,
+    or a value of it. A value is a number or string literal of three characters or more that is no plain word; a plain word
+    counts when the words put it in quotation marks, and a shorter value when the words speak of a test."""
+    def tokens(x: str) -> list[str]:
+        return [t.lower() for t in _TOKEN.findall(x)]
+
+    def grams(ts: list[str]) -> set[tuple]:
+        return {tuple(ts[i:i + QUOTED_TOKENS]) for i in range(len(ts) - QUOTED_TOKENS + 1)}
+    said, pub = tokens(words), "\n".join(public)
+    known, open_text = set(tokens(pub)), pub.lower()
+    low, quoted = words.lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
+    about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in said)
+    mine, open_grams = grams(said), grams(tokens(pub))
+    for item in protected:
+        text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
+        for line in text.splitlines():
+            if (grams(tokens(line)) - open_grams) & mine:
+                return True
+        if any(n.lower() in said for n in re.findall(r"\bdef\s+(test_\w+)", text)):
+            return True
+        bare = _STRING.sub(" ", text)
+        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known:
+            if n in said and (len(n) >= 3 or about_a_test):
+                return True
+        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES:
+            if not s or s in open_text:
+                continue
+            if s in quoted and (len(s) >= 3 or about_a_test):
+                return True
+            if len(s) >= 3 and not s.isalpha() and _TOKEN.search(s) and re.search(rf"(?<!\w){re.escape(s)}(?!\w)", low):
+                return True
+    return False
+
+
 # C4 (checkpoint 14): the protected-input inventory every worker context is checked against. Each source must be
 # composed (a source with nothing in it is composed as returning nothing); a missing one fails closed.
 PROTECTED_INPUTS = ("protected_tests", "qa_reference_criteria", "grader_material")
@@ -1003,7 +1048,7 @@ class TaskContext:
                 items += [CandidateItem("RESEARCH_NOTE", ref, text, "SPEC", pinned=True) for ref, text in self.research_findings(task)]
             if kind != "VERIFICATION_JOB":
                 items += self._owner_answers(u, pid, kind, task)
-            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task))
+            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task), self._approved_text(u, pid))
             items += rework
             items += self._id_references(u, run, task, role, kind)
             if kind == "ELICITATION":
@@ -1053,6 +1098,25 @@ class TaskContext:
                                          pinned=True))
         return out
 
+    @staticmethod
+    def _approved_text(u, pid: str) -> list[str]:
+        """What the project's APPROVED requirements say: the only text that makes a protected test's words public."""
+        keys = ("title", "statement", "target", "acceptance_criteria", "criteria", "prohibitions", "clarifications")
+        return [_json({k: thaw(p.data).get(k) for k in keys if p.data.get(k)}) for p in u.projections.list("requirement")
+                if p.data.get("project_id") == pid and p.state == "APPROVED"]
+
+    def _protected(self, pid: str) -> list[str | bytes]:
+        """Every protected text of the project (``protected_of``), and the record of what this scan read (``last_scan``)."""
+        srcs = getattr(self.protected_of, "sources", None)
+        if srcs is None:
+            self.last_scan = {"project_id": pid, "inventory": None}
+            return list(self.protected_of(pid) or ())
+        got = srcs(pid)                          # the plane's inventory: one read, and a record of what was checked
+        self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
+                                                           for k, v in got.items()},
+                          "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
+        return [x for v in got.values() for x in v]
+
     def _refuse_leaks(self, pid: str, items: Sequence[CandidateItem]) -> None:
         """Fail closed when any item carries protected material (`protected_of(project)`: D's protected test bodies,
         QA reference criteria, hidden grader data; plane_protected_of builds it from the plane). Checkpoint 13 C4: the
@@ -1061,16 +1125,7 @@ class TaskContext:
             raise PolicyDenied(f"no protected-source port composed for project {pid}: a worker context is built only "
                                "after it is checked for protected test, reference-criterion and grader material "
                                "(C4, SR-15)")
-        srcs = getattr(self.protected_of, "sources", None)
-        if srcs is not None:                     # the plane's inventory: one read, and a record of what was checked
-            got = srcs(pid)
-            self.last_scan = {"project_id": pid, "inventory": {k: {"count": len(v), "digest": _digest(v)}
-                                                               for k, v in got.items()},
-                              "binding": dict(getattr(self.protected_of, "binding", {}).get(pid) or {})}
-            protected = [x for v in got.values() for x in v]
-        else:
-            self.last_scan = {"project_id": pid, "inventory": None}
-            protected = list(self.protected_of(pid) or ())
+        protected = self._protected(pid)
         if not protected:
             return
         # public = what an APPROVED requirement itself says (a test shares its criterion's words); never the request
@@ -1524,7 +1579,19 @@ class TaskContext:
         lines += [f"- {c}: {texts.get(c) or '(see the requirement items)'}" for c in sorted(failing)]
         key = str(reports[-1].get("id"))[-16:]
         return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",
-                              pinned=True)]
+                              pinned=True), *self._source_review_words(u, pid, failing)]
+
+    def _source_review_words(self, u, pid: str, failing: set[str]) -> list[CandidateItem]:
+        """What the person wrote who failed the newest source review of a criterion that failed (HumanJudgedReview)."""
+        last: dict[str, tuple] = {}
+        for r in u.projections.list("record:judged_review"):
+            d = r.data
+            if d.get("project_id") == pid and d.get("status") == "DECIDED" and failing & set(d.get("criteria") or ()):
+                a = u.projections.get("approval", str(d.get("approval")))
+                if a is not None:
+                    check = str(d.get("check"))
+                    last[check] = max(last.get(check, ("", "", None)), (str(a.data.get("created_at")), a.entity_id, a), key=lambda x: x[:2])
+        return [i for check, (_, _, a) in sorted(last.items()) for i in self._denial_notes(a, of=f"the source review {check}")]
 
     @staticmethod
     def _other_architecture(u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
@@ -1645,16 +1712,19 @@ class TaskContext:
                               f"Why {by.get('id')} DENIED approval {apr.entity_id}{f' of {of}' if of else ''}, in their own words. Resolve what "
                               f"they ask for; every rule of this task still applies:\n{words}", "SPEC", pinned=True)]
 
-    def _withhold_quotes(self, pid: str, items: list[CandidateItem]) -> list[CandidateItem]:
-        """An approver's words that quote protected material are replaced by a line that says so: before the scan of the
-        whole context, which refuses it (a refused context would stop the rework for good)."""
+    def _withhold_quotes(self, pid: str, items: list[CandidateItem], public: Sequence[str] = ()) -> list[CandidateItem]:
+        """An approver's words that quote protected material, or tell a value or name only it holds (V-SDD-04,
+        ``words_reveal``), are replaced by a line that says so: before the scan of the
+        whole context, which refuses it (a refused context would stop the rework for good). `public`: the approved text."""
         out = []
         for i in items:
             if i.ref.endswith(DENIAL_NOTES):
                 try:
                     self._refuse_leaks(pid, [i])
+                    if words_reveal(i.text.split("\n", 1)[-1], self._protected(pid), public):
+                        raise PolicyDenied("the words tell what a protected test holds")
                 except PolicyDenied:
-                    i = dataclasses.replace(i, text="The approver's words on this denial quote protected test material and are "
+                    i = dataclasses.replace(i, text="The approver's words on this denial tell what a protected test holds and are "
                                                     "withheld. Check your work against every criterion in your inputs.")
             out.append(i)
         return out

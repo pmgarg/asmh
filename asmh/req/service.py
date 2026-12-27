@@ -1156,7 +1156,7 @@ class RequirementsService:
                 if want == "GRANTED":
                     self.approvals.grant(ask, who, a.data["binds_digest"])
                 else:
-                    self.approvals.deny(ask, who)
+                    self.approvals.deny(ask, who, notes=str(rec.get("notes") or ""))
             except AsmhError as exc:
                 if not self._decided_by(ask, want, who):
                     return self._settle_failed(project_id, rid, key, [f"REVIEW {ask}: {exc}"])
@@ -1182,7 +1182,7 @@ class RequirementsService:
                     if not own:          # returned with its set: nothing of its own to revise (spec_denial skips it)
                         self._put("requirement", q.entity_id, {"returned_with_set": rid},
                                   "returned with its requirement set (requirement review DEFECTS)")
-                    self.approvals.deny(spec, who)
+                    self.approvals.deny(spec, who, notes=str(rec.get("notes") or ""))
                     out.append(f"denied SPEC {spec} of {q.entity_id} by {who.get('id')}: "
                                + (f"requirement-quality defects {own[:4]} (Q03: back to DRAFT for revision)" if own
                                   else "returned with its set (no defect of its own; resubmitted with the revised "

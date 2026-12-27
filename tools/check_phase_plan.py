@@ -281,6 +281,12 @@ def _trees(pattern_refs: list[str]) -> dict[str, dict[str, str]]:
 GOVERNANCE_LINE = "origin/governance/phase1-controls"       # where approved governance changes are merged
 
 
+def _line() -> list[str]:
+    """P0C-02: the merged governance line alone decides what a protected path may hold. Any other governance/* branch is a
+    proposal: only the line and main are protected on the host, so the builder can push such a branch himself."""
+    return [r for r in _origin_refs(("governance/",)) if r == GOVERNANCE_LINE]
+
+
 def _origin_refs(prefixes: tuple[str, ...]) -> list[str]:
     r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short)", *[f"refs/remotes/origin/{p}" for p in prefixes]],
                        cwd=ROOT, capture_output=True, text=True)
@@ -304,7 +310,7 @@ def file_owners(plan: dict, f: str) -> set[str]:
 
 def integration_errors(plan: dict, changes, base: str | None, head: str | None) -> list[str]:
     ws_refs = [r for r in _origin_refs(("phase1/",)) if r != f"origin/{plan.get('integration_branch')}"]
-    gov_refs = _origin_refs(("governance/",))
+    gov_refs = _line()
     if not ws_refs:
         return ["integration: no workstream branch tips are available to compare with (fail closed; fetch them)"]
     trees = _trees(ws_refs + gov_refs + ([head] if head else []))
@@ -343,7 +349,7 @@ def integration_ledger_errors(plan, before, after, by_ref, authors) -> list[str]
     gov = [v for r, v in by_ref.items() if r.startswith("origin/governance/")]
     for group in ("risks", "phase_reviews", "baseline"):
         if after.get(group) != before.get(group) and not any(v.get(group) == after.get(group) for v in gov):
-            errs.append(f"integration ledger: {group} as on no governance branch")
+            errs.append(f"integration ledger: {group} differs from the merged governance line")
     owner = {s: v["ws"] for s, v in plan["stories"].items()}
     rank = {s: i for i, s in enumerate(("NOT_STARTED", "BLOCKED", "DEFERRED", "IN_PROGRESS", "IMPLEMENTED",
                                         "CANDIDATE_READY", "ACCEPTED"))}
@@ -394,33 +400,17 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
 
 
 def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
-    """Rule 5b (SW4-06): on a branch in no lane, a protected path is as on a governance branch, exactly. V-IA-06: as on the
-    current governance line (GOVERNANCE_LINE), or as on a governance branch whose version was made on top of the line's latest
-    change of that file: an old copy that some earlier governance branch still holds is not a current decision of the owner."""
+    """Rule 5b (SW4-06): on a branch in no lane, a protected path is exactly as on the merged governance line (GOVERNANCE_LINE).
+    V-IA-06: an old copy that some earlier governance branch still holds is not a current decision of the owner. P0C-02: nor is
+    a governance branch that was never merged; merge it first."""
     hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
     if not hit:
         return []
-    refs = _origin_refs(("governance/",))
-    trees = _trees(refs + ([head] if head else []))
-    here = trees.get(head, {}) if head else {}
-
-    def current(f: str) -> bool:
-        same = [r for r in refs if trees.get(r, {}).get(f) == here[f]]
-        return GOVERNANCE_LINE in same or any(_built_on_line(r, f) for r in same)
-    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the governance line "
-            f"and from every governance branch made on top of it; change it on a governance/* branch for the owner to review"
-            for f in hit if here.get(f) is None or not current(f)]                                  # a deletion never
-
-
-def _built_on_line(ref: str, f: str) -> bool:
-    """Whether `ref` contains the governance line's latest change of `f`. No line, or a history cut short: False."""
-    last = subprocess.run(["git", "log", "-1", "--format=%H", GOVERNANCE_LINE, "--", f], cwd=ROOT, capture_output=True, text=True)
-    commit = last.stdout.strip()
-    if last.returncode != 0:
-        return False
-    if not commit:                                   # a file the line never had: any governance branch may introduce it
-        return True
-    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=ROOT, capture_output=True).returncode == 0
+    trees = _trees(_line() + ([head] if head else []))
+    here, line = trees.get(head, {}) if head else {}, trees.get(GOVERNANCE_LINE, {})
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from the merged governance "
+            f"line; change it on a governance/* branch, have the owner merge that, then take its copy"
+            for f in hit if here.get(f) is None or here[f] != line.get(f)]                          # a deletion never
 
 
 def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None,

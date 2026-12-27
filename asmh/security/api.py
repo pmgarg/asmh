@@ -111,10 +111,10 @@ from asmh.security.dep_install import (ClosureAdmission, EngineDependencyAdmissi
                                        InstallReport, bind_closure, install_admitted)
 from asmh.security.agent_vm import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA256,  # noqa: F401,E402
                                     ISOLATION_CLASS, KERNEL_SHA256, IsolationRecorder, MicrovmRuntime,
-                                    MicrovmSandboxBackend, isolation_problems)
+                                    MicrovmSandboxBackend, TRIAL_STOPPED, isolation_problems)
 
 __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS", "KERNEL_SHA256",
-            "IsolationRecorder", "MicrovmRuntime", "MicrovmSandboxBackend", "isolation_problems"]
+            "IsolationRecorder", "MicrovmRuntime", "MicrovmSandboxBackend", "TRIAL_STOPPED", "isolation_problems"]
 from asmh.security.dep_controller import (FOREIGN_MANIFESTS, DependencyController, DependencyOutcome,  # noqa: F401,E402
                                          PypiRegistry, foreign_manifest)
 from asmh.security.source_archives import GITHUB, VIEW_RECORD, GithubArchives, SourceArchiveController  # noqa: F401,E402

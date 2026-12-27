@@ -178,7 +178,7 @@ def test_signed_cli_channel_end_to_end(p, keys, tmp_path):
     resp = app.handle("POST", f"/v1/projects/{p.prj}/approvals/{spec}:grant",
                       headers={"Authorization": f"Bearer {ROOT_TOKEN}", "Idempotency-Key": "grant-spec-1"},
                       body={"expected_binds_digest": p.proj("approval", spec).data["binds_digest"]})
-    assert resp.status == 202, resp.body
+    assert resp.status == 200, resp.body
     p.cp.triggers.advance(p.prj)
     assert p.state("requirement", rid) == "APPROVED"
     with p.store.read() as u:

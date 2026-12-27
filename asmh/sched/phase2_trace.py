@@ -37,7 +37,7 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.repo.api import git_text, language_symbols
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK, compilation_of
@@ -581,6 +581,18 @@ class TraceControl:
         if d.get("facts") != self.baseline_digest(view, pid):
             return None, "the trace validation report is for older requirements or an older design"
         return d, None
+
+    def latest_report(self, project_id: str) -> dict[str, Any]:
+        """K4 GET trace/validation: the validator's report of the integrated product as it is now. An older or altered one, or one that is
+        not the validator's, is none (404 with the reason)."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            base = self._baseline(view, project_id)
+            d, why = self._validated_report(view, project_id, base)
+            why = why or provenance_problem(view, REPORT, derived("art", REPORT, project_id, base["commit"]), VERIFIER)
+        if why:
+            raise NotFound(why)
+        return d["report"]
 
     def p10_problems(self, view: Any, pid: str) -> list[str]:
         base = self._baseline(view, pid)
