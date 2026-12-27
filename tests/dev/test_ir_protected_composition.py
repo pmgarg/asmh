@@ -451,6 +451,70 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
         drive(None)
 
 
+@pytest.mark.parametrize("driver", ["paid", "free"])
+def test_a_trial_that_has_spent_most_of_its_budget_is_resumed(services, tmp_path, monkeypatch, qualified, driver, runner_key_file):  # noqa: F811
+    """V-P1B-01: both drivers as the workflow starts a resume (ASMH_MODEL_BUDGET_USD is what the trial has left), with the real services."""
+    from asmh.evals import replay_gate as RG
+    from tests.dev import kvm_real_protected_e05 as E, owner_policy, owner_protocol
+    from tests.dev.test_cp20_trial_identity import suspended
+    monkeypatch.setenv("ASMH_TOOL_CACHE", str(cache_dir()))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("ASMH_MODEL_KEY_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for k, v in {"ASMH_BENCH_ARTEFACTS": str(tmp_path), "ASMH_TRIAL_ROOTFS": str(tmp_path / "r"), "ASMH_RUN_STATE_ROOT": str(tmp_path / "rs")}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)
+    monkeypatch.setattr(owner_policy, "owner_signed_policy", lambda: (None, None, {}))
+    signed_for = []
+    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda run: signed_for.append(run.budget_usd) or SimpleNamespace(
+        record=Z.signed_for(run.reservation)))
+    for name in ("_governance_register", "require_protected_runner", "require_product_vm"):
+        monkeypatch.setattr(K, name, lambda *a, **kw: None)
+    monkeypatch.setattr(K, "model_prices", lambda: {Z.MODEL: Price(**Z.PRICE)})
+    for where in (PC, E):
+        monkeypatch.setattr(where, "with_deployed_keys", lambda use: None)
+    monkeypatch.setattr(E, "acceptance_for", lambda reservation: {"name": "E05"})
+    monkeypatch.setattr(PC, "require_sandbox_proof", lambda c: {})
+    monkeypatch.setattr(PC, "demonstrate_boundaries", lambda: {})
+    monkeypatch.setattr(zones, "separation_problems", lambda *a, **kw: [])
+    monkeypatch.setattr(services.controller.executor, "identity", lambda: {"isolation": "MICROVM"}, raising=False)
+    services.controller.qa_signers = tmp_path / "qa.json"
+
+    class Opened(Exception):
+        pass
+
+    def opened(**kw):
+        raise Opened(kw["budget"])
+    monkeypatch.setattr(K, "drive_trial", opened)
+    broker = Z.start_broker(services.path, lambda *a: None)
+    broker.upstream = "api.anthropic.com:443"
+
+    def start(name, allowance):
+        monkeypatch.setenv("ASMH_LEDGER_RUN", f"{name}-resume-1")
+        monkeypatch.setenv("ASMH_MODEL_BUDGET_USD", repr(allowance))
+        if driver == "paid":
+            K._drive(None, None, None, None, tmp_path, monkeypatch, "pi", acceptance={"name": "E07"})
+        else:
+            E.test_one_protected_free_trial_in_microvms(None, None, None, None, tmp_path, "pi", monkeypatch)
+    try:
+        broker.book.total = 100.0
+        for n, spent in enumerate((0.0, 1.5, 2.5, 4.0, 4.9)):
+            name = f"reservation:t{n}"
+            suspended(K.run_state(name), budget=5.0, charged=spent, reservation=name)
+            broker.book.open(name, 5.0)
+            broker.book.settle(name, broker.book.reserve(name, spent, "s1"), spent)
+            with pytest.raises(Opened, match=str(round(5.0 - spent, 6))):
+                start(name, round(5.0 - spent, 6))
+            assert broker.book._rows[name]["limit"] == 5.0
+        assert signed_for == [5.0] * 5
+        with pytest.raises(PolicyDenied, match="leave USD 0.1000 .* wants USD 0.5: start it again with a budget of at most USD 0.10"):
+            start("reservation:t4", 0.5)                                   # the broker knows of more than the trial does
+        with pytest.raises(Opened):                                        # and the way on that the refusal names
+            start("reservation:t4", 0.09)
+    finally:
+        broker.close()
+
+
 def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     good = {"evidence_signing": {"mode": PC.DEPLOYED, "project_id": PRJ,
                                  "keys": [{"identity": PC.CONTROLLER, "project_id": PRJ, "keyid": "k", "status": "ACTIVE"}],
@@ -508,7 +572,7 @@ def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
 
     from tests.dev import kvm_real_protected_e05 as E
     text = inspect.getsource(E.test_one_protected_free_trial_in_microvms)
-    assert text.index("owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), budget,") < text.index("K.drive_trial(")
+    assert text.index("owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), whole,") < text.index("K.drive_trial(")
     assert "protocol=protocol" in text and "data_protection_required=True" in text          # the second: owner_only admission
 
 

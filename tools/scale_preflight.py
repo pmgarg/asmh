@@ -9,7 +9,9 @@ Prints sizes, counts, statuses and reasons only, never a prompt or bundle (this 
 then one FINDING line per recorded finding. Exit status: pytest's (a size failure stops the paid run); with
 --strict, also 1 when any finding is recorded, and 2 unless ASMH_MODEL_ID and ASMH_MODEL_BUDGET_USD are both set
 (the paid run's gate: .github/workflows/real-model-trial.yml runs it with --strict before the paid step, fed the
-dispatch's model and budget).
+dispatch's model, what this generation may spend, and as ASMH_TRIAL_BUDGET_USD the whole trial's budget: a task has 60% of
+that one in every generation, so a resume is measured by it (V-P1B-05). A rest that no longer holds the dearest first call is a
+NOTE, not a finding: a trial that only waited for a person needs no agent run.
 
   python tools/scale_preflight.py [--report PATH] [--strict] [-- PYTEST_ARGS...]
       (ASMH_MODEL_ID and ASMH_MODEL_BUDGET_USD name the paid run's model and budget; defaults claude-haiku-5-5, 10)
@@ -52,6 +54,16 @@ def findings(report: dict) -> list[str]:
     return out
 
 
+def notes(report: dict) -> list[str]:
+    """What the person should know about a resume that is not refused for it."""
+    fc = (report.get("boundaries") or {}).get("first_call_reservation") or {}
+    rest, most = fc.get("allowance_usd"), fc.get("max_usd")
+    if rest is None or most is None or most <= rest:
+        return []
+    return [f"USD {rest} of the trial's budget is left, and the dearest first call of an agent run reserves up to USD {most}: such a run is "
+            "refused BUDGET_EXHAUSTED; what needs no agent run goes on"]
+
+
 def public_summary(report: dict) -> dict:
     """Numbers and statuses only."""
     keep = ("bundle_bytes", "items", "cut_items", "python_repr_items", "prompt_bytes", "config_bytes",
@@ -86,6 +98,15 @@ def main(argv=None) -> int:
         print(f"SCALE PREFLIGHT: FAIL: --strict needs the paid run's {' and '.join(unset)} (the dispatch's model and "
               f"budget): no paid run")
         return 2
+    if strict and os.environ.get("ASMH_TRIAL_BUDGET_USD"):
+        try:
+            whole, rest = float(os.environ["ASMH_TRIAL_BUDGET_USD"]), float(os.environ["ASMH_MODEL_BUDGET_USD"])
+            wrong = not 0 < rest <= whole < float("inf")
+        except ValueError:
+            wrong = True
+        if wrong:
+            print("SCALE PREFLIGHT: FAIL: ASMH_TRIAL_BUDGET_USD is not a budget that holds this generation's ASMH_MODEL_BUDGET_USD: no paid run")
+            return 2
     if report is None:
         report = Path(tempfile.mkdtemp(prefix="asmh-scale-")) / "scale-preflight.json"
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +124,8 @@ def main(argv=None) -> int:
     found = findings(data)
     for line in found:
         print(f"FINDING: {line}")
+    for line in notes(data):
+        print(f"NOTE: {line}")
     if rc != 0:
         print(f"SCALE PREFLIGHT: FAIL: a size boundary failed (pytest exit {rc}, {took} s): no paid run")
         return rc
