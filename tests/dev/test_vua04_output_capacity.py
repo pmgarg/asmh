@@ -90,7 +90,10 @@ WEAK = {
 
 
 def _said(source):
-    return not_exceeded(ast.parse(HEAD + source + ASSERT), output_capacities("HTTP 200 and the list has at most 20 notes"))
+    """(what is sent back, what is asked of the reviewer). Since V-ZD-01 only one plain form passes without a question
+    (tests/dev/test_vzd01_plain_form.py); these forms do not have it."""
+    asked: list[str] = []
+    return not_exceeded(ast.parse(HEAD + source + ASSERT), output_capacities("HTTP 200 and the list has at most 20 notes"), asked), asked
 
 
 @pytest.mark.parametrize("then", CAPS)
@@ -104,29 +107,29 @@ def test_when_a_result_holds_is_no_capacity(then):
 
 
 @pytest.mark.parametrize("shape", HONEST)
-def test_an_honest_test_that_makes_25_is_accepted(shape):
-    assert _said(HONEST[shape]) == []
+def test_an_honest_test_that_makes_25_is_never_sent_back(shape):
+    refused, asked = _said(HONEST[shape])
+    assert refused == [] and len(asked) == 1
 
 
 @pytest.mark.parametrize("shape", [k for k in HONEST if "25" in HONEST[k] or "extra" in HONEST[k]])
-def test_the_same_shape_with_20_is_sent_back(shape):
+def test_the_same_shape_with_20_never_passes_without_a_question(shape):
     low = HONEST[shape].replace("i > 25", "i >= 20").replace("25", "20").replace("= 20, 5", "= 15, 5")
-    assert _said(low)
+    assert any(_said(low))
 
 
 @pytest.mark.parametrize("shape", WEAK)
-def test_a_test_that_makes_no_more_than_the_bound_is_sent_back(shape):
-    assert _said(WEAK[shape])
+def test_a_test_that_makes_no_more_than_the_bound_never_passes_without_a_question(shape):
+    assert any(_said(WEAK[shape]))
 
 
 @pytest.mark.parametrize("source", [
     "from helpers import titles\ndef test_a():\n    for t in titles(): call('POST','/notes',{'t':t})\n",
     "@pytest.fixture\ndef mk(request):\n    def _m(rows):\n        for r in rows: call('POST','/notes',r)\n    return _m\ndef test_a(mk):\n    mk(DATA)\n"])
 def test_an_amount_the_file_does_not_state_is_left_to_the_review(source):
-    unread = []
-    assert not_exceeded(ast.parse(HEAD + source + ASSERT), output_capacities("the list has at most 20 notes"), unread) == []
-    assert "how often" in unread[0]
+    refused, asked = _said(source)
+    assert refused == [] and "not certain" in asked[0]
 
 
 def test_a_function_that_calls_itself_in_a_circle_is_read():
-    assert _said("def a(n):\n    b(n)\ndef b(n):\n    a(n)\n    call('POST','/notes',{'t':n})\ndef test_a():\n    a(3)\n")
+    assert any(_said("def a(n):\n    b(n)\ndef b(n):\n    a(n)\n    call('POST','/notes',{'t':n})\ndef test_a():\n    a(3)\n"))

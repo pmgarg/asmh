@@ -552,8 +552,8 @@ def _analysis_problem(analysis: Any) -> str:
             return "the analysis does not say whether it left a question for the review of the test"
         if not asked:
             return ""
-        # V-YA-01: each question says how a test is written that leaves none
-        how = {"write the number in the test itself, for example `for i in range(21)`, so that the amount can be read" if str(q).startswith("capacity:") else
+        # V-YA-01, V-ZD-02: each question says how a test is written that leaves none
+        how = {"send the test in the form that the question about the bound names" if str(q).startswith("capacity:") else
                "assert each value directly in the test function, `assert answer == value`, not through an object that collects results": 0 for q in asked}
         return f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: {'; and '.join(how)}"
     failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
