@@ -505,10 +505,13 @@ class Scheduler:
 
     def _ends(self, t, moved: dict[str, list[str]]) -> bool:
         """Whether this task needs no further run (asmh.sched.accepted_work); it is cancelled then, with the reason on it. What T12 would
-        have asked about the lost run is asked first: while a person decides it neither ends nor runs, after their no it runs again."""
+        have asked about the lost run is asked first: while a person decides it neither ends nor runs, after their no it runs again, but for
+        a planner that a later one has replaced meanwhile (V-UBB-02: two planners could plan the same build twice)."""
         with self.engine.store.read() as u:
             why = accepted_work(ReadView(u), t)
         stands = why is not None and (self.run_stands is None or self.run_stands(t.entity_id))
+        if stands is False and why is not None and (later := self._later_planner(t)):
+            why, stands = f"what its run did may not stand, and planning task {later}, opened after it, plans the project as it is now", True
         if stands is not True:
             return stands is None
         try:
@@ -520,6 +523,15 @@ class Scheduler:
         if not self.engine.check(cancel):
             self._fire(cancel, moved)
         return True
+
+    def _later_planner(self, t) -> str | None:
+        """The newest planning task opened after ``t`` that still plans or has planned (ids are in order of time)."""
+        if t.data.get("kind") != "PLANNING":
+            return None
+        with self.engine.store.read() as u:
+            return max((x.entity_id for x in u.projections.list("task") if x.data.get("project_id") == self.project_id
+                        and x.data.get("kind") == "PLANNING" and x.entity_id > t.entity_id and not x.data.get("cancel_requested")
+                        and x.state not in ("FAILED_TERMINAL", "CANCELLED", "INVALIDATED")), default=None)
 
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""

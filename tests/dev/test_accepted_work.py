@@ -77,6 +77,44 @@ def test_what_a_person_must_say_about_the_run_comes_first(w, stands, state):
     assert w.state(r) == state
 
 
+@pytest.mark.parametrize("newer, state", [("READY", "CANCELLED"), ("SUCCEEDED", "CANCELLED"), ("FAILED_TERMINAL", "LEASED"), ("CANCELLED", "LEASED"),
+                                          (None, "LEASED")])
+def test_after_the_persons_no_a_lost_planner_runs_again_only_when_no_later_one_plans(w, newer, state):
+    """V-UBB-02: a change came while they decided and opened a second planner; after the no both were leased."""
+    cp = {"id": "asmh-control-plane", "kind": "service"}
+    t = w.planner
+    w.set("task", t, created_by=cp)
+    (b,) = w.submit([w.item("b")])
+    w.set("project", w.prj, "IMPLEMENTATION")
+    lost_after(w, t, "PLANNING")
+    said = [None]
+    w.sched.run_stands = lambda tid: said[0]
+    w.sched.tick()
+    if newer is not None:
+        w.eng.transition(Command("task", b, "T20", w.proj("task", b).version, SVC, "change", w.prj, guard_inputs={"changed": [b]}))
+        (other,) = [x.entity_id for x in w.tasks().values() if x.data["kind"] == "PLANNING" and x.entity_id != t]
+        w.set("task", other, newer)
+    said[0] = False
+    for _ in range(3):
+        w.sched.tick()
+    planners = {x.entity_id: x.state for x in w.tasks().values() if x.data["kind"] == "PLANNING"}
+    assert planners[t] == state and list(planners.values()).count("LEASED") == (newer != "SUCCEEDED"), planners
+    if state == "CANCELLED":
+        assert other in w.proj("task", t).data["cancel_reason"]
+
+
+@pytest.mark.parametrize("status, subtasks, ends", [("REPLAYED_CONSISTENT", ["ST-2"], True), ("CLAIMED", ["ST-2"], False), ("REPLAY_FAILED", ["ST-2"], False),
+                                                    ("REPLAYED_CONSISTENT", ["ST-2", "ST-3"], False), ("REPLAYED_CONSISTENT", [], False)])
+def test_a_lost_experiment_whose_every_report_was_replayed_needs_no_second_run(status, subtasks, ends):
+    """V-UBB-01."""
+    spike = lambda of: ("record:spike_report", P(entity_id="art_1", state="RECORDED", version=1, data={  # noqa: E731
+        "task_id": of, "status": status, "report": {"subtask_id": "ST-2"}}))
+    for of, end in (("tsk_0", ends), ("tsk_other", False)):
+        view, t = world("RESEARCH", more=[spike(of)])
+        t.data.update(research_of="tsk_0", experiment_subtasks=subtasks)
+        assert (accepted_work(view, t) is not None) == end
+
+
 def test_a_run_the_plane_stopped_is_the_owners_to_judge_before_the_task_ends():
     for k in RESULT:
         assert accepted_work(*world(k, task="FAILED_TERMINAL", run="CANCELLED", project="DISCOVERY")) is None

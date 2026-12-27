@@ -16,9 +16,11 @@ not looked for there, so that run is repeated.
 
 A task that another one depends on is run again (`_awaited`): only a run brings it to SUCCEEDED, and nothing less lets the other start.
 
-Not here: the build, repair and assurance tasks, and the research tasks of phase 2 (the controller gave them a depth, or they run an
-experiment). Their result is judged on the task (T12, T13; the claim check, the outcome, the experiments), so it has to come back to
-VERIFYING; the second build of a product that stands is kept out by the plan, and a further research run goes on from the task's plan and
+An experiment of phase 2 whose every report was replayed with the same numbers ends the same way (V-UBB-01). One whose report was not replayed
+yet runs again: the files the replay needs come with the run's result, and that run ended without one.
+
+Not here: the build, repair and assurance tasks, and the research tasks of phase 2 that the controller gave a depth. Their result is judged
+on the task (T12, T13; the claim check, the outcome, the experiments), so it has to come back to VERIFYING; the second build of a product that stands is kept out by the plan, and a further research run goes on from the task's plan and
 ledger, of which the first accepted proposal is only the beginning. A run that ended COMPLETED and whose verification sent it back runs
 again, except a discovery whose report the owner has approved: no other report is wanted, and past DISCOVERY it could never run."""
 from __future__ import annotations
@@ -40,7 +42,10 @@ def accepted_work(view: Any, task: Any) -> str | None:
     d = task.data
     if d.get("kind") not in STAGES or task.state not in NOT_RUNNING:
         return None
-    if d["kind"] == "RESEARCH" and (d.get("research_level") is not None or d.get("research_of")):
+    if d["kind"] == "RESEARCH" and d.get("research_of"):
+        return _replayed(view, d) if (run := view.projection("execution_run", d.get("current_run_id") or "")) is not None and run.state in LOST \
+            and not _awaited(view, task) else None
+    if d["kind"] == "RESEARCH" and d.get("research_level") is not None:
         return None
     if d["kind"] == "DISCOVERY" and _report_approved(view, d):
         return "its discovery report is approved"
@@ -52,6 +57,13 @@ def accepted_work(view: Any, task: Any) -> str | None:
     if _committed(view, task, run.entity_id) or completion_problem(view, task, run.entity_id) is None and _answered(view, task):
         return f"its work was accepted before its run {run.entity_id} was {'stopped' if run.state == 'CANCELLED' else 'lost'}"
     return None
+
+
+def _replayed(view: Any, d: Any) -> str | None:
+    good = {r.data["report"].get("subtask_id") for r in view.projections("record:spike_report")
+            if r.data.get("task_id") == d["research_of"] and r.data.get("status") == "REPLAYED_CONSISTENT"}
+    named = set(d.get("experiment_subtasks") or ())
+    return "the reports of its experiments were replayed with the same numbers" if named and named <= good else None
 
 
 def _questions(view: Any, project_id: Any) -> list[Any]:

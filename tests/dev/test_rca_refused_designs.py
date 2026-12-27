@@ -108,10 +108,10 @@ def test_the_report_and_no_builder_shows_the_withdrawn_effect(wd):  # noqa: F811
     run, p = live_run(wd), pipeline(wd)
     errors(_submit(wd, run, p, **_effect(OPEN)))
     assert _submit(wd, run, p, **_effect())["status"] == "ACCEPTED"
-    (row,) = T._design(SimpleNamespace(store=wd.store, prj=wd.prj))["said_then_withdrawn"]
+    (row,) = T._design(SimpleNamespace(store=wd.store, prj=wd.prj, cp=SimpleNamespace(deployed_phase=1)))["said_then_withdrawn"]
     assert row["said"] == OPEN and row["now"] == []
     ctx = SimpleNamespace(_records=lambda u, rt, pid: [r for r in u.projections.list(f"record:{rt}") if r.data["project_id"] == pid],
-                          _item=lambda kind, ref, title, state, data: data)
+                          _item=lambda kind, ref, title, state, data: data, _project_requirements=lambda u, pid: [])
     with wd.store.read() as u:
         shown = TaskContext._design(ctx, u, wd.prj, {}, {})
     assert shown and OPEN not in str(shown)
