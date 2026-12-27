@@ -20,7 +20,7 @@ import re
 import shutil
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
@@ -65,7 +65,8 @@ def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False
 
 def _remove(path: str | os.PathLike) -> None:
     for d, _dirs, _files in os.walk(path):                            # a frozen candidate in it is read-only, its directories too
-        os.chmod(d, 0o700)
+        with suppress(OSError):                                       # a container that ran as root left it: as much as this user can
+            os.chmod(d, 0o700)
     shutil.rmtree(path, ignore_errors=True)
 
 

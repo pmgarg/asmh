@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, new_id, record_digest
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, new_id, record_digest
 from asmh.security import zones
 from asmh.verify import wire
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier

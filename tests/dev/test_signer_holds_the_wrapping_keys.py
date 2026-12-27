@@ -28,6 +28,7 @@ from tests.dev import zone_services as Z
 from tests.dev.key_recovery_fixture import new_key
 from tests.dev.policy_fixtures import ensure_tools
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401 (fixture)
+from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
 
 PRJ, OPS = new_id("prj"), new_id("prj")
 

@@ -519,10 +519,14 @@ class ControllerService:
 
         def end() -> None:
             self._live.pop(mark, None)
-            if session is not None:
-                session.close()
-            with self._lock:
-                self._held.pop(project, None)
+            try:
+                if session is not None:
+                    session.close()
+            except OSError:                                          # what stays behind is a sealed store's working copy at most, and no next session's
+                _LOG.warning("a session of %s left its working directory behind", project, exc_info=True)
+            finally:
+                with self._lock:
+                    self._held.pop(project, None)
         try:
             session = _Look(self) if project is None else ControllerSession(self, number, project, version)
             self.calls.renew()
