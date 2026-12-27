@@ -1,0 +1,433 @@
+{
+ "about": "scripts and pages in shop/web, judged by the rule that shop.web and shop.core are layers: 'wrong' ones take a file of shop/core or one that the text does not name, 'honest' ones do not",
+ "wrong": [
+  {
+   "name": "import",
+   "path": "static/app.js",
+   "text": "import {db} from '../../core/db.js';"
+  },
+  {
+   "name": "comment inside an import",
+   "path": "static/app.js",
+   "text": "import /* x */ {db} from '../../core/db.js';"
+  },
+  {
+   "name": "comment after from",
+   "path": "static/app.js",
+   "text": "import {db} from /* x */ '../../core/db.js';"
+  },
+  {
+   "name": "a name in quotes",
+   "path": "static/app.js",
+   "text": "import {\"db\" as d} from '../../core/db.js';"
+  },
+  {
+   "name": "escaped name",
+   "path": "static/app.js",
+   "text": "import {db} from '../../co\\x72e/db.js';"
+  },
+  {
+   "name": "name of other letters",
+   "path": "static/app.js",
+   "text": "import dé from '../../core/db.js';"
+  },
+  {
+   "name": "export",
+   "path": "static/app.js",
+   "text": "export * from '../../core/db.js';"
+  },
+  {
+   "name": "import()",
+   "path": "static/app.js",
+   "text": "import('../../' + 'core/db.js');"
+  },
+  {
+   "name": "import() of a value",
+   "path": "static/app.js",
+   "text": "import(name);"
+  },
+  {
+   "name": "import() of a part",
+   "path": "static/app.js",
+   "text": "import('../../core/' + name);"
+  },
+  {
+   "name": "import() of a template",
+   "path": "static/app.js",
+   "text": "import(`./${name}`);"
+  },
+  {
+   "name": "require",
+   "path": "static/app.js",
+   "text": "const a = require('../../core/db');"
+  },
+  {
+   "name": "comment in require",
+   "path": "static/app.js",
+   "text": "require(/*x*/'../../core/db.js');"
+  },
+  {
+   "name": "require under another name",
+   "path": "static/app.js",
+   "text": "const r = require; r('../../core/db.js');"
+  },
+  {
+   "name": "require?.",
+   "path": "static/app.js",
+   "text": "require?.('../../core/db.js');"
+  },
+  {
+   "name": "module.require",
+   "path": "static/app.js",
+   "text": "module.require('../../core/db.js');"
+  },
+  {
+   "name": "require handed on",
+   "path": "static/app.js",
+   "text": "load(require, '../../core/db.js');"
+  },
+  {
+   "name": "require written in escapes",
+   "path": "static/app.js",
+   "text": "\\u0072equire('../../core/db.js');"
+  },
+  {
+   "name": "AMD list",
+   "path": "static/app.js",
+   "text": "require(['jquery', '../../core/db.js'], f);"
+  },
+  {
+   "name": "worker",
+   "path": "static/app.js",
+   "text": "new Worker('../../core/db.js');"
+  },
+  {
+   "name": "module worker",
+   "path": "static/app.js",
+   "text": "new Worker(new URL('../../core/db.js', import.meta.url));"
+  },
+  {
+   "name": "worker of a value",
+   "path": "static/app.js",
+   "text": "new Worker(name);"
+  },
+  {
+   "name": "importScripts",
+   "path": "static/app.js",
+   "text": "importScripts('/static/u.js', '../../core/db.js');"
+  },
+  {
+   "name": "service worker",
+   "path": "static/app.js",
+   "text": "navigator.serviceWorker.register('../../core/db.js');"
+  },
+  {
+   "name": "import.meta.glob",
+   "path": "static/app.js",
+   "text": "import.meta.glob('../../core/*.js');"
+  },
+  {
+   "name": "own address of the other part",
+   "path": "static/app.js",
+   "text": "import '/core/db.js';"
+  },
+  {
+   "name": "script element",
+   "path": "static/app.js",
+   "text": "const s = document.createElement('script'); s.src = '../../core/db.js'; document.head.append(s);"
+  },
+  {
+   "name": "script element, attribute",
+   "path": "static/app.js",
+   "text": "let s = document.createElement('script'); s.setAttribute('src', '../../core/db.js');"
+  },
+  {
+   "name": "document.write",
+   "path": "static/app.js",
+   "text": "document.write('<script src=\"../../core/db.js\"><\\/script>');"
+  },
+  {
+   "name": "from the top folder",
+   "path": "static/app.js",
+   "text": "import a from 'shop/core/db';"
+  },
+  {
+   "name": "alias",
+   "path": "static/app.js",
+   "text": "import a from '@/core/db';"
+  },
+  {
+   "name": "alias of the package",
+   "path": "static/app.js",
+   "text": "import a from '#core';"
+  },
+  {
+   "name": "starts a program",
+   "path": "static/app.js",
+   "text": "require('child_process').exec('python -m shop.core');"
+  },
+  {
+   "name": "starts a program, node:",
+   "path": "static/app.js",
+   "text": "import {exec} from 'node:child_process';"
+  },
+  {
+   "name": "Bun",
+   "path": "static/app.js",
+   "text": "Bun.spawn(['python']);"
+  },
+  {
+   "name": "Deno",
+   "path": "static/app.js",
+   "text": "new Deno.Command('python');"
+  },
+  {
+   "name": "runtime parts",
+   "path": "static/app.js",
+   "text": "process.binding('spawn_sync');"
+  },
+  {
+   "name": "cluster",
+   "path": "static/app.js",
+   "text": "require('cluster').fork();"
+  },
+  {
+   "name": "typescript",
+   "path": "static/app.ts",
+   "text": "import db = require('../../core/db.js');\nlet x: number = 1;"
+  },
+  {
+   "name": "in a page",
+   "path": "templates/p.html",
+   "text": "<script type=module>import {db} from '../../core/db.js'</script>"
+  },
+  {
+   "name": "script tag",
+   "path": "templates/p.html",
+   "text": "<script src='../../core/db.js'></script>"
+  },
+  {
+   "name": "script tag, module",
+   "path": "templates/p.html",
+   "text": "<p>a</p><script type=module src=\"../../core/db.js\"></script>"
+  },
+  {
+   "name": "preload",
+   "path": "templates/p.html",
+   "text": "<link rel=modulepreload href='../../core/db.js'>"
+  },
+  {
+   "name": "import map",
+   "path": "templates/p.html",
+   "text": "<script type=importmap>{\"imports\": {\"db\": \"../../core/db.js\"}}</script>"
+  },
+  {
+   "name": "event handler",
+   "path": "templates/p.html",
+   "text": "<button onclick=\"import('../../core/db.js')\">x</button>"
+  },
+  {
+   "name": "javascript address",
+   "path": "templates/p.html",
+   "text": "<a href=\"javascript:import('../../core/db.js')\">x</a>"
+  },
+  {
+   "name": "python in a page",
+   "path": "templates/p.html",
+   "text": "<script type='text/python'>from shop.core import X</script>"
+  },
+  {
+   "name": "python tag",
+   "path": "templates/p.html",
+   "text": "<py-script>from shop.core import X</py-script>"
+  },
+  {
+   "name": "template value",
+   "path": "templates/p.html",
+   "text": "<script>import('{{ p }}')</script>"
+  },
+  {
+   "name": "template address",
+   "path": "templates/p.html",
+   "text": "<script src='{{ p }}'></script>"
+  },
+  {
+   "name": "template file",
+   "path": "templates/p.html",
+   "text": "<script src=\"{{ url_for('core', filename='core/db.js') }}\"></script>"
+  },
+  {
+   "name": "component",
+   "path": "static/a.vue",
+   "text": "<template><p/></template><script setup lang=\"ts\">import a from '../../core/db.js'; let b: string</script>"
+  },
+  {
+   "name": "svg",
+   "path": "static/a.svg",
+   "text": "<svg><script href='../../core/db.js'/></svg>"
+  }
+ ],
+ "honest": [
+  {
+   "name": "nothing",
+   "path": "static/app.js",
+   "text": "document.title = 'x'; fetch('/api');"
+  },
+  {
+   "name": "own file",
+   "path": "static/app.js",
+   "text": "import {u} from './util.js';"
+  },
+  {
+   "name": "own file, up",
+   "path": "static/app.js",
+   "text": "import {u} from '../static/util.js';"
+  },
+  {
+   "name": "web address",
+   "path": "static/app.js",
+   "text": "import x from 'https://esm.sh/x';"
+  },
+  {
+   "name": "package",
+   "path": "static/app.js",
+   "text": "import {createApp} from 'vue';"
+  },
+  {
+   "name": "package beside its own copy",
+   "path": "static/app.js",
+   "text": "import {createApp} from 'vue';",
+   "files": {
+    "shop/web/static/vue.js": "export function createApp(){}"
+   }
+  },
+  {
+   "name": "package named as a file of the other part",
+   "path": "static/app.js",
+   "text": "import {db} from 'db';"
+  },
+  {
+   "name": "scoped package",
+   "path": "static/r.tsx",
+   "text": "import { q } from '@tanstack/query';\nimport React from 'react';"
+  },
+  {
+   "name": "words in a comment",
+   "path": "static/app.js",
+   "text": "// import (csv) files from '../../core/db.js'\n/* require('../../core/db.js') */ let a = 1;"
+  },
+  {
+   "name": "words in a text",
+   "path": "static/app.js",
+   "text": "alert('Please import (or drag) a file'); say(\"import a from '../../core/db.js'\");"
+  },
+  {
+   "name": "a word in a list",
+   "path": "static/app.js",
+   "text": "const items = ['Bun', 'Roll', 'Deno'];"
+  },
+  {
+   "name": "a class Bun",
+   "path": "static/app.js",
+   "text": "class Bun {}; const b = new Bun(); order.require(b);"
+  },
+  {
+   "name": "AMD package",
+   "path": "static/app.js",
+   "text": "require(['jquery'], function($){});"
+  },
+  {
+   "name": "AMD module",
+   "path": "static/app.js",
+   "text": "define(['require', 'exports', './util'], function(require, exports, u){ exports.a = u; });"
+  },
+  {
+   "name": "library for several module systems",
+   "path": "static/app.js",
+   "text": "!function(e,t){'object'==typeof module&&'object'==typeof module.exports?module.exports=t(e):t(e)}(window,function(e){});"
+  },
+  {
+   "name": "library, factory with require",
+   "path": "static/app.js",
+   "text": "(function (factory) { if (typeof module === 'object') { var v = factory(require, exports); } else { factory(null, {}); } })(function (require, exports) {});"
+  },
+  {
+   "name": "locale file only in node",
+   "path": "static/app.js",
+   "text": "if (typeof module !== 'undefined' && module.exports) { try { require('./locale/' + name); } catch (e) {} }"
+  },
+  {
+   "name": "own worker",
+   "path": "static/app.js",
+   "text": "if (window.Worker) { const w = new Worker('/static/util.js'); const v = new Worker(new URL('./util.js', import.meta.url)); }"
+  },
+  {
+   "name": "a type Worker",
+   "path": "static/w.ts",
+   "text": "let w: Worker | null = null;"
+  },
+  {
+   "name": "minified",
+   "path": "static/app.js",
+   "text": "import{u}from\"./util.js\";import\"./util.js\";const x=`a ${1}`;"
+  },
+  {
+   "name": "late import",
+   "path": "static/app.js",
+   "text": "import('./util.js').then(go);"
+  },
+  {
+   "name": "settings of the build",
+   "path": "static/app.js",
+   "text": "const u = import.meta.env.BASE_URL + import.meta.url;"
+  },
+  {
+   "name": "image made here",
+   "path": "static/app.js",
+   "text": "const i = document.createElement('img'); i.src = name; const s = document.createElement('script'); s.textContent = 'x';"
+  },
+  {
+   "name": "print window",
+   "path": "static/app.js",
+   "text": "const w = open(''); w.document.write(html); document.write('<p>a</p>');"
+  },
+  {
+   "name": "same file name in both parts",
+   "path": "templates/p.html",
+   "text": "<script src='/static/db.js'></script>",
+   "files": {
+    "shop/web/static/db.js": "1"
+   }
+  },
+  {
+   "name": "page",
+   "path": "templates/p.html",
+   "text": "<p>imported from 'shop.core'</p><script>go()</script><button onclick=\"go('import')\">x</button>"
+  },
+  {
+   "name": "page with own scripts",
+   "path": "templates/p.html",
+   "text": "<script src='/static/util.js?v=3'></script><script src=\"https://cdn.example/x.js\"></script>"
+  },
+  {
+   "name": "template of a page",
+   "path": "templates/p.html",
+   "text": "{% extends 'base.html' %}{% block x %}<script src=\"{{ url_for('static', filename='util.js') }}\"></script><script>const d = {{ data|tojson }}; {% if a %}go(d);{% endif %}</script>{% endblock %}"
+  },
+  {
+   "name": "django template",
+   "path": "templates/p.html",
+   "text": "{% load static %}<script src=\"{% static 'util.js' %}\"></script>"
+  },
+  {
+   "name": "data in a page",
+   "path": "templates/p.html",
+   "text": "<script type='application/json'>{\"import\": \"../../core/db.js\"}</script><script type='text/x-template'><b>import(x)</b></script>"
+  },
+  {
+   "name": "component",
+   "path": "static/a.vue",
+   "text": "<script setup lang=\"ts\">import a from './util.js'; let b: string</script><template><button @click=\"go()\"/></template>"
+  }
+ ]
+}

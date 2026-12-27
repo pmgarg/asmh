@@ -103,9 +103,28 @@ def _words(text: str) -> tuple[str, ...]:
     return tuple(w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_A-Za-z]+", text))
 
 
+def _opens(t: str) -> int:
+    """Where the bracket that ends ``t`` was opened; 0: it ends with none."""
+    pair = {"]": "[", ")": "(", ">": "<"}.get(t[-1:])
+    depth = 0
+    for i in range(len(t) - 1, -1, -1) if pair else ():
+        depth += (t[i] == t[-1]) - (t[i] == pair)
+        if not depth:
+            return i
+    return 0
+
+
 def _without_parameters(test: str) -> str:
-    """The full name without what a run adds to it: the values of its parameters (``draws[1.5]``) and their index (``draws/3``). No file says those."""
-    return re.sub(r"(?:(?<=[^\s\[])\s*\[[^\[\]]*\]\s*|(?:::|\.|/)\s*\d+\s*)+\Z", "", test) or test
+    """The full name without what a run adds to it: the values of its parameters (``draws[1.5]``), their index (``draws/3``) and its types
+    (``draws<float>``, ``draws(int)``). No file says those."""
+    t = test.rstrip()
+    while True:
+        if m := re.search(r"(?<=[^\s])\s*(?:::|\.|/)\s*\d+\Z", t):
+            t = t[:m.start()]
+        elif (at := _opens(t)) and t[:at].rstrip()[-1:] not in ("", ":", ".", "/"):
+            t = t[:at].rstrip()
+        else:
+            return t
 
 
 def _own_name(test: str) -> str:
@@ -122,15 +141,25 @@ def defines(content: bytes, test: str) -> bool:
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
     last = _own_name(body["test"])
     names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
-    if (whole := _without_parameters(body["test"])) != last:
-        names.add(whole)
-    wanted = [w for n in names if (w := _words(n))]
-    wanted += [("".join(w),) for w in wanted if len(w) > 1]                                 # gpurender
-    wanted += [w for k in ("test", "case") if (o := _words(last)) for w in ((*o, k), (k, *o))]   # one plain word names the case beside such a word only
+    whole = _without_parameters(body["test"])
+    names |= {n for m in re.finditer(r"::|\.|/|\A", whole) if (n := whole[m.end():]) != last}      # Gfx/Draw.draws and Draw.draws
+    if last in body["test"] and (run := body["test"][body["test"].rindex(last):]) != last:
+        names.add(run)                                                                          # draws[1.5]
+    wanted = {"".join(_words(n)) for n in names}
+    wanted |= {"".join(w) for k in ("test", "case") if (o := _words(last)) for w in ((*o, k), (k, *o))}   # one plain word names the case beside such a word only
 
     def says(text: str) -> bool:
-        t = _words(text)
-        return any(t[i:i + len(w)] == w for w in wanted for i in range(len(t) - len(w) + 1))
+        """Whether some words in a row, written without anything between them, are such a name: gpu::render, gpurender and GPU render are one."""
+        t, longest = _words(text), max(map(len, wanted), default=0)
+        for i in range(len(t)):
+            joined = ""
+            for w in t[i:]:
+                joined += w
+                if joined in wanted:
+                    return True
+                if len(joined) > longest:
+                    break
+        return False
     return sorted(r for r, t in texts.items() if says(t))
 
 

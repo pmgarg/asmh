@@ -273,6 +273,24 @@ def test_an_input_is_compared_as_it_was_sent(a, b):
     assert one == two
 
 
+@pytest.mark.parametrize("kind, changes", [("action", True), ("list", False)])
+def test_an_operation_without_a_body_is_an_input_unless_the_interface_calls_it_a_question(kind, changes):
+    """V-YB-01: POST /clear sends nothing and changes everything; what it left out of the evidence was not compared."""
+    api = [{"name": "create", "kind": "create", "entity": "item", "required": ["n"], "http": {"method": "POST", "path": "/items"}},
+           {"name": "list", "kind": "list", "entity": "item", "http": {"method": "GET", "path": "/items"}},
+           {"name": "between", "kind": kind, "entity": "item", "http": {"method": "POST", "path": "/clear"}}]
+
+    def shown(*steps):
+        log = [{"i": i, "action": a, "observation": o, "digest": f"d{i}"} for i, (a, o) in enumerate(steps)]
+        (every,) = EJ.every_observation("NOT_PERSISTED", "create", log, {"api": api, "pages": {}}, [1798333300 + i for i in range(len(log))])
+        return [e["action"]["name"] for e in every]
+    ask = {"op": "api", "name": "list", "body": {}}
+    made = ({"op": "api", "name": "create", "body": {"n": "milk"}}, {"status": "PASS", "code": 201, "id": "rec-77"})
+    got = shown((ask, {"status": "PASS", "code": 200, "items": ["rec-10"]}), made, ({**ask, "name": "between"}, {"status": "PASS", "code": 200}),
+                (ask, {"status": "PASS", "code": 200, "items": []}))
+    assert ("between" in got) is changes and got[-1] == "list", got
+
+
 def test_every_step_the_finding_rests_on_is_compared():
     """V-WD-02: of a mismatch between two views the wrong one can be the first."""
     api = [{"name": "create", "entity": "item", "effect": "create", "required": ["n"], "http": {"method": "POST", "path": "/items"}}]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 
@@ -113,7 +114,7 @@ def fitness(limit):
 @needs_grader
 @pytest.mark.parametrize("extra, checks, says", [
     ({"calc/deep.py": "import importlib, os\nS = importlib.import_module(os.environ.get('M', 'server'))\n"}, RULE, "keeps the check of"),
-    ({"calc/deep.js": "const s = require('../server.js');\n"}, RULE, "(javascript) is not read"),
+    ({"calc/deep.js": "const s = require('../server.js');\n"}, RULE, "../server.js is outside calc"),
     ({"calc/big.py": "X = 1\n" * 50}, [fitness(1), *RULE], "python lines")], ids=["an import nobody can read", "another language", "a missed limit"])
 def test_a_change_that_hides_a_rule_or_misses_a_limit_goes_back_to_its_builder(flow, monkeypatch, extra, checks, says):  # noqa: F811
     """V-UE-03, V-UE-04: the target branch could be judged and kept the limit; this change ends that."""
@@ -147,7 +148,21 @@ def test_a_pages_own_script_keeps_no_python_rule_from_being_decided(path, text, 
     assert base["verdict"] == "PASS"
     assert bool(PG._hidden_by(now, base)) is not read, now
     if not read:
-        assert "stands outside the folders the rule names" in str(now["evidence"])
+        assert "outside" in now["evidence"][0] and path in str(now["evidence"][1:]), now
+
+
+CASES = json.loads((Path(__file__).parent / "data/script_loads_cases.json").read_text())
+
+
+@pytest.mark.parametrize("kind, case", [(k, c) for k in ("wrong", "honest") for c in CASES[k]], ids=lambda x: x if isinstance(x, str) else x["name"].replace(" ", "-"))
+def test_a_page_and_its_script_are_judged_by_what_they_load(kind, case):
+    """V-YB-02, CR-0078 clause 5: read from the syntax, so words, comments and texts are no imports, and every way to load a file is one."""
+    base = {"shop/__init__.py": "", "shop/core/__init__.py": "X = 1\n", "shop/core/db.js": "export const db = 1;\n", "shop/web/__init__.py": "from shop import core\n",
+            "shop/web/static/util.js": "export const u = 1;\n", **case.get("files", {})}
+    was, now = check_layering(WEB, base), check_layering(WEB, {**base, f"shop/web/{case['path']}": case["text"]})
+    assert was["verdict"] == "PASS"
+    hidden = PG._hidden_by(now, was)
+    assert bool(hidden) is (kind == "wrong") and all(case["path"] in h for h in hidden) and all("line " in h for h in hidden), now
 
 
 ONE = {"layers": [{"name": "ui", "modules": ["ui"]}, {"name": "core", "modules": ["calc"]}]}

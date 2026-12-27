@@ -144,6 +144,15 @@ def test_a_case_with_parameters_is_allowed_by_its_own_name(tmp_path, people, nam
     assert not SK.defines(b"int nothing;", full)
 
 
+NAMES = json.loads((Path(__file__).parent / "data/allowed_skip_names_cases.json").read_text())
+
+
+@pytest.mark.parametrize("test, text, named", [(t, x, n) for k, n in (("named", True), ("not_named", False)) for t, x in NAMES[k]])
+def test_a_requirement_names_a_test_in_every_spelling_and_plain_words_name_none(test, text, named):
+    """V-YB-04: letters and digits are compared, from the start of a word to the end of one."""
+    assert bool(SK._named({"test": test, "file": "t/a.cpp"}, {"REQ-3": text})) is named
+
+
 def test_no_other_key_and_no_builder_allows_a_skip(people):
     with pytest.raises(PolicyDenied, match="signed|allowed with a key"):
         allow(people, who="tom")

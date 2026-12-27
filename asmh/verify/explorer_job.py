@@ -217,6 +217,8 @@ class _Index:
                         self.control_op.setdefault(str(c["id"]), str(c["op"]))
         self.page_views = dict(surfaces.get("page_views") or {})
         self.log = log
+        # an operation without a body is a question only where the interface says so (V-YB-01): clear_all sends nothing and changes everything
+        self.asks = {n for n, o in self.api.items() if effect_of(o) in ("read", "pure")}
         self._reads: dict[int, tuple] = {}
         self.longest: dict[str, int] = {}
         for e in log:
@@ -293,6 +295,9 @@ class _Index:
         o = self.api.get(name) if name else None
         eff = effect_of(o) if o else None
         return ((o or {}).get("entity"), eff) if eff not in (None, "read") else (None, None)
+
+    def gives_input(self, action: Mapping) -> bool:
+        return gives_input(action) or action.get("op") == "api" and action.get("name") not in self.asks
 
     def read_view(self, e: Mapping) -> tuple[str | None, str | None, set | None]:
         """(entity, view, ids) of a successful read observation, or (None, None, None)."""
@@ -543,7 +548,7 @@ def every_observation(cls: str, where: str, log: list[dict], surfaces: Mapping, 
     for ev in _evidences(cls, where, log, ix) if cls in CONFIRMABLE else ():
         if w.startswith("view ") and w[5:] not in {ix.read_view(log[i])[1] for i in ev}:
             continue                                            # another view: a finding of its own
-        write = None if gives_input(log[max(ev)]["action"]) else max((e["i"] for e in log[:max(ev)] if gives_input(e["action"])), default=None)
+        write = None if ix.gives_input(log[max(ev)]["action"]) else max((e["i"] for e in log[:max(ev)] if ix.gives_input(e["action"])), default=None)
         out.append([{"i": i, "action": copy.deepcopy(log[i]["action"]), "observation": copy.deepcopy(log[i]["observation"]),
                      "given": sorted(sent & gave) if (sent := _texts(log[i]["action"])) and (gave := _given(log[:i], sent)) else [],
                      **({"at": [times[0], times[i]]} if len(times) > i else {})}
@@ -566,7 +571,7 @@ def _given(log: list[dict], sent: set[str]) -> set[str]:
 
 
 def gives_input(action: Mapping) -> bool:
-    """Whether a step could change the product or hands it something, other than asking a view."""
+    """Whether a step could change the product or hands it something, other than asking a view. What an operation does is known to :class:`_Index`."""
     return action.get("op") in ("click", "restart") or bool(action.get("op") == "api" and action.get("body"))
 
 
