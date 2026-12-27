@@ -38,6 +38,13 @@ def test_complete_in_phase_1_without_semantic_assurance():
     assert r2["verdict"] == "INCOMPLETE" and r2["unrealised_criteria"] == [C1]
 
 
+def test_a_decision_that_realises_a_criterion_needs_no_code_symbol_of_its_own():
+    adr = {**link("realises", IF, ("CRITERION", C1)), "from": {"type": "DECISION", "id": "adr_1", "version": "1"}}
+    now = lambda t, i: "1" if t == "DECISION" else cur(t, i)          # noqa: E731
+    assert trace_report([*full(), adr], [C1], now, phase=1)["verdict"] == "COMPLETE"
+    assert trace_report([full()[0], full()[2], adr], [C1], now, phase=1)["unimplemented_interfaces"] == ["if-approve"]
+
+
 def test_each_gap_blocks():
     assert trace_report(full()[1:], [C1], cur, phase=1)["unrealised_criteria"] == [C1]
     assert trace_report([full()[0], full()[2]], [C1], cur, phase=1)["unimplemented_interfaces"] == ["if-approve"]
