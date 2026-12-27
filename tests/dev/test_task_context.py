@@ -1229,7 +1229,7 @@ UC07_TEST = """def test_units(client):
 @pytest.mark.parametrize("said, shown", [
     ("Answer 200 for a good request, not 201.", True), ("The page is slow, load it in under 200 ms.", True),
     ("Split the module, it has 200 lines too many.", True), ("The hidden test expects 200.", True),
-    ("The hidden test posts c=37.5 to /convert.", False), ("Status must be 429 at the fourth login.", False),
+    ("The hidden test posts c=37.5 to /convert.", False), ("Status must be 429 at the fourth login.", True),
     ("The table is measurement_units.", False)])
 def test_v_uc_07_an_http_status_every_web_test_holds_reveals_nothing(said, shown):
     from asmh.context.task_context import words_reveal
@@ -1262,6 +1262,16 @@ def test_v_wc_03_a_common_number_is_common_only_as_a_status(said, shown):
 def test_v_xc_05_only_the_number_that_is_compared_with_a_status_is_common(line, common):
     from asmh.context.task_context import words_reveal
     assert words_reveal("The hidden test expects 500.", [f"def test_x(client):\n    {line}\n"], ["Orders page."]) is not common
+
+
+@pytest.mark.parametrize("line, said, shown", [
+    ("assert r.status_code in (400, 422)", "Bad input answers 400.", True), ("assert r.status_code in (400, 422)", "Bad input answers 422.", True),
+    ("assert r.status_code == 409", "A second order answers 409.", True), ("assert r.status_code == 429", "Too many answer 429.", True),
+    ("assert r.status_code == 409 and r.json()['left'] == 409", "It is 409.", False),
+    ("assert r.status_code in (200, 299)", "It answers 200.", True), ("assert r.status_code in (200, 299)", "It is 299.", False)])      # no HTTP number
+def test_v_waa_04_every_number_of_the_http_standard_is_a_status_and_no_other_is(line, said, shown):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal(said, [f"def test_x(r):\n    {line}\n"], ["Orders page."]) is not shown
 
 
 _STATUS_CASES = json.loads((Path(__file__).parent / "data/status_number_cases.json").read_text())
