@@ -5,14 +5,14 @@ labelled free development tests").
 * **The record.** ``governance/reviews/evaluation-protocol/<digest>-<reservation>.json`` on the PROTECTED governance ref: the output of
   ``tools/reviewer_cli.py protocol-review --scope <run>``, merged by the owner. The dispatched checkout's copy is never read.
 * **What it must say.** APPROVED, for exactly the digest of the protocol this checkout packages, for exactly this run
-  (asmh.evals.protocol.paid_run_scope: ledger reservation, candidate commit and tree, policy bundle, budget, program and model), by a person who is an ACTIVE OWNER_APPROVER of the same ref's reviewer register (no builder can hold such a key), whose key has not expired,
+  (asmh.evals.protocol.paid_run_scope: ledger reservation, candidate commit and tree, policy bundle, budget, program, model and settings), by a person who is an ACTIVE OWNER_APPROVER of the same ref's reviewer register (no builder can hold such a key), whose key has not expired,
   dated neither in the future nor before that key was made.
 
 Fail closed: anything else refuses the run before the trial opens, so it uses no reservation."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -32,18 +32,21 @@ def review_path(digest: str, reservation: str) -> str:
 
 @dataclass(frozen=True)
 class PaidRun:
-    """What a paid or protected run is about to do: `budget_usd` for the whole trial, the `program` started, the `model` it calls."""
+    """What a paid or protected run is about to do: `budget_usd` for the whole trial, the `program` started, the `model` it calls
+    and every choice of the program that is made outside the candidate (`settings`; V-ZA-04)."""
     reservation: str
     budget_usd: float
     program: str
     model: str = "none"
+    settings: Mapping[str, str] = field(default_factory=dict)
 
     def scope(self, root: Path = ROOT) -> dict:
         from asmh.evals.protocol import checkout_scope
-        return checkout_scope(root, reservation=self.reservation, budget_usd=self.budget_usd, program=self.program, model=self.model)
+        return checkout_scope(root, reservation=self.reservation, budget_usd=self.budget_usd, program=self.program, model=self.model,
+                              settings=self.settings)
 
     def __str__(self) -> str:                    # as the owner's command takes it
-        return f"{self.reservation},usd={self.budget_usd:g},program={self.program},model={self.model}"
+        return f"{self.reservation},usd={self.budget_usd:g},program={self.program},model={self.model}" + "".join(f",{k}={v}" for k, v in self.settings.items())
 
 
 @dataclass(frozen=True)

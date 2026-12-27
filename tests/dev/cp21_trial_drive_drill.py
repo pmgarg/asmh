@@ -116,7 +116,8 @@ def protocol():
     if not f:
         return None
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
-    return owner_signed_protocol(PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py"), record=Path(f).read_bytes(),
+    return owner_signed_protocol(PaidRun(K.base_reservation(LEDGER_RUN), float(os.environ["ASMH_DRILL_BUDGET_USD"]), "tests/dev/cp21_trial_drive_drill.py",
+                                         settings={"request": K.request_variant()}), record=Path(f).read_bytes(),
                                  register=Path(os.environ[TR.REVIEWER_REGISTER_ENV]).read_bytes())
 
 

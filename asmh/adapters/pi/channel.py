@@ -14,6 +14,7 @@ Standard library only: the same file runs inside the sandbox.
 from __future__ import annotations
 
 import http.client
+import itertools
 import json
 import os
 import re
@@ -25,7 +26,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import body_length, cost_nothing
+from asmh.core.api import body_length, cost_nothing, http_post
 from asmh.core.interfaces import parse_json
 
 TOKEN_HEADER = "Authorization"
@@ -49,9 +50,7 @@ def unix_post(sock_path: str, path: str, body: Any, *, headers: dict[str, str] |
     conn = _UnixConn(sock_path, timeout)
     try:
         data = json.dumps(body).encode()
-        conn.request("POST", path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
-        r = conn.getresponse()
-        raw = r.read()
+        r, raw = http_post(conn, path, data, {"Content-Type": "application/json", **(headers or {})})
         return r.status, (json.loads(raw) if raw else None)
     finally:
         conn.close()
@@ -224,12 +223,15 @@ class ModelTap:
     asmh.core.api.cost_nothing). A 200 answer that is not a whole message is a failed one (V-RA-02). A request whose connection ended
     before its answer did is a failed call too, `lost` when all of it had been sent; the rest of a request that was refused before it
     was read is none. Handles Content-Length and chunked bodies and keep-alive.
+    `asked` puts the calls of all connections in the order they were asked in: a clock that is set back does not (V-ZA-09).
     Telemetry only: the gateway books the authoritative usage record."""
+
+    ORDER = itertools.count(1)
 
     def __init__(self, on_call: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.time) -> None:
         self.on_call, self.clock = on_call, clock
         self._lock = threading.Lock()
-        self._starts: list[float] = []
+        self._starts: list[tuple[int, float]] = []
         self._buf = b""
         self._state = "head"
         self._need = 0
@@ -251,9 +253,9 @@ class ModelTap:
                     data, self._rest = data[self._rest:], max(0, self._rest - len(data))
                     continue
                 if not self._head and self._ended:  # Pi may ask again on another connection
-                    self._ended_call(self.clock(), sent=False)
+                    self._ended_call(self._now(), sent=False)
                 elif not self._head:               # first byte of the next request on this connection
-                    self._starts.append(self.clock())
+                    self._starts.append(self._now())
                 self._head += data
                 head, whole, data = self._head.partition(b"\r\n\r\n")
                 if not whole:
@@ -271,12 +273,15 @@ class ModelTap:
                 last = len(self._starts) == 1
                 self._ended_call(self._starts.pop(0), sent=not last or not (self._rest or self._head))
 
-    def unanswered(self) -> float | None:
-        """When the oldest request that has no whole answer yet began."""
-        with self._lock:
-            return self._starts[0] if self._starts else None
+    def _now(self) -> tuple[int, float]:
+        return next(self.ORDER), self.clock()
 
-    def _ended_call(self, start: float, *, sent: bool) -> None:
+    def unanswered(self) -> int | None:
+        """The place (`asked`) of the oldest request that has no whole answer yet."""
+        with self._lock:
+            return self._starts[0][0] if self._starts else None
+
+    def _ended_call(self, start: tuple[int, float], *, sent: bool) -> None:
         broke = self._state != "head" or bool(self._buf)
         call = self._call(start)
         call.update(status=self._status if self._state != "head" else None, error=INCOMPLETE_ANSWER if broke else NO_ANSWER,
@@ -294,7 +299,7 @@ class ModelTap:
                     pass
             except Exception as e:  # noqa: BLE001 - V-SBB-02: bytes that are no HTTP answer: this connection cannot be read any further
                 self._state = "lost"
-                self.on_call({**self._call(self._starts.pop(0) if self._starts else self.clock()), "error": UNREADABLE_ANSWER,
+                self.on_call({**self._call(self._starts.pop(0) if self._starts else self._now()), "error": UNREADABLE_ANSWER,
                               "error_message": f"{type(e).__name__}: {e}"[:300], "lost": True})
 
     def _step(self) -> bool:
@@ -354,7 +359,7 @@ class ModelTap:
         return False
 
     def _finish(self) -> None:
-        start = self._starts.pop(0) if self._starts else self.clock()
+        start = self._starts.pop(0) if self._starts else self._now()
         call = self._call(start)
         try:
             self._read(call)
@@ -363,8 +368,8 @@ class ModelTap:
         self._state, self._body, self._head = "head", b"", b""
         self.on_call(call)
 
-    def _call(self, start: float) -> dict[str, Any]:
-        return {"start": start, "end": self.clock(), "status": self._status, "model": None,
+    def _call(self, start: tuple[int, float]) -> dict[str, Any]:
+        return {"asked": start[0], "start": start[1], "end": self.clock(), "status": self._status, "model": None,
                 "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
                 "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}, "lost": False}
 

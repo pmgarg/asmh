@@ -1,5 +1,5 @@
-"""P0D-03 (CR-0099): in four guards the frozen reference kernel differs from the words of K2. The words decide and the product follows them.
-This test names the four, so that nobody takes the kernel for the oracle there: it fails when the kernel changes, and when the product
+"""P0D-03 (CR-0099): in six guards the frozen reference kernel differs from the words of K2. The words decide and the product follows them.
+This test names the six, so that nobody takes the kernel for the oracle there: it fails when the kernel changes, and when the product
 does what the kernel does."""
 import sys
 from pathlib import Path
@@ -7,10 +7,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from asmh.gates.api import evaluate_gate
+from asmh.gates.api import WaiverView, evaluate_gate
 from asmh.sched.leases import EXPIRY_LIMIT, LeaseManager
 from asmh.sched.scheduler import SchedulerGuards
-from tests.dev.test_gate_evaluator import CAT, NOW, all_pass, ev, rec
+from tests.dev.test_gate_evaluator import CAT, LATER, NOW, all_pass, ev, rec
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "design" / "baseline" / "tools"))
 from asmh_ref import kernel, predicates as P  # noqa: E402  (read-only executable specification)
@@ -25,6 +25,30 @@ def test_a_mandatory_item_that_cannot_be_verified_fails_the_gate(monkeypatch):
     assert evaluate_gate(CAT, rec(gate, items), NOW).state == "PASS"
     items[0] = ev(items[0].item, "UNVERIFIABLE", gate=gate)
     assert evaluate_gate(CAT, rec(gate, items), NOW).state == "FAIL"
+
+
+def test_a_gate_that_misses_its_threshold_does_not_pass(monkeypatch):
+    """K2 G04: "every mandatory item PASS and the weighted score of non-mandatory items >= threshold". The kernel knows no threshold: the gate
+    passes there."""
+    items = [{"id": "REQ-1", "mandatory": True}, {"id": "REQ-2", "mandatory": True}, {"id": "REQ-3", "mandatory": False}]
+    found = {"REQ-1": "PASS", "REQ-2": "PASS", "REQ-3": "FAIL"}
+    monkeypatch.setattr(P, "_gate_items", lambda K, e: ({"items": items}, found))
+    assert [bool(g(None, "gate", {}, None, {})[0]) for g in (P.gate_items_pass, P.gate_items_fail)] == [True, False]
+    assert [(i.id, i.mandatory) for i in CAT.items_of("REQUIREMENTS")] == [(i["id"], i["mandatory"]) for i in items]
+    assert evaluate_gate(CAT, rec("REQUIREMENTS", [ev(i, o) for i, o in found.items()]), NOW).state == "FAIL"
+
+
+@pytest.mark.parametrize("second,waived", [("PASS", True), ("UNVERIFIABLE", False), ("FAIL", False)])
+def test_a_waiver_for_one_item_carries_no_unverifiable_one_through(monkeypatch, second, waived):
+    """K2 G06: "every failing item is waivable and covered by an ACTIVE waiver". The kernel counts FAIL only."""
+    gate, (a, b) = next((g, w[:2]) for g in CAT.gates if len(w := [i.id for i in CAT.items_of(g) if i.waivable]) > 1)
+    found = {**{i.id: "PASS" for i in CAT.items_of(gate)}, a: "FAIL", b: second}
+    monkeypatch.setattr(P, "_gate_items", lambda K, e: ({"items": [{"id": i} for i in found]}, found))
+    k = NS(db={"waiver": {"w": {"state": "ACTIVE", "gate": gate, "items": [a]}}})
+    assert bool(P.waivers_cover_failures(k, "gate", {"gate": gate}, None, {})[0]) == (second != "FAIL")
+    w = WaiverView("apr_01J00000000000000000000009", gate, (a,), "ACTIVE", LATER, True)
+    got = evaluate_gate(CAT, rec(gate, [ev(i, o, gate=gate) for i, o in found.items()], waivers=(w,)), NOW).state
+    assert got == ("WAIVED" if waived else "FAIL")
 
 
 def test_the_kernel_checks_an_experiment_budget_and_reserves_none():

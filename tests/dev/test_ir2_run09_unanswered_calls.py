@@ -120,7 +120,7 @@ def test_a_call_whose_connection_ended_is_a_failed_one(sent, answer, error, lost
     t.request(sent)
     if answer:
         t.response(answer)
-    assert calls == [] and t.unanswered() == 0.0
+    assert calls == [] and t.unanswered()
     t.closed(), t.closed()
     (c,) = calls
     assert (c["error"], c["lost"], c["start"]) == (error, lost, 0.0) and t.unanswered() is None
@@ -154,27 +154,42 @@ def test_the_next_request_is_a_call_also_after_the_end():
     assert [(c["status"], c["error"], c["lost"]) for c in calls[2:]] == [(None, NO_ANSWER, False)]
 
 
-GOOD = {"end": 0.0, "status": 200, "error": None, "stop_reason": "end_turn", "lost": False, "tools": {}}
-
-
-def test_a_run_is_not_completed_when_its_last_call_got_no_answer():
-    rt = runtime()
-    rt.model_call({**GOOD, "start": 1.0})
-    assert rt.failed_last_call() is None
+def _answered(rt, at):
+    """One whole call that ended well, asked at `at` by the wall clock."""
     t = rt._tap()
-    t.clock = lambda: 2.0
+    t.clock = lambda: at
+    t.request(HEAD % 2 + b"{}")
+    t.response(b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(WHOLE), WHOLE))
+
+
+def _asked(rt, at):
+    t = rt._tap()
+    t.clock = lambda: at
     t.request(HEAD % 9)
+    return t
+
+
+WHOLE = json.dumps({"type": "message", "model": "m", "stop_reason": "end_turn", "content": [],
+                    "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+CLOCKS = pytest.mark.parametrize("first,second", [(1000.0, 1060.0), (1000.0, 1000.0), (1000.0, 940.0)])   # V-ZA-09: the clock may be set back
+
+
+@CLOCKS
+def test_a_run_is_not_completed_when_its_last_call_got_no_answer(first, second):
+    rt = runtime()
+    _answered(rt, first)
+    assert rt.failed_last_call() is None
+    t = _asked(rt, second)
     assert rt.failed_last_call()["class"] == "INFRASTRUCTURE"              # Pi ended before the connection did
     t.closed()
     assert "no answer" in rt.failed_last_call()["detail"] and rt.failed_last_call()["class"] == "INFRASTRUCTURE" and rt.killed == []
 
 
-def test_a_call_that_was_repeated_with_success_does_not_fail_the_run():
+@CLOCKS
+def test_a_call_that_was_repeated_with_success_does_not_fail_the_run(first, second):
     rt = runtime()
-    t = rt._tap()
-    t.clock = lambda: 1.0
-    t.request(HEAD % 9)
-    rt.model_call({**GOOD, "start": 2.0})
+    t = _asked(rt, first)
+    _answered(rt, second)
     assert rt.failed_last_call() is None
     t.closed()                                                               # its end is seen after the repeated call's
     assert rt.failed_last_call() is None
