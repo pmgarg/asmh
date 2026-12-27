@@ -287,7 +287,8 @@ class WaitBounds:
 
     def _holder(self, view: Any, project_id: str) -> tuple[Any, bool]:
         """(the wait record that placed the project's present hold or None, whether a wait still needs a hold): a wait that
-        holds its project needs it until the owner granted it, or denied it where the DENY ends the wait (``deny_ends``)."""
+        holds its project needs it until the owner granted it, or denied it where the DENY ends the wait (``deny_ends``). The answer is read through ``_own_ask``, which
+        compares the approval's binds with the digest of this wait's own question."""
         prj = view.projection("project", project_id)
         now = {k: prj.data.get(k) for k in ("on_hold", "hold_reason", "hold_detail")}
         owner, needed = None, False
