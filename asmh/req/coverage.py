@@ -125,7 +125,7 @@ _THEN = re.compile(r"(?:[:;]|\s[-–—]+\s|\bthen\b)|(?<=\w)\s+(?=" + _DO + r"\
 _MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+){0,3}?(?:is|are|was|were|has|have|had)\s+(?:[\w\u00a4-]+,?\s+){1,12}?(?:or|and)\s+"
                        r"(?:not|no|never|without)|(?:that|which|who|whose)\s+(?:[\w\u00a4-]+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
                        r"|would|should|may|must)\s+(?:not|never|no)|cannot|never|\w+n['’]t|contains? no|carr(?:y|ies) no)|without|"
-                       r"with (?:no|neither)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
+                       r"with (?:no|neither)|with (?:(?:an?|the|its) )?(?:[\w-]+ ){1,3}not (?=(?:after|before|(?:[a-z]+er|more|less) than)\b)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
                        r"(?<!must )(?<!may )(?<!can )(?<!should )(?<!shall )(?<!will )(?<!has )(?<!have )(?<!and )(?<!but )(?<!, )"
                        r"not (?=\w+(?:ed|in|ing|able|own|sent|set)\b))\b", re.IGNORECASE)
 _ENDPOINT = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[/\u00a4]\S*")
@@ -954,38 +954,77 @@ _EXITS = re.compile(r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:is
 _ONLY = re.compile(r"\b(?:only|exclusively|nothing but|solely)\b", re.IGNORECASE)
 
 
-def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str] | None:
-    """(what the part names, what a citing requirement names in its place, its ref), or None. In its place: no citing
-    criterion (then: no statement) names what the part does, and the request names the other one nowhere. A criterion names it
+_GIVES = re.compile(r"\b(?:answer|return|respond|show|display|export|print|writ|send|download|output|convert|deliver)(?:s|e|es|ed|en|ing)?\b", re.IGNORECASE)
+# what a Then says of a thing that was taken in ("HTTP 201", "the price is stored", "the report appears in the list") ...
+_DONE = re.compile(r"\b(?:is|are|was|were|has been|have been|gets?)\s+(?:(?:then|now|also|\w+ly)\s+)?(?:stored|saved|imported|listed|shown|created|accepted|added|"
+                   r"displayed|loaded|converted|uploaded|processed|parsed|registered|recorded|updated|calculated|printed)\b|\bappears?\b|"
+                   r"\bexit(?:s|ed)?\s+(?:with\s+)?(?:(?:code|status)\s+)?(?:is\s+)?0\b", re.IGNORECASE)
+# ... and of one that was not, or that may not have been: a message about it, a state that stays as it was
+_NOT_SAID = re.compile(r"\b(?:message|error|warning|hint|notice|dialog|alert|explanation|reason|help|problem|invalid|wrong|unsupported|unknown|stay|stays|remains?|"
+                       r"unchanged|same|as before|still|abort\w*|cancel\w*|stop\w*|disabled|nothing|empty|only|zero|ignored|skipped|left out|fail\w*|old|previous)\b", re.IGNORECASE)
+_BEFORE = re.compile(r"\b(?:old|older|former|previous|backup|legacy|migrat\w*)\b", re.IGNORECASE)
+_FETCHES = re.compile(r"\b(?:GET|HEAD|DELETE)\b\s*(?:`|\"|')?/|\baccept\s*:", re.IGNORECASE)
+_ANYTHING = {_stem(w) for w in ("api", "service", "app", "application", "system", "client", "user", "tool", "server", "accept", "only", "run", "send", "with", "post", "put")}
+
+
+def _was_taken(then: str, about: str) -> bool:
+    """Whether a Then certainly says that the input was taken: it shows a 2xx status and no other, or that the thing is stored, listed, shown."""
+    from asmh.req.constraints import named_statuses
+    statuses = named_statuses(then, about)
+    if statuses:
+        return all(n[0] == "2" for n in statuses)
+    return any(_DONE.search(t) and not negated and not _NOT_SAID.search(t) for t, negated in _clauses(_mask(then)))
+
+
+def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str, bool] | None:
+    """(what the part names, what a citing requirement names in its place, its ref, whether that is certain), or None. In its place: no
+    citing criterion (then: no statement) names what the part does, and the request names the other one nowhere. A criterion names it
     with its Then: a Given or When may bring the other one on purpose, and a Then that refuses it ("an XML body: HTTP 415") is
     the request's own rule (V-TA-01). It is no such case when the part says what is taken in ("accepts only JSON") and the Then takes
     the other one, when the product keeps its data in another store, or when a refusal answers in another format (V-VE-03).
-    LIMIT: another way to say what is taken in, or where data is kept, is the reviewers' to see."""
+
+    Only a CERTAIN contradiction is a finding (V-XB-04): the Then says that the other one was taken ("HTTP 201", "the price is stored"),
+    in a criterion about the same thing. Whatever a Then says in other words ("the list stays empty", "the import is aborted") is a
+    question to the person who reviews the requirements."""
     from asmh.req.constraints import refused_outcome
+    ask = None
     for family in _FAMILY_RES:
         wanted = _named(str(part["text"]), family)
         if not wanted:
             continue
         asked = _named(request_text, family)
+        names = {w for n in family for w in _all_words(n)} | _ANYTHING
         for c in (c for c in carriers if c["kind"] == "criterion"):
-            refused, brought = refused_outcome(c["then"], c["text"]) or bool(_EXITS.search(c["then"])), _named(c["gw"], family)
+            refused, brought = refused_outcome(c["then"], c["text"]) or bool(_EXITS.search(c["then"])), _named(_mask(c["gw"]), family)
             if wanted & _named(str(c["text"]), family) or _negative(c["then"]) and not refused:
                 continue
             taken = brought if not refused and (_TAKEN.search(part["text"]) or _KEPT.search(part["text"]) and _KEPT.search(c["gw"])) else set()
             answered = {n for n in _named(_mask(c["then"]), family) - brought if refused and not _negative(c["then"])}
             exclusive = _ONLY.search(part["text"]) or not any(wanted & _named(str(o["text"]), family) for o in carriers)
             if exclusive and (other := (taken | answered) - asked):
-                return " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"])
+                same = _ONLY.search(part["text"]) or (_content_words(part["text"]) - names) & (_all_words(c["gw"]) - names)
+                sure = answered - asked or _was_taken(c["then"], c["text"]) and same and not _BEFORE.search(c["gw"]) and not (
+                    _FETCHES.search(c["gw"]) and not _KEPT.search(part["text"]))
+                got = " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"]), bool(sure)
+                if sure:
+                    return got
+                ask = ask or got
         for says in ("text", "statement"):                   # what the criteria say counts before what the statement claims
             if any(wanted & _named(str(c[says]), family) for c in carriers):
                 break
             for c in carriers:
                 if says == "text" and c["kind"] == "criterion" and refused_outcome(c["then"], c["text"]):
                     continue
-                names = _named(str(c["then" if says == "text" else says]), family)
-                if other := names - asked:
-                    return " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"])
-    return None
+                named = _named(str(c["then" if says == "text" else says]), family)
+                if other := named - asked:
+                    # what the input is called again in the Then, or the format of an answer where the part says what is taken in
+                    sure = says == "statement" or c["kind"] != "criterion" or (bool(other - _named(c["gw"], family)) or _was_taken(c["then"], c["text"])) and (
+                        not _TAKEN.search(part["text"]) or bool(_GIVES.search(part["text"])))
+                    got = " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"]), sure
+                    if sure:
+                        return got
+                    ask = ask or got
+    return ask
 
 
 # ----------------------------------------------------------------------------------------------- the report
@@ -1052,7 +1091,7 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
                     "request part: a requirement must carry it, or the owner must resolve it)") if asm_cites[pid] else ""
             find("MISSING", pid, f"{pid} is cited by no requirement{note}: \"{text}\"")
             continue
-        n0 = len(findings)
+        n0, undecided = len(findings), []
         cond_ok, cond_ask = _condition_check(p) if p["conditional"] else (lambda c: True, "")
         mods_ok, mods_ask = _modifier_check(p)
         for m in _refused_items(p):
@@ -1122,11 +1161,17 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
                     find("MISSING", pid, f"{pid} is carried only under the opposite of its condition ({', '.join(c['ref'] for c in about)}): "
                          f"\"{text}\"")
         if not p["negative"] and (choice := _other_choice(p, carriers, request_text)):
-            find("CHANGED_VALUE", pid, f"{pid} says {choice[0]} and a citing requirement says {choice[1]} in its place ({choice[2]}): name "
-                 f"{choice[0]} in the Then of a criterion: \"{text}\"")
+            if choice[3]:
+                find("CHANGED_VALUE", pid, f"{pid} says {choice[0]} and a citing requirement says {choice[1]} in its place ({choice[2]}): name "
+                     f"{choice[0]} in the Then of a criterion: \"{text}\"")
+            else:
+                undecided.append(f"the request says {choice[0]} and {choice[2]} names {choice[1]}: read whether {choice[2]} shows that {choice[1]} is "
+                                 "not taken in its place; the check does not know its words")
         if p["conditional"] and _OTHERWISE.search(_mask(text)):
-            row["undecided"] = ("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
-                                "Given/When say that; the check does not")
+            undecided.append("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
+                             "Given/When say that; the check does not")
+        if undecided:
+            row["undecided"] = "; ".join(undecided)
         seen: dict[str, tuple[str, str]] = {}
         for c in carriers:
             if c["key"] is None:
@@ -1431,3 +1476,8 @@ def carrier_refs(req: Mapping[str, Any]) -> list[str]:
     """The refs a coverage report's `citing` lists for this requirement (its criteria, prohibitions and target): what
     a context item uses to show only the request parts this requirement carries (cp21 scale preflight)."""
     return sorted({c["ref"] for c in _carriers(req)})
+
+
+def open_questions(report: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """What the check leaves to the person who reviews the requirements: {part, text, question} of each row it could not decide."""
+    return [{"part": str(r["id"]), "text": str(r["text"]), "question": str(r["undecided"])} for r in (report or {}).get("parts") or () if r.get("undecided")]

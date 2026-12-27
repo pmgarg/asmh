@@ -109,6 +109,60 @@ def test_a_registered_owner_who_is_no_owner_of_the_project_orders_nothing(two_ow
     assert all(r["project_owners"] == sorted([f"owner-{w.a}", "olivia-owner"]) for r in w.p.cp._key_status_rows())
 
 
+@pytest.fixture
+def before_owners_were_kept(two_owners, monkeypatch):
+    """What `order` writes as the code before V-VD-01 did: a key status without `project_owners`."""
+    w = two_owners
+    engine, order = w.p.cp.engine, w.order
+
+    def old(*a, **k):
+        put = engine.put_record
+        with monkeypatch.context() as m:
+            m.setattr(engine, "put_record", lambda t, i, d, **kw: put(t, i, {x: v for x, v in d.items() if x != "project_owners"}, **kw))
+            return order(*a, **k)
+    w.old = old
+    return w
+
+
+@pytest.mark.parametrize("op", ["reinstate", "shred"])
+def test_the_owner_of_a_project_revoked_before_its_owners_were_kept_can_still_act(before_owners_were_kept, op):
+    """V-XB-03: the project's record cannot be read and its key status names no owners: the one who signed that status is one."""
+    w = before_owners_were_kept
+    w.old("olivia-owner", "revoke")
+    assert "project_owners" not in w.p.cp._key_status_rows()[0]
+    with pytest.raises(PolicyDenied, match="other-owner is not one of the owners"):
+        w.order("other-owner", op)
+    w.order("olivia-owner", op)
+    assert w.dp.kms.project_status(w.a) == {"reinstate": "ACTIVE", "shred": "SHREDDED"}[op]
+    assert "olivia-owner" in w.p.cp._key_status_rows()[-1]["project_owners"]
+
+
+@pytest.mark.parametrize("crash", ["kms.shred_project", "store.project_shred_proof"])
+def test_a_shred_interrupted_before_the_owners_were_kept_is_finished(before_owners_were_kept, monkeypatch, crash):
+    w = before_owners_were_kept
+    part, name = crash.split(".")
+
+    def stop(*a, **k):
+        raise RuntimeError("the machine stopped")
+    with monkeypatch.context() as m:
+        m.setattr(type(getattr(w.dp, part)), name, stop)
+        with pytest.raises(RuntimeError):
+            w.old("olivia-owner", "shred")
+    w.p.cp.complete_project_shreds()
+    assert w.dp.kms.project_status(w.a) == "SHREDDED" and w.p.cp._key_status_rows()[-1]["status"] == "SHREDDED"
+
+
+def test_a_key_status_that_kept_no_owner_names_nobody(two_owners):
+    """An empty list is an answer, not a status from before: its signer gains nothing by it."""
+    w = two_owners
+    w.p.cp._recorded_owners = lambda _p: ["olivia-owner"]
+    w.order("olivia-owner", "revoke")
+    del w.p.cp._recorded_owners
+    row = {**w.p.cp._key_status_rows()[0], "project_owners": []}
+    w.p.cp._key_status_rows = lambda: [row]
+    assert w.p.cp._recorded_owners(w.a) == []
+
+
 def test_a_project_without_recorded_human_owners_has_nobody_who_signs_for_it(two_owners):
     w = two_owners
     for owners in ([], [{"id": "olivia-owner", "kind": "service"}]):

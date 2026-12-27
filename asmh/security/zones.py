@@ -36,7 +36,8 @@ DEPLOYMENT = Path("/etc/asmh/zones.json")
 FORMAT = "asmh-zones/1"
 SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker", "controller": "asmh-verification-controller"}
 ROOT_HELPERS = frozenset({"/usr/local/sbin/asmh-bench-net"})      # tools/host/asmh-bench-net: takes a slot number and nothing else
-UNIT_FILES = tuple(f"/etc/systemd/system/{user}.service" for user in SERVICES.values())
+UNIT_FILES = tuple(f"/etc/systemd/system/{user}.service" for user in SERVICES.values()) + (
+    "/etc/systemd/user/asmh-verification-docker.service",)
 SUDO_TAGS = frozenset({"NOPASSWD:", "NOEXEC:", "NOFOLLOW:", "NOMAIL:", "LOG_INPUT:", "LOG_OUTPUT:"})   # any other changes what may run, or how
 SUDO_DEFAULTS = re.compile(r"!\s*(?:authenticate|env_reset)\b|(?<!!)\bsetenv\b|\bexempt_group\b|"
                            r"\benv_(?:keep|check)\b[^,]*?(?:\*|\b(?:BASH_ENV|BASHOPTS|SHELLOPTS|PS4|ENV|LD_\w+|PYTHON\w+|PERL\w+)\b)")
@@ -216,6 +217,8 @@ class ServiceSession:
         try:
             try:
                 self._sock.connect(entry["socket"])
+            except PermissionError:
+                raise PolicyDenied(f"OWNER: this account may not reach the socket of the {service} service {entry['socket']}: tools/setup_zones.md") from None
             except OSError as e:
                 raise Unavailable(f"OWNER: the {service} service does not run ({type(e).__name__}): tools/setup_zones.md") from None
             self.uid = peer(self._sock)[1]

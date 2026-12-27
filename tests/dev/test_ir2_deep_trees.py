@@ -66,6 +66,7 @@ def test_a_folder_its_owner_closed_is_removed_by_him(tmp_path):
     (at / "x/shut/in").mkdir(parents=True)
     (at / "x/shut").chmod(0o500)
     (at / "x/none").mkdir(mode=0)
+    (at / "x").chmod(0o500)
     for p in (at, *at.rglob("*")):
         os.chown(p, 65534, 65534)
     pid = os.fork()

@@ -8,6 +8,7 @@ import pytest
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.evals.exit_report import phase_exit_decision
 from asmh.evals.reviewers import (REQUIRED_CHECKS, EVALUATION_SERVICE, HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER,
+                                  OWNER_APPROVER,
                                   LoadedCredential,
                                   ReviewerRegister, ReviewerTrust, SignedEvidenceResolver, candidate_ref, key_id_of,
                                   prepare_evidence, sign_evidence)
@@ -77,6 +78,17 @@ def test_verifier_must_be_separate_from_task_author_and_evaluation_service():
     for role in (HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE):
         with pytest.raises(ValidationError):
             ReviewerRegister([entry(cred("same-person", INDEPENDENT_VERIFIER)), entry(cred("same-person", role))])
+
+
+def test_the_owner_approver_is_not_the_independent_verifier():
+    """One name in both roles would confirm its own approvals. A revoked key holds no role."""
+    v, o = cred("one-name", INDEPENDENT_VERIFIER), cred("one-name", OWNER_APPROVER)
+    with pytest.raises(ValidationError, match="separate signers"):
+        ReviewerRegister([entry(v), entry(o)])
+    with pytest.raises(ValidationError, match="separate signers"):
+        ReviewerRegister([entry(v), entry(cred("One-Name", OWNER_APPROVER))])
+    ReviewerRegister([entry(v, "REVOKED"), entry(o)])
+    ReviewerRegister([entry(v), entry(cred("another-name", OWNER_APPROVER))])
 
 
 def _report(ids, verdict="PASS"):

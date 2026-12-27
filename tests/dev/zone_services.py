@@ -10,7 +10,7 @@ from typing import Any
 
 from asmh.security import zones
 from asmh.security.broker_zone import BrokerService
-from asmh.security.signer_deploy import SignerSessions
+from asmh.security.signer_deploy import SignerSessions, deployed_keys
 from asmh.verify.controller_service import ControllerService
 from tests.dev.owner_signing import owner_key
 from tests.dev.protected_composition import TRUST_FILE
@@ -48,10 +48,19 @@ def deployment(root: Path, **broker: Any) -> Path:
     return path
 
 
+def with_key_files(path: Path, doc: dict) -> Path:
+    """The deployment `path`, whose signer also holds the two wrapping keys of the data-protection file `doc`."""
+    from asmh.evals.key_recovery import KEY_FILES
+    zoned = zones.deployment(path)
+    zoned["signer"]["key_files"] = {n: str(doc[n]) for n in KEY_FILES}
+    path.write_text(json.dumps(zoned))
+    return path
+
+
 def start_signer(path: Path) -> SignerSessions:
     mine = zones.deployment(path)["signer"]
     return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), controller_uid=os.geteuid(),
-                          socket_path=Path(mine["socket"]), register=Path(mine["register"]))
+                          socket_path=Path(mine["socket"]), register=Path(mine["register"]), keys=deployed_keys(mine))
 
 
 def start_broker(path: Path, provider: Any) -> BrokerService:

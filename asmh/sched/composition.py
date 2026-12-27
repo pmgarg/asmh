@@ -1507,7 +1507,9 @@ class ControlPlane:
 
     def _recorded_owners(self, project_id: str) -> list[str]:
         """The project's human owners from its own record. While its key is revoked or shredded nobody can read that record: then the
-        owners its newest key status kept (a sealed record of the operations project), so its owner can still reinstate the key."""
+        owners its newest key status kept (a sealed record of the operations project), so its owner can still reinstate the key.
+        V-XB-03: a status from before the owners were kept has no such field (an empty one names nobody). Nothing readable names the
+        owners then, so it is the owners who signed this project's earlier key and hold decisions, under the rule in force then."""
         from asmh.security.api import KeyUnavailable
         try:
             with self.store.read() as u:
@@ -1517,7 +1519,11 @@ class ControlPlane:
         if project is not None:
             return sorted(self._project_owner_ids(project))
         rows = [r for r in self._key_status_rows() if r.get("subject_project") == project_id]
-        return list(rows[-1].get("project_owners") or ()) if rows else []
+        kept = next((r["project_owners"] for r in reversed(rows) if r.get("project_owners") is not None), None)
+        if kept is not None or not rows:
+            return list(kept or ())
+        rows += [r for r in self._security_rows("legal_hold", "legal hold") if r["subject_project"] == project_id]
+        return sorted({str(r["by"]["id"]) for r in rows if (r.get("by") or {}).get("kind") == "human" and r["by"].get("id")})
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None, *, owners: list[str] | None = None) -> str:

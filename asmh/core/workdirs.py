@@ -25,7 +25,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "remove_tree"]
+__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree"]
 
 PREFIX = "asmh-"
 _OWNER = re.compile(r"-p([0-9a-f]+)s([0-9a-f]+)-")     # hex: socket paths below stay short
@@ -75,6 +75,9 @@ def remove_tree(path: str | os.PathLike) -> bool:
     except (OSError, RecursionError):
         pass
     try:
+        if stat.S_ISDIR(os.lstat(path).st_mode):                     # closed by its owner: a frozen candidate is read-only
+            with suppress(OSError):
+                os.chmod(path, 0o700)
         top = os.open(path, flags)
     except OSError:
         return not os.path.lexists(path)
@@ -144,10 +147,18 @@ def _alive_owner(entry: Path) -> bool:
             m = _OWNER.fullmatch((entry / OWNER_FILE).read_text())
         except (OSError, UnicodeDecodeError):
             m = None
-    if m is None:
-        return False
+    return m is not None and _runs(m)
+
+
+def _runs(m: re.Match) -> bool:
     pid, start = int(m.group(1), 16), int(m.group(2), 16)
     return start != 0 and _start_time(pid) == start
+
+
+def owner_ended(tag: str) -> bool:
+    """``tag`` is an :func:`owner_tag` whose process has ended; False for anything that is not one."""
+    m = _OWNER.fullmatch(f"-{tag}-")
+    return m is not None and not _runs(m)
 
 
 def leftovers(root: str | os.PathLike) -> list[str]:

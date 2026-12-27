@@ -11,8 +11,10 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, TreeRefused, Unavailable, ValidationError, agent_repository, record_digest
 from asmh.security.api import call_raised
 from asmh.verify import wire
+from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.controller_service import STORE
-from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped
+from asmh.verify.product_runtime import BROWSER_IMAGE
+from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, VerificationRun, VerificationStopped
 from asmh.verify.signed_evidence import EvidencePublisher
 
 ENDS = {"ExecutorUnavailable": ExecutorUnavailable, "VerificationStopped": VerificationStopped}
@@ -119,6 +121,17 @@ for _name in sorted(STORE - {"record_qualification_evidence"}):
     setattr(RemoteStore, _name, _asked(_name))
 
 
+def _called(name: str) -> Callable[..., Any]:
+    def call(self: RemoteStore, **arguments: Any) -> Any:
+        return self._service.ask(name, **arguments)
+    call.__name__ = name
+    return call
+
+
+for _name in sorted(BODY_CALLS):                                     # what a store with bodies here has no need of: its readers look for these
+    setattr(RemoteStore, _name, _called(_name))
+
+
 @dataclass
 class RemoteVerifier:
     """VerifierService's `verify`, done by the service. `identity_of`: the environment pinned for the project; a run of any other is refused."""
@@ -161,9 +174,10 @@ class RemoteVerifier:
 class RemotePublisher(EvidencePublisher):
     """Evidence of a run of the service, signed there; stored here as every envelope is, after the store has verified it."""
 
-    def __init__(self, service: VerificationService, store: Any, project_id: str, clock: Callable[[], str], policy_bundle: Any, verifier_version: str):
+    def __init__(self, service: VerificationService, store: Any, project_id: str, clock: Callable[[], str], policy_bundle: Any, verifier_version: str,
+                 *, repo: Path | str | None = None):
         super().__init__(None, store, project_id, clock, policy_bundle, verifier_version)
-        self.service = service
+        self.service, self.repo = service, repo                              # `repo`: where the commits of the product evidence lie
 
     def signed(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str], attempt_id: str | None = None) -> list:
         number = getattr(run, "number", None)
@@ -171,6 +185,54 @@ class RemotePublisher(EvidencePublisher):
             raise PolicyDenied("the verification service signs evidence for its own runs only")
         return self.service.ask("publish", number=number, requirement_versions=dict(requirement_versions), suite=dict(suite), attempt_id=attempt_id,
                                 policy_bundle=self.bundle_in_force(), created_at=self.clock())
+
+
+    def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,
+                        obligation_id: str, logs_digest: str, details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:
+        """The service states what its own runs showed; the caller's ``details`` and ``logs_digest`` are not in the record."""
+        if manifest is None or merged is None or self.repo is None:
+            raise PolicyDenied("the verification service signs product evidence for a registered manifest, a merge tree and a known repository only")
+        ask = dict(record=manifest.record, signed=manifest.signed, requirement=dict(requirement), candidate=candidate, candidate_digest=candidate_digest,
+                   merged=merged, suite=dict(suite), environment_digest=environment_digest, obligation_id=obligation_id, attempt_id=attempt_id,
+                   policy_bundle=self.bundle_in_force(), created_at=self.clock())
+        try:
+            envelope = self.service.ask("publish_journey", **ask)
+        except NotFound:                                                     # the commit was never shown to this service
+            self.service.ask("commit", repository=self.service.candidate(commit_pack(self.repo, candidate, None)), commit=candidate)
+            envelope = self.service.ask("publish_journey", **ask)
+        return self.store.append_evidence(envelope)
+
+
+class RemoteProduct:
+    """Where and how the service runs a whole product; stands at ProductValidation's `remote`."""
+
+    def __init__(self, service: VerificationService):
+        self.service = service
+
+    def _environment(self, browser: bool) -> dict[str, Any]:
+        try:
+            return self.service.ask("product_environment", browser=browser)
+        except AsmhError as e:
+            raise ExecutorUnavailable(e.detail) from None
+
+    def identity(self) -> dict[str, Any]:
+        env = self._environment(False)
+        return {**env["sandbox"], "isolation": env["isolation"]}
+
+    def image_id(self, tag: str) -> str:
+        env = self._environment(tag == BROWSER_IMAGE)
+        return {env["image"] or RUNNER_IMAGE: env["image_id"], env["browser_image"]: env["browser_image_id"]}[tag]
+
+    def run(self, repo: Path | str, commit: str, record: Mapping, signed: Mapping | None, *, packaged: bool, replay: bool,
+            judge: Callable[[Mapping, list], Any] | None, browser: bool) -> tuple:
+        def answer(question: Mapping[str, Any]) -> Any:
+            return judge(question["check"], question["observations"]) if question["kind"] == "judged" and judge is not None else None
+        try:
+            repository = self.service.candidate(commit_pack(repo, commit, None))
+        except Unavailable as e:
+            raise ExecutorUnavailable(e.detail) from None
+        return self.service.job("product", {"repository": repository, "commit": commit, "record": record, "signed": signed, "packaged": packaged,
+                                            "replay": replay, "browser": browser, "judged": judge is not None}, answer=answer)
 
 
 def commit_pack(repo: Path | str, commit: str, start: str | None) -> bytes:
@@ -185,4 +247,4 @@ def commit_pack(repo: Path | str, commit: str, start: str | None) -> bytes:
     return r.stdout
 
 
-__all__ = ["RemoteExecutor", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService", "commit_pack"]
+__all__ = ["RemoteExecutor", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService", "commit_pack"]
