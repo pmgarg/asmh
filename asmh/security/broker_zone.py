@@ -110,7 +110,7 @@ class SpendBook:
     def _used(row: Mapping[str, Any]) -> float:
         return sum(row["spent"].values()) + sum(amount for _, amount in row["held"].values())
 
-    def open(self, reservation: str, budget: float, *, look: bool = False) -> dict[str, float]:
+    def open(self, reservation: str, budget: float, *, session: str = "", look: bool = False) -> dict[str, float]:
         """The trial's limit is the lowest budget any of its sessions named: a later one never raises it. Refused unless the whole rest of
         that budget is left in the total too (V-XA-06): a trial that must stop half way has spent for nothing. `look`: asked, not opened."""
         with self._lock:
@@ -123,7 +123,7 @@ class SpendBook:
                 raise PolicyDenied(f"OWNER: the broker's total limit (USD {self.total}) has USD {max(left, 0.0):.4f} left, and {reservation} may "
                                    f"still spend USD {limit - used:.4f}: raise the total (tools/setup_zones.md)")
             if not look:
-                self._rows[reservation] = {**row, "limit": limit}
+                self._rows[reservation] = {**row, "limit": limit, "sessions": [*row.get("sessions", ()), session]}
                 self._write()
             return {"limit_usd": limit, "spent_usd": used}
 
@@ -135,6 +135,11 @@ class SpendBook:
             for session, amount in row["held"].values():
                 out[session] = out.get(session, 0.0) + amount
             return out
+
+    def opened(self, reservation: str) -> list[str]:
+        """Every session of this reservation, those that called nothing too: one that is missing was opened after a backup (V-RAA-01)."""
+        with self._lock:
+            return list(self._rows[reservation].get("sessions", ()))
 
     def reserve(self, reservation: str, amount: float, session: str = "") -> str:
         with self._lock:
@@ -239,7 +244,7 @@ class BrokerService:
         try:
             self._renew()
             credential, session["print"] = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=self.identity)
-            room = self.book.open(reservation, budget)
+            room = self.book.open(reservation, budget, session=session_id)
             session["gateway"] = G.ModelGateway(G.GatewayConfig(budget_usd=room["limit_usd"], **self.config), transport=self._transport)
         except BaseException:
             self._session = None
@@ -247,7 +252,7 @@ class BrokerService:
         self._log(event="session", session=session_id, reservation=reservation, pid=pid, **room)
 
         def status() -> dict:
-            return {"calls": session["calls"], "spent_by_session": self.book.sessions(reservation)}
+            return {"calls": session["calls"], "spent_by_session": self.book.sessions(reservation), "sessions": self.book.opened(reservation)}
 
         def end() -> None:
             self._session = None

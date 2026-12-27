@@ -83,11 +83,23 @@ class SessionList:
     def _read(self) -> dict[str, list[str]]:
         return json.loads(self.path.read_text()) if self.path is not None and self.path.exists() else {}
 
+    def _write(self, **what: Any) -> None:
+        if self.path is not None:
+            write_text_atomic(self.path, json.dumps({**self._read(), **what}, sort_keys=True))
+
     def add(self, session: str) -> None:
         with self._one_writer:
             self.ids = [*self.ids, session]
-            if self.path is not None:
-                write_text_atomic(self.path, json.dumps({**self._read(), self.service: self.ids}, sort_keys=True))
+            self._write(**{self.service: self.ids})
+
+    def work(self, seen: int = 0) -> int:
+        """V-RAA-01: the most that the verification controller ever said to have in its ledger for this trial, `seen` now included. All
+        services may come back from one old backup and agree with each other; this number is not in it."""
+        with self._one_writer:
+            kept = self._read().get("work", 0)
+            if seen > kept:
+                self._write(work=seen)
+            return max(kept, seen)
 
 
 class _Zone:
@@ -195,6 +207,14 @@ NEW_TRIAL = ("Its evidence could not be accepted at the end. When a service was 
              "begin a new trial under a new reservation (tools/setup_zones.md, \"Later\")")
 
 
+LEDGERED = frozenset({"publish", "publish_journey"})                      # calls that write what cannot be made again; "store" with a method that changes
+
+
+def _writes(name: str, body: bytes) -> bool:
+    from asmh.verify import wire
+    return name in LEDGERED or name == "store" and wire.decode(body)["method"] in ("admit", "record_review", "dispute")
+
+
 def signature_problem(count: Mapping[str, Any]) -> str | None:
     """Why the evidence signed for a trial's project cannot count (None: it can). `count`: "signatures" of :meth:`ControllerZone.report`. The
     numbers are the services' own, which this account cannot write; they only grow, so what they show at a trial's resume stays true."""
@@ -216,13 +236,24 @@ class ControllerZone(_Zone):
         super().__init__("controller", sessions)
         if sessions is not None:                                          # V-TBB-04: what cannot be accepted at the end is refused before it costs
             try:
+                before = self.mine.work()
                 problem = signature_problem(self.report()["signatures"])
+                if self.mine.work() > (now := self.status()["work"]):     # first: it also explains the other
+                    problem = (f"the verification controller has {now} of the {before} tests, results and signatures that it had for this trial; "
+                               "it was lost or is an older copy")
                 if problem:
                     raise PolicyDenied(f"OWNER: this trial does not go on; nothing was spent: {problem}. {NEW_TRIAL}")
             except BaseException:
                 self.close()
                 raise
-        self.service = VerificationService(CallClient(self.session, reopen=self.renewed), project)
+        client = CallClient(self.session, reopen=self.renewed)
+
+        def call(name: str, body: bytes) -> bytes:
+            out = client(name, body)
+            if sessions is not None and _writes(name, body):              # at once: a killed generation has said nothing at its end
+                self.mine.work(self.status()["work"])
+            return out
+        self.service = VerificationService(call, project)
         self.producer = RemoteProducer(signer.signer)
 
     def _open(self) -> Any:
@@ -234,6 +265,7 @@ class ControllerZone(_Zone):
         """The keys that signed for this trial's project, and whose evidence it was: by the signer's count every signature as the controller
         was made in a session of the service, and by the service's every record in one of this trial's."""
         said, signed = self.status(), self.zone.status()["signed"]
+        self.mine.work(said["work"])
         own = sum(said["evidence"].get(s, 0) for s in self.mine.ids)
         by_signer = sum(n for by in signed.values() for who, n in by.items() if who.startswith(f"{CONTROLLER}@"))
         return {**signing_report(self.zone.records(), DEPLOYED), "project_id": self.project, "service_uid": self.session.uid, "signed": signed,
@@ -288,11 +320,16 @@ class Broker(_Zone):
                 "agrees": not foreign and upper - unsure - eps <= own <= upper + eps}
 
 
-def require_whole_books(broker: Broker, booked: Mapping[str, Any] | None) -> None:
+def require_whole_books(broker: Broker, booked: Mapping[str, Any] | None, *, lost: bool = False) -> None:
     """USD 0, before a paid trial goes on (V-TBB-04): the broker's books still hold what the trial paid in its earlier generations and nothing of
     another. `booked`: what the trial kept of them (earlier_generations), None in its first one. Books that name more than the trial does are
-    no loss: a generation that was lost kept no figure."""
+    no loss: a generation that was lost kept no figure. `lost`: there was one; then the books must know every earlier session, for nobody
+    else can say what it spent (V-RAA-01)."""
     got = broker.report(booked or {"calls": 0, "upper_usd": 0.0, "uncertain_usd": 0.0})
+    unknown = sorted({*got["own_sessions"]} - {*broker.status()["sessions"]})
+    if lost and unknown:
+        raise PolicyDenied(f"OWNER: this trial does not go on; nothing was spent: a generation of it was lost, and the broker's books do not know the "
+                           f"sessions {unknown}, so what they spent is not known. {NEW_TRIAL}")
     least = got["booked_usd"] - got["uncertain_usd"]
     if got["foreign_sessions"] or got["spent_usd"] < least - 5e-6 * max(1, (booked or {}).get("calls", 0)):
         raise PolicyDenied(f"OWNER: this trial does not go on; nothing was spent: the broker's books name USD {got['spent_usd']} for its sessions, the trial at "
