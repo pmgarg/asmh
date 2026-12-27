@@ -48,6 +48,8 @@ Reviewers judge against the same ids, look at the change and its class, and keep
 | 18 | **A signature or approval covers more than was shown** (later versions, other inputs, other budget). | Bind version, scope, input and digest. Show everything that is covered. | Change one bound thing at a time. |
 | 19 | **A text claims more than the code does.** | Read each sentence as a test. Limits stand in the clause, not in a footnote. | One check per sentence before it goes to the owner. |
 | 20 | **A join loses lines, or a shared file breaks the other phase**; a green CI name without its check. | Compare the joined file with each side. Run the other phase's tests for shared files. | *Permanent:* `test_import_contract.py`, the name evaluator for `ci.yml`. |
+| 21 | **It holds only for root**: closed files (mode 000, 0555), another uid, no global Git identity. Our cloud machines run as root and hide it. | The controller is an ordinary user. Open what a candidate closed before reading, moving or removing it. | Run the affected tests once as an ordinary user, for example `setpriv --reuid=1001`. |
+| 22 | **One thing hides another in a test or an exploration**: every change works on the same record, the order of names decides. | A fresh start for each change. | Rename the operation, turn the order round: the verdict must stay. |
 
 ## Permanent tests to add (cheap, no model call)
 
