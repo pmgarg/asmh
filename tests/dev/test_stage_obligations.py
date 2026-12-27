@@ -203,7 +203,7 @@ def test_phase1_leaves_a_stated_constraint_to_its_committer_and_refuses_an_empty
                  {"statement": "x", "priority": "MANDATORY", "check_kind": "MANUAL", "evidence_type": "DIFF"},
                  {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}):
         assert submission_findings(View(), t, "constraint.add", body) == []
-        assert "CR-0023" in R.constraint_refusal(body)
+        assert "CR-0023" in refusal(body, phase=1)
     for body in ({}, {"statement": " "}, "not an object"):
         (f,) = submission_findings(View(), t, "constraint.add", body)
         assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f

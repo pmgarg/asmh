@@ -20,6 +20,7 @@ from asmh.req.constraint_graph import CheckEvidence, run_checker
 from asmh.sched.integration.githost import init_bare
 from asmh.sched.phase2_constraints import outside, tree_texts
 from asmh.sched.phase2_gates import tree_counts
+from asmh.verify.failure_route import REPORT_RECORD
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_lane_b_composed as LB
 from tests.dev.test_approvals import owner_authorization, owner_trust
@@ -242,9 +243,11 @@ def test_a_dangling_link_is_named_to_the_builder_by_the_target_and_by_the_constr
 def test_a_link_out_of_the_tree_refuses_the_candidate_and_never_ends_the_worker(flow, monkeypatch, to):  # noqa: F811
     link(monkeypatch, ("calc/out.py", to))
     f = flow(nfrs=[LINES])
-    seen = [a for _ in range(6) for a in f.verify()]                       # refused with the link's name, a bounded number of times
-    assert [a["action"] for a in seen] == ["WAITING"] * (len(seen) - 1) + ["T10"] and len(seen) <= 4, seen
-    assert all("calc/out.py" in a["reason"] and "leaves it" in a["reason"] for a in seen) and f.p.proj("task", f.task).state != "VERIFYING"
+    (act,) = [a for _ in range(6) for a in f.verify()]                     # V-RD-04: a FAIL of the candidate, once, and its builder is told why
+    assert (act["action"], act["run_outcome"], act["route"]["action"]) == ("T12_REFUSED", "FAIL", "T13"), act
+    with f.p.eng.store.read() as u:
+        said = str([r.data for r in u.projections.list(f"record:{REPORT_RECORD}")])
+    assert "calc/out.py" in said and "leaves it" in said and f.p.proj("task", f.task).state == "FAILED_RETRYABLE", said
     tree = f.host.tree_of(f.host.head("cand"))
     files = f.p.cp.phase2.files(f.host, tree)                             # the release scope and the trace still read such a tree
     assert "calc/out.py" not in files and outside(f.host, tree, files) == ["calc/out.py"]
