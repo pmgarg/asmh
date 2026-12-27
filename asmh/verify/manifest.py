@@ -347,6 +347,7 @@ class RegisteredManifest:
     record: dict
     digest: str
     status: str                 # ACTIVE | SUPERSEDED
+    signed: dict | None = None  # {body, signature} of the QA person who signed it (:meth:`RuntimeManifestRegistry.register_signed`)
 
     @property
     def manifest(self) -> dict:
@@ -379,7 +380,7 @@ class RuntimeManifestRegistry:
             rows = sorted((r for r in rows if r["record"]["project_id"] == self.project_id),
                           key=lambda r: r["record"]["manifest_version"])
             self._versions = [RegisteredManifest(r["id"], r["record"], r["digest"],
-                                                 "ACTIVE" if i == len(rows) - 1 else "SUPERSEDED") for i, r in enumerate(rows)]
+                                                 "ACTIVE" if i == len(rows) - 1 else "SUPERSEDED", r.get("signed")) for i, r in enumerate(rows)]
             self._attested = {a["digest"]: a for a in att if a.get("project_id") == self.project_id}
 
     # ------------------------------------------------------------------ authority
@@ -583,8 +584,8 @@ class RuntimeManifestRegistry:
             self.engine.put_record("runtime_manifest", aid, {"id": aid, "record": record, "digest": d, **thaw(extra or {})},
                                    project_id=self.project_id,
                                    actor=dict(produced_by), idempotency_key=f"manifest:{self.project_id}:{n}")
-        self._versions = [RegisteredManifest(v.id, v.record, v.digest, "SUPERSEDED") for v in self._versions]
-        reg = RegisteredManifest(aid, record, d, "ACTIVE")
+        self._versions = [RegisteredManifest(v.id, v.record, v.digest, "SUPERSEDED", v.signed) for v in self._versions]
+        reg = RegisteredManifest(aid, record, d, "ACTIVE", thaw(extra or {}).get("signed"))
         self._versions.append(reg)
         return reg
 
@@ -722,7 +723,8 @@ class RuntimeManifestRegistry:
                        "packet_digest": body["packet_digest"], "acceptance": body.get("acceptance"), "use": body["use"]}
         named = sorted({c for o in template_obligations(manifest) for c in o.get("criteria") or []} | set(req.mandatory_criteria))
         return self._store(m, req, produced_by=registrar,
-                           extra={"attestation": attestation, "registrar": dict(registrar),
+                           extra={"attestation": attestation, "signed": {"body": body, "signature": signed["signature"]},
+                                  "registrar": dict(registrar),
                                   "mappings": [{"criterion": c, "reference_criterion": c} for c in named],
                                   "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import hashlib
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
@@ -96,6 +97,27 @@ class Session:
         return self.record["verdict"]
 
 
+def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool, *, engine: Any = None, judge: Callable | None = None,
+                services: Mapping[str, ServiceSpec] = MappingProxyType({}), image: str | None = None, browser_image: str | None = None,
+                dependencies: Callable | None = None) -> tuple:
+    """(observations, verdict, separation, artifact, log) of one fresh product sandbox."""
+    kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
+    with ProductSandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
+        if replay:
+            obs, sep = J.replay(manifest, sb.act), sb.separation()
+            if sandbox_isolated(sep, sb.session):
+                obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
+            return obs, {}, sep, sb.artifact, list(sb.log)
+        obs = J.validate(manifest, sb.act, judge)
+        v = J.derive_product_verdict(obs, manifest)
+        sep = sb.separation()
+        problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(browser_image))
+        if problems:
+            v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+                 "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
+        return obs, v, sep, sb.artifact, list(sb.log)
+
+
 @dataclass
 class ProductValidationService:
     project_id: str
@@ -116,6 +138,10 @@ class ProductValidationService:
     # A TransitionEngine: sessions and tickets are persisted as record:product_validation_session / record:defect_ticket
     # by the verification controller and reloaded on construction, so a restarted conductor reads the same currency
     engine: object | None = None
+    # the verification controller's service, which then runs every session (asmh.verify.controller_client.RemoteProduct), and the repository
+    # that holds the commits it is handed
+    remote: Any = None
+    repo: Any = None
 
     def __post_init__(self):
         if self.engine is None:
@@ -179,29 +205,20 @@ class ProductValidationService:
         return callable(live) and bool(set(s.judged_pending) - set(live(self.project_id)))
 
     # ------------------------------------------------------------------ one sandboxed run
-    def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool = False):
+    def _run(self, snapshot: FrozenCandidate, ma: Any, packaged: bool, replay: Mapping | None = None):
+        """``replay``: run these obligations in place of those of the registered manifest ``ma``."""
+        manifest = ma.manifest if replay is None else replay
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
-        kw = {"image": self.image} if self.image else {}
-        if self.dependencies is not None:
-            kw["dependencies"] = self.dependencies
-        if self.runs_on is not None:
-            kw["engine"] = self.runs_on
-        with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
-            if replay:
-                obs, sep = J.replay(manifest, sb.act), sb.separation()
-                if sandbox_isolated(sep, sb.session):
-                    obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
-                return obs, {}, sep, sb.artifact, list(sb.log)
-            judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
-            obs = J.validate(manifest, sb.act, judge)
-            v = J.derive_product_verdict(obs, manifest)
-            sep = sb.separation()
-            problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
-            if problems:
-                v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
-                     "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
-            return obs, v, sep, sb.artifact, list(sb.log)
+        judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
+        if self.remote is not None:
+            if self.repo is None or self.services or self.dependencies is not None or self.image is not None:
+                raise ValidationError("the verification controller's service runs a product from its repository, without dependency services and "
+                                      "under its own image (fail closed)")
+            return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
+                                   replay=replay is not None, judge=judge, browser=bool(self.browser_image))
+        return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
+                           browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge)
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:
@@ -243,7 +260,7 @@ class ProductValidationService:
     def _validate(self, snapshot: FrozenCandidate, stage: str, ma: Any, environment: Mapping, subject: str,
                   candidate_alone: FrozenCandidate | None, attempt_id: str | None) -> Session:
         m = ma.manifest
-        obs, v, sep, artifact, log = self._run(snapshot, m, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
+        obs, v, sep, artifact, log = self._run(snapshot, ma, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
         # the sandbox says where it really ran; an attempt registered as something else is no evidence (CP33-IR01)
         ran, registered = sep.get("isolation"), environment.get("isolation")
         if ran is not None and registered is not None and ran != registered:
@@ -251,14 +268,14 @@ class ProductValidationService:
         defects = J.defects_from(obs)
         extra, comps = {}, set()
         if stage in ("RELEASE_CANDIDATE", "STAGING"):
-            _, dv, _, dart, _ = self._run(snapshot, m, packaged=False)
+            _, dv, _, dart, _ = self._run(snapshot, ma, packaged=False)
             extra["development_build"] = {"artifact": dart, **dv}
             defects += compare_sessions(dv, v, "PACKAGING")
             comps.add("packaging")
         if stage == "MERGE_CANDIDATE":
             if candidate_alone is None:
                 raise ValidationError("MERGE_CANDIDATE validation compares the merge tree with the candidate alone")
-            _, bv, _, _, _ = self._run(candidate_alone, m, packaged=False)
+            _, bv, _, _, _ = self._run(candidate_alone, ma, packaged=False)
             extra["candidate_alone"] = bv
             defects += compare_sessions(bv, v, "INTEGRATION")
             comps.add("integration")
@@ -267,7 +284,7 @@ class ProductValidationService:
         regs = J.regressions(obs, earlier, comps)
         replaced = self._replaced_obligations(obs, earlier, ma)
         if verdict == "PASS":
-            log = log + self._replay_originals(snapshot, m, stage, [replaced[t["regression_test"]] for t in earlier if t["regression_test"] in replaced
+            log = log + self._replay_originals(snapshot, ma, stage, [replaced[t["regression_test"]] for t in earlier if t["regression_test"] in replaced
                                                                     and self.tickets[t["id"]].status == "OPEN"])
             if replaced:
                 extra["replaced_obligations"] = {rt: {k: v for k, v in r.items() if k != "old"} for rt, r in replaced.items()}
@@ -388,7 +405,7 @@ class ProductValidationService:
             seen = seen or any(o.get("id") in failed and digest(o) in want for k in ("journeys", "checks") for o in m.manifest.get(k) or [])
         return seen
 
-    def _replay_originals(self, snapshot: FrozenCandidate, m: Mapping, stage: str, replaced: Iterable[dict]) -> list:
+    def _replay_originals(self, snapshot: FrozenCandidate, ma: Any, stage: str, replaced: Iterable[dict]) -> list:
         """Run each replaced obligation of an OPEN ticket as it was, on this session's build in a sandbox of its own, and note how it did (`original`).
         Returns the log of what ran, for the session's evidence. Equal definitions of several tickets run once."""
         due: dict[str, tuple[str, Mapping, list[dict]]] = {}
@@ -403,8 +420,8 @@ class ProductValidationService:
                 if old["id"] not in now:
                     now[old["id"]] = (kind, old, rows)
                     del due[d]
-            manifest = {**m, **{k: [dict(old) for kind, old, _ in now.values() if kind == k] for k in ("journeys", "checks")}}
-            obs, _, _, _, ran = self._run(snapshot, manifest, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"), replay=True)
+            manifest = {**ma.manifest, **{k: [dict(old) for kind, old, _ in now.values() if kind == k] for k in ("journeys", "checks")}}
+            obs, _, _, _, ran = self._run(snapshot, ma, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"), replay=manifest)
             log += ran
             did = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
             for oid, (_, _, rows) in now.items():

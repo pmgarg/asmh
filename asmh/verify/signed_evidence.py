@@ -142,7 +142,15 @@ class EvidencePublisher:
 
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str,
                         suite: Mapping[str, str], environment_digest: str, obligation_id: str, logs_digest: str,
-                        details: str, attempt_id: str) -> str:
+                        details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:
+        """:meth:`signed_journey`, stored. ``manifest`` (the registered one) and ``merged`` (the validated merge tree): what the verification
+        controller's service checks its own runs against before it signs (asmh/verify/controller_product.py)."""
+        return self.store.append_evidence(self.signed_journey(
+            requirement=requirement, candidate=candidate, candidate_digest=candidate_digest, suite=suite, environment_digest=environment_digest,
+            obligation_id=obligation_id, logs_digest=logs_digest, details=details, attempt_id=attempt_id))
+
+    def signed_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str],
+                       environment_digest: str, obligation_id: str, logs_digest: str, details: str, attempt_id: str) -> dict:
         """Run 32 (CR-0018): the signed PASS record of one CLI-only criterion that a PASSing MERGE_CANDIDATE product
         validation session verified (asmh.verify.product_loop.ProductValidation.publish_cli_evidence decides when).
         Black-box and controller-observed: the controller ran the QA journey in the product sandbox. Bound to the verified
@@ -160,7 +168,7 @@ class EvidencePublisher:
                "execution_profile": "candidate_blackbox", "level": 2,
                "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
                "observation": dict(OBSERVATION["candidate_blackbox"]), "obligation_id": obligation_id}
-        return self.store.append_evidence(self.producer.produce(rec))
+        return self.producer.produce(rec)
 
     def holds(self, evidence_id: str) -> bool:
         """The store holds this record, verified and not revoked, made under the policy bundle in force by this verifier version."""

@@ -322,6 +322,8 @@ def _controller_answers(session: Any) -> None:
         ran = ServiceExecutor(session).identity().get("isolation")
     except ExecutorUnavailable as e:
         raise Unavailable(str(e)) from None
+    if not session.answer["qa_signers"]:
+        raise PolicyDenied("it knows no register of QA signers, so it would run a product under anybody's manifest")
     if ran != MICROVM:
         raise PolicyDenied(f"it runs candidates as {ran}, not in microVMs")
 

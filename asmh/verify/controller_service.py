@@ -10,6 +10,7 @@ asks over it (asmh/verify/controller_client.py):
 * **store**: the calls of :data:`STORE`. None of them returns a test's body; a call that would is refused, whoever asks.
 * **verify**: a candidate commit that is handed over as a git pack and frozen here. The answer is the run without the free text of protected
   results (their digests stay; the text lies in this service's sealed log) and the number under which this service keeps it.
+* **product**, **publish_journey**: whole-product sessions and their evidence (asmh/verify/controller_product.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -40,8 +41,10 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
+from asmh.verify import controller_product as product
 from asmh.verify import wire
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
+from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
@@ -55,8 +58,8 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
                 "inventory", "manifest", "record_qualification_evidence"}
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
-CALLS: dict[str, Callable[..., Any]] = {}
-JOBS: dict[str, Callable[..., Any]] = {}
+CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey}
+JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
 REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
@@ -244,6 +247,9 @@ class ControllerSession:
                 raise ValidationError(f"the candidate's pack is refused: {r.stderr.decode(errors='replace')[:300]}")
         return repo.name
 
+    def repository(self, name: str) -> Path:
+        return self.dir / Path(name).name
+
     def _start(self, *, kind: str, args: Mapping[str, Any]) -> str:
         work = {"verify": self._verify, "vacuity": self._run_vacuity}.get(kind) or (partial(JOBS[kind], self) if kind in JOBS else None)
         if work is None:
@@ -278,7 +284,7 @@ class ControllerSession:
                 refused: str | None) -> dict[str, Any]:
         if plan.project_id not in (None, self.project):
             raise PolicyDenied("the plan is of another project than this session")
-        repo = self.dir / "none" if repository is None else self.dir / Path(repository).name
+        repo = self.dir / "none" if repository is None else self.repository(repository)
         if repository is None and not refused:
             raise ValidationError("a verification names the candidate's repository or why it is refused")
         verifier = VerifierService(self.service.executor, self.store, self._sub("verify"), semantic_review=_AskedReview(job),
@@ -341,10 +347,15 @@ class ControllerSession:
         publisher = EvidencePublisher(EvidenceProducer(self.signing), None, self.project, lambda: created_at, dict(policy_bundle), self.harness_version)
         out = list(publisher.signed(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id))
         for key, envelope in out:
-            self.service.ledger(self.project, {"kind": "EVIDENCE", "session": self.id, "run": number, "attempt": attempt_id, "key": key,
-                                               "candidate": run.candidate.commit, "bundle": dict(policy_bundle), "created_at": created_at,
-                                               "evidence": _evidence_id(envelope), "envelope": record_digest(envelope)})
+            self.signed_evidence(run=number, attempt=attempt_id, key=key, candidate=run.candidate.commit, envelope=envelope, bundle=policy_bundle,
+                                 created_at=created_at)
         return out
+
+    def signed_evidence(self, *, run: str, attempt: str, key: str, candidate: str, envelope: Mapping[str, Any], bundle: Mapping[str, str],
+                        created_at: str) -> None:
+        self.service.ledger(self.project, {"kind": "EVIDENCE", "session": self.id, "run": run, "attempt": attempt, "key": key, "candidate": candidate,
+                                           "bundle": dict(bundle), "created_at": created_at, "evidence": _evidence_id(envelope),
+                                           "envelope": record_digest(envelope)})
 
     def _suite_problems(self, suite: Mapping[str, str], at_run: str, versions: Mapping[str, int]) -> list[str]:
         out = []
@@ -424,6 +435,8 @@ class ControllerService:
             (self.state / d).mkdir(mode=0o700, exist_ok=True)
         workdirs.sweep(self.state / "work")                          # of a service that was killed
         self.stores, self.open_signer, self.executor, self.lockfile = self.state / "stores", open_signer, executor, Path(lockfile)
+        self.qa_signers = Path(entry["qa_signers"]) if entry.get("qa_signers") else None       # none: a development fixture's manifest needs no QA
+        self.product_engine = PlaneEngine(executor, lambda: product.IMAGES)
         self.seal_key = self._key("seal.key")
         self.cipher = S.ProjectCipher(S.Kms(self.state / "kms" / "kms.sqlite"))
         self.details = S.SealedLog(self.state / "log", self.cipher, name="verification")
@@ -506,7 +519,8 @@ class ControllerService:
             self.calls.renew()
             client, mark = self.ca.credential(f"session-{number}", identity=CLIENT, projects=[] if project is None else [project])
             self._live[mark] = session
-            return {**self.calls.where(), "client": client, "code": self._code, "session": number, **session.status()}, session.status, end
+            return {**self.calls.where(), "client": client, "code": self._code, "session": number, "qa_signers": self.qa_signers is not None,
+                    **session.status()}, session.status, end
         except BaseException:
             end()
             raise

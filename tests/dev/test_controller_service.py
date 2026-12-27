@@ -157,3 +157,140 @@ def test_another_environment_and_a_repository_nobody_can_read(verified, tmp_path
     verified.pinned["image_id"] = "sha256:other"
     with pytest.raises(AsmhError, match="another candidate or environment"):
         verified.verify(name="b")
+
+
+# ---------------------------------------------------------------------------------------------- whole-product sessions (controller_product.py)
+CRIT = f"{TVS.REQ}.AC9"
+JOURNEY = {"id": "install", "criteria": [CRIT], "mandatory": True,
+           "steps": [{"do": "cli", "command": "put"}, {"do": "expect_stored", "file": {"path": "server.py", "contains": "PORT"}}]}
+MANIFEST = {"interfaces": {"cli": [{"name": "put", "argv": ["sh", "install.sh"]}]}, "journeys": [JOURNEY], "checks": []}
+
+
+@pytest.fixture
+def product(zone, tmp_path, monkeypatch):
+    """The service with a sandbox that says what the test wants; the real one is test_a_whole_trial_is_verified_and_signed_by_the_service's."""
+    from asmh.thread.api import EvidenceStore
+    from asmh.verify import controller_product as P
+    from asmh.verify.api import RegisteredManifest, RemoteProduct
+    from asmh.verify.manifest import digest
+    said = SimpleNamespace(verdict="PASS", journey="PASS", image="sha256:1", judged=None)
+
+    def ran(candidate, manifest, packaged, replay, *, judge, **kw):
+        assert (candidate.root / "calc/__init__.py").exists()
+        said.judged = judge({"id": "j"}, [{"seen": 1}]) if judge else None
+        return {"journeys": [{"id": j["id"], "verdict": said.journey} for j in manifest["journeys"]]}, {"verdict": said.verdict, "reasons": []}, {}, None, []
+    monkeypatch.setattr(P, "run_product", ran)
+    monkeypatch.setattr(P, "docker_image_id", lambda tag: said.image)
+    kept = EvidenceStore(tmp_path / "evidence.sqlite", zone.sz.verifier, project_id=PRJ)
+    repo, alone = TVS.make_repo(tmp_path / "r", TVS.GOOD)
+    (repo / "calc/__init__.py").write_text(TVS.GOOD + "\n")
+    merge = _commit(repo)
+    record = {"project_id": PRJ, "requirements_digest": "sha256:r", "manifest": MANIFEST}
+    w = SimpleNamespace(said=said, remote=RemoteProduct(zone.service), repo=repo, alone=alone, merge=merge, record=record, signed=None, kept=kept,
+                        publisher=RemotePublisher(zone.service, kept, PRJ, lambda: NOW, BUNDLE, "0.1.0", repo=repo))
+
+    def run(commit, *, replay=False, judge=None):
+        return w.remote.run(repo, commit, w.record, w.signed, packaged=False, replay=replay, judge=judge, browser=False)
+
+    def publish(candidate=alone, merged=merge, **kw):
+        from asmh.verify.product_validation import digest as env_digest
+        facts = {c: zone.service.ask("commit", repository=zone.service.candidate(_pack(repo, c)), commit=c) for c in (candidate, merged)}
+        env = zone.service.ask("product_environment", browser=False)
+        return w.publisher.publish_journey(**{
+            "requirement": {"id": TVS.REQ, "version": 1, "criterion_id": CRIT}, "candidate": candidate, "candidate_digest": facts[candidate]["digest"],
+            "suite": {"suite_id": "asmh-product-validation", "digest": digest(w.record)}, "environment_digest": env_digest(env), "obligation_id": "TO-1",
+            "logs_digest": "sha256:mine", "details": "what I would like it to say", "attempt_id": new_id("art"), "merged": facts[merged]["tree"],
+            "manifest": RegisteredManifest("m", w.record, digest(w.record), "ACTIVE", w.signed), **kw})
+    w.run, w.publish = run, publish
+    return w
+
+
+def _commit(repo) -> str:
+    import subprocess
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "commit", "-qam", "next"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _pack(repo, commit) -> bytes:
+    from asmh.verify.controller_client import commit_pack
+    return commit_pack(repo, commit, None)
+
+
+def test_a_criterion_is_signed_for_the_services_own_product_runs(zone, product):
+    with pytest.raises(PolicyDenied, match="ran no passing product session of the merge tree.*of the candidate alone"):
+        product.publish()
+    product.run(product.merge)
+    product.run(product.alone, replay=True)                                   # shows how replaced obligations do, nothing else
+    with pytest.raises(PolicyDenied, match="ran no passing product session of the candidate alone"):
+        product.publish()
+    product.run(product.alone)
+    attempt = new_id("art")
+    rec = product.kept.get(product.publish(attempt_id=attempt))
+    assert rec["result"]["outcome"] == "PASS" and "without a QA signature, development only" in rec["result"]["details"]
+    assert "what I would like" not in json.dumps(rec) and "sha256:mine" not in json.dumps(rec) and rec["subject"]["source_commit"] == product.alone
+    with pytest.raises(PolicyDenied, match="attempt of its own"):
+        product.publish(attempt_id=attempt)
+    got = zone.cz.report()["signatures"]
+    assert (got["by_signer"], got["in_own_sessions"], got["not_by_this_service"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda w: setattr(w.said, "journey", "FAIL"), "ran no passing product session"), (lambda w: setattr(w.said, "verdict", "UNVERIFIABLE"), "ran no passing")])
+def test_a_later_run_that_does_not_pass_counts(product, change, why):
+    for c in (product.merge, product.alone):
+        product.run(c)
+    change(product)
+    product.run(product.merge)
+    with pytest.raises(PolicyDenied, match=why):
+        product.publish()
+
+
+def test_product_evidence_names_what_ran(product):
+    from asmh.verify.manifest import digest
+    for c in (product.merge, product.alone):
+        product.run(c)
+    for kw, why in (({"suite": {"suite_id": "asmh-protected", "digest": digest(product.record)}}, "not this manifest"),
+                    ({"candidate_digest": "sha256:other"}, "digest is another one"), ({"environment_digest": "sha256:other"}, "another environment"),
+                    ({"requirement": {"id": TVS.REQ, "version": 1, "criterion_id": "req_other.AC1"}}, "no mandatory journey")):
+        with pytest.raises(PolicyDenied, match=why):
+            product.publish(**kw)
+    product.record = {**product.record, "manifest": {**MANIFEST, "journeys": [{**JOURNEY, "steps": [*JOURNEY["steps"], {"do": "restart"}]}]}}
+    with pytest.raises(PolicyDenied, match="ran no passing product session"):   # another manifest than the one that ran
+        product.publish()
+
+
+def test_a_person_judges_and_the_service_asks(product):
+    asked = []
+    product.run(product.alone, judge=lambda check, seen: asked.append((check, seen)) or {"qualified": False, "review": "r"})
+    assert asked == [({"id": "j"}, [{"seen": 1}])] and product.said.judged == {"qualified": False, "review": "r"}
+
+
+def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
+    from asmh.verify.api import project_attestation_body, sign_attestation
+    from asmh.verify.qa_signers import REGISTER_FORMAT
+    from tests.dev import test_cp33_independent_qa as QA
+    from tests.dev import test_integration_flow as IF
+    path = zone.controller.qa_signers = tmp_path / "qa-signers.json"
+    path.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": QA.register().entries}))
+    with pytest.raises(PolicyDenied, match="not a signed QA attestation"):
+        product.run(product.alone)
+
+    def sign(manifest=MANIFEST, key=None, **packet):
+        body = project_attestation_body(manifest, {"project_id": PRJ, "requirements_digest": "sha256:r", **packet}, qa_identity=IF.QA_HUMAN["id"],
+                                        key_id=QA.register().entries[0]["key_id"], attested_at="2026-12-27T00:00:00Z", use="DEVELOPMENT")
+        return sign_attestation(body, key or IF._qa_key()[0])
+    for bad, why in ((sign(project_id=OPS), "another project"), (sign(requirements_digest="sha256:x"), "another set of requirements"),
+                     (sign({**MANIFEST, "journeys": [{**JOURNEY, "criteria": []}]}), "another manifest"),
+                     ({**sign(), "signature": sign(project_id=OPS)["signature"]}, "does not verify")):
+        product.signed = bad
+        with pytest.raises(PolicyDenied, match=why):
+            product.run(product.alone)
+    product.signed = sign()
+    product.record["manifest"] = {**MANIFEST, "replacement_decision": {"by": "the registry adds this"}}
+    for c in (product.merge, product.alone):
+        product.run(c)
+    assert "manifest signed by QA for DEVELOPMENT use" in product.kept.get(product.publish())["result"]["details"]
+    path.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": QA.register("REVOKED").entries}))
+    with pytest.raises(PolicyDenied, match="not an ACTIVE QA key"):            # a key that was revoked since signs no more evidence
+        product.publish()
