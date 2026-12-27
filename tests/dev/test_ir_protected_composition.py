@@ -161,7 +161,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
     """The driver itself: unqualified, or limits that do not hold: refused before drive_trial, for the acceptance trial only."""
     from asmh.evals import replay_gate as RG
     from asmh.verify import api as V
-    from tests.dev import owner_policy
+    from tests.dev import owner_policy, owner_protocol
     key = tmp_path / "key"
     key.write_text("none")
     for k, v in {"ASMH_MODEL_BUDGET_USD": "1", "ASMH_LEDGER_RUN": "reservation:x", "ASMH_MODEL_KEY_FILE": str(key),
@@ -169,6 +169,7 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)
     monkeypatch.setattr(owner_policy, "owner_signed_policy", lambda: (None, None, {}))
+    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda reservation: None)      # tests/dev/test_owner_protocol.py
     monkeypatch.setattr(V, "verification_executor", lambda **kw: object())
     for name in ("_governance_register", "require_protected_runner", "require_product_vm"):
         monkeypatch.setattr(K, name, lambda *a: None)
