@@ -6,6 +6,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from asmh.adapters.pi import runtime as R
 from asmh.adapters.shim import PREVIEW_CHARS, Shim, ShimConfig, validate_message
 from asmh.api.telemetry import REQUIRED, RUNTIME_SPANS
@@ -26,8 +28,14 @@ def test_a_long_output_of_a_read_only_run_goes_to_its_outputs(tmp_path, monkeypa
         got = rt.shim.run_command(["sh", "-c", "seq 1 900"])
         assert got.offloaded_to == named and f"full output in {named}" in got.output and got.output.startswith("1\n2\n")
         assert (outputs / ".asmh/outputs/1.txt").read_text().endswith("\n900\n") and not list(ro.iterdir())
-        if cfg.get("outputs"):                                                 # the model can read it with its own tool
-            assert rt.read_text(named).endswith("\n900\n")
+        in_shell = f"{outputs}/.asmh/outputs/1.txt"                             # V-YA-02: each tool is told the name it can open
+        assert in_shell in got.output and rt.shim.run_command(["tail", "-n", "1", in_shell]).output == "900\n"
+        if cfg.get("outputs"):
+            assert rt.read_text(named).endswith("\n900\n") and "file tools; in the shell" in got.output
+        else:
+            assert "the file tools do not" in got.output
+            with pytest.raises(Exception, match="(?i)workspace|outside|path"):
+                rt.read_text(named)
     rw = R.Runtime({**base, "workspace_mode": "rw"})
     assert rw.shim.run_command(["sh", "-c", "seq 1 900"]).offloaded_to == ".asmh/outputs/1.txt" and (ro / ".asmh/outputs/1.txt").exists()
 

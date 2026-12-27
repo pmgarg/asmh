@@ -50,6 +50,7 @@ from asmh.verify import disk as DISK
 from asmh.verify.redaction_marks import require_no_mark_for_a_value
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
+from asmh.verify import leftovers as OWNED
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
@@ -495,26 +496,27 @@ class DockerExecutor:
         # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
         extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
                               and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
+        OWNED.sweep_once(env)
         try:
             work = ["-v", f"{vol}:/work:rw,nocopy", "-w", "/work"] if vol else ["-w", "/ws"]
             command = DISK.service_command_for(service_command, disk, workspace) if vol else list(service_command)
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
-                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
+                        "--label", "asmh.verify-run=1", *OWNED.labels(), *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
                         "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                         *[x for k, v in sorted((launch_env or {}).items()) for x in ("-e", f"{k}={v}")],
                         self.image, "timeout", "-s", "KILL", str(timeout_s + 30), *command]
             ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets,
                         launch_names=frozenset(launch_env or ()), work_volumes=frozenset({vol} if vol else ()))
-            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
+            subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", *OWNED.labels(), net],
                            check=True, capture_output=True, env=env, timeout=60)
             if vol:
-                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", "--driver", "local",
+                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", *OWNED.labels(), "--driver", "local",
                                 "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt",
                                 f"o=size={DISK.WORK_MIB}m,mode=1777,nosuid,nodev", vol],
                                check=True, capture_output=True, env=env, timeout=60)
                 # a tmpfs volume lives only while a container mounts it: a trusted holder (no network, no capability,
                 # read-only, nothing executed but sleep) keeps it from the copy until the final listing
-                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1",
+                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1", *OWNED.labels(),
                                 "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                                 "--user", "10001:10001", "--read-only", "--env-file", "/dev/null", "-v",
                                 f"{vol}:/work:ro,nocopy", self.image, "sleep", str(timeout_s + 600)],
