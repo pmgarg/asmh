@@ -36,3 +36,32 @@ def test_a_cancelled_run_stops_the_work_but_never_leaves_the_python_check_skippe
     assert _runs("python", output="", cancelled=True, needs_ok=False)
     assert JOBS["python"]["steps"][0]["run"] == 'test "$RESULT" = success'
     assert not any(_runs(j, output="true", cancelled=True, needs_ok=False) for j in GATED if j != "python")
+
+
+def _name(job: str, event: str) -> str:
+    """The check name GitHub shows for a run of ``event``: the committed expression, evaluated."""
+    cond = str(JOBS[job]["name"]).strip().removeprefix("${{").removesuffix("}}")
+    for a, b in (("github.event_name", repr(event)), ("matrix.shard", "3"), ("&&", " and "), ("||", " or ")):
+        cond = cond.replace(a, b)
+    return str(eval(cond, {"__builtins__": {}, "format": lambda t, *a: t.format(*a)}))        # noqa: S307 - as above
+
+
+def test_only_a_pull_request_s_run_reports_the_names_of_the_required_checks():
+    """P0C-01: a dispatch on the same commit skips the comparison with the base branch, and its green `baseline-integrity` stood
+    beside the red one of the pull request."""
+    from asmh.evals.reviewers import REQUIRED_CHECKS
+    names = {_name(j, "pull_request") for j in GATED}
+    assert {n.replace("(3)", "") for n in REQUIRED_CHECKS if "(" not in n or "(3)" in n} == {
+        n.replace("(3)", "") for n in names if not n.startswith("python-shard")}
+    for event in ("push", "workflow_dispatch", "schedule"):
+        assert not {_name(j, event) for j in GATED} & set(REQUIRED_CHECKS)
+        assert _name("python", event) == f"python [{event}]"
+
+
+def test_the_evidence_reader_knows_the_shards_of_every_event():
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+    import requirement_execution as RE
+    for event in ("pull_request", "push", "workflow_dispatch", "schedule"):
+        assert RE.CI_JOB.fullmatch(_name("python-shard", event)).group(1) == "3"
+    assert not RE.CI_JOB.fullmatch("python-shard (3) [x] y")
