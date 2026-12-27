@@ -148,6 +148,10 @@ def test_another_user_other_code_and_a_stand_in_are_refused(signer, tmp_path, mo
     service.desk.uid = os.geteuid() + 1
     with pytest.raises(PolicyDenied, match="opens no session here"):
         ServiceSession("signer", ask, doc=doc)
+    with monkeypatch.context() as m:                    # the service has refused and closed before the caller asks: it still hears why
+        m.setattr(zones, "private_memory", lambda: time.sleep(0.5))
+        with pytest.raises(PolicyDenied, match="opens no session here"):
+            ServiceSession("signer", ask, doc=doc)
     service.desk.uid = os.geteuid()
     with pytest.raises(PolicyDenied, match="runs other code"):
         ServiceSession("signer", ask, doc=doc, checkout=tmp_path)

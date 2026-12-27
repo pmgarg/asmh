@@ -227,7 +227,10 @@ class ServiceSession:
     def _ask(self, doc: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
             try:
-                self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                try:
+                    self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                except (BrokenPipeError, ConnectionResetError):      # refused before it was asked: the reason is there to read
+                    pass
                 reply = _line(self._file)
             except OSError as e:
                 raise Unavailable(f"the {self.service} service did not answer: {type(e).__name__}") from None
