@@ -416,6 +416,9 @@ def allowance_problems(text: str) -> list[str]:
     pre = [(i, e) for i, _, r, e in runs if "scale_preflight.py" in r and "--strict" in r]
     if not pre or any(i < i_calc or e.get("ASMH_MODEL_BUDGET_USD") != want for i, e in pre):
         out.append("the strict scale preflight does not measure the allowance")
+    whole = "${{ steps.%s.outputs.trial_budget_usd }}" % sid
+    if "--whole" not in r or "trial_budget_usd=$WHOLE" not in r or any(e.get("ASMH_TRIAL_BUDGET_USD") != whole for _, e in pre):
+        out.append("the strict scale preflight does not know the whole trial's budget")          # V-P1B-05
     trial = [(i, e) for i, _, r, e in runs if "ASMH_LEDGER_RUN" in e]
     if not trial or any(i < i_calc or e.get("ASMH_MODEL_BUDGET_USD") != want for i, e in trial):
         out.append("the trial is not dispatched with the allowance")
@@ -450,6 +453,8 @@ CALC = """
         run: |
           ALLOWANCE="$(uv run --frozen python -I tools/trial_allowance.py --reservation "$LEDGER_RUN" --budget "$BUDGET")"
           echo "allowance_usd=$ALLOWANCE" >> "$GITHUB_OUTPUT"
+          WHOLE="$(uv run --frozen python -I tools/trial_allowance.py --whole --reservation "$LEDGER_RUN" --budget "$BUDGET")"
+          echo "trial_budget_usd=$WHOLE" >> "$GITHUB_OUTPUT"
 """
 
 
@@ -461,10 +466,13 @@ def test_the_allowance_check_finds_a_gate_preflight_or_trial_on_the_dispatch_bud
     assert allowance_problems(workflow(OLD_STEPS)) == [
         "no step computes the generation's allowance (tools/trial_allowance.py)"]
     good = workflow(CALC + OLD_STEPS.replace("${{ inputs.budget_usd }}", "${{ steps.allowance.outputs.allowance_usd }}"))
-    assert allowance_problems(good) == []
+    assert allowance_problems(good) == ["the strict scale preflight does not know the whole trial's budget"]
+    whole = "          ASMH_TRIAL_BUDGET_USD: ${{ steps.allowance.outputs.trial_budget_usd }}\n        run: uv run --frozen python tools/scale_preflight.py"
+    assert allowance_problems(good.replace("        run: uv run --frozen python tools/scale_preflight.py", whole)) == []
     half = workflow(CALC + OLD_STEPS.replace("BUDGET: ${{ inputs.budget_usd }}",
                                              "BUDGET: ${{ steps.allowance.outputs.allowance_usd }}"))
     assert set(allowance_problems(half)) == {"the strict scale preflight does not measure the allowance",
+                                             "the strict scale preflight does not know the whole trial's budget",
                                              "the trial is not dispatched with the allowance",
                                              "a step other than the allowance step reads inputs.budget_usd"}
     late = workflow(OLD_STEPS.replace("${{ inputs.budget_usd }}", "${{ steps.allowance.outputs.allowance_usd }}")
