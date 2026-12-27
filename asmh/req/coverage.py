@@ -1273,12 +1273,18 @@ def project_findings(view: Any, project_id: str) -> list[str]:
     return [f["message"] for f in rep["findings"]] if rep else []
 
 
+def pending_changes(view: Any, project_id: str) -> frozenset[str]:
+    """The proposed next versions of requirements that are approved: until one is approved itself, the approved one stays in force and
+    the proposal changes nothing (CR-0083 clauses 3 and 5, V-TA-03)."""
+    mine = [p for p in view.projections("requirement") if p.data.get("project_id") == project_id]
+    approved = {p.entity_id for p in mine if p.state == "APPROVED"}
+    return frozenset(p.entity_id for p in mine if p.state in ("DRAFT", "PROPOSED") and p.data.get("supersedes") in approved)
+
+
 def requirements_in_force(view: Any, project_id: str) -> list[dict[str, Any]]:
-    """`project_requirements` as if no change of an approved requirement were pending: until its next version is approved the approved
-    one stays in force (CR-0083 clause 3), so the next version is left out and the one it would replace is not."""
-    reqs = project_requirements(view, project_id, replaced_by=("APPROVED",))
-    approved = {p.entity_id for p in view.projections("requirement") if p.state == "APPROVED"}
-    return [r for r in reqs if r["id"] in approved or r.get("supersedes") not in approved]
+    """`project_requirements` without the pending changes: the approved version stays, the one that would replace it is left out."""
+    pending = pending_changes(view, project_id)
+    return [r for r in project_requirements(view, project_id, replaced_by=("APPROVED",)) if r["id"] not in pending]
 
 
 def report_stale(view: Any, project_id: str, report: Mapping[str, Any], *, of_approved: bool = False) -> str | None:

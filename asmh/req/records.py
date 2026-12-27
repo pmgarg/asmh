@@ -382,8 +382,9 @@ def current_review_set(view: Any, project_id: str, *, in_force: bool = False) ->
     members = [(p.state, p.data) for p in view.projections("requirement")
                if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
     if in_force:
-        approved = {d.get("id") for state, d in members if state == "APPROVED"}
-        members = [(state, d) for state, d in members if state == "APPROVED" or d.get("supersedes") not in approved]
+        from asmh.req.coverage import pending_changes
+        pending = pending_changes(view, project_id)
+        members = [(state, d) for state, d in members if d.get("id") not in pending]
     entries = RV.set_entries(members, spec_binding, lambda d: cited_assumptions(view, d))
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
     map_digest = thaw(m.data).get("digest") if m is not None else None
