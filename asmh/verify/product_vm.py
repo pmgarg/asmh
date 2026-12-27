@@ -333,10 +333,11 @@ class MicrovmSession(_Session):
         return ["-v", f"{GA.SCRATCH}/trees/{name}:{dest}{':ro' if ro else ''}"]
 
     def collect(self, path: Path) -> None:
-        """CandidateOutputTooLarge: the containers left more there than a session carries (nothing was collected)."""
+        """CandidateOutputTooLarge: the containers left more there than a session carries (nothing was collected). What comes is this process's
+        own, also where a program closed it (`umask 077`, `chmod 000`): of a session on this machine hand_back does the same."""
         with self._vm.lock:
             name = self._name(path)
-            self._vm.ask({"op": "get", "tree": name}, receive=lambda f, head: GA.receive_tree(f, os.fspath(path), head))
+            self._vm.ask({"op": "get", "tree": name}, receive=lambda f, head: GA.receive_tree(f, os.fspath(path), head, also=0o600))
             self._trees[os.fspath(path)] = (name, GA.scan(os.fspath(path)))
 
     def view_problems(self, path: Path) -> list[str]:

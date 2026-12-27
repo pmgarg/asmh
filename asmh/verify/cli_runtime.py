@@ -348,7 +348,7 @@ class CliSandbox:
                     or not p.is_file():
                 return dict(out, status="FAIL", error=f"build produced no artifact {art!r} in its output folder "
                                                       "($ASMH_BUILD_OUT; the source tree is read-only)")
-            holes.copy_file(p, self._work / "io" / "artifact")
+            holes.copy_for_all(p, self._work / "io" / "artifact")
             self.artifact = _digest_file(p)
         else:
             self.artifact = "dev:" + self.snapshot.commit
