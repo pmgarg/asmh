@@ -66,6 +66,8 @@ def world(tmp_path, identity_keys):
     from tests.dev.test_evidence import TRUST
     store = SqliteStateStore(tmp_path / "state.db")
     p = Platform(store, Clock())
+    from asmh.policy.api import Directory
+    p.cp.directory = Directory({**p.cp.directory.principals, "olivia-owner": {"kind": "human", "roles": ["owner"]}})   # P0B-01
     ops, a, b = new_id("prj"), new_id("prj"), new_id("prj")
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     dp = p.cp.compose_data_protection(
