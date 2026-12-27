@@ -47,7 +47,7 @@ from asmh.core.api import bounded, hand_back, holes
 from asmh.verify import leftovers
 from asmh.verify import product_deps as PD
 from asmh.verify.jcs_values import readable
-from asmh.verify.oracles import AWAITING_REVIEW, UNDECIDED, pending_review_reasons
+from asmh.verify.oracles import AWAITING_REVIEW, NO_DATABASE, UNDECIDED, pending_review_reasons
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
@@ -641,6 +641,8 @@ class ProductSandbox:
             out["rows"] = list(doc.rows)
         if doc.twice:
             out["twice"] = sorted(doc.twice)
+        if again := {r: n for r, n in doc.shown().items() if n > 1 and r not in doc.twice}:
+            out["shown_again"] = again
         return out
 
     def _op_for(self, form) -> str | None:
@@ -703,7 +705,7 @@ class ProductSandbox:
         except (ValueError, IndexError):
             return {"status": "FAIL", "error": "store read failed"}
         if out.get("error"):
-            return {"status": "FAIL", "error": out["error"]}
+            return {"status": "FAIL", "error": out["error"], **({"path": q["path"]} if out["error"] == NO_DATABASE else {})}
         recs = {str(k): v for k, v in out["records"].items()}
         return {"status": "PASS", "rows": sorted(recs), "records": recs}
 
@@ -748,7 +750,7 @@ _DB = r"""
 import json, os, sqlite3, sys
 q = json.loads(sys.argv[1])
 if not os.path.exists(q["path"]):
-    print(json.dumps({"records": {}})); sys.exit(0)
+    print(json.dumps({"error": "no database at this path"})); sys.exit(0)
 try:
     db = sqlite3.connect("file:" + q["path"] + "?mode=ro", uri=True); db.row_factory = sqlite3.Row
     tbl = q["table"]
@@ -777,10 +779,17 @@ def _dig(obj, path):
 class _HtmlPage(HTMLParser):
     """Forms (id, action, method, input/select/textarea names) and displayed record ids (data-record-id) of a rendered page.
 
-    ``twice``: the records of which the page shows the same row again, that is a second element of :data:`ROW_TAGS` beside the first, with the same
-    attributes and the same text. An id alone proves nothing: a row, its buttons and its cells may all carry it."""
+    ``twice``: the records of which a table or a list shows the same row again right behind the first: the same tag, attributes and content, with
+    no other row, heading or group row between them. That is the only doubling of a page that is certain, so the only one that fails a product.
 
-    ROW_TAGS = ("tr", "li", "article", "section", "div")
+    The limit (V-F1-2, V-F1-3): every other page that shows a record more than once is no verdict. Cards, links, rows whose class changes,
+    a list that is there twice as a whole: a right page may show a record under two headings, and the page does not say which it is.
+    :meth:`shown` counts them, and the person who reviews the product is asked whether it is intended. An id alone proves nothing: a
+    row, its buttons and its cells may all carry it, so what stands inside one row or box counts again only when it is the same again.
+    What a page nested deeper than :data:`DEEPEST` shows below that depth is in neither."""
+
+    ROWS_OF = {"tr": ("table", "tbody", "thead", "tfoot"), "li": ("ul", "ol", "menu")}
+    BOXES = ("tr", "li", "article", "section", "div")
     DEEPEST = 200               # a page nested deeper is searched for rows no further: the work stays in proportion to its length
     VOID = ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
     ENDED_BY = {"tr": ("td", "th", "tr"), "td": ("td", "th"), "th": ("td", "th"), "li": ("li",)}         # an end tag may be left out
@@ -789,7 +798,9 @@ class _HtmlPage(HTMLParser):
         super().__init__()
         self.twice: set[str] = set()
         self._too_deep = False
-        self._open: list[dict] = [{"tag": "", "row": None, "text": [], "seen": set()}]
+        self._places: dict[str, Counter] = {}                   # record id -> where it is shown: (the box round it, what is shown)
+        self._open: list[dict] = [{"tag": "", "id": None, "box": 0, "text": [], "before": None}]
+        self._boxes = 0
         self.forms: list[dict] = []
         self.rows: list[str] = []
         self._form: dict | None = None
@@ -800,9 +811,16 @@ class _HtmlPage(HTMLParser):
             self._shut()
         if len(self._open) > self.DEEPEST:
             self._too_deep = True
-        if tag not in self.VOID and not self._too_deep:
-            row = (tag, tuple(sorted(attrs, key=str))) if a.get("data-record-id") is not None and tag in self.ROW_TAGS else None
-            self._open.append({"tag": tag, "row": row, "id": str(a.get("data-record-id")), "text": [], "seen": set()})
+        if not self._too_deep:
+            rid, up = a.get("data-record-id"), self._open[-1]
+            if rid is not None and any(e["id"] == rid for e in self._open):
+                rid = None                                      # a part of what already shows this record
+            self._boxes += tag in self.BOXES
+            self._say(f"<{tag} {sorted(attrs, key=str)}>")
+            self._open.append({"tag": tag, "id": rid, "box": self._boxes if tag in self.BOXES else up["box"], "text": [],
+                               "start": (tag, tuple(sorted(attrs, key=str))), "before": None})
+            if tag in self.VOID:
+                self._shut()
         if a.get("data-record-id") is not None:
             self.rows.append(str(a["data-record-id"]))
         if tag == "form":
@@ -820,19 +838,30 @@ class _HtmlPage(HTMLParser):
                 pass
 
     def handle_data(self, data):
-        for e in () if self._too_deep else self._open:
-            if e["row"]:
+        if not self._too_deep:
+            self._say(data)
+            if data.strip():
+                self._open[-1]["before"] = None
+
+    def _say(self, data):
+        for e in self._open:
+            if e["id"] is not None:
                 e["text"].append(data)
 
     def _shut(self) -> str:
         e = self._open.pop()
-        text = " ".join("".join(e["text"]).split())
-        if e["row"] and text:
-            seen = self._open[-1]["seen"]
-            if (e["row"], text) in seen:
-                self.twice.add(e["id"])
-            seen.add((e["row"], text))
+        up, row = self._open[-1], None
+        if e["id"] is not None:
+            row = (e["start"], " ".join("".join(e["text"]).split()))
+            if row[1] and row == up["before"] and up["tag"] in self.ROWS_OF.get(e["tag"], ()):
+                self.twice.add(str(e["id"]))
+            self._places.setdefault(str(e["id"]), Counter())[(e["box"], row)] += 1
+        up["before"] = row
         return e["tag"]
+
+    def shown(self) -> dict[str, int]:
+        """How often the page shows each record: the boxes that show it, or the same again within one of them."""
+        return {r: max(len({box for box, _ in p}), *p.values()) for r, p in sorted(self._places.items())}
 
     def close(self):
         super().close()
