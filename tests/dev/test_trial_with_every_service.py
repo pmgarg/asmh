@@ -70,3 +70,18 @@ def test_a_trial_starts_and_goes_on_with_the_keys_of_the_signer_service(tmp_path
     asked = [json.loads(line) for line in log.read_text().splitlines()]
     store = K.TR.log_anchor_of(tmp_path / "s", RES).genesis_project
     assert {e["result"] for e in asked} == {"DONE"} and {f"wrap {store}", f"unwrap {store}"} <= {e["asked"] for e in asked}
+
+
+def test_a_paid_pairs_baseline_asks_only_for_keys_its_session_serves(tmp_path, deployed, producer, policy_trust, signed_base, monkeypatch):  # noqa: F811
+    """Phase 2's paired baseline (NFR-PR-04) has a plane and a session with the signer of its own: every key it asks for has to be one of them."""
+    from tests.dev import kvm_rm_research_slice as KS
+    from tests.dev.test_p2_real_trial_people import _paid_baseline
+    whole = K._data_protection                                                     # what else holds on the paid machine is not asked here
+    monkeypatch.setattr(K, "_data_protection", lambda *a, required, **kw: whole(*a, required=False, **kw))
+    protect = KS.baseline_owner(None, None, producer).protect
+    with _paid_baseline(tmp_path, monkeypatch, (policy_trust, signed_base), protect=protect) as base:
+        assert base.protection.as_report()["composed"], base.protection.as_report()
+        base.owner = None                                                         # who admits the data is another test
+        base.admit()
+    asked = [json.loads(line) for line in deployed.log.with_name("key-log.jsonl").read_text().splitlines()]
+    assert asked and {e["result"] for e in asked} == {"DONE"}, [e for e in asked if e["result"] != "DONE"]

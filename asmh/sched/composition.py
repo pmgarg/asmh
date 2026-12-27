@@ -4320,12 +4320,13 @@ class ControlPlane:
         # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
         # held again) even when no controller looks at its subject any more
         jobs.register("persistent_waits", HEARTBEAT, lambda: len(self._sweep_waits(project_id)))
-        if self.phase2 is not None:
+        if self.phase2 is not None and not operations:
             self.phase2.register_jobs(jobs, project_id, HEARTBEAT)
-        if self.phase2_research is not None:
+        if self.phase2_research is not None and not operations:
             self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
-        phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
+        if not operations:
+            phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
         return jobs
 
     def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:
