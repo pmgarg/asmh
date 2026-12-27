@@ -93,6 +93,11 @@ def _infrastructure_errors() -> tuple[type[BaseException], ...]:
     return ExecutorUnavailable, OSError, subprocess.SubprocessError, sqlite3.OperationalError
 
 
+def unforeseen(exc: BaseException) -> bool:
+    """FR-08-1: a fault nobody planned for (a parser's ValueError), neither a refusal, an outage nor a defect the lock checker reports."""
+    return isinstance(exc, Exception) and not isinstance(exc, (AsmhError, LockOrderViolation, *_infrastructure_errors()))
+
+
 def _head_event(store: Any, project_id: str) -> dict | None:
     """The project's latest committed event other than the trial-limit bookkeeping: {seq, id, ts}."""
     with store.read() as u:
@@ -1039,7 +1044,11 @@ class Conductor:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
             try:
                 d = self.human.decide(a)
-            except AsmhError as exc:     # not answered: this one is asked again next round, the others now
+            except Exception as exc:     # not answered: this one is asked again next round, the others now  # noqa: BLE001
+                if not isinstance(exc, AsmhError):
+                    if not unforeseen(exc):
+                        raise
+                    logging.getLogger("asmh.evals.conductor").exception("trial %s: the reviewer of %s raised", self.project_id, a["id"])
                 out.append(f"left open {a['id']}: its reviewer could not decide: {type(exc).__name__}: {exc}"[:2000])
                 continue
             self._answered.add(key)

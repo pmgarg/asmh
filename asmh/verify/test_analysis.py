@@ -936,6 +936,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     checks: dict[str, dict] = {}
     try:
         tree = ast.parse(body.decode("utf-8"))
+        ast.unparse(tree)                                         # a number of more than 4,300 digits (0xfff...) cannot be written out
     except (SyntaxError, UnicodeDecodeError, ValueError) as e:
         return {"version": ANALYSIS_VERSION, "ok": False,
                 "checks": {"parse": {"ok": False, "detail": f"the test body does not parse ({type(e).__name__})"}}}
