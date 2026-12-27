@@ -502,7 +502,10 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                                {cid: r.per_task for cid, r in results.items() if cid != spec.candidate},
                                mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose,
                                if_passed={cid: lost_as_passed(r.trials) for cid, r in results.items() if r.infra_failures})
-        report["comparisons"] = [{**asdict(x), "corrected_interval": asdict(x.corrected_interval)} for x in comps]
+        report["comparisons"] = [{k: v for k, v in asdict(x).items() if k != "if_lost_passed"} | {"corrected_interval": asdict(x.corrected_interval)}
+                                 | ({"if_lost_passed": dict(x.if_lost_passed)} if x.if_lost_passed else {})
+                                 | ({"lost_trials": {"candidate": cand.infra_failures, "baseline": results[x.baseline].infra_failures}}
+                                    if any(r.infra_failures for r in results.values()) else {}) for x in comps]
     for c in spec.configurations:
         r = results[c.id]
         vals = list(r.per_task.values())
