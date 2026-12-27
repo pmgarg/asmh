@@ -151,12 +151,14 @@ def model_prices() -> dict:
 
 
 def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: list, limits_budget: float | None = None,
-                 *, protocol=None, later: bool = False) -> dict:
+                 *, protocol=None, later: bool = False,
+                 before: tuple[str, float] | None = None) -> dict:
     """`budget`: this process's gateway cap. `limits_budget` (CP20-05): the ORIGINAL trial budget the project's and
     tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch.
     `key_file` None: this process has no provider key; the calls go through the broker service, which has it (NFR-SE-03)
     and opens a session only for the owner's signed `protocol` (tests/dev/owner_protocol.OwnerProtocol) of this reservation;
-    `later`: its session opens with the first call (tests/dev/paid_gateway.LaterBroker), for an arm that runs after another one."""
+    `later`: its session opens with the first call (tests/dev/paid_gateway.LaterBroker), for an arm that runs after another one,
+    which is `before` (its reservation and budget) where that one has not ended."""
     from asmh.security.api import Budget
     from asmh.security.gateway import GatewayConfig
     from asmh.security.model_routes import ModelRoute
@@ -185,7 +187,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: li
     broker = None
     if key_file is None and later:
         from tests.dev.paid_gateway import LaterBroker
-        broker = LaterBroker(ledger_run, budget if limits_budget is None else limits_budget, protocol)
+        broker = LaterBroker(ledger_run, budget if limits_budget is None else limits_budget, protocol, before)
     elif key_file is None:
         from tests.dev.protected_composition import SESSIONS, Broker
         broker = Broker(reservation=base_reservation(ledger_run), budget_usd=budget if limits_budget is None else limits_budget,

@@ -69,7 +69,8 @@ def baseline_controls(*, ledger_run: str, key: Path | None, runtime, image: str,
     from asmh.security.api import IsolationRecorder, RunRequirements
 
     def controls(root: Path, cp, budget: float) -> dict:
-        real = K._real_model(budget, S.baseline_run(ledger_run), key, [], protocol=protocol, later=True)
+        real = K._real_model(budget, S.baseline_run(ledger_run), key, [], protocol=protocol, later=True,
+                              before=None if ledger_run == S.baseline_run(ledger_run) else (S.trial_of(ledger_run), budget))
         roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
                                                                for p in protected_roots.PURPOSES]}
         for r in roots["roots"]:
@@ -133,6 +134,6 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
     assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
-    if archive is not None:                                         # an unfinished slice is a pause; a finished one says what it lacks
-        assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
-        assert S.broker_problems(rep["baseline"]) == []
+    if (arm := rep.get("baseline")) is not None:                    # an unfinished slice is a pause; a baseline that failed is a red job
+        assert arm["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline_left"]
+        assert S.broker_problems(arm) == []

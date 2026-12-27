@@ -32,7 +32,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, new_id, record_digest
 from asmh.evals import slice_archive as SA
 from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
-from asmh.evals.arm_runner import ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
+from asmh.evals.arm_runner import INFRASTRUCTURE_FAILURE, ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.research import api as R
 from asmh.security.api import unencrypted_paths
@@ -333,6 +333,7 @@ def _merged(records: Mapping[str, Any]) -> str | None:
 # arm is kept in the archive's place as it ends, and a dispatch on the baseline's own reservation runs what is missing and nothing else.
 ALONE = re.compile(r"(?P<trial>.+?)-baseline(?:-(?:[2-9]|[1-9][0-9]+))?")
 STARTED = "started.json"                        # in a baseline's root: its first model call may have been made
+ENDED = "ended.json"                            # beside it, where it failed outside the agent: how, and what it spent
 
 
 def trial_of(ledger_run: str) -> str:
@@ -352,13 +353,38 @@ def _baselines(state: Path) -> dict[int, Path]:
     return {int(d.name[len(name):]): d for d in state.parent.glob(f"{name}*") if d.name[len(name):].isdecimal()}
 
 
+def _begun(state: Path) -> list[dict[str, Any]]:
+    """Every baseline of this trial that began, in order: its reservation and budget, `result` None where nobody saw its end, and `spent_usd`,
+    which is then the whole budget."""
+    out = []
+    for _n, d in sorted(_baselines(state).items()):
+        if (d / STARTED).exists():
+            b = json.loads((d / STARTED).read_text())
+            out.append({**b, **({"result": None, "error": "its process ended before it did", "spent_usd": b["budget_usd"]} if not (d / ENDED).exists()
+                                else json.loads((d / ENDED).read_text()))})
+    return out
+
+
+def _note_end(root: Path, arm: Mapping[str, Any]) -> None:
+    """What the broker counted otherwise counts as wholly spent."""
+    spent = json.loads((root / STARTED).read_text())["budget_usd"] if broker_problems(arm) else arm["spend"]["model_usd"]
+    new = root / f"{ENDED}.new"
+    new.write_text(json.dumps({"result": arm["result"], "error": str(arm.get("error"))[:300] if arm.get("error") else None, "spent_usd": spent}))
+    new.replace(root / ENDED)
+
+
 def _spent(state: Path, reservation: str) -> str:
-    """Why no baseline can begin on this reservation any more ('' = one can)."""
-    began = [json.loads((d / STARTED).read_text()) for _n, d in sorted(_baselines(state).items()) if (d / STARTED).exists()]
-    if reservation not in {b["reservation"] for b in began}:
+    """Why no baseline can begin on this reservation any more ('' = one can: none began on it, or none that began spent anything)."""
+    began = _begun(state)
+    mine = [b for b in began if b["reservation"] == reservation and b["spent_usd"] > 0]
+    if not mine:
         return ""
-    return (f"the baseline on {reservation} began and its process ended before it did: it counts as wholly spent. A new one needs a reservation of its "
-            f"own, {trial_of(reservation)}-baseline-{len(began) + 1}, and is dispatched on that")
+    last = mine[-1]
+    how = (f"ended {last['result']} ({last['error']}) after USD {last['spent_usd']}" if last["result"] else
+           "began and its process ended before it did: it counts as wholly spent")
+    number = max(int(n) if (n := b["reservation"].rpartition("-baseline-")[2]).isdecimal() else 1 for b in began) + 1
+    return (f"the baseline on {reservation} {how}. A new one needs a reservation of its own, {trial_of(reservation)}-baseline-{number}, and is "
+            "dispatched on that")
 
 
 def _ended(state: Path, trial: str, parts: Mapping[str, bytes] | None) -> dict[str, Any]:
@@ -379,7 +405,8 @@ def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_roo
          time_left: Callable[[], float] | None = None, baseline_s: float = 1800.0, carry_of=None, **drive_kw: Any) -> tuple[Path | None, dict]:
     """The baseline's controls are checked and its data admitted, the full run is driven, and once it has ended for good the baseline runs and
     both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on its continuation
-    reservation, and the baseline is not run yet) or when the job has less than `baseline_s` left (`report["baseline_left"]` says how it goes on).
+    reservation, and the baseline is not run yet), when the job has less than `baseline_s` left, or when the baseline failed for a reason outside
+    the agent (`report["baseline_left"]` says how it goes on).
     `ledger_run` a baseline's reservation (`baseline_run`): only what is missing of a pair whose full arm has ended."""
     trial, mine = trial_of(ledger_run), baseline_run(ledger_run)
     alone, name = mine == ledger_run, archive_name(trial)
@@ -431,6 +458,12 @@ def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_roo
                 print(f"THE PAIR IS NOT COMPLETE: {left}", flush=True)
                 return None, {**rep, "baseline_left": left}
             arm = base.run(float(rep["trial_budget_usd"]))
+            if arm["result"] == INFRASTRUCTURE_FAILURE:             # not the agent's end, so no result of the pair (V-QBC-04)
+                _note_end(base.root, arm)
+                left = (f"the full arm has ended and is kept; the baseline failed for a reason outside the agent ({arm.get('error')}). " + (
+                    _spent(state, mine) or f"It spent nothing: dispatch {mine} with USD {rep['trial_budget_usd']} again, it runs the baseline alone"))
+                print(f"THE PAIR IS NOT COMPLETE: {left}", flush=True)
+                return None, {**rep, "baseline": arm, "baseline_left": left}
             SA.keep(archive_root, name, "baseline", {
                 "arm.json": json.dumps(arm, indent=1, sort_keys=True, default=str).encode(), "events.jsonl": SA.events_of(base.store, base.prj),
                 "records.json": SA.records_of(base.store, base.prj), "product.bundle": _bundle(base.candidates, arm["candidate"])})
@@ -441,6 +474,8 @@ def pair(*, case: Case, ledger_run: str, budget: float, state: Path, archive_roo
     arm = json.loads(second.pop("arm.json"))
     full.pop("report.json", None)
     said = {**facts(rep, arm), "outcome": rep["outcome"], "budget_usd": float(rep["trial_budget_usd"]),
+            # those before the archived one, which failed outside the agent or were cut off: whoever reviews the pair sees that they were
+            "earlier_baselines": _begun(state)[:-1],
             "cost_usd": {"full": rep.get("charged_usd_cumulative"), "baseline": arm["spend"]["model_usd"]},
             "grading": {"full": _graded(case, full["product.bundle"], _merged(json.loads(full["records.json"]))),
                         "baseline": arm["grading"] or _graded(case, b"", None)}}

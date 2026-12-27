@@ -45,16 +45,18 @@ def gateway(reservation: str, budget_usd: float, *, ledger: Path, classes: froze
 class LaterBroker:
     """The broker's connection, whose session opens with the first call: the service grants one session at a time, and the paired baseline's
     gateway is made (and checked) while the full run still holds its own. Asked at once, at USD 0: would the service take this budget and these
-    prices, with this checkout's code, under the owner's signed `protocol` (tests/dev/owner_protocol.OwnerProtocol)? A session that cannot be had later sends nothing."""
+    prices, with this checkout's code, under the owner's signed `protocol` (tests/dev/owner_protocol.OwnerProtocol)? A session that cannot be had later sends nothing.
+    `before`: (reservation, budget) of the trial that spends first, whose rest has to be left beside this one's."""
 
-    def __init__(self, reservation: str, budget_usd: float, protocol: Any):
+    def __init__(self, reservation: str, budget_usd: float, protocol: Any, before: tuple[str, float] | None = None):
         from asmh.security import zones
         from asmh.security.broker_zone import open_broker
         from tests.dev.kvm_real_model_trial import ROOT, base_reservation, model_prices
         self.ask = {"reservation": base_reservation(reservation), "budget_usd": budget_usd, "prices": model_prices(),
                     "protocol_review": getattr(protocol, "record", None)}
         self.broker, self._lock = None, threading.Lock()
-        open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, look=True, **self.ask).close()
+        open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, look=True, **self.ask,
+                    beside=before and {"reservation": base_reservation(before[0]), "budget_usd": before[1]}).close()
 
     def __call__(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         from asmh.core.api import AsmhError

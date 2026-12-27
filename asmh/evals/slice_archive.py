@@ -14,6 +14,7 @@ is needed before the research-to-code path may be called runtime-verified; a scr
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -26,7 +27,14 @@ MANIFEST, REVIEW = "MANIFEST.json", "human-review.json"
 REQUIRED = ("slice.json", "full/events.jsonl", "full/records.json", "full/product.bundle",
             "baseline/events.jsonl", "baseline/records.json", "baseline/product.bundle")
 REVIEW_KEYS = {"run", "manifest_digest", "verdict", "notes", "minutes", "reviewed_by", "reviewed_at"}
+ARMS = ("full", "baseline")
 MATCH = 0.05                                    # CP15-04: the baseline's allocation is within 5% of the full run's
+
+
+def _unfinished(d: Path) -> list[Path]:
+    """What a process that was killed while it wrote `d` left: that folder's own, never those of another whose name begins the same."""
+    own = re.compile(re.escape(f".{d.name}.") + r"[a-z0-9_]{8}\.tmp")           # tempfile.mkdtemp's random part
+    return [p for p in d.parent.glob(".*.tmp") if own.fullmatch(p.name)]
 
 
 def _filled(d: Path, run: str, parts: Mapping[str, bytes]) -> Path:
@@ -34,7 +42,7 @@ def _filled(d: Path, run: str, parts: Mapping[str, bytes]) -> Path:
     if not run or not all(c.isalnum() or c in "._-" for c in run) or run.startswith("."):
         raise ValidationError("a slice run name is letters, digits, '.', '_' or '-'")
     d.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for old in d.parent.glob(f".{d.name}.*.tmp"):                    # of a process that was killed while it wrote
+    for old in _unfinished(d):
         shutil.rmtree(old)
     new = Path(tempfile.mkdtemp(prefix=f".{d.name}.", suffix=".tmp", dir=d.parent))
     for rel, data in sorted(parts.items()):
@@ -62,17 +70,33 @@ def write(root: Path, run: str, parts: Mapping[str, bytes]) -> Path:
 
 
 def keep(root: Path, run: str, arm: str, parts: Mapping[str, bytes]) -> None:
-    """One arm of a pair whose other arm has not ended: `root/arm-<run>-<arm>`, in the place of what an earlier process kept of it."""
-    d = Path(root) / f"arm-{run}-{arm}"
+    """One arm of a pair whose other arm has not ended: `root/arm-<run>-<arm>`, in the place of what an earlier process kept of it. A whole copy
+    is there at every moment: the earlier one is moved aside, and goes only when the new one has its place (V-QBC-01)."""
+    d, aside = _arm(root, run, arm)
     new = _filled(d, run, parts)
     if d.exists():
-        shutil.rmtree(d)
+        if aside.exists():
+            shutil.rmtree(aside)
+        d.rename(aside)
     new.rename(d)
+    if aside.exists():
+        shutil.rmtree(aside)
+
+
+def _arm(root: Path, run: str, arm: str) -> tuple[Path, Path]:
+    """(the folder of the arm, the one its earlier copy is moved to). A copy that a killed process had moved aside is put back."""
+    if arm not in ARMS:
+        raise ValidationError(f"an arm of a pair is one of {', '.join(ARMS)}")
+    d = Path(root) / f"arm-{run}-{arm}"
+    aside = d.with_name(f".{d.name}.before")
+    if aside.exists() and not d.exists():
+        aside.rename(d)
+    return d, aside
 
 
 def kept(root: Path, run: str, arm: str) -> dict[str, bytes] | None:
     """What `keep` wrote, or None where there is nothing; a copy that is not whole is an error, never nothing."""
-    d = Path(root) / f"arm-{run}-{arm}"
+    d, _ = _arm(root, run, arm)
     if not d.exists():
         return None
     try:
@@ -88,9 +112,11 @@ def kept(root: Path, run: str, arm: str) -> dict[str, bytes] | None:
 
 
 def forget(root: Path, run: str) -> None:
-    """The pair is archived: its two halves go."""
-    for d in Path(root).glob(f"arm-{run}-*"):
-        shutil.rmtree(d)
+    """The pair is archived: its two halves go, with what a killed process left of them, and nothing of another trial (V-QBC-02)."""
+    for d, aside in [_arm(root, run, arm) for arm in ARMS]:
+        for p in (d, aside, *_unfinished(d)):
+            if p.exists():
+                shutil.rmtree(p)
 
 
 def _manifest_problems(d: Path) -> tuple[list[str], str]:

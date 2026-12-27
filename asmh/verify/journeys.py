@@ -462,6 +462,7 @@ class Explorer:
         self.complete = self.exhausted = False
         self.refused: list = []                                 # operations the product refused on every record and after every step tried
         self.untried: dict[str, list] = {}                      # operation -> the values named for it that the product took on no record
+        self.named: dict[tuple, dict] = {}                      # (operation, values_key) -> those of its values that the manifest names
         self._further_at: dict[str, tuple] = {}                 # operation -> its action, entity, record, values left, histories they were tried after
         self._own_budget = budget is None                       # the allowance is worked out here (_run), nobody set one
         self.used = 0
@@ -553,6 +554,8 @@ class Explorer:
         out: dict[str, dict] = {}
         for b in [base, *more]:
             out.setdefault(values_key(b), b)
+        for b in out.values():                                  # for the reasons: without the made up ones, unless there are no others
+            self.named[name, values_key(b)] = {f: v for f, v in b.items() if f != "id" and (f not in base or v != base[f])} or b
         return list(out.values())
 
     @contextmanager
@@ -1010,7 +1013,8 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
         shown = {op: {values_key(b) for o, b in journey_restart_steps(manifest) if o == op} | (model.taken.get(op) or set() if model else set())
                  for op in ex.untried}
-        if left := {op: kept for op, vs in sorted(ex.untried.items()) if (kept := [v for v in vs if values_key(v) not in shown[op]])}:
+        if left := {op: kept for op, vs in sorted(ex.untried.items()) if (kept := [ex.named.get((op, values_key(v)), v) for v in vs
+                                                                              if values_key(v) not in shown[op]])}:
             obs["untried_values"] = left
         if stuck := sorted(set(ex.refused) & set(obs["unverified_writes"])):
             obs["refused_writes"] = stuck
@@ -1053,18 +1057,20 @@ def derive_product_verdict(obs, manifest) -> dict:
     if (obs or {}).get("unverified_writes"):
         reasons.append(f"write verification: NOT_RUN for operation(s) {obs['unverified_writes']} (effect unclassified, or neither the "
                        "explorer nor a journey restart-checked them)"
-                       + (f"; the product refused {obs['refused_writes']} on every record and after every step the exploration tried. When it takes "
-                          "only certain values, a journey with \"mandatory\": false that uses the operation with each of them is enough, whatever id it "
-                          "names: the exploration takes these bodies as examples for its own records. Else a mandatory journey verifies it that brings "
-                          "a record there, uses the operation, restarts and expects the record listed; that one needs an id it can know"
+                       + (f"; the product refused {obs['refused_writes']} on every record and after every step the exploration tried. Way on: when it "
+                          "takes only certain values, QA adds a NEW journey with \"mandatory\": false that uses the operation with each of them, "
+                          "whatever id it names (the exploration takes these bodies as examples for its own records; a journey that is there "
+                          "already cannot be changed). Else a mandatory journey verifies it that brings a record there, uses the operation, restarts "
+                          "and expects the record listed; that one needs an id it can know"
                           if obs.get("refused_writes") else ""))
     for op, vs in ((obs or {}).get("untried_values") or {}).items():
-        said = ", ".join(json.dumps(v, sort_keys=True, default=str)[:80] for v in vs[:4]) + (f" and {len(vs) - 4} more" if len(vs) > 4 else "")
-        reasons.append(f"write verification: NOT_RUN for operation {op} with {said}: the runtime manifest names these values, and the product took "
-                       "them on no record of the exploration, neither a new one nor after the steps it tried. When a record first has to take "
-                       "other values, a journey with \"mandatory\": false that uses the operation with each of those is enough. Else a mandatory "
-                       "journey verifies it that brings a record there, uses the operation with the value, restarts and expects the record listed. "
-                       "A value the product never takes is named wrongly")
+        # readers cut a reason at 300 characters and more: the operation, one value and the way on stand before that (V-QBC-03)
+        said = [", ".join(f"{f}={json.dumps(x, sort_keys=True, default=str)[:40]}" for f, x in v.items()) for v in vs]
+        reasons.append(f"write verification: NOT_RUN for operation {op} with {said[0][:90]}{f' and {len(vs) - 1} more' if len(vs) > 1 else ''}: no "
+                       "record took it. Way on: QA adds a NEW journey, \"mandatory\": false, that uses it with every value a record needs first "
+                       "(an old journey cannot be changed). Or a new mandatory journey that brings a record there, uses the operation with the "
+                       "value, restarts and expects the record listed. The runtime manifest names these values; one that the product never takes "
+                       "is named wrongly" + (f". All of them: {'; '.join(said)[:600]}" if len(vs) > 1 else ""))
     if (obs or {}).get("unverified_views"):
         reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
     if (obs or {}).get("persistence_check_declared") is False:

@@ -280,6 +280,13 @@ def test_the_owners_limits_hold_against_the_caller(broker):
                     ({"prices": {}}, "names its reservation"), ({"reservation": "a b"}, "names its reservation")):
         with pytest.raises((PolicyDenied, ValidationError), match=why):
             _open(path, **kw)
+    full = {"reservation": "reservation:full", "budget_usd": 1.0}
+    for kw in ({"beside": full}, {"look": True, "beside": {**full, "reservation": RES}}, {"look": True, "beside": {**full, "more": 1}}, {"look": True, "beside": [1]}):
+        with pytest.raises(ValidationError, match="names its reservation"):
+            _open(path, **kw)
+    _open(path, look=True, beside=full).close()
+    with pytest.raises(PolicyDenied, match="after what reservation:full may still spend"):
+        _open(path, look=True, beside={**full, "budget_usd": 1000.0})
     look = _open(path, look=True)
     assert look.answer["upstream"] is None and "session" not in look.answer                # a stand-in is never called the provider
     with G._ticket_bound("t"), pytest.raises(G.NotSent):                                   # what it may reach, it may not use
@@ -311,6 +318,11 @@ def test_the_total_of_all_trials_and_a_call_nobody_saw_the_end_of(tmp_path):
             book.open("b", 5.0, look=look)
     assert "b" not in book._rows
     assert book.open("b", 3.0, look=True) == book.open("b", 3.0) == {"limit_usd": 3.0, "spent_usd": 0.0}
+    # V-QBC-04: the trial that spends first needs its whole rest too, and only its rest
+    with pytest.raises(PolicyDenied, match=r"has USD 1.0000 left after what c may still spend, and b may still spend USD 3.0000"):
+        book.open("b", 3.0, look=True, beside={"reservation": "c", "budget_usd": 2.0})
+    for first in ({"reservation": "a", "budget_usd": 5.0}, {"reservation": "a", "budget_usd": 50.0}):      # it has spent all it may
+        assert book.open("b", 3.0, look=True, beside=first)["limit_usd"] == 3.0
     book.reserve("b", 1.0, "s3")
     assert book.open("b", 3.0)["spent_usd"] == 1.0                                        # its own part is not asked for twice
     with pytest.raises(PolicyDenied, match="this trial"):
