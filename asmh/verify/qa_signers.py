@@ -55,7 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, key_counts, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -109,6 +109,7 @@ class QaSignerRegister:
                 raise ValidationError(f"QA signer identity {ident!r} is not a human QA identity")
             if e.get("role") != ROLE or e.get("algorithm") != SSH_ED25519 or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: role QA, algorithm SSH-ED25519, ACTIVE|REVOKED")
+            check_expiry(e)
             if e.get("use") not in USES:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: use is required, one of {USES} (no default)")
             key, kid = parse_public_key(e.get("public_key", ""))
@@ -128,7 +129,7 @@ class QaSignerRegister:
 
     def active(self, identity: str | None, key_id: str | None) -> Mapping[str, Any] | None:
         return next((e for e in self.entries if e["identity"] == identity and e["key_id"] == key_id
-                     and e["status"] == "ACTIVE"), None)
+                     and key_counts(e)), None)
 
 
 def register_entry(public_key_line: str, identity: str, *, use: str, registered_by: str, now: str | None = None) -> dict:

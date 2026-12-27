@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
@@ -227,7 +227,7 @@ class ApprovalReviewPort(SourceReviewPort):
     def __init__(self, review_dir: Any, trust: ReviewerTrust, *, log: Callable[[str], None] = print):
         super().__init__(review_dir, trust, log=log)
         for e in trust.register.entries:
-            if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE":
+            if e["role"] == OWNER_APPROVER and key_counts(e):
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
 
     def __call__(self, p: Any, op: Any) -> RunnerSourceReviewer:

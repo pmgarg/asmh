@@ -15,7 +15,7 @@ import stat
 from pathlib import Path
 from typing import Any, Iterable
 
-from asmh.core.api import PolicyDenied, ValidationError, is_under_any, prepare_state_dir
+from asmh.core.api import PolicyDenied, ValidationError, is_under_any, key_counts, prepare_state_dir
 from asmh.sched.research_decisions import SOURCES_PATH, api_operation_in_force
 
 REGISTER = "governance/reviewers/register.json"
@@ -60,7 +60,7 @@ def only_written_by(path: Path, owners: set[int], why: str) -> None:
 
 
 def _owner_keys(trust: Any, role: str) -> list[Any]:
-    return [e for e in trust.register.entries if e["role"] == role and e["status"] == "ACTIVE"]
+    return [e for e in trust.register.entries if e["role"] == role and key_counts(e)]
 
 
 def owner_channel_problems(cp: Any) -> list[str]:
