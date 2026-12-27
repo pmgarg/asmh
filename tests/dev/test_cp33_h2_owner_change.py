@@ -27,9 +27,10 @@ class World:
         p.tick()
         self.ops = tmp / "ops" / p.prj
         self.ops.mkdir(parents=True)
+        self.ended = {}                                                             # what else the register says of a key: its end
         self.people = {AUTHOR["id"]: "Olivia One", IF.OWNER["id"]: "Oliver Two"}      # who holds which owner key, as the register says
         p.cp.owner_operations = OwnerOperations(p.cp, tmp / "ops", trust_of=lambda: owner_register(
-            *({**(owner_key() if i == AUTHOR["id"] else owner_key(i))[0], **({"person": who} if who else {})} for i, who in self.people.items())))
+            *({**(owner_key() if i == AUTHOR["id"] else owner_key(i))[0], **({"person": who} if who else {}), **self.ended.get(i, {})} for i, who in self.people.items())))
 
     def sign(self, operation="propose", **target):
         now = self.p.cp.clock.dt()
@@ -157,7 +158,7 @@ def test_a_repeat_after_a_crash_finishes_the_same_version(w, monkeypatch):
 
 @pytest.mark.parametrize("people, why", [
     ({"olivia": "olivia  ONE"}, "are the same person"), ({"olivia": None}, "do not say which person holds the key of olivia"),
-    ({AUTHOR["id"]: None}, "do not say which person holds the key of olivia-owner"), ({"olivia": "gone"}, "not ACTIVE")])
+    ({AUTHOR["id"]: None}, "do not say which person holds the key of olivia-owner"), ({"olivia": "gone"}, "no key in use")])
 def test_two_owner_names_are_no_proof_of_two_people(w, people, why):
     w.people.update(people)
     if "gone" in w.people.values():
@@ -180,7 +181,7 @@ def test_an_owner_not_shown_to_be_another_person_neither_reviews_nor_approves(tm
     apr = w.next().data["pending_spec_approval"]
     with pytest.raises(PreconditionFailed) as e:
         p.cp.approvals.grant(apr, alias, p.cp.approvals.record(apr)["binds_digest"])
-    assert "requester or an author" in str(e.value.extensions["failed"])
+    assert "are the same person" in str(e.value.extensions["failed"])
     p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
     p.cp.triggers.advance(p.prj)
     assert p.state("requirement", w.old) == "SUPERSEDED"
@@ -308,3 +309,129 @@ def test_a_report_of_an_approved_requirement_is_stale_for_every_other_change(w, 
     monkeypatch.setattr(C, "project_requirements", real)
     monkeypatch.setattr(C, "request_digest", lambda t: "sha256:other")
     assert "request changed" in stale(of_approved=True)
+
+
+# ------------------------------------------------------------------------------------------------ V-ZA-01, V-ZA-02
+SECOND = {"id": "olivia-second", "kind": "human"}
+
+
+def _approve(p, new, who):
+    apr = p.proj("requirement", new).data["pending_spec_approval"]
+    IF.quality_review(p, reviewer=who)
+    p.cp.approvals.grant(apr, who, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.triggers.advance(p.prj)
+    return p.state("requirement", new)
+
+
+def _joins(w, person):
+    """The second account becomes an owner of the plane, as after a restart, with this statement in the register."""
+    d = w.p.cp.directory
+    object.__setattr__(d, "principals", {**d.principals, SECOND["id"]: {"kind": "human", "roles": ["owner"]}})
+    w.people[SECOND["id"]] = person
+
+
+def _proposes(w, who, requirement, version, text):
+    now = w.p.cp.clock.dt()
+    env = signed_operation({"capability": "REQUIREMENT_CHANGE", "operation": "propose", "projects": [w.p.prj], "decision_ref": "again",
+                            "target": {"reason": "again", "requirement": requirement, "version": version, "change": json.dumps({"statement": text})},
+                            "nonce": new_id("evt"), "granted_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat()},
+                           key=owner_key() if who == AUTHOR else owner_key(who["id"]))
+    (w.ops / f"{new_id('evt')}.json").write_text(json.dumps(env))
+    return w.p.cp.owner_operations.step(w.p.prj)[0]
+
+
+def test_two_owners_change_the_same_requirement_in_turn(w):
+    """V-ZA-01: the version that the other person reviewed and approved bars nobody any more; the author of the open one stays barred."""
+    p = w.p
+    w.change()
+    last = w.next().entity_id
+    assert _approve(p, last, IF.OWNER) == "APPROVED"
+    for n, (by, checks) in enumerate([(IF.OWNER, AUTHOR), (AUTHOR, IF.OWNER), (AUTHOR, IF.OWNER)], 2):
+        assert "applied" in _proposes(w, by, last, str(n), f"{NEW} Round {n}.")
+        new = [r for r in p.listing("requirement") if r.data.get("supersedes") == last][-1].entity_id
+        with pytest.raises(AsmhError, match="author"):
+            IF.quality_review(p, reviewer=by)
+        assert _approve(p, new, checks) == "APPROVED" and p.state("requirement", last) == "SUPERSEDED"
+        last = new
+
+
+@pytest.mark.parametrize("when", ["before the review", "before the approval"])
+@pytest.mark.parametrize("who", ["a second account", "the known owner"])
+def test_the_register_is_asked_again_at_the_review_and_at_the_approval(w, when, who):
+    """V-ZA-02: what the owner corrects after the proposal counts."""
+    p = w.p
+    w.change()
+    new = w.next()
+    apr, by = new.data["pending_spec_approval"], SECOND if who == "a second account" else IF.OWNER
+    if who == "a second account":
+        _joins(w, "Olivia One" if when == "before the review" else "Third Person")
+    elif when == "before the review":
+        w.people[IF.OWNER["id"]] = "OLIVIA one"
+    if when == "before the review":
+        with pytest.raises(AsmhError, match="same person"):
+            IF.quality_review(p, reviewer=by)
+        return
+    IF.quality_review(p, reviewer=by)
+    w.people[by["id"]] = "Olivia One"
+    for _ in range(2):
+        with pytest.raises(PreconditionFailed) as e:
+            p.cp.approvals.grant(apr, by, p.cp.approvals.record(apr)["binds_digest"])
+        assert "same person" in str(e.value.extensions["failed"])
+        p.cp.triggers.advance(p.prj)
+        w.untouched()
+
+
+def test_a_review_by_somebody_who_turns_out_to_be_the_author_does_not_carry_another_ones_approval(w):
+    p = w.p
+    _joins(w, "Third Person")
+    w.change()
+    apr = w.next().data["pending_spec_approval"]
+    IF.quality_review(p, reviewer=SECOND)
+    w.people[SECOND["id"]] = "Olivia One"
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    assert "not shown to be independent now" in str(e.value.extensions["failed"])
+
+
+@pytest.mark.parametrize("stated", ["new", "completed"])
+def test_an_honest_person_who_is_added_or_named_after_the_proposal_may_approve(w, stated):
+    if stated == "completed":
+        _joins(w, None)
+    w.change()
+    if stated == "new":
+        _joins(w, "Third Person")
+    w.people[SECOND["id"]] = "Third Person"
+    assert _approve(w.p, w.next().entity_id, SECOND) == "APPROVED"
+
+
+def test_a_person_whose_owner_key_ended_does_not_approve_and_an_author_whose_key_ended_stays_the_author(w):
+    p = w.p
+    w.change()
+    apr = w.next().data["pending_spec_approval"]
+    IF.quality_review(p, reviewer=IF.OWNER)
+    w.ended = {IF.OWNER["id"]: {"status": "REVOKED"}}
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    assert "no key in use" in str(e.value.extensions["failed"])
+    w.ended = {AUTHOR["id"]: {"status": "REVOKED"}}
+    w.people[IF.OWNER["id"]] = "Olivia One"
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    assert "same person" in str(e.value.extensions["failed"])
+
+
+def test_an_unreadable_register_at_the_approval_refuses_and_the_approval_works_afterwards(w):
+    p = w.p
+    w.change()
+    new = w.next()
+    apr = new.data["pending_spec_approval"]
+    IF.quality_review(p, reviewer=IF.OWNER)
+    ops = p.cp.owner_operations
+    readable, ops.trust_of = ops.trust_of, lambda: None
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    assert "register" in str(e.value.extensions["failed"])
+    ops.trust_of = readable
+    p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    p.cp.triggers.advance(p.prj)
+    assert p.state("requirement", new.entity_id) == "APPROVED"

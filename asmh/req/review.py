@@ -252,13 +252,30 @@ def in_review_set(state: str, data: Mapping[str, Any]) -> bool:
 
 def requirement_authors(data: Mapping[str, Any]) -> list[str]:
     """Every principal that wrote the requirement's content: the drafting task, the design task of a derived child
-    and every task whose clarification is recorded. ``same_person``: the other owners who are not shown to be another person than
-    the owner who wrote a change (CR-0083)."""
+    and every task whose clarification is recorded."""
     d = thaw(data)
     out = {(d.get("created_by") or {}).get("id"), (d.get("derived_from") or {}).get("design_task")}
     out |= {c.get("by_task") for c in d.get("clarifications") or () if isinstance(c, Mapping)}
-    out |= set(d.get("same_person") or ())
     return sorted(a for a in out if isinstance(a, str) and a)
+
+
+def human_author(data: Mapping[str, Any]) -> str | None:
+    """The owner who wrote this next version of an approved requirement (CR-0083)."""
+    by = data.get("created_by") or {}
+    return str(by.get("id")) if data.get("supersedes") and by.get("kind") == "human" else None
+
+
+def authors_under_review(members: Iterable[tuple[str, Mapping[str, Any]]]) -> list[str]:
+    """Who wrote what the review of this set decides about: its members that nobody approved yet. An APPROVED one was reviewed and
+    approved by another person than its author; it bars nobody from reviewing the next change (V-ZA-01)."""
+    return sorted({a for state, d in members if state != "APPROVED" for a in requirement_authors(d)})
+
+
+def barred(rec: Mapping[str, Any]) -> set[str]:
+    """Who may not decide the recorded review: fixed when it was opened. A record from before that names the authors of the whole set."""
+    if isinstance(rec.get("independent_of"), (list, tuple)):
+        return set(rec["independent_of"])
+    return {a for e in rec.get("set") or () for a in e.get("authors") or ()}
 
 
 def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str],
