@@ -20,14 +20,17 @@ As root it refuses a copy that is not root's, reads the two keys, and then goes 
   data_protection_job.py recovery-copy [--config FILE] --to FILE
       both keys under your passphrase in the new file FILE, which lies on none of the deployment's volumes.
   data_protection_job.py away-backup [--config FILE] --to DIR
-      the newest backup of every trial with its keys, sealed, as one new file in DIR, a directory on a drive that you take away.
-      The older ones of this deployment in DIR are removed.
+      the newest backup of every trial with its keys, and what the signer, the broker and the verification controller keep, sealed, as
+      one new file in DIR, a directory on a drive that you take away. The older ones of this deployment in DIR are removed.
   data_protection_job.py recovery-demo [--config FILE] --copy FILE --away FILE
-      restores a trial from these two files alone and writes key-recovery.json for you to sign.
+      restores a trial, and what the three services keep, from these two files alone and writes key-recovery.json for you to sign.
   data_protection_job.py recover-keys  [--config FILE] --copy FILE
       after the loss of the custody volume: writes the missing key files.
   data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR
       after the loss of the disk: the backups and the KMS copies from the drive, into the new directory DIR on an encrypted volume.
+  data_protection_job.py restore-services [--config FILE] --copy FILE --away FILE [--spent-since USD]
+      after a loss: what the three services keep, from the drive, for each of them that has nothing. They are stopped meanwhile.
+      USD: what the provider's console shows as spent since the backup. Stays root to its end: each file is written by its service's user.
   data_protection_job.py update-keys   [--config FILE]
       once, before the signer service takes the keys over: wraps the project keys so that each names its project."""
 from __future__ import annotations
@@ -39,7 +42,7 @@ import os
 import sqlite3
 import sys
 from contextlib import contextmanager
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +52,7 @@ from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
 from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT, leave_root  # noqa: E402
 from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: E402
-from asmh.security.api import ServiceSession  # noqa: E402
+from asmh.security.api import ServiceSession, refuse_foreign_code_as_root  # noqa: E402
 
 
 @contextmanager
@@ -170,7 +173,8 @@ def _passphrase(new: bool) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "update-keys"):
+    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "update-keys",
+                 "restore-services"):
         s = sub.add_parser(name)
         s.add_argument("--config", default=os.environ.get(DATA_PROTECTION_ENV))
         if name == "run":
@@ -182,13 +186,21 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--backup", required=True)
         if name in ("restore", "recovery-copy", "away-backup", "unpack-away"):
             s.add_argument("--to", required=True)
-        if name in ("recovery-demo", "recover-keys", "unpack-away"):
+        if name in ("recovery-demo", "recover-keys", "unpack-away", "restore-services"):
             s.add_argument("--copy", required=True)
-        if name in ("recovery-demo", "unpack-away"):
+        if name in ("recovery-demo", "unpack-away", "restore-services"):
             s.add_argument("--away", required=True)
-    a = ap.parse_args(argv)
+        if name == "restore-services":
+            s.add_argument("--spent-since", type=float)
+    a, ask = ap.parse_args(argv), cache(_passphrase)                        # typed once, also where two steps need it
     try:
-        leave_root(a.config)
+        if a.cmd == "restore-services":                                # stays root: every file is written by its service's own user
+            refuse_foreign_code_as_root()
+            print(json.dumps(KR.restore_services(a.config, a.copy, ask(new=False), a.away, spent_since=a.spent_since, checkout=ROOT),
+                             indent=1, sort_keys=True))
+            return 0
+        services = leave_root(a.config, {"away-backup": partial(KR.services_part, a.config, checkout=ROOT), "recovery-demo": lambda: KR.try_services(
+            a.config, a.copy, ask(new=False), a.away, checkout=ROOT)}.get(a.cmd, lambda: None))
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
             with _signer(a) as (signer, keys, unsigned), _controller(a) as controller:
@@ -197,17 +209,17 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []
         elif a.cmd == "recovery-copy":
-            out, bad = KR.make_copy(a.config, a.to, _passphrase(new=True), checkout=ROOT), []
+            out, bad = KR.make_copy(a.config, a.to, ask(new=True), checkout=ROOT), []
         elif a.cmd == "recovery-demo":
-            out, bad = KR.demonstrate(a.config, a.copy, _passphrase(new=False), a.away, checkout=ROOT), []
+            out, bad = KR.demonstrate(a.config, a.copy, ask(new=False), a.away, checkout=ROOT, services=services), []
         elif a.cmd == "away-backup":
-            out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT), []
+            out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT, services=services), []
         elif a.cmd == "unpack-away":
-            out, bad = KR.unpack_away(a.config, a.copy, _passphrase(new=False), a.away, a.to, checkout=ROOT), []
+            out, bad = KR.unpack_away(a.config, a.copy, ask(new=False), a.away, a.to, checkout=ROOT), []
         elif a.cmd == "update-keys":
             out, bad = KR.update_keys(a.config, checkout=ROOT), []
         elif a.cmd == "recover-keys":
-            out, bad = KR.recover_keys(a.config, a.copy, _passphrase(new=False), checkout=ROOT), []
+            out, bad = KR.recover_keys(a.config, a.copy, ask(new=False), checkout=ROOT), []
         else:
             out = SM.restore(a.config, a.backup, a.to, checkout=ROOT)
             bad = out["content_problems"]

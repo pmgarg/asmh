@@ -58,7 +58,7 @@ def test_every_documented_sudo_command_runs_roots_own_copy():
     guide = (ROOT / "tools/restore.md").read_text()
     job = re.search(r'^cd / && JOB="(.*)"$', guide, re.M)[1]
     assert job == f"{OWN}venv/bin/python -I -B {OWN}src/tools/data_protection_job.py"
-    assert len(re.findall(r"`sudo \$JOB (?:recovery-copy|away-backup|recovery-demo|recover-keys|unpack-away|restore) ", guide)) == 6
+    assert len(re.findall(r"`sudo \$JOB (?:recovery-copy|away-backup|recovery-demo|recover-keys|unpack-away|restore|restore-services) ", guide)) == 7
     assert "-m asmh" in "".join(re.findall(r"sudo .*", (ROOT / "tools/setup_zones.md").read_text()))
 
 
@@ -277,7 +277,7 @@ def test_no_key_is_read_from_a_tree_that_is_not_roots(runners, monkeypatch):
 def test_the_tool_leaves_root_before_any_command(monkeypatch, tmp_path, capsys):
     from tools import data_protection_job as job
 
-    def refuse(config):
+    def refuse(config, _first=None):
         raise PolicyDenied(f"first {config}")
     monkeypatch.setattr(job, "leave_root", refuse)
     for cmd in (["recovery-copy", "--to", "x"], ["away-backup", "--to", "x"], ["recovery-demo", "--copy", "x", "--away", "x"], ["recover-keys", "--copy", "x"],

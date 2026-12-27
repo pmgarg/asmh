@@ -28,7 +28,8 @@ scope (written before there were any) is under the project's content key and end
 
 UNDATED (V-ZB-03). The day of writing is the machine's word. While that may not be believed (`Kms.clock_check`), a scope that is written to
 is noted as undated in the KMS and in every custodian copy, and its period counts from the first look with a right clock, whatever its
-name says. So is everything this process sealed before the clock was moved under it (`machine_clock.clock_offset`).
+name says. So is everything this process sealed before the clock was moved under it (`machine_clock.clock_offset`). Nothing more is
+written under a name whose period began that way: the day gets a second name, `d<YYYY-MM-DD>-2` (`day_scope`).
 
 A scope is EXPIRED only because the plane's hash-chained log says so (`expire`, filled by the control plane) or, for a KMS restored
 from the custodian's sealed copy, because that copy does (`trust_destroyed`). A scope key that is missing for no recorded
@@ -78,7 +79,7 @@ ALG = "A256GCM"
 
 
 STATE_CLASSES = frozenset({"SPEC", "EVIDENCE_AUDIT"})      # module doc: kept as long as the project goes on
-_EPOCH = re.compile(r"state-[1-9][0-9]*|d[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_EPOCH = re.compile(r"state-[1-9][0-9]*|d[0-9]{4}-[0-9]{2}-[0-9]{2}(-[2-9]|-[1-9][0-9]+)?")
 _HEAD = 1024                              # base64 characters that always hold a sealed value's clear header
 
 
@@ -91,7 +92,11 @@ DAY_S = 86400.0
 
 def _day_of(scope: str) -> float | None:
     epoch = scope.split("/", 1)[1]
-    return None if epoch.startswith("state-") else datetime.strptime(epoch, "d%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    if epoch.startswith("state-"):
+        return None
+    if not _EPOCH.fullmatch(epoch):
+        raise ValueError(f"no day: {epoch!r}")
+    return datetime.strptime(epoch[:11], "d%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
 def scope_begins(scope: str, last_event: float | None) -> float | None:
@@ -176,19 +181,25 @@ class ProjectCipher:
         if data_class not in DEFAULT_RETENTION_DAYS:
             return None
         if data_class not in STATE_CLASSES:
-            return self.day_scope(data_class)
+            return self.day_scope(data_class, project)
         n = 1
         while (project, f"{data_class}/state-{n}") in self._expired:
             n += 1
         return f"{data_class}/state-{n}"
 
-    def day_scope(self, data_class: str) -> str:
-        """The scope of what is written now and kept as it is."""
-        return f"{data_class}/d{datetime.fromtimestamp(self.today(), timezone.utc):%Y-%m-%d}"
+    def day_scope(self, data_class: str, project: str) -> str:
+        """The scope of what is written now and kept as it is. V-XBB-01: a day that a wrong clock already used, and whose period has begun
+        or is over, gets a second name (`-2`, `-3`): what is written now has a period of its own, and the old content's is not made longer."""
+        day = f"{data_class}/d{datetime.fromtimestamp(self.today(), timezone.utc):%Y-%m-%d}"
+        name, n = day, 1
+        while self.kms.counts_already(project, name) or self.expired(project, name):
+            n += 1
+            name = f"{day}-{n}"
+        return name
 
     def answer_scope(self, project: str) -> str:
         """The scope of a stored answer: a copy that may hold content of any class, so it goes with the shortest-lived one."""
-        return self.day_scope(min((c for c in DEFAULT_RETENTION_DAYS if c != "CUSTOMER_DATA"), key=lambda c: (self.days(project, c), c)))
+        return self.day_scope(min((c for c in DEFAULT_RETENTION_DAYS if c != "CUSTOMER_DATA"), key=lambda c: (self.days(project, c), c)), project)
 
     def expire(self, project: str, scope: str, lists: Mapping[str, str] | None = None) -> None:
         """Withhold a scope whose destruction the plane's log records: no read, and no further write under it. `lists`: store -> the digest
@@ -479,7 +490,7 @@ class SealedLog:
     def _sealed_line(self, project: str, record: Mapping[str, Any], n: int) -> bytes:
         tag = record["data_class"] if isinstance(record.get("data_class"), str) else "EVIDENCE_AUDIT"
         return base64.b64encode(self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)),
-                                                 scope=self.cipher.day_scope(tag)))
+                                                 scope=self.cipher.day_scope(tag, project)))
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
         """The lines that are not past their retention period."""
