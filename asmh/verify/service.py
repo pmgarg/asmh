@@ -1379,7 +1379,7 @@ class VerifierService:
             for h, body in self.store.blackbox_subset(CONTROLLER, crit,
                                                       purpose=f"level 3 mutation run of task {plan.task_id}").items():
                 rec = self.store.record_of(CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")
-                if (not handles or h in handles) and is_testhost(rec):
+                if (not handles or h in handles) and is_testhost(rec) and self._in_plan(h, plan):      # FR-07-2
                     tests[h] = body
         if not tests:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")]

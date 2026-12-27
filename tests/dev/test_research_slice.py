@@ -374,3 +374,29 @@ def test_the_grader_fails_a_product_that_is_absent_empty_or_does_not_answer(tmp_
     for commit in (None, empty, git("rev-parse", "HEAD")):
         got = S.grade(repo / ".git", commit)
         assert set(got["criteria"]) == set(S.CRITERIA) and set(got["criteria"].values()) == {"FAIL"}, (commit, got)
+
+
+@needs_grader
+def test_a_grading_container_that_never_started_grades_nothing(tmp_path, monkeypatch):
+    """FR-18-4. BEFORE: an image that is gone, or a Docker service that is away, failed the product on every criterion, in one arm or both."""
+    import subprocess
+
+    from asmh.core.api import Unavailable
+    from tests.dev import slice_grader as G
+    repo = tmp_path / "p"
+    repo.mkdir()
+    (repo / "a.py").write_text("print(1)\n")
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a],  # noqa: E731
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    for a in (("init", "-q"), ("add", "."), ("commit", "-qm", "x")):
+        git(*a)
+
+    def grade(image, script='ok, o = run("python3", "/candidate/a.py"); out["C1"] = ok and o == b"1\\n"\n'):
+        return G.grade(repo, git("rev-parse", "HEAD"), script=script, criteria=["C1"], suite_digest="d", name="n", image=image, seconds=60,
+                       limits=())["criteria"]
+    assert grade(S.RUNNER_IMAGE) == {"C1": "PASS"} and grade(S.RUNNER_IMAGE, "sys.exit(3)\n") == {"C1": "FAIL"}      # started, then no answer
+    with pytest.raises(Unavailable, match="did not start"):
+        grade("asmh-no-such-image:dev")
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path}/none.sock")
+    with pytest.raises(Unavailable, match="did not start"):
+        grade(S.RUNNER_IMAGE)

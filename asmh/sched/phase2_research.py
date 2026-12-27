@@ -37,7 +37,7 @@ from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDeni
                            ValidationError, new_id, record_digest, reserve_separate, separate_refused,
                            settle_separate, thaw)
 from asmh.research import api as R
-from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
+from asmh.sched.design_stage import adr_evidence, adr_refusal, content_digest, granted_on
 from asmh.sched.experiments import LIVE_RUN as WORKING_RUN, SPIKE_REPLAY, WAITING, WANTED, Experiments
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog, requirement_tags
@@ -229,6 +229,11 @@ class ResearchPlane:
         task = R.plan_task(view, plan_id)
         return None if task is None else self.ctl.on_view(view).open_work(project_id, task)
 
+    def research_open(self, view: Any, project_id: str) -> str | None:
+        """Why a claim of the project can still get another status: one of its researches works (FR-02-3)."""
+        ctl = self.ctl.on_view(view)
+        return next((why for t in R.research_task_ids(view, project_id) if (why := ctl.open_work(project_id, t))), None)
+
     @property
     def ctl(self) -> R.ResearchController:
         return self.cp.research
@@ -365,7 +370,7 @@ class ResearchPlane:
 
     # ================================================================== the controller's step
     def step(self, project_id: str) -> list[str]:
-        done: list[str] = []
+        done = self.ctl.finish_claim_checks(project_id)
         for t in self._research_tasks(project_id):
             if t.data.get(R.RESEARCH_OF):
                 continue
@@ -822,7 +827,22 @@ class ResearchPlane:
                     *(f"- {STATUS_RULE[s]}: {', '.join(i)}" for s, i in by.items())]
             out.append((f"research-findings/{t.entity_id}", "\n".join(text if claims else [*text, "- It has no claim: it settles nothing."])
                         + ("\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body)) if claims else "")))
+        out += self._refused_adrs(pid) if kind == "DESIGN" or "design" in CONSUMES.get(str(kind), ()) else []
         return out + (self._adr_claims(pid) if kind != "DESIGN" and "design" in CONSUMES.get(str(kind), ()) else [])
+
+    def _refused_adrs(self, project_id: str) -> list[tuple[str, str]]:
+        """FR-02-2, FR-02-3: the project's record of a refused ADR still reads like a decision, so whoever is shown it is told."""
+        out = []
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            for p in view.projections("record:architecture_decision"):
+                if p.data.get("project_id") != project_id or (no := adr_refusal(view, p)) is None:
+                    continue
+                out.append((f"adr-refused/{p.entity_id}", (
+                    f"Architecture decision {p.entity_id} was REFUSED and is not in force: {'; '.join(no['why'])}. Build nothing on it. The design "
+                    "stage decides its question again: with a new `adr.draft` that cites only supported claims and leaves open no limitation the "
+                    "owner refused, or in the design compilation itself, without an ADR. The same decision with the same gap is refused again.")))
+        return out
 
     def _adr_claims(self, project_id: str) -> list[tuple[str, str]]:
         with self.cp.store.read() as u:

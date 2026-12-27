@@ -3,6 +3,7 @@ qualification test review. Run by the owner as root from the installed copy, nev
 
   cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading               # what waits here, each with its digest
   cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading t_0123456789ab     # that test
+  cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading question-t_0123456789ab     # a question about it
   cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading packet prj_...    # the review packet, unchanged
 
 The directory comes from the deployment of the services (root's file), so nothing the runner's account wrote says which file is read. An agent wrote
@@ -20,8 +21,9 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest, screen
 from asmh.security import api as S
-from asmh.verify.controller_bodies import PACKET_FILE
+from asmh.verify.controller_bodies import PACKET_FILE, QUESTION_FILE
 
+READ = "cd / && sudo /opt/asmh-zones/venv/bin/python -I -B -m asmh.verify.controller_reading"      # what the plane tells the person to type
 HANDLE = re.compile(r"t_[0-9a-f]{12}")
 MAX_BYTES = 64_000_000
 GONE = (": the service takes a text away once nothing in it is asked any more, when the owner revoked or destroyed the project's keys, and when its "
@@ -40,7 +42,7 @@ def _read(path: Path) -> bytes:
 
 
 def waiting(entry: Mapping[str, Any]) -> Iterator[tuple[str, str, Path]]:
-    """(project, test or ``packet``, file) of everything written for a person; names that are neither are left out."""
+    """(project, test, ``question-`` and its test, or ``packet``, file) of everything written for a person; names that are neither are left out."""
     review = Path(entry["state"]) / "review"
     for d in sorted(review.iterdir()) if review.is_dir() else ():
         if not S.PROJECT_ID.fullmatch(d.name) or d.is_symlink() or not d.is_dir():
@@ -50,6 +52,8 @@ def waiting(entry: Mapping[str, Any]) -> Iterator[tuple[str, str, Path]]:
                 yield d.name, "packet", f
             elif f.suffix == ".txt" and HANDLE.fullmatch(f.stem):
                 yield d.name, f.stem, f
+            elif HANDLE.fullmatch(h := f.stem.rpartition("-")[2]) and f.name == QUESTION_FILE.format(h):          # FR-05-1
+                yield d.name, f"question-{h}", f
 
 
 def shown(raw: bytes) -> str:
@@ -59,7 +63,7 @@ def shown(raw: bytes) -> str:
 
 def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
     ap = argparse.ArgumentParser(description="Read a protected test or a review packet of the verification controller (as root)")
-    ap.add_argument("what", nargs="?", help="the test (t_...), or: packet")
+    ap.add_argument("what", nargs="?", help="the test (t_...), question-t_..., or: packet")
     ap.add_argument("project", nargs="?", help="with packet: the project (prj_...)")
     ap.add_argument("--deployment", default=str(S.DEPLOYMENT))
     a, out = ap.parse_args(argv), out or sys.stdout
@@ -69,7 +73,7 @@ def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
         if a.what is None:
             for project, name, f in found:
                 with contextlib.suppress(FileNotFoundError):         # answered since the folder was read
-                    print(f"{project}  {name}  {'' if name == 'packet' else bytes_digest(_read(f))}".rstrip(), file=out)
+                    print(f"{project}  {name}  {bytes_digest(_read(f)) if HANDLE.fullmatch(name) else ''}".rstrip(), file=out)
             if not found:
                 print("nothing waits here for your reading", file=out)
             return 0
@@ -85,6 +89,8 @@ def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
             raise NotFound(f"{a.what} of {project} does not wait here any more{GONE}") from None
         if name == "packet":
             out.write(raw.decode("utf-8"))
+        elif name.startswith("question-"):
+            print(f"{name} of {project}\n{'-' * 72}\n{shown(raw)}", file=out)
         else:
             print(f"{name} of {project}\nbody_digest: {bytes_digest(raw)}\nCompare it with the body_digest you sign.\n{'-' * 72}\n{shown(raw)}", file=out)
     except (AsmhError, OSError, UnicodeDecodeError) as e:

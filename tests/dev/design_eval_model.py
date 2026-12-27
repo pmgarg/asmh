@@ -14,17 +14,23 @@ ledger this file refuses before anything is read or sent (`paid_run`). Every cal
 that does not fit ends the run. At most 3 calls for a case's design and 3 for its plan; ASMH_DESIGN_EVAL_CASES=id,id takes fewer cases, and
 a report of fewer cases than the set does not pass.
 
-The folder ASMH_DESIGN_EVAL_OUT (default: beside ASMH_KVM_REPORT) keeps observations.json after every case and the report, which
-can be made again without a model: ``python -m asmh.arch.design_eval score evals/design/phase2-dev <folder>/observations.json``."""
+The folder `design-eval` in the reservation's state directory on the runner (or ASMH_DESIGN_EVAL_OUT) outlives the job. It keeps every answer
+as it comes (answers.jsonl), observations.json after every case, and the report, which can be made again without a model:
+``python -m asmh.arch.design_eval score evals/design/phase2-dev <folder>/observations.json``. A run that broke off is finished by the same
+command on a new reservation: it takes over the finished cases of earlier runs of the same set, model and commit, and pays for the others
+only. The case that was under way is asked again (at most 5 answers): its answers name ids of a project that is gone."""
 from __future__ import annotations
 
 import json
 import os
+import subprocess
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.arch.design_eval import load_set, score_set
 from asmh.core.api import InMemoryStateStore, PolicyDenied, new_id
+from asmh.evals.review_files import write_text_atomic
 from tests.dev import owner_admission
 from tests.dev import test_integration_flow as F
 from tests.dev.design_eval_world import SET, ModelDesigner, run_case
@@ -50,8 +56,10 @@ def paid_run(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 class Completion:
-    """``complete(prompt) -> text`` over the budgeted gateway. Any answer but 200 (the budget is used up, a refusal, an outage) ends the
-    run: it is no answer of the designer."""
+    """``complete(prompt) -> text`` over the budgeted gateway. A provider that is busy or away for a moment is asked again, each time as a call
+    of its own inside the reservation. Any other answer but 200 (the budget is used up, a refusal, an outage that lasts) ends the run: it is no
+    answer of the designer."""
+    WAITS_S = (5.0, 20.0, 60.0)
 
     def __init__(self, gateway: Any):
         from tests.dev.kvm_real_model_trial import MODEL_ID
@@ -59,7 +67,11 @@ class Completion:
 
     def __call__(self, prompt: str) -> str:
         body = {"model": self.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
-        status, _type, raw = self.gateway.handle("/v1/messages", {"content-type": "application/json"}, json.dumps(body).encode())
+        for wait in (*self.WAITS_S, None):
+            status, _type, raw = self.gateway.handle("/v1/messages", {"content-type": "application/json"}, json.dumps(body).encode())
+            if wait is None or b"budget_exhausted" in raw or not (status == 429 or status >= 500):
+                break
+            time.sleep(wait)
         if status != 200:
             raise RuntimeError(f"the model gateway answered {status}: {raw[:300]!r}")
         return "".join(b.get("text", "") for b in json.loads(raw).get("content") or () if b.get("type") == "text")
@@ -91,17 +103,41 @@ def owner_admits(protocol: Any, trust: Any, state: Path, wait: float) -> str:
     return project
 
 
-def evaluate(complete: Any, out: Path, work: Path, registry: Any, cases: str = "") -> dict[str, Any]:
-    """Every chosen case with the model as the designer; the observations are kept after each, so that a stopped run loses no paid answer."""
+def finished_before(root: Path, same: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """The cases that earlier runs of the `same` set, model and commit finished, by the runner's kept folders (one per reservation)."""
+    found: dict[str, dict[str, Any]] = {}
+    for of in sorted(root.glob("*/design-eval/of.json")):
+        try:
+            if json.loads(of.read_text()) == same:
+                found |= {o["case"]: o for o in json.loads((of.parent / "observations.json").read_text())}
+        except (OSError, ValueError) as e:                 # cut off while it was written: that run's cases are asked again
+            print(f"not taken over: {of.parent}: {e}", flush=True)
+    return found
+
+
+def evaluate(complete: Any, out: Path, work: Path, registry: Any, cases: str = "", before: Mapping[str, dict[str, Any]] | None = None,
+             of: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Every chosen case with the model as the designer, but for those finished `before`. Each answer and each finished case is kept at once."""
     out.mkdir(parents=True, exist_ok=True)
-    eval_set = load_set(SET)
-    seen: list[dict[str, Any]] = []
+    eval_set, before = load_set(SET), before or {}
+    chosen = [c for c in cases.split(",") if c] or sorted(eval_set["cases"])
+    seen = [before[c] for c in chosen if c in before]
+
+    def kept(prompt: str) -> str:
+        text = complete(prompt)
+        with open(out / "answers.jsonl", "a") as fh:
+            fh.write(json.dumps({"case": cid, "prompt": prompt, "answer": text}) + "\n")
+        return text
     try:
-        for cid in [c for c in cases.split(",") if c] or sorted(eval_set["cases"]):
-            seen.append(run_case(eval_set["cases"][cid], ModelDesigner(complete), work / cid, registry))
-            (out / "observations.json").write_text(json.dumps(seen, indent=1))
+        (out / "of.json").unlink(missing_ok=True)          # never this name over another run's observations
+        write_text_atomic(out / "observations.json", json.dumps(seen, indent=1))
+        write_text_atomic(out / "of.json", json.dumps(of or {}))
+        for cid in [c for c in chosen if c not in before]:
+            seen.append(run_case(eval_set["cases"][cid], ModelDesigner(kept), work / cid, registry))
+            write_text_atomic(out / "observations.json", json.dumps(seen, indent=1))
     finally:
-        report = {**score_set(eval_set, seen), "observed": [o["case"] for o in seen], "spend": complete.spent()}
+        report = {**score_set(eval_set, seen), "observed": [o["case"] for o in seen], "spend": complete.spent(),
+                  "taken_over": [o["case"] for o in seen if o["case"] in before]}
         (out / "report.json").write_text(json.dumps(report, indent=1))
     return report
 
@@ -117,12 +153,15 @@ def test_the_set_with_the_configured_model(tmp_path, base_registry):
     protocol = owner_signed_protocol(PaidRun(K.base_reservation(run["reservation"]), run["budget_usd"], "tests/dev/design_eval_model.py", K.MODEL_ID,
                                              {"cases": "+".join(c for c in cases.split(",") if c) or "all"}))        # a comma parts the owner's line
     PC.with_deployed_keys(K.require_protected_runner)
-    kept = os.environ.get("ASMH_KVM_REPORT")
-    out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or (Path(kept).parent / "design-eval" if kept else tmp_path / "out"))
+    kept, state = os.environ.get("ASMH_KVM_REPORT"), K.run_state(run["reservation"])
+    out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or state / "design-eval")
+    of = {"set": load_set(SET)["digest"], "model": K.MODEL_ID,
+          "commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=SET, check=True, capture_output=True, text=True).stdout.strip()}
+    before = finished_before(state.parent, of)
     try:
         with paid_gateway(protocol, classes=CLASSES) as g:      # no way to the provider: nobody is asked to sign
-            owner_admits(protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
-            report = evaluate(Completion(g), out, tmp_path / "w", base_registry, cases)
+            owner_admits(protocol, ReviewerTrust(K._governance_register()), state, owner_admission.wait_s())
+            report = evaluate(Completion(g), out, tmp_path / "w", base_registry, cases, before, of)
     finally:
         if kept and (out / "report.json").is_file():      # the workflow prints this file, also of a run that broke off
             Path(kept).write_text((out / "report.json").read_text())

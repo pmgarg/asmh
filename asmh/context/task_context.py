@@ -1707,6 +1707,17 @@ class TaskContext:
         text = adaptation_shown(ReadView(u), pid, str(task.get("id"))) if task.get("id") else None
         return [] if text is None else [CandidateItem("OBJECTIVE", f"design-adaptation/{task['id']}", _cap(text, self.max_chars), "SPEC", pinned=True)]
 
+    def _refused_decisions(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """The words of the person whose no this design work answers: on each architecture decision whose open limitations they did not
+        accept (FR-02-2), and on the design's requirement mapping (FR-03-2)."""
+        from asmh.core.api import ReadView
+        from asmh.sched.api import adr_refusal
+        nos = [(p, adr_refusal(ReadView(u), p)) for p in self._records(u, "architecture_decision", pid)]
+        said = {no["approval"]: f"architecture decision {p.entity_id}" for p, no in nos if no and no.get("approval")}
+        said.update((r["approval"], "the design's requirement mapping") for r in task.get("reason") or ()
+                    if isinstance(r, Mapping) and r.get("type") == "TRACE_GAP" and r.get("approval"))
+        return [i for a, of in said.items() for i in self._denial_notes(u.projections.get("approval", a), of)]
+
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
         stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
@@ -1724,7 +1735,7 @@ class TaskContext:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
         out = self._other_architecture(u, pid, task) + self._adaptation(u, pid, task) + self._refused_design(u, pid, task) \
-            + self._open_effects(u, pid, task) if kind == "DESIGN" else []
+            + self._open_effects(u, pid, task) + self._refused_decisions(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue

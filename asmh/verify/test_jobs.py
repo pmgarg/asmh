@@ -842,7 +842,7 @@ class ProtectedTestJobs:
         head, asked = question_words(body, criterion, short=300)
         head += f"READ THE TEST FIRST: {where or 'this run has no folder for the owner, ask for the text'}. The question: "
         room = MAX_WORDS - len(head)
-        return head + (asked if len(asked) <= room else asked[:max(room - 30, 0)] + " ... (all of it in that file)")
+        return head + (asked if len(asked) <= room else asked[:max(room - 30, 0)] + " ... (all of it there)")
 
     def _lay_out(self, project_id: str, asked: Mapping[str, str]) -> dict[str, str]:
         """Puts the tests in ``asked`` where the owner reads them, and takes those away that nobody is asked about any more. The
@@ -859,7 +859,8 @@ class ProtectedTestJobs:
                         keep.append(str(p.data.get("handle")))
         if callable(getattr(store, "owner_questions", None)):
             got = store.owner_questions(asked=dict(asked), keep=keep)
-            return {h: f"{path} (the verification controller's, read with sudo)" for h, path in got.items()}
+            from asmh.verify.controller_reading import READ
+            return {h: f"on the computer of the run: {READ} question-{h}" for h in got}
         if store is None or self.owner_folder is None:
             return {}
         return write_questions(Path(self.owner_folder) / project_id / "test-questions", store, asked, keep)

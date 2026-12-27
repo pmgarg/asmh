@@ -221,6 +221,13 @@ def test_level_3_rebuilds_cpp_mutants_and_a_weak_suite_fails(tmp_path):
     l3 = [x for x in r.results if x.level == 3]
     assert len(l3) == 1 and "built C++ mutants" in l3[0].detail, r.results
     assert l3[0].outcome == "FAIL" and "survived" in l3[0].detail, l3        # two calls do not cover the whole library
+    # FR-07-2: a test of the same criterion that belongs to a later task is not this task's: the first candidate cannot pass it yet
+    later = _body("median", [[1.0, 2.0, 9.0]], {"type": "NUMERICAL", "field": "result", "reference": 77.0, "abs_tol": 1e-9})
+    store = _store(((TVS.C1, MEDIAN, "TO-ADD"), (TVS.C2, MEAN, "TO-MUL"), (TVS.C1, later, "TO-LATER")))
+    (tmp_path / "b").mkdir()
+    r = _verify(tmp_path / "b", GOOD, store, risk_class="HIGH", max_mutants=6, obligations=("TO-ADD", "TO-MUL"))
+    (l3,) = [x for x in r.results if x.level == 3]
+    assert "2 test host tests" in l3.detail and l3.failure_class != "NOT_RUN", l3
 
 
 # ------------------------------------------------------------------ submission: what the controller's analysis refuses

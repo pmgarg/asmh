@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import InMemoryStateStore, PreconditionFailed, ReadView, new_id, thaw
 from asmh.sched import phase2_design as PD
+from asmh.sched.design_stage import content_digest
 from asmh.sched.integration.githost import init_bare
 from asmh.sched.phase2_gates import EVALUATION, VERIFIER
 from asmh.sched.phase2_repo import RepositoryUnderstanding, provenance_problem
@@ -153,6 +154,10 @@ def _context(p, task) -> dict[str, str]:
 
 def _propose(p, task_id, token, kind, body, key):
     """One proposal of the running task through the control plane's pipeline; returns (accepted, reasons)."""
+    try:
+        content_digest(body)
+    except ValueError as e:                               # half a surrogate pair, a number out of range: no digest, so no proposal (FR-17-5)
+        return False, [f"the {kind} cannot be recorded as canonical JSON: {e}"]
     t = p.proj("task", task_id)
     run = SimpleNamespace(run_id=t.data["current_run_id"], task_id=task_id, lease_id=t.data["lease_id"], fencing_token=token,
                           project_id=p.prj, revoked=False)

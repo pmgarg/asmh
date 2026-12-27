@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -267,3 +268,32 @@ def test_an_agents_question_cannot_draw_on_the_signers_screen(p, tmp_path, monke
     shown = "\n".join(said)
     assert "\x1b" not in shown and line in shown and not [x for x in shown.splitlines() if x.strip().startswith((line, "sudo "))], shown
     assert out["delivered"] == signed["signed"] and ": applied (" in asked.ops.step(p.prj)[0]
+
+
+def test_what_was_signed_stays_signed_whatever_ends_the_sitting(tmp_path, monkeypatch, capsys):
+    """FR-16-3, FR-16-5. BEFORE: Ctrl-C, or a reason that starts with a dash, ended the command without any answers file, and every account of
+    the computer could read the file."""
+    claim = {"id": "claim", "kind": "claim-check", "job": "J1", "packet": {"claim_checks": [
+        {"job_id": "J1", "claims": [{"id": "C1", "statement": "x", "passages": []}]}]}}
+    bundle, out, real, seen = tmp_path / "b.json", tmp_path / "a.json", O._sign_one, []
+    bundle.write_text(json.dumps({"format": O.BUNDLE, "runner": "r", "items": [{"id": i, "kind": "x"} for i in ("one", "two", "three")] + [claim]}))
+
+    def one(item, *a):
+        seen.append(item["id"])
+        if item["id"] == "two" and seen.count("two") == 1:
+            raise KeyboardInterrupt
+        return real(item, *a) if item["id"] == "claim" else {"signed": item["id"]}
+    monkeypatch.setattr(O, "_sign_one", one)
+    monkeypatch.setattr(O.CLI, "load_credential", lambda _path: KEY[1])
+    code = O.code_of(bundle.read_bytes())
+    old = os.umask(0o022)
+    try:
+        got = O.sign(bundle, "unused", out, ask=lambda _t: code, confirm=lambda _t: "")
+        assert got == {"signed": ["one"], "left_open": ["two", "three", "claim"]} and list(json.loads(out.read_text())["answers"]) == ["one"]
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+        said = iter([code, "PASS -checked"])
+        got = O.sign(bundle, "unused", out, ask=lambda _t: next(said), confirm=lambda _t: "")
+    finally:
+        os.umask(old)
+    assert seen == ["one", "two", "two", "three", "claim"] and got["signed"][-1:] == ["two"] and got["left_open"] == ["claim"]
+    assert "expected one argument" not in capsys.readouterr().err                  # the dash reached the command as a reason

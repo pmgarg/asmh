@@ -79,7 +79,8 @@ class Phase2:
 
     def work(self, project_id: str) -> list[dict]:
         """One turn: every request whose merge tree passed, then the trace and the package. What one of them raises is its own action
-        with the reason and never takes the others' turn; an outage of the machine is raised at the end of the turn."""
+        with the reason and never takes the others' turn; an outage of the machine is raised at the end of the turn. FR-03-4: a trace or
+        package step that raises is a counted wait (P10 waits for its report): the owner is asked at the bound."""
         ctl = self._controllers.get(project_id)
         if ctl is None:
             raise ValidationError(f"no integration plane of project {project_id} is attached")
@@ -90,13 +91,18 @@ class Phase2:
         for of, step in [*(({"merge_request": mr.id, "task": mr.task}, partial(self._checked, project_id, ctl.host, mr)) for mr in ready),
                          ({"step": "trace"}, lambda: self.cp.trace_maintainer().step(project_id)),
                          ({"step": "package"}, lambda: self.package.step(project_id))]:
+            key = f"phase2-step:{of['step']}" if "step" in of else None
             try:
                 out += step()
+                if key:
+                    self.cp.waits.clear(project_id, key)
             except (ExecutorUnavailable, Outage, OSError, SubprocessError) as e:         # the machine, an index or this one's files
                 outage = outage or e
             except Exception as e:                 # its own: a request without its evidence waits, and the integration worker counts that
                 out.append({**of, "action": "WAITING" if isinstance(e, AsmhError) else "ERROR",
                             "reason": f"{type(e).__name__}: {e}"[:1000].encode("utf-8", "backslashreplace").decode()})
+                if key:
+                    self.cp.waits.observe(project_id, key, f"the {of['step']} step of the integrated product fails: {out[-1]['reason']}")
         if outage is not None:                     # an infrastructure error of the round (asmh.evals.conductor)
             raise outage
         return out

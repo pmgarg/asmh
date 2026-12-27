@@ -96,6 +96,9 @@ class TraceValidator:
                 return "NOT_ASSESSED", f"interface {t['id']} states no signature a code symbol can show"
             if not same:
                 return "FAIL", f"symbol {f['id']} signature does not match interface {t['id']}"
+        elif lk["edge"] == "implements" and lk.get("origin") == "AGENT_PROPOSED":
+            # FR-03-3: a commit or a file has no signature to compare, so an agent's word about it proves nothing
+            return "NOT_ASSESSED", f"only a code symbol shows that {t['type']} {t['id']} is implemented; {f['type']} {f['id']} is an agent's word"
         if lk["edge"] == "tests" and t["type"] == "CODE_SYMBOL":
             if t["id"] not in set(self.b.coverage.get(f["id"]) or ()):
                 return "FAIL", f"coverage does not show {f['id']} executing {t['id']}"

@@ -76,6 +76,8 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
            "APPROVE releases what waits for one more bounded round and DENY keeps it held",
+           ("REVIEW", "design_mapping"): "APPROVE confirms that the interfaces of this design realise the criteria they name; DENY opens a "
+           "design task that gets your reason, and what was built is revised with the design",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
            "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it; NOT_A_DEFECT says that the product is right (for a "
            "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",
@@ -94,6 +96,9 @@ def _effect(approval: Mapping[str, Any], content: Mapping[str, Any]) -> str:
     if (kind, stype) == ("ESCALATION", "task") and task.get("suspension_reason") in BUDGET_STOPS:
         return ("this task stopped because its budget is spent. APPROVE alone does not let it go on: its budget has to be raised first "
                 "(an owner operation); DENY leaves it stopped")
+    if kind == "RISK_ACCEPTANCE" and f"architecture_decision/{(approval.get('subject') or {}).get('id')}" in {k.removeprefix("record:") for k in content}:
+        return ("APPROVE accepts what `unresolved_limitations` of this architecture decision leaves open, so that the decision counts; DENY refuses "
+                "the decision, and the design work decides the question again with your reason")
     return EFFECTS.get((kind, stype), "")
 
 

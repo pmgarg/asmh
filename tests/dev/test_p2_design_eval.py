@@ -642,7 +642,91 @@ def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
     text = inspect.getsource(DM.test_the_set_with_the_configured_model)
     order = [text.index(x) for x in ("owner_signed_protocol(PaidRun(K.", "PC.with_deployed_keys(K.require_protected_runner)", "owner_admits(", "evaluate(")]
     assert order == sorted(order)
-    assert '{"cases": "+".join(c for c in cases.split(",") if c) or "all"}' in text and "base_registry, cases)" in text       # V-ZA-04: which cases is signed too
+    assert '{"cases": "+".join(c for c in cases.split(",") if c) or "all"}' in text and "base_registry, cases, before, of)" in text       # V-ZA-04: which cases is signed too
     assert 'settings={"fetch": "live" if LIVE_FETCH else "recorded"}' in inspect.getsource(L)
     for mod in (E, L):
         assert f"owner_signed_run(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"], budget_usd=" in inspect.getsource(mod)
+
+
+class _Provider:
+    """A provider that answers `statuses` one after another, then 200."""
+    paid = False
+
+    def __init__(self, *statuses):
+        self.statuses, self.sent = list(statuses), 0
+
+    def __call__(self, path, headers, body):
+        from tests.dev.provider_shapes import message_json
+        self.sent += 1
+        if self.statuses:
+            return self.statuses.pop(0), "application/json", json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}).encode()
+        return 200, "application/json", message_json(body, {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0,
+                                                            "cache_read_input_tokens": 0})
+
+
+def test_a_provider_that_is_busy_for_a_moment_is_asked_again(tmp_path, monkeypatch, replay_gate_stand_in):
+    """FR-17-5. BEFORE: one 529 ended the paid evaluation."""
+    from tests.dev import design_eval_model as DM
+    from tests.dev.paid_gateway import gateway
+    (tmp_path / "key").write_text("not-a-key")
+    monkeypatch.setattr(DM.Completion, "WAITS_S", (0.0, 0.0, 0.0))
+
+    def ask(up):
+        return DM.Completion(gateway("r", 5.0, ledger=tmp_path / "none.json", classes=DM.CLASSES, key=tmp_path / "key", transport=up))("hello")
+    up = _Provider(529, 503)
+    ask(up)
+    assert up.sent == 3
+    for lasting, sent in ((_Provider(*[529] * 9), 4), (_Provider(400), 1)):                 # an outage that lasts, and a refusal
+        with pytest.raises(RuntimeError, match="the model gateway answered"):
+            ask(lasting)
+        assert lasting.sent == sent
+
+
+def test_an_evaluation_that_broke_off_goes_on_with_what_it_paid_for(tmp_path, base_registry, monkeypatch):
+    """FR-17-5. BEFORE: the answers of the case under way were kept nowhere, half a surrogate pair in an answer ended the run, and a second run
+    paid for every case again."""
+    from tests.dev import design_eval_model as DM
+    chosen, of, now = ("derived-export", "pdf-policy"), {"set": "s", "model": "m", "commit": "c"}, {}
+
+    class Model(ModelDesigner):
+        def design(self, task):
+            now["answer"] = lambda: Scripted(now["case"]).design(task)
+            return super().design(task)
+
+        def plan(self, task):
+            now["answer"] = lambda: Scripted(now["case"]).plan(task)
+            return super().plan(task)
+
+    class Complete:
+        def __init__(self, stop=99):
+            self.n, self.stop = 0, stop
+
+        def __call__(self, _prompt):
+            self.n += 1
+            if self.n == self.stop:
+                raise RuntimeError("the model gateway answered 529")
+            body = now["answer"]()
+            if self.n == 1:
+                body["interfaces"][0]["semantics"]["postconditions"] = ["HTTP 200 \ud83d"]
+            return json.dumps(body)
+
+        def spent(self):
+            return {"calls": self.n, "charged_usd": 0.0}
+
+    def case(c, *a, **k):
+        now["case"] = c["id"]
+        return run_case(c, *a, **k)
+    monkeypatch.setattr(DM, "run_case", case)
+    monkeypatch.setattr(DM, "ModelDesigner", Model)
+    first = tmp_path / "state/aaaaaa/design-eval"
+    with pytest.raises(RuntimeError, match="529"):
+        DM.evaluate(Complete(stop=5), first, tmp_path / "w", base_registry, ",".join(chosen), {}, of)
+    assert len((first / "answers.jsonl").read_text().splitlines()) == 4                      # three of the finished case, one of the next
+    before = DM.finished_before(tmp_path / "state", of)
+    assert list(before) == ["derived-export"] and "canonical JSON" in before["derived-export"]["refusals"][0]
+    assert DM.finished_before(tmp_path / "state", {**of, "commit": "d"}) == {}               # another version's cases count for nothing
+    again = Complete()
+    again.n = 1
+    report = DM.evaluate(again, tmp_path / "state/bbbbbb/design-eval", tmp_path / "w2", base_registry, ",".join(chosen), before, of)
+    assert report["taken_over"] == ["derived-export"] and sorted(report["observed"]) == sorted(chosen) and again.n == 3
+    assert sorted(DM.finished_before(tmp_path / "state", of)) == sorted(chosen)

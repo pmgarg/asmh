@@ -44,7 +44,7 @@ from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
 from asmh.sched.phase2_gates import TRACE_SUITE
 from asmh.sched.phase2_repo import provenance_problem
-from asmh.sched.phase2_reviews import review, standing
+from asmh.sched.phase2_reviews import review, standing, standing_approval
 from asmh.sched.project import open_planning_task
 from asmh.sched.trace_nodes import interface_version
 from asmh.thread.api import (OBLIGATION_FOR, TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions,
@@ -101,6 +101,13 @@ class Phase2TraceMaintainer(TraceMaintainer):
 
     def step(self, pid: str) -> list[dict[str, Any]]:
         return self.control.step(self, pid)
+
+
+def _lines(region: Mapping[str, Any]) -> tuple[int, int] | None:
+    """(first, last) line of a provenance region; None: no lines of any file (the schema bounds neither the digits nor the order)."""
+    m = re.fullmatch(r"([0-9]{1,7})-([0-9]{1,7})", str(region.get("lines")))
+    got = (int(m[1]), int(m[2])) if m else (1, 0)
+    return got if got[0] <= got[1] else None
 
 
 class TraceControl:
@@ -201,6 +208,8 @@ class TraceControl:
             if dict(by.get("principal") or {}) != run_principal(run) or by.get("run_id", run.run_id) != run.run_id \
                     or by.get("task_id", run.task_id) != run.task_id:
                 raise PolicyDenied("produced_by must be the submitting run (principal {run_id, agent_role})")
+            if odd := [r["lines"] for r in d["regions"] if _lines(r) is None]:
+                raise ValidationError(f"the lines of a region are <first>-<last>: {[x[:40] for x in odd[:5]]}")
             rid = derived("art", PROVENANCE, run.run_id, d["source_commit"])
             with self.cp.store.read() as u:
                 prior = u.projections.get(f"record:{PROVENANCE}", rid)
@@ -225,7 +234,9 @@ class TraceControl:
             if (d.get("project_id"), d.get("task"), d.get("commit")) != (pid, task, base["verified_commit"]):
                 continue
             for r in d["provenance"]["regions"]:
-                lo, hi = (int(x) for x in r["lines"].split("-"))
+                if (lines := _lines(r)) is None:
+                    continue                                    # FR-03-4: stored before the committer looked; it names no symbol
+                lo, hi = lines
                 if r.get("symbol"):
                     name = re.sub(r"::|#|/", ".", str(r["symbol"]).split("(", 1)[0])
                     hit = [by_id[i] for i in (f"{r['path']}::{name}",) if i in by_id]
@@ -368,8 +379,11 @@ class TraceControl:
         realises = [x for x in live if x["edge"] == "realises"]
         confirmed = {triple(x) for x in realises if reviewed == "GRANTED" and x["origin"] == "COMPILER_DERIVED"} | \
             {triple(x) for x in realises if x["validation"]["status"] == "VALIDATED"}           # confirmed before
-        if any(triple(x) not in confirmed for x in realises):
-            review(self.cp, pid, (MAPPING_SUBJECT, rec.entity_id), role="reviewer")
+        mapping: dict[str, str] | None = None              # FR-03-2: a person's no to the mapping: {criterion it is about: why}, and which no
+        if any(triple(x) not in confirmed for x in realises) and \
+                review(self.cp, pid, (MAPPING_SUBJECT, rec.entity_id), role="reviewer")[0] == "DENIED":
+            mapping = {c: "a person refused that the design realises the approved criteria as its mapping says" for c in sorted(
+                {c for i in comp.get("interfaces") or [] for c in i.get("realises") or []})}
         kinds, obls = behaviour_kinds(comp)
         rows = []
         store = m.store_of(pid)
@@ -424,7 +438,7 @@ class TraceControl:
                             "status": out["validation"]["status"]})
         if base is None or self.hosts.get(pid) is None:
             return actions                                    # no integrated tree read: there is no report to make
-        actions += self._gaps(pid, base, rec, live, res["decisions"], kinds)
+        actions += self._gaps(pid, base, rec, live, res["decisions"], kinds, mapping)
         body = {k: v for k, v in res["report"].items() if k not in ("version", "created_at")}
         if prior is None or prior.data.get("body_digest") != record_digest(body) or prior.data.get("facts") != facts:
             data = {"project_id": pid, "commit": base["commit"], "tree": base["tree"], "facts": facts,
@@ -458,15 +472,16 @@ class TraceControl:
             verdicts.append("FAIL" if "FAIL" in vs else "PASS" if vs == {"PASS"} else "UNKNOWN")
         return "FAIL" if "FAIL" in verdicts else "PASS" if "PASS" in verdicts else "UNKNOWN"
 
-    def _gaps(self, pid: str, base: Mapping[str, Any], rec: Any, live: list, decisions: list, kinds: Mapping[str, str]
-              ) -> list[dict]:
+    def _gaps(self, pid: str, base: Mapping[str, Any], rec: Any, live: list, decisions: list, kinds: Mapping[str, str],
+              mapping: Mapping[str, str] | None = None) -> list[dict]:
         """AT-FR-DT-07: the behavioural gaps of the integrated tree become ONE control-plane task per owning role
         (record:trace_gap, the task in the record's own transaction, one reason per criterion).
 
         Bounded as every stage's rework (CR-0016; LLD C18.4 "bounded by the task retry budget"): a criterion's next task
         opens only when no work opened since its last one is open any more AND the design or the tree changed since its last one, at
         most MAX_REWORK times per owner decision. A gap whose task changed nothing, or that survived them all, is the
-        owner's: an ESCALATION that holds the project (GRANT and release: another bounded round; DENY: it stays held)."""
+        owner's: an ESCALATION that holds the project (GRANT and release: another bounded round; DENY: it stays held).
+        `mapping`: what a person refused of the design's mapping: a DESIGN gap that opens the whole design, with their words."""
         by_id, open_ = {x["link_id"]: x for x in live}, {}
         passed = {by_id[d["link_id"]]["to"]["id"] for d in decisions if by_id[d["link_id"]]["edge"] == "verifies"
                   and d["assurance"]["behavioural"] == "PASS"}
@@ -474,6 +489,9 @@ class TraceControl:
             gap, crit = d.get("gap"), by_id[d["link_id"]]["to"]["id"]
             if gap and crit in kinds and crit not in passed:     # a stated behaviour no other evidence record shows
                 open_.setdefault(gap["role"], {}).setdefault(crit, gap["reason"])
+        if mapping:
+            kinds = {**dict.fromkeys(mapping, "REQUIREMENT_MAPPING"), **kinds}
+            open_["DESIGN"] = {**mapping, **open_.get("DESIGN", {})}
         about, out = {"design": design_record_digest(rec.data), "tree": base["tree"]}, []
         for role, gaps in sorted(open_.items()):
             key = f"trace-gap:{role}"
@@ -507,13 +525,16 @@ class TraceControl:
                 with self.cp.store.read() as u:
                     view = ReadView(u)
                     last = {c: next((r for r in reversed(rows) if c in r["criteria"]), None) for c in gaps}
-                    ad = AD.feedback(view, pid, [{"criterion": c, "step": AD.next_step(view, pid, last[c], {"criterion": c})}
+                    ad = AD.feedback(view, pid, [{}] if mapping else [{"criterion": c, "step": AD.next_step(view, pid, last[c], {"criterion": c})}
                                                  for c in sorted(gaps)])
                 use, go = AD.root_grant(self.cp, pid, ad, "behavioural trace gaps of " + ", ".join(sorted(gaps)))
                 if not go:
                     continue
                 ad = {**ad, **({"root_grant": use} if use else {})} if ad is not None else None
             named = {"adaptation": ad} if ad is not None else {}
+            if role == "DESIGN" and mapping:
+                with self.cp.store.read() as u:
+                    named["approval"] = standing_approval(self.cp, ReadView(u), pid, (MAPPING_SUBJECT, rec.entity_id), "reviewer")[3]
             reason = [{"type": GAP_REASON, "id": rid, "criterion": c, "role": role, "behaviour": kinds[c], "gap": g, **named}
                       for c, g in sorted(gaps.items())]
             try:

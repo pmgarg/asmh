@@ -70,7 +70,7 @@ def _governed(view: Any, pid: str, decisions: list[dict[str, Any]]) -> list[dict
     contract_of = {p.entity_id: ((p.data.get("contract") or {}).get("interface") or {}).get("id") for p in DS._records(view, DS.INTERFACE_CONTRACT, pid)}
     accepted = {p.data.get("adr") for p in DS._records(view, DS.ADR_ACCEPTANCE, pid)}
     about = {p.entity_id: {contract_of.get(str(r.get("id"))) for r in p.data.get("evidence_refs") or ()}
-             for p in DS._records(view, DS.ADR, pid) if p.entity_id in accepted}
+             for p in DS._records(view, DS.ADR, pid) if p.entity_id in accepted and DS.adr_refusal(view, p) is None}
     return [{**d, "adrs": sorted(a for a, i in about.items() if i & set(d["interfaces"]))} for d in decisions]
 
 

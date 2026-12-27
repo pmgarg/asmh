@@ -13,14 +13,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from asmh.core.api import SEPARATE_GRADING, bytes_digest, extract_tree, tree_archive
+from asmh.core.api import SEPARATE_GRADING, Unavailable, bytes_digest, extract_tree, tree_archive
 
 GRADING = SEPARATE_GRADING
 # the grading script is the container's root with nothing but the right to start and end programs of the product's user
 FLAGS = ("--rm", "-i", "--network", "none", "--read-only", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID",
          "--cap-add", "KILL", "--security-opt", "no-new-privileges")
+STARTED = "asmh-slice-grader-started"           # the script's first line, before any program of the product: a container without it never graded
 PRELUDE = r'''
 import json, os, signal, subprocess, sys, time
+print("''' + STARTED + r'''", flush=True)
 PRODUCT_USER = 10002
 def start(argv, cwd="/tmp", env=None, **kw):
     return subprocess.Popen(argv, cwd=cwd, env={"PATH": os.environ["PATH"], "HOME": "/tmp", **(env or {})}, user=PRODUCT_USER, group=PRODUCT_USER,
@@ -73,7 +75,7 @@ def script_digest(script: str, *more: str) -> str:
 
 def grade(repo: Path, commit: str | None, *, script: str, criteria: Sequence[str], suite_digest: str, name: str, image: str, seconds: int,
           limits: Sequence[str], env: Sequence[str] = ()) -> dict[str, Any]:
-    """The script on the committed tree. A product or a container that does not answer fails."""
+    """The script on the committed tree. A product that does not answer fails; a container that never started grades nothing (FR-18-4)."""
     crit, left_out = dict.fromkeys(criteria, "FAIL"), []
     if commit:
         with tempfile.TemporaryDirectory() as t:
@@ -88,6 +90,8 @@ def grade(repo: Path, commit: str | None, *, script: str, criteria: Sequence[str
             r = subprocess.run(["docker", "run", *FLAGS, *limits, *(x for e in env for x in ("-e", e)), "-v", f"{tree}:/candidate:ro",
                                 "--entrypoint", "timeout", image, str(seconds), "python3", "-I", "-"],
                                input=(PRELUDE + script + "\nprint(json.dumps(out))\n").encode(), capture_output=True, timeout=seconds + 100)
+        if r.returncode == 125 or not r.stdout.startswith(STARTED.encode() + b"\n"):       # 125: Docker's own refusal
+            raise Unavailable(f"the grading container did not start (exit {r.returncode}), so nothing was graded: {r.stderr.decode(errors='replace')[-300:]}")
         try:
             got = json.loads(r.stdout.decode().strip().splitlines()[-1]) if r.returncode == 0 else {}
         except (ValueError, IndexError):
