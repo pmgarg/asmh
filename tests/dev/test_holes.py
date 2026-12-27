@@ -55,6 +55,15 @@ def test_a_copy_is_the_same_file_and_its_holes_cost_nothing(tmp_path, size, part
     assert holes.on_disk(written.stat()) <= sum(len(d) for _at, d in parts) + 4 * holes.SMALL * (len(parts) + 1)
 
 
+@pytest.mark.parametrize("mode, copied", [(0o600, 0o644), (0o700, 0o755), (0o640, 0o644), (0o755, 0o755)])
+def test_a_copy_for_all_can_be_read_by_every_user(tmp_path, mode, copied):
+    (tmp_path / "a").write_text("x")
+    os.chmod(tmp_path / "a", mode)
+    holes.copy_for_all(tmp_path / "a", tmp_path / "b")
+    assert (tmp_path / "b").read_text() == "x" and stat.S_IMODE((tmp_path / "b").stat().st_mode) == copied
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == mode
+
+
 def test_a_tree_is_copied_with_its_links_and_into_folders(tmp_path):
     a = tmp_path / "a"
     (a / "d").mkdir(parents=True)

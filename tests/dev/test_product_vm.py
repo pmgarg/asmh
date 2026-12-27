@@ -46,6 +46,22 @@ def _seen(root: Path) -> dict:
     return {p: e[:5] for p, e in GA.scan(str(root)).items()}
 
 
+def test_what_a_program_closed_can_be_read_by_the_process_that_collects_it(tmp_path):
+    """As an ordinary user, whom `chmod 000` keeps from a file of its own; the other side of the exchange keeps every mode as it is."""
+    a = tmp_path / "a"
+    (a / "d").mkdir(parents=True)
+    (a / "d" / "x").write_text("built")
+    now = GA.scan(str(a))
+    now["d"], now["d/x"] = ("d", 0, *now["d"][2:]), ("f", 0, *now["d/x"][2:])
+    for name, also, mode in (("kept", {}, 0), ("mine", {"also": 0o600}, 0o600)):
+        buf = io.BytesIO()
+        GA.send_tree(buf, str(a), now, *GA.changes({}, now))
+        buf.seek(0)
+        GA.receive_tree(buf, str(tmp_path / name), GA.read_line(buf), **also)
+        assert GA.scan(str(tmp_path / name))["d/x"][1] == mode
+    assert (tmp_path / "mine" / "d" / "x").read_text() == "built"
+
+
 def test_a_folder_is_the_same_on_both_sides_and_only_changes_travel(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     (a / "d" / "empty").mkdir(parents=True)

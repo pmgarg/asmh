@@ -142,10 +142,10 @@ def _remove(path: str) -> None:
         os.unlink(path)
 
 
-def receive_tree(f, root: str, head: dict) -> None:
+def receive_tree(f, root: str, head: dict, *, also: int = 0) -> None:
     """Apply what :func:`send_tree` sent to ``root``. Every path stays below ``root`` and every parent is a real folder there, so a
     link that came before is never followed; ``root`` itself stays the folder (or the file) it is here and is never a link. Anything else
-    is a ValueError."""
+    is a ValueError. ``also``: added to the mode of every file, so that whoever receives it can read what a program closed."""
     entries, gone = head.get("entries"), head.get("gone")
     if not isinstance(entries, list) or not isinstance(gone, list) or len(entries) > MAX_ENTRIES:
         raise ValueError("bad tree")
@@ -197,7 +197,7 @@ def receive_tree(f, root: str, head: dict) -> None:
                 dst.write(b)
                 left -= len(b)
             dst.flush()
-            os.fchmod(dst.fileno(), mode)
+            os.fchmod(dst.fileno(), mode | also)
             os.utime(dst.fileno(), ns=(mtime, mtime))
 
 

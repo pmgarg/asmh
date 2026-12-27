@@ -483,12 +483,13 @@ def test_declared_dependency_without_environment_service_is_unverifiable(tmp_pat
 
 
 @needs_grader
-def test_a_build_that_closes_its_output_gives_its_artifact(tmp_path):
+@pytest.mark.parametrize("build", ["umask 077; sh build.sh", 'sh build.sh && chmod 000 "$ASMH_BUILD_OUT/dist/expenses_app.tar.gz"'], ids=["umask", "chmod"])
+def test_a_build_that_closes_its_output_gives_its_artifact(tmp_path, build):
     """V-YDD-01, as an ordinary user: after `umask 077` in the build the artifact's folder belonged to the product's user alone and the build
-    was reported as failed."""
+    was reported as failed. In a microVM (tests/dev/product_vm_everywhere.py) the installing user could not read it either."""
     from asmh.verify.product_runtime import ProductSandbox
     m = manifest()
-    m["build"] = {**m["build"], "command": ["sh", "-c", "umask 077; sh build.sh"]}
+    m["build"] = {**m["build"], "command": ["sh", "-c", build]}
     with ProductSandbox(sample(tmp_path), m, SERVICES) as sb:
         assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
 

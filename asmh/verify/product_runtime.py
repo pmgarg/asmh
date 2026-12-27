@@ -469,7 +469,7 @@ class ProductSandbox:
         dist = self._work / "artifact"
         dist.mkdir()
         self.artifact_path = dist / art.name
-        holes.copy_file(art, self.artifact_path)
+        holes.copy_for_all(art, self.artifact_path)
         self.artifact = file_digest(self.artifact_path)
         return {"status": "PASS", "artifact": self.artifact}
 
