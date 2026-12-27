@@ -29,12 +29,22 @@ _NOT_AMOUNTS = frozenset({"timeout", "port", "status", "status_code", "code", "r
 _NOT_AMOUNT_CALLS = ("connection", "connect", "sleep", "getenv", "environ", "wait")
 
 
+_SENDS = re.compile(r"_*(?:post|put|patch|create|make|import|upload|submit|send|seed|fill)(?:_|\d|[A-Z]|$)")
+_MAPS = frozenset({"map", "imap", "imap_unordered", "starmap"})                 # f(x) for each x: map(f, xs), pool.map(f, xs)
+_WRITES = re.compile(r"_*(?:post|put|patch|create|insert|add|append|save|store|write|import|upload|send|submit)(?:_|\d|[A-Z]|$)")
+
+
 def _called(c: ast.Call) -> str:
     return call_name(c.func)
 
 
+def _own(name: Any) -> bool:
+    return isinstance(name, ast.Name)
+
+
 class _Reader:
     def __init__(self, tree: ast.Module) -> None:
+        self.unread: list[str] = []                      # repetitions round a call that makes something, which the file does not state
         self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         self.nodes = list(ast.walk(tree))
         self.defs = {n.name: n for n in self.nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -46,9 +56,19 @@ class _Reader:
         for n in self.nodes:
             targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) and n.value else []
             for t in targets:
-                if isinstance(t, ast.Name):
-                    self.set_to.setdefault((self.function(n), t.id), []).append(n.value)
-
+                pairs = zip(t.elts, n.value.elts) if isinstance(t, (ast.Tuple, ast.List)) and isinstance(n.value, (ast.Tuple, ast.List)) \
+                    and len(t.elts) == len(n.value.elts) else [(t, n.value)]
+                for one, value in pairs:
+                    if isinstance(one, ast.Name):
+                        self.set_to.setdefault((self.function(n), one.id), []).append(value)
+                    elif isinstance(one, ast.Attribute):                 # self.total = 25
+                        self.set_to.setdefault((None, one.attr), []).append(value)
+        # a fixture that hands out its own function: who calls the fixture's name calls that function
+        self.also: dict[str, set[str]] = {}
+        for n in self.nodes:
+            if isinstance(n, (ast.Return, ast.Yield)) and isinstance(n.value, ast.Name) and n.value.id in self.defs \
+                    and self.function(self.defs[n.value.id]) is self.function(n) is not None:
+                self.also.setdefault(n.value.id, set()).add(self.function(n).name)
         self.loops: dict[str, list[tuple[Any, ast.AST]]] = {}
         for n in self.nodes:
             if isinstance(n, (ast.For, ast.comprehension)):
@@ -62,6 +82,10 @@ class _Reader:
                 return n
         return None
 
+    def calls_of(self, fn: Any) -> list[ast.Call]:
+        """The calls of a function of the file, by its name or by the name of the fixture that hands it out."""
+        return [c for n in (fn.name, *sorted(self.also.get(fn.name, ()))) for c in self.calls.get(n, ())]
+
     def bound_to(self, name: ast.Name) -> list[ast.AST]:
         """What a name can hold, in the file: its assignments, else what its own function is called or parametrised with."""
         fn = self.function(name)
@@ -71,8 +95,9 @@ class _Reader:
             names = [a.arg for a in args]
             if name.id in names or name.id in [a.arg for a in fn.args.kwonlyargs]:
                 i = names.index(name.id) if name.id in names else None
-                for c in self.calls.get(fn.name, ()):
-                    shift = 1 if names[:1] in (["self"], ["cls"]) else 0
+                method = isinstance(self.parent.get(fn), ast.ClassDef) and not any(getattr(d, "id", "") == "staticmethod" for d in fn.decorator_list)
+                for c in self.calls_of(fn):
+                    shift = 1 if method else 0
                     if i is not None and i - shift < len(c.args) and i - shift >= 0:
                         got.append(c.args[i - shift])
                     got += [k.value for k in c.keywords if k.arg == name.id]
@@ -123,6 +148,8 @@ class _Reader:
             return min(n.value, _MAX) if type(n.value) in (int, float) else 0
         if isinstance(n, ast.Name):
             return max((self.number(v, depth + 1) for v in self.bound_to(n)), default=0)
+        if isinstance(n, (ast.Attribute, ast.Subscript)):
+            return max((self.number(v, depth + 1) for v in self._part(n)), default=0)
         if isinstance(n, ast.BinOp):
             a, b = self.number(n.left, depth + 1), self.number(n.right, depth + 1)
             if isinstance(n.op, ast.Add):
@@ -153,6 +180,8 @@ class _Reader:
             return sum(self.size(e.value, depth + 1) if isinstance(e, ast.Starred) else 1 for e in n.elts)
         if isinstance(n, ast.Name):
             return max((self.size(v, depth + 1) for v in self.bound_to(n)), default=0)
+        if isinstance(n, (ast.Attribute, ast.Subscript)):
+            return max((self.size(v, depth + 1) for v in self._part(n)), default=0)
         if isinstance(n, ast.JoinedStr):
             return sum(self.size(v.value if isinstance(v, ast.FormattedValue) else v, depth + 1) for v in n.values)
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult):
@@ -173,31 +202,82 @@ class _Reader:
             if name in ("list", "tuple", "set", "sorted", "enumerate", "reversed", "str", "bytes", "zip", "encode", "join", "chain"):
                 parts = [*n.args, *([n.func.value] if name == "encode" and isinstance(n.func, ast.Attribute) else [])]
                 return max((self.size(a, depth + 1) for a in parts), default=0)
+            if name in _MAPS:
+                return max((self.size(a, depth + 1) for a in n.args[1:]), default=0)
+            if name == "islice" and len(n.args) > 1:
+                return max(self.number(n.args[-1 if len(n.args) == 2 else 2], depth + 1) - (self.number(n.args[1], depth + 1) if len(n.args) > 2 else 0), 0)
+            if name in self.defs:                               # what the file's own function returns or yields
+                fn = self.defs[name]
+                mine = [x for x in ast.walk(fn) if isinstance(x, (ast.Return, ast.Yield)) and self.function(x) is fn]
+                yields = sum(self._loops(x, fn) for x in mine if isinstance(x, ast.Yield))
+                return min(max([yields, *(self.size(x.value, depth + 1) for x in mine if isinstance(x, ast.Return))]), _MAX)
         return 0
+
+    def _part(self, n: ast.AST) -> list[ast.AST]:
+        """What ``self.TOTAL``, ``Limits.TOTAL`` or ``CONFIG["total"]`` holds, where the file says it."""
+        if isinstance(n, ast.Attribute):
+            return list(self.set_to.get((None, n.attr), ())) if _own(n.value) else []
+        key = getattr(n.slice, "value", None)
+        tables = self.bound_to(n.value) if _own(n.value) else []
+        return [v for t in tables if isinstance(t, ast.Dict) for k, v in zip(t.keys, t.values) if isinstance(k, ast.Constant) and k.value == key]
+
+    def _loops(self, n: ast.AST, end: ast.AST | None) -> float:
+        """How often the loops between a node and ``end`` run it."""
+        total, child, up = 1.0, n, self.parent.get(n)
+        while up is not None and up is not end:
+            total *= self._rounds(up, child)
+            child, up = up, self.parent.get(up)
+        return min(total, _MAX)
+
+    def _rounds(self, up: ast.AST, child: ast.AST) -> float:
+        if isinstance(up, (ast.For, ast.AsyncFor)) and child is not up.iter and child not in up.orelse and not self._waits(up):
+            return self._read(self.size(up.iter) or self._left_at(up), up.iter)
+        if isinstance(up, ast.While) and child in up.body and not self._waits(up):
+            return self._read(max(self._until(up.test), self._left_at(up)), up.test)
+        if isinstance(up, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and not isinstance(child, ast.comprehension):
+            return self._read(self.size(up), up.generators[0].iter)
+        if isinstance(up, ast.Lambda) and isinstance(call := self.parent.get(up), ast.Call) and _called(call) in _MAPS:
+            return self._read(self.size(call), call.args[-1])
+        return 1
+
+    def _read(self, n: float, what: ast.AST) -> float:
+        if not n and not (isinstance(what, (ast.List, ast.Tuple)) and not what.elts):
+            self.unread.append(ast.unparse(what)[:60])
+        return max(n, 1)
+
+    def _left_at(self, loop: ast.AST) -> float:
+        """``for i in itertools.count(): if i > 25: break``."""
+        return max((self.number(t.comparators[0]) + isinstance(t.ops[0], ast.Gt) for x in loop.body if isinstance(x, ast.If)
+                    and any(isinstance(b, ast.Break) for b in x.body) for t in [x.test] if isinstance(t, ast.Compare)), default=0)
+
+    def writes(self, fn: Any) -> bool:
+        """Whether a function of the file sends or makes something itself, whatever its name says ("load_notes")."""
+        return any(_method(c) in ("POST", "PUT", "PATCH") or not _method(c) and _WRITES.match(_called(c)) for c in ast.walk(fn) if isinstance(c, ast.Call))
 
     def times(self, n: ast.AST, depth: int = 0) -> float:
         """How often the file runs a node: the loops around it and the calls of its own function. A loop left by ``break`` or
         ``return`` that sleeps or catches waits for the candidate and counts once."""
-        total, child, up, fn = 1.0, n, self.parent.get(n), None
-        while up is not None:
-            if isinstance(up, (ast.For, ast.AsyncFor)) and child is not up.iter and child not in up.orelse and not self._waits(up):
-                total *= max(self.size(up.iter), 1)
-            elif isinstance(up, ast.While) and child in up.body and not self._waits(up):
-                total *= max(self._until(up.test), 1)
-            elif isinstance(up, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and not isinstance(child, ast.comprehension):
-                total *= max(self.size(up), 1)
-            elif isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                fn = up
-                break
-            child, up = up, self.parent.get(up)
+        fn, before = self.function(n), len(self.unread)
+        total = self._loops(n, fn)
         if fn is not None and depth < 4 and not fn.name.startswith("test"):
             made: dict[tuple, float] = {}
-            callers = [c for c in self.calls.get(fn.name, ()) if self.function(c) is not fn]
+            callers = [c for c in self.calls_of(fn) if self.function(c) is not fn]
+            # handed over: map(fn, rows), pool.submit(fn, row), Thread(target=fn)
+            given = [c for n in self.nodes if isinstance(n, ast.Name) and n.id == fn.name for c in [self.parent.get(n)]
+                     if isinstance(c, ast.keyword) or isinstance(c, ast.Call) and n in c.args]
+            given = [self.parent[c] if isinstance(c, ast.keyword) else c for c in given]
+            for c in given:
+                made[("given", _called(c))] = made.get(("given", _called(c)), 0) + self.times(c, depth + 1) * (max(self.size(c), 1) if _called(c) in _MAPS else 1)
+            total *= max((self.number(a.left) for c in self.calls_of(fn) if self.function(c) is fn for a in c.args
+                          if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Sub) and _own(a.left)), default=1) or 1        # fill(n - 1)
+            writes = self.writes(fn)
             for c in callers:
-                if not _says_read(c):                       # calls of another shape do another thing: add(title) and add(), read
+                if not _says_read(c, by_name=not writes):                       # calls of another shape do another thing: add(title) and add(), read
                     k = (len(c.args), tuple(sorted(str(x.arg) for x in c.keywords)), _method(c))
                     made[k] = made.get(k, 0) + self.times(c, depth + 1)
-            total *= max(made.values(), default=0 if callers or self._never_run(fn) else 1)
+            total *= max(made.values(), default=0 if callers or given or self._never_run(fn) else 1)
+        if not total:
+            del self.unread[before:]                       # never run: what it would repeat says nothing
         return min(total, _MAX)
 
     def _never_run(self, fn: Any) -> bool:
@@ -211,8 +291,10 @@ class _Reader:
 
     @staticmethod
     def _waits(loop: ast.AST) -> bool:
+        """Not one that is left only when the candidate refuses (``except HTTPError: break``)."""
         inner = [x for b in loop.body for x in ast.walk(b)]
-        return any(isinstance(x, (ast.Break, ast.Return)) for x in inner) and any(
+        refused = {id(x) for h in inner if isinstance(h, ast.ExceptHandler) for x in ast.walk(h)}
+        return any(isinstance(x, (ast.Break, ast.Return)) and id(x) not in refused for x in inner) and any(
             isinstance(x, ast.Try) or (isinstance(x, ast.Call) and _called(x).endswith("sleep")) for x in inner)
 
     def compared(self, n: ast.AST) -> bool:
@@ -223,6 +305,8 @@ class _Reader:
                     and isinstance(n, ast.Constant):
                 return True
             if isinstance(up, ast.Call) and up is not n:
+                if _called(up) in ("print", "skip", "fail", "sleep"):
+                    return True
                 return False if child is not up.func else self.compared(up)
             child, up = up, self.parent.get(up)
         return False
@@ -233,8 +317,8 @@ def _method(c: ast.Call) -> str:
     return next((v for v in said if v in ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE")), "")
 
 
-def _says_read(c: ast.Call) -> bool:
-    return bool(_READS.match(_called(c))) or _method(c) in ("GET", "HEAD", "OPTIONS")
+def _says_read(c: ast.Call, by_name: bool = True) -> bool:
+    return by_name and bool(_READS.match(_called(c))) or _method(c) in ("GET", "HEAD", "OPTIONS", "DELETE")
 
 
 def _makes(c: ast.Call) -> bool:
@@ -244,11 +328,20 @@ def _makes(c: ast.Call) -> bool:
 
 def _things(r: _Reader) -> float:
     made: dict[str, float] = {}
+    unread: list[str] = []
     for name, calls in r.calls.items():
         for c in calls:
             if _makes(c) and name not in r.defs:                       # a function of the file counts by the calls in it
-                made[name] = made.get(name, 0) + r.times(c)
+                r.unread = []
+                n = r.times(c)
+                made[name] = made.get(name, 0) + n
+                if n and (_method(c) in ("POST", "PUT", "PATCH") or _SENDS.match(name) or name in ("Request", "urlopen", "request", "run", "Popen")):
+                    unread += r.unread
+    r.unread = unread
     best = max(made.values(), default=0)
+    for c in (c for calls in r.calls.values() for c in calls if _makes(c) and not r.compared(c)):       # post("/bulk", list(rows(25)))
+        best = max([best, *(r.size(a) for a in [*c.args, *(k.value for k in c.keywords)] if isinstance(a, ast.Call) and
+                            (_called(a) in ("list", "tuple", "sorted") or _called(a) in r.defs))])
     for n in r.nodes:
         if isinstance(n, (ast.List, ast.Tuple, ast.Set, ast.ListComp, ast.SetComp, ast.GeneratorExp)) and not r.compared(n):
             up = r.parent.get(n)
@@ -307,8 +400,10 @@ def _number_in(r: _Reader, e: ast.AST, depth: int = 0) -> float:
     return max(r.number(e), max((_number_in(r, x, depth + 1) for x in ast.iter_child_nodes(e)), default=0))
 
 
-def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]]) -> list[str]:
-    """The capacities (output_capacities) whose excess the test does not create, each said as what to add."""
+def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]], unread: list[str] | None = None) -> list[str]:
+    """The capacities (output_capacities) whose excess the test does not create, each said as what to add. How many things a test
+    makes may stand where the file does not say it ("for t in titles()" of another module): such a test is not sent back for it;
+    ``unread`` receives what could not be read, for the review of the test."""
     caps = list(capacities)
     if not caps:
         return []
@@ -323,6 +418,10 @@ def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]]) -> l
         else:
             made, what = max(_amount(r), _things(r)), f"send numbers whose result would be {'at least' if strict else 'more than'} {limit}"
         if not (made >= limit if strict else made > limit):
+            if c["kind"] == "THINGS" and r.unread:
+                if unread is not None:
+                    unread += [f"\"{c['text']}\": how often \"{u}\" repeats" for u in dict.fromkeys(r.unread)]
+                continue
             out.append(f"\"{c['text']}\": {what}, then assert the bound on the answer")
     return out
 

@@ -114,10 +114,7 @@ class TraceMaintainer:
         self.current_versions, self.design_of, self.clock, self.phase = current_versions, design_of, clock, phase
 
     def _graph(self, pid: str) -> TraceGraph:
-        def current(node_type: str, node_id: str):
-            with self.engine.store.read() as u:
-                return self.current_of(ReadView(u), pid)(node_type, node_id)
-        return TraceGraph(self.engine, current, phase=self.phase)
+        return TraceGraph.of_project(self.engine, self.current_of, pid, phase=self.phase)
 
     def plan(self, pid: str) -> tuple[list[tuple[dict, dict]], list[str]]:
         """(links to propose/validate with their validation assurance, builder links to validate), read from one
@@ -252,7 +249,9 @@ class TraceMaintainer:
     def step(self, pid: str) -> list[dict[str, Any]]:
         """One round: propose missing links, validate PROPOSED ones. Returns the actions taken."""
         links, builder = self.plan(pid)
-        graph, at, actions = self._graph(pid), self.clock(), []
+        with self.engine.store.read() as u:
+            asked = [thaw(p.data) for p in (u.projections.get(f"record:{RECORD}", lid) for lid in builder) if p is not None]
+        graph, at, actions = self._graph(pid).as_of_now([*(lk for lk, _ in links), *asked]), self.clock(), []
         for lk, assurance in links:
             with self.engine.store.read() as u:
                 prior = u.projections.get(f"record:{RECORD}", lk["link_id"])

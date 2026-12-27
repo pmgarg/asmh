@@ -1539,7 +1539,7 @@
     "then": "the response is HTTP 200 with at most 20 notes"
    },
    "operation": "GET /notes",
-   "test": "def test_c():\n    s, b = _call('GET', '/notes?limit=20')\n    assert s == 200\n    assert len(b) <= 20\n"
+   "test": "def test_c():\n    for i in range(25):\n        _call('POST', '/notes', {'t': i})\n    s, b = _call('GET', '/notes?limit=20')\n    assert s == 200\n    assert len(b) <= 20\n"
   },
   {
    "accept": true,

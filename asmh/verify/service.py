@@ -43,7 +43,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
 from asmh.schemas import k5
 from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
@@ -136,13 +136,14 @@ def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
     """Snapshot `commit` (a full 40-hex SHA) of `repo` into `dest`, read-only. Uncommitted work never enters."""
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValidationError("the candidate must be named by a full commit SHA")
-    if _git(repo, "cat-file", "-t", commit) != "commit":
-        raise ValidationError(f"{commit} is not a commit")
-    tree = _git(repo, "rev-parse", f"{commit}^{{tree}}")
+    with agent_repository(repo) as own:         # P0A-04: a build task's repository is its agent's, and its settings never apply
+        if _git(own.dir, "cat-file", "-t", commit) != "commit":
+            raise ValidationError(f"{commit} is not a commit")
+        tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+        data, got, _paths = tree_archive(own.dir, commit)
     # checkpoint 22 FEVALS-01: the exact tree (ls-tree and hashed blobs), never `git archive`, which obeys the
     # candidate's own .gitattributes (export-ignore hides files from the rebuild, the tests and the judged review;
     # export-subst and eol rewrite them)
-    data, got, _paths = tree_archive(repo, commit)
     if got != tree:
         raise ValidationError(f"{commit}: exported tree {got} is not its tree {tree}")
     dest.mkdir(parents=True, exist_ok=False)
@@ -1042,7 +1043,8 @@ class VerifierService:
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
-            fc = FrozenCandidate(commit, _git(repo, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
+            with agent_repository(repo) as own:
+                fc = FrozenCandidate(commit, _git(own.dir, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []

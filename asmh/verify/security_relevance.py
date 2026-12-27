@@ -24,8 +24,9 @@ that covers the whole design affects every interface of it.
 The name of an interface ("IF-LOGIN") is a label and not a trigger of its own; a "no" says when a name points that way.
 
 What it trusts: the requirement, the design and the threat model as committed records. A builder writes none of them. What it
-does not see: a security matter that no record says in these words and no reviewer rated; the reason of a "no" is recorded with
-the attempt, and the task's risk class HIGH selects level 3 whatever this module says."""
+does not see (V-UA-03): 1 to 3 read a fixed list of ENGLISH words and phrases (_TOPICS). A sentence that says a security matter in
+other words, or in another language, and that no reviewer rated, is missed. The reason of a "no" is recorded with the attempt, and
+the task's risk class HIGH selects level 3 whatever this module says."""
 from __future__ import annotations
 
 import re
@@ -37,26 +38,51 @@ SECURITY_CHARACTERISTICS = ("security", "confidentiality", "integrity", "non-rep
 SENSITIVE_CLASSES = frozenset({"SECRET", "CUSTOMER_DATA"})
 _IDENTITY_STRIDE = {"SPOOFING": "authentication", "ELEVATION_OF_PRIVILEGE": "authorization"}
 
-_WHO = r"(?:users?|customers?|members?|employees?|persons?|people|visitors?|clients?|tenants?|accounts?|owners?|admins?|administrators?|managers?|editors?|authors?|staff)"
+_WHO = r"(?:users?|customers?|members?|employees?|persons?|people|visitors?|clients?|tenants?|accounts?|owners?|admins?|administrators?|managers?|editors?|authors?|staff|guests?|students?|patients?|subscribers?|teams?)"
+_CONTACT = r"(?:e-?mails?(?: address(?:es)?)?|(?:tele)?phone numbers?|mobile numbers?|(?:home |postal |street |private |billing |delivery |shipping )?address(?:es)?|birthdays?)"
+_KEEPS = r"(?:stor|keep|sav|collect|record|ask|export|shar|hold)(?:e?s|ed|ing|e)?"
+_SECRET_KEY = r"(?:tokens?|(?:access |private |signing |secret |x-\w+-?)?keys?|pins?)"
 _TOPICS = (
     ("authentication", re.compile(
-        r"\b(?:(?<!the )(?<!a )(?<!this )(?<!each )log(?:s|ged|ging)?[- ]?(?:in|out|on|off)|logins?|logouts?|sign(?:s|ed|ing)?[- ](?:in|out|on|up)(?! the (?!app|site|service|account))|password\w*|passphrases?|passcodes?|passkeys?|"
+        r"\b(?:(?<!the )(?<!a )(?<!this )(?<!each )log(?:s|ged|ging)?[- ]?(?:in|out|on|off)(?! (?:(?:the|an?|its|one|json|plain)\s+)*(?:console|terminal|(?:[\w-]+ )?files?|format|json|text|utc|order))|logins?|logouts?|sign(?:s|ed|ing)?[- ](?:in|out|on|up)(?! the (?!app|site|service|account))|password\w*|passphrases?|passcodes?|passkeys?|"
         r"authenticat\w+|two[- ]factor|multi[- ]factor|2fa|mfa|totp|one[- ]time (?:codes?|passwords?)|single sign[- ]on|sso|oauth2?|oidc|openid|saml|jwts?|"
         r"api[- ]keys?|credentials?|(?:with|without|valid|invalid|expired|missing) (?:an? |the |its )?(?:valid )?tokens?|(?:access|bearer|refresh|reset|auth|session|security|csrf|xsrf) tokens?|csrf|xsrf|"
-        r"session (?:cookies?|ids?|expir\w+|timeouts?|ends)|(?:user|login) sessions?)\b", re.IGNORECASE)),
+        r"session (?:cookies?|ids?|expir\w+|timeouts?|ends)|(?:user|login) sessions?|httponly|same-?site|"
+        r"(?:tokens?|keys?) (?:in|from|as) (?:the |an? |its )?(?:[\w-]+ )?(?:environment|headers?|cookies?|keychain|key ?ring)|(?:the|an?) " + _SECRET_KEY + r" (?:in|from) the request|"
+        r"(?:never|not) (?:print|log|show|reveal|expose)(?:s|ed)? (?:the |an? |any |its )?" + _SECRET_KEY + r"|(?:prints?|logs|shows?|reveals?|exposes?) no " + _SECRET_KEY + r"|"
+        r"(?:needs?|requires?|expects?|checks?|sends?) (?:the |an? |its )?(?:access |valid )?(?:key|token) (?:for|with|in|on) (?:the |every |each |an? |its )?(?:headers?|requests?|calls?)|"
+        r"(?:an?|the|two|their|its) accounts? (?:for|after)[^.;]{0,30}\b(?:failed|wrong)|locks? (?:out )?(?:(?:the|an?|out|this|that|every|user) )*(?:accounts?|users?)|accounts? (?:is|are|gets?|stays?) (?:un)?locked|"
+        r"(?:failed|wrong|unsuccessful) (?:sign[- ]?in |login |password |pin )attempts?|"
+        r"(?:invitation|invite|shar(?:e|ing)|activation|confirmation|verification|magic|private|unguessable) (?:links?|codes?|urls?))\b", re.IGNORECASE)),
     ("authorization", re.compile(
         r"\b(?:authori[sz](?:ation|es?|ed|ing)|unauthori[sz]ed|permissions?|privileges?|access (?:control|rights?|is denied|denied|polic(?:y|ies))|"
-        r"role[- ]based|rbac|acls?|(?:user|admin|administrator|editor|viewer|manager) roles?|"
+        r"role[- ]based|rbac|acls?|(?:user|admin|administrator|editor|viewer|manager) roles?(?! of an? (?:word|verb|noun|sentence|term))|"
         r"(?:another|other|different|foreign|someone else['’]s|somebody else['’]s) (?:" + _WHO + r")['’]?s?(?!\w)|"
         r"only (?:(?:the|an?|its|their) )?(?:(?!one|two|three|a few)[a-z-]+ )?" + _WHO + r"(?: (?:who|that|with|of)\b[^.;]{0,60}?)? (?:can|may|is|are|sees?|gets?|has|have|must)|"
-        r"only (?:sees?|gets?|lists?|shows?|returns?|changes?|deletes?|edits?)[^.;]{0,40}\bown)\b", re.IGNORECASE)),
+        r"only (?:sees?|gets?|lists?|shows?|returns?|changes?|deletes?|edits?)[^.;]{0,40}\bown|"
+        + _WHO + r"\b[^.;]{0,60}?\b(?:only [^.;]{0,25}(?:their|its|his|her|the|your|my) own|(?:their|its|his|her|your|my) own [a-z -]{0,30}only)|"
+        r"(?:sees?|reads?|edits?|changes?|deletes?|opens?|views?|manages?|access(?:es)?) only [^.;]{0,40}\b(?:their|his|her) own|"
+        r"(?:admins?|administrators?|moderators?|superusers?|supervisors?) (?:can|may|must|alone)|(?:for|to|by) (?:the )?(?:admins?|administrators?|moderators?|superusers?)(?: only)?|"
+        r"data of (?:one|an?|each|every) (?:tenant|customer)[^.;]{0,30}\b(?:never|not|separate\w*|isolat\w*|invisible))\b", re.IGNORECASE)),
     ("sensitive data", re.compile(
-        r"\b(?:encrypt\w*|decrypt\w*|cryptograph\w*|secrets?|private keys?|(?:credit|debit|payment|bank) cards?|card numbers?|cvv|cvc|ibans?|bank accounts?|"
+        r"\b(?:encrypt\w*|decrypt\w*|cryptograph\w*|secrets?(?! (?:ingredients?|santa|numbers?|words?|levels?|doors?|messages? of the game|recipes?|agents?|rooms?|missions?))|private keys?|(?:credit|debit|payment|bank) cards?|card numbers?|cvv|cvc|ibans?|bank accounts?|"
         r"(?:personal|personally identifiable|sensitive|confidential|medical|health|patient|biometric) (?:data|information|details|records?|histor(?:y|ies))|"
+        r"" + _WHO + r"['’]s? (?:own )?(?:[a-z-]+ (?:and |or ))?" + _CONTACT + r"|(?:their|his|her) (?:own )?" + _CONTACT + r"|" + _CONTACT + r" of (?:(?:the|each|every|all|an?|its|their) )*" + _WHO + r"|"
+        r"" + _KEEPS + r"\b[^.;]{0,40}?\b(?:e-?mail address(?:es)?|(?:tele)?phone numbers?|(?:home|postal|private|billing|delivery|shipping) address(?:es)?|birthdays?)|"
+        r"home address(?:es)?|salar(?:y|ies)|payrolls?|wages|payslips?|diagnos[ei]s|prescriptions?|religion|ethnicit\w+|sexual orientation|"
+        r"(?:tax|identity|id|passport|national insurance) (?:cards?|numbers?)|(?:gps|live|exact|current|user) locations? of|"
+        r"payments?|refunds?|pay(?:s|ing)? (?:(?:the|an?|for|by|with|their|its|his|her|one|every|online|in) ?)+|privacy|data protection|cookie consent|right to (?:erasure|be forgotten)|"
         r"pii|gdpr|hipaa|pci|social security|ssn|passports?|dates? of birth|medical|patients?)\b", re.IGNORECASE)),
     ("protection against an attack", re.compile(
         r"\b(?:(?:sql|command|code|script|html|header) injections?|injection attacks?|xss|cross[- ]site|path traversal|directory traversal|ssrf|"
-        r"vulnerabilit\w+|malicious|attackers?|(?:dos|ddos|replay|timing|dictionary|injection|cyber) attacks?|brute[- ]force|sandbox\w*|saniti[sz]\w+|security|tls|digital(?:ly)? sign\w*|tamper\w*)\b", re.IGNORECASE)))
+        r"vulnerabilit\w+|malicious|attackers?|(?:dos|ddos|replay|timing|dictionary|injection|cyber) attacks?|brute[- ]force|sandbox\w*|saniti[sz]\w+|security|tls|digital(?:ly)? sign\w*|tamper\w*|audit (?:logs?|trails?)|hmac|"
+        r"(?:paths?|files?|names?|links?|symlinks?)\b[^.;]{0,40}\b(?:outside|leaves?|leaving|escapes?|escaping)\b[^.;]{0,25}\b(?:folders?|director(?:y|ies)|root|workspace|repository|tree)|"
+        r"unsigned (?:updates?|packages?|releases?|requests?|webhooks?|plugins?|files?|images?)|(?:input|comments?|texts?) (?:is|are) (?:always )?escaped|(?:html|markup|script|shell)[- ]?(?:escap|quot)(?:es|ed|ing)|only (?:in|into|inside|within|below) the (?:[a-z]+ )?(?:folder|directory)[^.;]{0,20}\b(?:refused|rejected)|escap(?:e|es|ed|ing) (?:(?:the|all|any|every|user|special) )*(?:html|markup|scripts?|tags?|user input|shell|comments?)|"
+        r"(?:never|not) (?:(?:run|rendered|interpreted|executed|treated|shown|parsed) )?as (?:html|markup|code|scripts?|a command)|"
+        r"(?:verif(?:y|ies|ied)|checks?|validates?|refuses?|rejects?|wrong|invalid|missing|bad|forged) [^.;]{0,50}?(?<!function )(?<!function's )(?<!method )(?<!type )(?<!call )signatures?|"
+        r"(?:update|package|release|webhook|request|message|payload|firmware|image|binary|artifact|bundle|archive|plugin|download|certificate)s?\b[^.;]{0,25}\b(?:un)?signed|"
+        r"compar\w+[^.;]{0,40}\bconstant[- ]time|constant[- ]time compar\w+|(?:change|alter|reach|become|break|enter)s?[^.;]{0,20}\b(?:sql|query|shell|command line)|"
+        r"parameteri[sz]ed (?:quer(?:y|ies)|statements?)|prepared statements?|binds? (?:every|each|all|the|its) (?:values?|parameters?|inputs?))\b", re.IGNORECASE)))
 # a user who already signed in is who acts, not what the change is about; "no login is needed" says that there is none
 _ACTOR = re.compile(r"(?<!not )(?<!non-)(?<!un)\b(?:logged[- ]in|signed[- ]in|authenticated|authori[sz]ed|registered)[- ](?=" + _WHO + r"\b)", re.IGNORECASE)
 _NONE_OF_IT = re.compile(

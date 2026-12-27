@@ -268,3 +268,45 @@ def test_submitter_must_be_the_author_and_cannot_self_review():
         registry().submit(model(), BOB)
     with pytest.raises(PolicyDenied, match="review"):
         registry().submit(model(review={"reviewer": dict(SEC), "reviewed_at": "2026-12-12T21:00:00Z"}), ALICE)
+
+
+def test_a_proposed_change_leaves_the_model_of_an_approved_requirement_in_force():
+    """V-TA-03 (CR-0083 clauses 3 and 5): the SPEC approval of an approved requirement keeps the model of the set in force while a
+    change is proposed, while the change has its own model, and after it is withdrawn. A real change of the set ends it."""
+    from types import SimpleNamespace as NS
+
+    from asmh.core.api import InMemoryStateStore, ReadView
+    eng, reqs = TransitionEngine(InMemoryStateStore(), guards={}, effects={}), {}
+
+    def put(rid, state, statement="an employee submits a claim", **more):
+        reqs[rid] = NS(entity_id=rid, state=state, data=k5_requirement(**{"id": rid, "project_id": PID, "version": 2 if more else 1,
+                                                                        "statement": statement, "criteria": [], **more}))
+
+    def binds(rid):
+        with eng.store.read() as u:
+            v = ReadView(u)
+            view = NS(projections=lambda t: list(reqs.values()) if t == "requirement" else v.projections(t),
+                      projection=lambda t, i: reqs.get(i) if t == "requirement" else v.projection(t, i))
+            digest = TM.requirements_digest(view, PID)
+            try:
+                return digest, TM.spec_binds_provider(lambda pid: WEB)(view, rid)
+            except PolicyDenied as e:
+                return digest, str(e)
+    r1, r2, n1 = (f"req_01J0000000000000000000000{i}" for i in (1, 2, 3))
+    put(r1, "APPROVED")
+    put(r2, "APPROVED", "a manager approves a claim")
+    reg = registry(eng)
+    first = {"artifact_digests": [reviewed(reg, model(requirements_digest=binds(r1)[0])).digest]}
+    assert binds(r1)[1] == binds(r2)[1] == first
+    put(n1, "PROPOSED", "an employee submits and edits a claim", supersedes=r1)
+    assert binds(r1)[1] == binds(r2)[1] == first and "stale" in binds(n1)[1]        # the change needs its own model
+    second = {"artifact_digests": [reviewed(reg, model(requirements_digest=binds(n1)[0], asvs_level=3)).digest]}
+    assert binds(n1)[1] == second != first and binds(r1)[1] == binds(r2)[1] == first
+    reqs[n1].state = "WITHDRAWN"
+    assert binds(r1)[1] == binds(r2)[1] == first
+    reqs[n1].state, reqs[r1].state = "APPROVED", "SUPERSEDED"
+    assert "stale" in binds(n1)[1] and "stale" in binds(r2)[1]                       # an approved change needs the model made again
+    reqs[r1].state = "APPROVED"
+    del reqs[n1]
+    put(r2, "APPROVED", "a manager approves or rejects a claim")                    # so does changed content of one in force
+    assert "stale" in binds(r1)[1] and "stale" in binds(r2)[1]

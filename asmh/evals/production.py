@@ -36,6 +36,7 @@ from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
 from asmh.evals.conductor import Conductor
+from asmh.evals.protocol import require_separated_grader
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
                                 no_product_problem, qa_manifest_problem, register_head_body, trial_state,
@@ -290,6 +291,7 @@ class QualifiedTrialRunner:
         qa_problems = list(self.qa_signers.problems())
         if qa_problems:
             raise PolicyDenied(f"trial {trial_id}: QA signer register: " + "; ".join(qa_problems), issues=qa_problems)
+        require_separated_grader(self.grader)          # P0EV-01: before the start line and any spend
         self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)

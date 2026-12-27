@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError
 from asmh.evals import trial_resume as TR
 from asmh.evals.deployment import DATA_PROTECTION_JOBS, PATH_KEYS, compose_data_protection, data_protection_config_problems, key_bytes
+from asmh.evals.requirement_review import register_owners
 from asmh.verify.api import drop_protected_copies
 
 STORE_FILE = "trial.db"
@@ -57,7 +58,6 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
                    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, str]:
     """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it."""
     from asmh.sched.api import OwnerOperations, data_protection_plane
-    from asmh.policy.api import Directory
     try:
         lock = TR.lock_state(state, purpose=TR.STANDING_JOB)
     except TR.TrialStateError as e:
@@ -69,7 +69,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
         protected = state / TR.PROTECTED_DIR
         with closing(SqliteStateStore(state / STORE_FILE)) as store:
             _verified(store, anchor)
-            cp = data_protection_plane(store, Directory(), now, protected if protected.is_dir() else None)
+            cp = data_protection_plane(store, _owners(owner_trust_of), now, protected if protected.is_dir() else None)
             st = compose_data_protection(cp, config, signer=signer or NoSigner(), qualified=False, checkout=checkout,
                                          encryption_status=encryption_status, owner_trust_of=owner_trust_of)
             if not st.composed:
@@ -90,6 +90,16 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
                 ran["kept_because_in_use"] = "; ".join(f"{r['records']} {r['data_class']} records of {r['project_id']} are older than "
                                                        f"{r['days']} days" for r in kept)
             return {**ran, **_unprotected(cp)}
+
+
+def _owners(owner_trust_of: Callable[[], Any]) -> Any:
+    """P0B-01: the directory of this plane, from the owner's protected register as a trial's is. A register that cannot be read
+    names no owner: the owner's operations are refused, the other jobs still run."""
+    from asmh.policy.api import Directory
+    try:
+        return Directory(register_owners(owner_trust_of()))
+    except (OSError, ValueError, Unavailable, ValidationError, PolicyDenied):
+        return Directory()
 
 
 def _unprotected(cp: Any) -> dict[str, str]:

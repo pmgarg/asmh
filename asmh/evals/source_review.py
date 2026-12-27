@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, shown_path, tar_tree_id, tree_archive
+from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, shown_path, tar_tree_id, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -188,7 +188,7 @@ def reviewer_principals(trust: ReviewerTrust) -> dict[str, dict]:
     """The people who may decide a source review, for the plane's identity directory: every identity with an ACTIVE
     owner-registered key in a signer role, as a human with the reviewer role (B's approver checks read the directory)."""
     return {str(e["identity"]): {"kind": "human", "roles": [REVIEWER_ROLE]} for e in trust.register.entries
-            if e["role"] in SIGNER_ROLES and e["status"] == "ACTIVE"}
+            if e["role"] in SIGNER_ROLES and key_counts(e)}
 
 
 class SourceReviewPort:

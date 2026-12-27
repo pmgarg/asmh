@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from asmh.context.api import SECRET_PATTERNS
-from asmh.core.api import TreeRefused, Unavailable
+from asmh.core.api import AGENT_GIT_ENV, TreeRefused, Unavailable, agent_repository
 from asmh.security.api import REDACTION_MARK, redact_text
 
 RUNTIME_MARK = "[asmh: redacted secret material]"
@@ -48,7 +48,7 @@ class _Value(NamedTuple):
 
 def _git(repo: Path | str, *args: str, ok: tuple[int, ...] = (0,)) -> str:
     r = subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "-c", "core.quotePath=false", *args], capture_output=True,
-                       timeout=120)
+                       timeout=120, env=AGENT_GIT_ENV)
     if r.returncode not in ok:
         raise Unavailable(f"git {args[0]} failed: {r.stderr.decode('utf-8', 'replace')[:200]}")
     return r.stdout.decode("utf-8", "surrogateescape")
@@ -165,7 +165,8 @@ def marks_for_values(repo: Path | str, base: str | None, commit: str) -> list[tu
 
 
 def require_no_mark_for_a_value(repo: Path | str, base: str | None, commit: str) -> None:
-    bad = marks_for_values(repo, base, commit)
+    with agent_repository(repo) as own:                        # P0A-04: the settings of an agent's repository never apply
+        bad = marks_for_values(own.dir, base, commit)
     if bad:
         name, mark = bad[0]
         raise TreeRefused(f"{name}: {mark} was written where the file held a value that is only hidden from you. Restore the original "

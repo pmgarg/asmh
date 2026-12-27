@@ -7,7 +7,7 @@ import copy
 import pytest
 
 from asmh.verify import journeys as J
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists, plain_lists
 from tests.dev import test_product_validation as TPV
 
 
@@ -101,6 +101,72 @@ def test_a_view_that_loses_or_invents_records_still_fails(kw, lists):
     assert s["verdict"] == "FAIL", (s["verdict"], s["reasons"])
 
 
+# ------------------------------------------------------------------------------------------------ an edit is no reason to leave a record out
+def edited(page=(), lists=(), settle=False):
+    """A product with ``edit_expense`` (an amount): the page and the lists named here drop a record once it was edited (``page``/``lists``
+    hold "edited") or settled ("settled")."""
+    def act(do):
+        values, gone = {}, {"edited": set(), "settled": set()}
+
+        def rows():
+            return do({"op": "db", "entity": "expense"}).get("rows", [])
+
+        def left(which):
+            return set().union(*(gone[w] for w in which)) if which else set()
+
+        def f(a):
+            name, body = a.get("name") if a.get("op") == "api" else None, a.get("body") or {}
+            if name in ("edit_expense", "settle_expense"):
+                if body.get("id") not in rows():
+                    return {"code": 404}
+                if name == "edit_expense":
+                    if body.get("amount") in (None, ""):
+                        return {"code": 400}
+                    values.setdefault(body["id"], {})["amount"] = body["amount"]
+                gone["edited" if name == "edit_expense" else "settled"].add(body["id"])
+                return {"code": 200, "id": body["id"]}
+            r = copy.deepcopy(do({**a, "name": "list_expenses"} if name in lists else a))
+            for i, v in values.items():
+                if i in (r.get("records") or {}):
+                    r["records"][i].update(v)
+            if name in lists:
+                r["items"] = [i for i in r["items"] if i not in left(lists[name])]
+                r["records"] = {i: v for i, v in r["records"].items() if i in r["items"]}
+            if a.get("op") == "page" and r.get("status") == "PASS":
+                r["rows"] = [i for i in rows() if i not in left(page)]
+            return r
+        return f
+    return act
+
+
+def run_edited(names, **kw):
+    spec, m = expenses(lists=names)
+    for x in (spec, m):
+        x["interfaces"]["api"].append({"name": "edit_expense", "kind": "update", "entity": "expense", "required": ["id", "amount"]})
+    obs = J.validate(m, edited(**kw)(TPV.RPV.SimProduct(spec, set(), packaged=True).act))
+    return J.derive_product_verdict(obs, m)
+
+
+@pytest.mark.parametrize("names,kw", [
+    (("list_expenses",), {}),
+    (("list_expenses",), {"page": ("edited",)}),                                            # a page of unreviewed ones: the list shows it
+    (("list_expenses",), {"page": ("settled",)}),                                           # edited, shown, and then settled
+    (("list_expenses", "list_open_expenses"), {"lists": {"list_open_expenses": ("edited", "settled")}, "page": ("edited",)}),
+], ids=["all shown", "page of unedited ones", "edited and then settled", "list of open ones"])
+def test_a_view_may_drop_an_edited_record_that_another_one_shows(names, kw):
+    s = run_edited(names, **kw)
+    assert s["verdict"] == "PASS", s["reasons"]
+
+
+@pytest.mark.parametrize("names,kw", [
+    (("list_expenses",), {"lists": {"list_expenses": ("edited",)}, "page": ("edited",)}),   # V-TB-01: nobody shows it any more
+    (("list_expenses",), {"lists": {"list_expenses": ("edited",)}}),                        # a plain list shows every record
+], ids=["list and page lose it", "the plain list loses it"])
+def test_a_product_that_loses_every_edited_record_from_view_fails(names, kw):
+    s = run_edited(names, **kw)
+    assert s["verdict"] == "FAIL", (s["verdict"], s["reasons"])
+
+
 # ------------------------------------------------------------------------------------------------ the rule
 def op(name, entity="expense", kind="list"):
     return {"name": name, "entity": entity, "kind": kind}
@@ -126,7 +192,7 @@ def test_what_explains_a_record_that_is_left_out():
         s.make("e", r)
     s.show("e", "v", ["old", "a"])
     assert not s.explains("e", "v", "b", False) and not s.explains("e", "v", "older", False)
-    s.change("e", "a")
+    s.change("e", "a", {"id": "a"})
     s.show("e", "v", ["old"])
     assert s.explains("e", "v", "a", True) and s.explains("e", "v", "older", False)       # it drops what is changed
     assert not s.explains("e", "v", "b", False)                                            # a new unchanged record is no such thing
@@ -134,3 +200,34 @@ def test_what_explains_a_record_that_is_left_out():
     assert s.explains("e", "archive", "b", False) and not s.explains("e", "archive", "b", True)
     s.show("e", "archive", ["a", "b"])
     assert not s.explains("e", "archive", "c", False)
+
+
+def test_only_a_change_without_values_or_another_view_explains_a_record_that_disappears():
+    def shown(body, plain=()):
+        s = ShownSoFar(plain)
+        s.make("e", "a")
+        for v in ("list_e", "page:e"):
+            s.show("e", v, ["a"])
+        s.change("e", "a", body)
+        s.show("e", "page:e", [])
+        return s
+    s = shown({"id": "a", "amount": 3})
+    assert not s.left("e", "page:e", "a") and not s.explains("e", "page:e", "a", True)      # no view showed it since
+    assert s.left("e", "page:e", "a", True) and not s.left("e", "page:e", "a", False)       # the caller knows what the others show
+    s.show("e", "db", ["a"])
+    assert not s.left("e", "page:e", "a")                                                   # the store is no view
+    s.hold("e", "get_e", ["a"])
+    assert s.left("e", "page:e", "a")
+    s.change("e", "a", {"id": "a", "amount": 4})
+    assert s.left("e", "page:e", "a")                                                       # it was shown after the page dropped it
+    s = shown({"id": "a", "amount": 3}, plain=["page:e"])
+    s.show("e", "list_e", ["a"])
+    assert not s.left("e", "page:e", "a")                                                   # a plain list shows every record
+    assert shown({"id": "a"}, plain=["page:e"]).left("e", "page:e", "a") and shown(None).left("e", "page:e", "a")
+    s = shown({"id": "a", "amount": 3})
+    assert not s.explains("e", "page:e", "older", False)                                    # that it lost one explains no other
+
+
+def test_a_plain_list_is_named_after_its_entity_alone():
+    ops = [op("list_expenses"), op("getAllExpenses"), op("list_open_expenses"), op("list_costs"), op("get_expense", kind="get"), op("list_companies", "company")]
+    assert plain_lists(ops) == {"list_expenses", "getAllExpenses", "list_companies"}
