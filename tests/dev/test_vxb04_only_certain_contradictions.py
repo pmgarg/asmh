@@ -56,6 +56,15 @@ def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, rig
     assert "r1.AC2" in q["question"] and q["text"] in request_text
 
 
+def test_another_format_in_the_requests_place_is_asked_when_the_list_is_only_shown():
+    """V-ZD-04: the only criterion brings a PDF where the request says CSV. What is listed may be from before: a question, never nothing."""
+    got = _report("Users upload their contacts as CSV.", (RUN, "the user uploads a PDF", "the contacts are listed"))
+    assert _changed(got) == []
+    (q,) = open_questions(got)
+    assert "r1.AC1 names PDF" in q["question"]
+    assert _changed(_report("Users upload their contacts as CSV.", (RUN, "the user uploads a PDF", "the contacts are stored")))
+
+
 @pytest.mark.parametrize("request_text, right, when, then", [
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "HTTP 201"),
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "HTTP 201 and no error is shown"),

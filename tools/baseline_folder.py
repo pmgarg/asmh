@@ -5,7 +5,11 @@
 * `start`: a start of the run and the reservation it spends under. A reservation belongs to one process for good
   (asmh/security/reservation_registry.py), so each start after an interruption needs a new one;
 * `trial`: a trial begins. One that began and is not in the journal was interrupted;
-* `stopped`: the provider key was seen in a guest's output, with a salted fingerprint of that key: no start goes on with the same key.
+* `stopped`: the provider key was seen in a guest's output, with a salted fingerprint of that key: no start goes on with the same key;
+* `gave_up`: the run itself ended because these trials were lost to the provider, the reservation or the grader (V-ZC-01). They go back to
+  "not run" when the run goes on. A trial that somebody else ended (a kill, a cut, a cancelled job) does not: who may end a trial at will
+  must not get another try for it. A trial lost while the run went on stays a failure of the infrastructure with score 0 (P08#03);
+* `set_aside`: what such a trial had cost, under which reservation. The money is in the report, outside every trial.
 
 What a reservation's account in the runner's registry holds beyond the usage logs of its trials is a call that was in flight when the
 process died: its maximum is counted, since nobody knows what it cost.
@@ -87,13 +91,17 @@ class BaselineFolder:
         for line in journal.read_bytes().splitlines()[1:] if journal.is_file() else ():
             try:
                 x = json.loads(line)
+                if "reopened" in x:
+                    self._finished.pop("{}/{}/trial-{}".format(*x["reopened"]), None)
+                    continue
                 self._finished[f"{x['configuration']}/{x['task']}/trial-{x['trial']}"] = float(x["result"]["spend_usd"])
             except (ValueError, KeyError, TypeError):
                 continue                                       # the journal itself refuses or drops it (trial_journal.py)
         started = self._started()
         for r in {r for r in started.values() if r}:
-            unlogged = self._held(r) - sum(self._finished.get(t, self._logged(t)) for t, of in started.items() if of == r)
-            lost = [t for t, of in started.items() if of == r and t not in self._finished]
+            unlogged = self._held(r) - sum(self._finished.get(t, self._logged(t)) for t, of in started.items() if of == r) \
+                - sum(x["usd"] for x in self._set_aside().values() if x["reservation"] == r)
+            lost = [t for t, of in started.items() if of == r and t not in self._finished and t not in self.not_run()]
             if unlogged > 1e-9:
                 self._shares |= dict.fromkeys(lost, unlogged / max(1, len(lost)))
         self._add({"start": self.reservation})
@@ -101,6 +109,33 @@ class BaselineFolder:
     def _started(self) -> dict[str, str | None]:
         """trial -> the reservation it was last begun under."""
         return {x["trial"]: x["reservation"] for x in self.lines if "trial" in x and "stopped" not in x}
+
+    def gave_up(self, trials: list[str], why: str) -> None:
+        self._add({"gave_up": trials, "why": why})
+
+    def not_run(self) -> dict[str, str]:
+        """trial -> why, for each whose loss ended the run and that was not begun again since."""
+        out: dict[str, str] = {}
+        for x in self.lines:
+            if "trial" in x:
+                out.pop(x["trial"], None)
+            out |= dict.fromkeys(x.get("gave_up", ()), x.get("why", ""))
+        return out
+
+    def _set_aside(self) -> dict[str, dict]:
+        """By the folder it went to: a start that died between the line and the move writes the same line again."""
+        return {x["set_aside"]: x for x in self.lines if "set_aside" in x}
+
+    def _put_aside(self, trial: str, why: str | None = None) -> None:
+        old = self.out / trial
+        if not old.exists():
+            return
+        n = next(n for n in range(1, 10_000) if not (old.parent / f"unanswered-{n}-{old.name}").exists())
+        to = old.parent / f"unanswered-{n}-{old.name}"
+        if why is not None:
+            self._add({"set_aside": str(to.relative_to(self.out)), "of": trial, "reservation": self._started().get(trial),
+                       "usd": self._logged(trial), "why": why})
+        old.rename(to)
 
     @staticmethod
     def _held(reservation: str) -> float:
@@ -122,15 +157,15 @@ class BaselineFolder:
         self._add({"stopped": "the provider key was found in the output of a guest", "trial": trial, "salt": salt, "key": _print_of(key, salt)})
 
     def lost(self, trial: str, budget_usd: float) -> dict | None:
-        """What an interrupted trial of an earlier start cost, or None: no model ever answered it, so it may run (V-XC-03). What its
-        folder holds is set aside, so that the new attempt starts with an empty one."""
+        """What an interrupted trial of an earlier start cost, or None: it may run, since no model ever answered it (V-XC-03) or its loss
+        ended the run (V-ZC-01). What its folder holds is set aside, so that the new attempt starts with an empty one."""
+        if (gave_up := self.not_run().get(trial)) is not None:
+            self._put_aside(trial, gave_up)
+            return None
         seen = [logged(p) for p in sorted((self.out / trial).glob("sample-*/usage.jsonl"))]
         share = self._shares.get(trial, 0.0)
         if not share and not any(calls for calls, _ in seen):
-            old = self.out / trial
-            if old.exists():
-                n = next(n for n in range(1, 10_000) if not (old.parent / f"unanswered-{n}-{old.name}").exists())
-                old.rename(old.parent / f"unanswered-{n}-{old.name}")
+            self._put_aside(trial)
             return None
         known = budget_usd if any(charged is None for _, charged in seen) else sum(charged for _, charged in seen)
         leak = next((x["stopped"] for x in self.lines if "stopped" in x and x["trial"] == trial), None)
@@ -144,6 +179,7 @@ class BaselineFolder:
         held = {r: round(self._held(r), 6) for r in dict.fromkeys(starts) if r}
         return {"starts": len(starts), "reservations_usd": held, "in_trials_usd": round(in_trials_usd, 6),
                 "not_in_a_trial_usd": round(max(0.0, sum(held.values()) - in_trials_usd), 6),
+                "set_aside": [{"trial": x["of"], "usd": round(x["usd"], 6), "why": x["why"]} for x in self._set_aside().values()],
                 "stopped": [{k: x[k] for k in ("stopped", "trial")} for x in self.lines if "stopped" in x]}
 
     def close(self) -> None:

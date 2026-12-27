@@ -8,7 +8,7 @@ digests and admitted tests, configurations, model, budget, trials, environment a
 an ephemeral authority signs anew at each start. Each line carries the digest of all before it, so a line changed, dropped or moved in the
 middle is refused. Lines missing at the end are not seen here: the executor finds the usage log of such a trial and does not run it again.
 What the file is trusted for: it lies beside report.json and whoever can write one can write the other, so it proves no more than that
-report does. The guest and the tested code reach neither. A comparison on a sealed set is run once and is never resumed."""
+report does. A trial whose loss ended the run is taken back by a line `reopened` when the run goes on (tools/baseline_folder.py). The guest and the tested code reach neither. A comparison on a sealed set is run once and is never resumed."""
 from __future__ import annotations
 
 import fcntl
@@ -52,6 +52,9 @@ class TrialJournal:
                                           "environment or grading): use what the first command named, with its whole budget and not what is "
                                           "left of it, or a new folder")
             else:
+                if "reopened" in rec:
+                    self.done.pop(tuple(rec["reopened"]), None)
+                    continue
                 self.done[(rec["configuration"], rec["task"], rec["trial"])] = rec["result"]
         if not whole:
             self._write({"comparison": self.of})
@@ -68,6 +71,16 @@ class TrialJournal:
         with self._lock:
             self._write(json.loads(json.dumps(rec)))
             self.done[key] = rec["result"]
+
+    def reopen(self, key: tuple[str, str, int], why: str) -> None:
+        """A finished trial counts as not run again, by a line of its own. Only one that the infrastructure lost: a result is never undone."""
+        with self._lock:
+            if key not in self.done:
+                return                                         # it never ended, or this was done before
+            if self.done[key]["status"] != "INFRA_FAILURE":
+                raise ValidationError(f"{self.path.name}: trial {key} has a result ({self.done[key]['status']}) and is not run again")
+            self._write({"reopened": list(key), "why": why})
+            del self.done[key]
 
     def close(self) -> None:
         self._file.close()

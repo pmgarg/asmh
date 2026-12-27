@@ -28,6 +28,7 @@ FR-EV-13 interval rule and the Holm-corrected paired test agree; DESCRIPTIVE com
 """
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -262,12 +263,14 @@ def _sealed_set(spec: ComparisonSpec, admitted: Mapping[str, TaskAdmission], set
 
 
 def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: AdmissionVerifier | None = None, *,
-                   sets=None, set_credential: str | None = None, parallel: int = 1, journal: Path | None = None) -> dict:
+                   sets=None, set_credential: str | None = None, parallel: int = 1, journal: Path | None = None,
+                   not_run: Mapping[tuple[str, str, int], str] | None = None) -> dict:
     """`parallel` > 1 runs up to that many trials at once (the executor must be thread-safe). Reservations are taken
     before a trial starts and released at settlement, so concurrent trials never hold more than the matched budget;
     the first rule violation stops new trials (trials already running are still recorded, with their spend); results
     are recorded in the canonical configuration/task/trial order, so the report does not depend on timing. `journal`: a file that
-    keeps each finished trial (trial_journal.py); the same comparison started again with it runs only the trials it does not hold."""
+    keeps each finished trial (trial_journal.py); the same comparison started again with it runs only the trials it does not hold.
+    `not_run`: (configuration, task, trial) -> why, for lost trials that it holds and that are to run again (V-ZC-01)."""
     if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= MAX_PARALLEL_TRIALS:
         raise ValidationError(f"parallel must be an integer 1..{MAX_PARALLEL_TRIALS}")
     admitted_by_task = preflight(spec, verifier)
@@ -284,6 +287,8 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
             sets.abort_final(set_credential, reservation, "reserved tasks differ from the comparison")
             raise PolicyDenied(f"{sealed_id} tasks changed; reservation aborted (set retired)")
     try:
+        for key, why in (not_run or {}).items():
+            held.reopen(key, why)
         report = _run_reserved(spec, executor, admitted_by_task, reservation, parallel, held)
     except BaseException as e:
         if reservation is not None:
@@ -505,9 +510,23 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "n_tasks": len(r.per_task), "n_trials": len(r.trials), "mean": fmean(vals) if vals else None,
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
             "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
-            "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials])})
+            "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials]),
+            **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {})})
     report["report_digest"] = record_digest(report)
     return report
+
+
+def lost_trials(trials: list[dict]) -> list[str]:
+    """The trials that the infrastructure lost, by name and reason: each counts 0 in the score (P08#03), so they stand beside it."""
+    out = []
+    for t in trials:
+        if t["status"] == "INFRA_FAILURE":
+            try:
+                why = json.loads(t["detail"])["why"]
+            except (ValueError, KeyError, TypeError):
+                why = t["detail"]
+            out.append(f"{t['task']}/trial-{t['trial']}: {str(why)[:300]}")
+    return out
 
 
 _RATE_KEYS = ("strict_sequence_success", "final_state_success", "recovered")
@@ -607,6 +626,10 @@ def render_markdown(report: dict) -> str:
         ci = "-" if c["ci95"] is None else f"[{c['ci95'][0]:.4f}, {c['ci95'][1]:.4f}]"
         lines.append(f"| {c['id']} | {c['role']} | {c['n_tasks']} | {c['n_trials']} | {mean} | {ci} | "
                      f"{c['spend_usd']:.2f} | {c['infra_failures']} |")
+    for c in report["configurations"]:
+        if c.get("lost_trials"):
+            lines += ["", f"{len(c['lost_trials'])} of {c['n_trials']} trials of {c['id']} were lost by the infrastructure and count 0 in its score "
+                          "and rates, which says nothing about the configuration:", *(f"* {x}" for x in c["lost_trials"])]
     if any(c.get("metrics_summary") for c in report["configurations"]):
         lines += ["", "Multi-step and project metrics (share of all trials, one that did not finish counts as not successful; "
                   "regression rate: of the measured trials; review 05 IR19):", "",
