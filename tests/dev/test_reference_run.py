@@ -225,3 +225,11 @@ def test_in_the_sandbox_the_groups_and_the_other_shapes_are_tried_too(tmp_path):
     assert (status, found) == ("OK", ["OPEN"]) and "the value of a field" in v["review"][0], v
     total = (head + HIDDEN % ("", "", "/notes", "")).replace("len(rows) == 20", "len(rows['items']) == 20 and rows['total'] == 25")
     assert _trial(total.encode(), tmp_path / "b")[:2] == ("OK", ["SEES"])
+
+
+@needs_grader
+def test_the_microvm_selftests_cells_about_bounds_hold_in_containers_too(tmp_path):
+    """The KVM job asks the same of the microVM executor, whose guest gives back only the end of a server's log."""
+    from asmh.verify import microvm_selftest as MS
+    cells = MS.bound_cells(DockerExecutor(), tmp_path)
+    assert {n: c["ok"] for n, c in cells.items()} == {"bound_seen": True, "bound_missed": True}, cells
