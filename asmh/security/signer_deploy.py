@@ -234,6 +234,9 @@ class SignerSessions:
             except (ValueError, KeyError, TypeError) as e:
                 raise Unavailable(f"line {n} of the signature log {self._log_path} cannot be read ({type(e).__name__}): the signer does "
                                   "not start on a log that it cannot count") from None
+        if self._signed and not self.keyring.records():              # V-XBB-05: a signature came after its key
+            raise Unavailable(f"OWNER: the signature log {self._log_path} names signatures, but {self.keyring.dir} holds no key: put that folder "
+                              "back from a backup (tools/setup_zones.md says what to do without one); no key is made until then")
 
     def _log(self, entry: Any) -> None:
         doc = asdict(entry)

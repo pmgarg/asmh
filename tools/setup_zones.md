@@ -202,7 +202,7 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   ```
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
-* **"The key register is gone", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
+* **"The key register is gone", "names signatures, but ... holds no key", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
   rather than start again with new keys or forget what was signed. Put the file back from the backup of `/srv/asmh/custody/asmh-signer`, the
   log together with `signature-log.jsonl.count`; do not delete anything there. Without a backup: the list of retired projects
   (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. The log may be
@@ -211,10 +211,11 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   ```bash
   cd / && sudo -u asmh-signer /opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/repair_line_log.py --recount /srv/asmh/custody/asmh-signer/signature-log.jsonl
   ```
-* **"kms.sqlite, which opens the signing keys, is gone or empty":** put it back the same way. Without a backup the old signing keys are lost: stop the
-  signer and move its whole directory away; do not delete it. Then install and start again. New trials get new keys; one that was interrupted cannot be
-  resumed, and `retired-projects.json` in the new directory's `keys` must name the projects you retired before.
-* **"The verification controller's keys ... are gone or empty" or "the protected tests (log of its runs, QA manifests, ledger) of prj_... are gone", "not whole" or have
+* **"kms.sqlite, which opens the signing keys, is gone or empty" or "the key file ... is damaged":** put it back the same way. Without a backup the old signing keys are lost: stop the
+  signer and move its whole directory away; do not delete it. Then, in this order: install and start again; `setup_zones.py stop`; write the projects you
+  retired before into `retired-projects.json` in the new directory's `keys`, which the start has made; start again. (Written before the first start, the
+  list stops the signer: it then looks like a lost key register.) New trials get new keys; one that was interrupted cannot be resumed.
+* **"The verification controller's keys ... are gone or empty", "is not a key of 32 bytes", "the key file ... is damaged" or "the protected tests (log of its runs, QA manifests, ledger) of prj_... are gone", "not whole" or have
   "fewer lines":**
   the controller does not start, or opens no session for that project, rather than begin anew and forget what was tested, ended or revoked. Put the
   named file back from a backup of the controller's directory. Without one: stop the services and move the whole directory away (all projects), or for

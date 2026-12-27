@@ -87,6 +87,20 @@ def stored_content(path: str | os.PathLike) -> list[tuple[str, Any]]:
     return [(h, v) for h, v in rows if v is not None]
 
 
+def access_entries(root: str | os.PathLike, project_id: str) -> int:
+    """How many uses the project's stores have logged since its beginning, those that a retention period ended too. It never gets less: a
+    smaller number is a loss (V-XBB-02). A file without the table is empty."""
+    n = 0
+    for path in sorted(Path(root).glob(f"{store_path(root, project_id).name.split('.', 1)[0]}.*.sqlite")):
+        try:
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as c:
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'access_log'").fetchone():
+                    n += c.execute("SELECT COUNT(*) FROM access_log").fetchone()[0]
+        except sqlite3.DatabaseError as x:
+            raise PolicyDenied(f"protected store {path.name} is unreadable or truncated ({x}); refused, not reset") from None
+    return n
+
+
 def unsealed_content(path: str | os.PathLike) -> int:
     """How many content values of a protected test store file are stored in clear."""
     from asmh.security.api import is_sealed_bytes
@@ -384,5 +398,5 @@ def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: 
     return s
 
 
-__all__ = ["FORMAT", "PersistentProtectedTestStore", "persistent_protected_store", "retire_store", "store_path", "stored_content",
+__all__ = ["FORMAT", "PersistentProtectedTestStore", "access_entries", "persistent_protected_store", "retire_store", "store_path", "stored_content",
            "unsealed_content"]

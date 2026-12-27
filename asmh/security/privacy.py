@@ -97,6 +97,18 @@ def _db(path: str | os.PathLike, *, secure_delete: bool = False) -> SharedConnec
     return c
 
 
+@contextmanager
+def _readable(path: Path) -> Iterator[None]:
+    """V-XBB-05: a file that SQLite calls damaged or no database at all is named, with the way on. Its other errors pass."""
+    try:
+        yield
+    except sqlite3.DatabaseError as e:
+        if type(e) is not sqlite3.DatabaseError:                     # a locked file, a full disk: subclasses
+            raise
+        raise Unavailable(f"OWNER: the key file {path} is damaged ({e}): put it back from a backup (tools/restore.md; for the signer or the "
+                          "verification controller: tools/setup_zones.md)") from None
+
+
 class Kms:
     """Per-project KEKs and wrapped per-record data keys. Phase 1: a local SQLite file owned by the KMS service user
     (0600); production: an external KMS with the same operations.
@@ -113,26 +125,27 @@ class Kms:
         self.clock_check: Callable[[], str | None] | None = None      # V-XE-03: why `clock` may not be believed
         self.custody: "KmsCustody | None" = None         # cp22d Fpolicy-05/08: the separate custodian backup target
         self._scope_keys: dict[str, tuple[tuple, bytes, str]] = {}      # record -> (the rows it was unwrapped from, key, key id)
-        new = not self.path.exists()
-        if not new:
-            _leave_wal(self.path)                          # a KMS file from before cp22: fold its WAL in first
-        self._c = _db(self.path, secure_delete=True)
-        if new:
-            os.chmod(self.path, 0o600)
-        self._lock = threading.RLock()
-        self._writing = False                                   # this process has the KMS alone (`_alone`)
-        self._c.executescript("""
-            CREATE TABLE IF NOT EXISTS kek (project TEXT PRIMARY KEY, key BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS dek (record TEXT PRIMARY KEY, project TEXT NOT NULL, wrapped BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS backups (taken_at REAL NOT NULL, snapshot BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS project_key (project TEXT PRIMARY KEY, status TEXT NOT NULL, at REAL NOT NULL,
-                reason TEXT NOT NULL, content_kid TEXT);
-            CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS undated (project TEXT NOT NULL, what TEXT NOT NULL, since REAL, PRIMARY KEY (project, what));
-            CREATE TABLE IF NOT EXISTS master_check (one INTEGER PRIMARY KEY CHECK (one = 1), wrapped BLOB NOT NULL);""")
-        self._bind_master()
+        with _readable(self.path):
+            new = not self.path.exists()
+            if not new:
+                _leave_wal(self.path)                          # a KMS file from before cp22: fold its WAL in first
+            self._c = _db(self.path, secure_delete=True)
+            if new:
+                os.chmod(self.path, 0o600)
+            self._lock = threading.RLock()
+            self._writing = False                                   # this process has the KMS alone (`_alone`)
+            self._c.executescript("""
+                CREATE TABLE IF NOT EXISTS kek (project TEXT PRIMARY KEY, key BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS dek (record TEXT PRIMARY KEY, project TEXT NOT NULL, wrapped BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS backups (taken_at REAL NOT NULL, snapshot BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS project_key (project TEXT PRIMARY KEY, status TEXT NOT NULL, at REAL NOT NULL,
+                    reason TEXT NOT NULL, content_kid TEXT);
+                CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS undated (project TEXT NOT NULL, what TEXT NOT NULL, since REAL, PRIMARY KEY (project, what));
+                CREATE TABLE IF NOT EXISTS master_check (one INTEGER PRIMARY KEY CHECK (one = 1), wrapped BLOB NOT NULL);""")
+            self._bind_master()
 
     # ---- SEC-09: the project keys under a key that is not in this file
     @staticmethod
