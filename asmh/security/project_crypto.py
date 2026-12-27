@@ -59,7 +59,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log
+from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log, listing
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
 MAGIC = b"ASMHPE1\0"
@@ -125,6 +125,8 @@ class ProjectCipher:
         self._lists: dict[tuple[str, str], dict[str, str] | None] = {}
         # the retention period in days of (project, data class): the control plane's configured ones
         self.days: Callable[[str, str], int] = lambda _project, tag: DEFAULT_RETENTION_DAYS[tag]
+        # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
+        self.today: Callable[[], float] = kms.clock
         self._blocked: dict[str, str] = {}
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
@@ -156,7 +158,7 @@ class ProjectCipher:
 
     def day_scope(self, data_class: str) -> str:
         """The scope of what is written now and kept as it is."""
-        return f"{data_class}/d{datetime.fromtimestamp(self.kms.clock(), timezone.utc):%Y-%m-%d}"
+        return f"{data_class}/d{datetime.fromtimestamp(self.today(), timezone.utc):%Y-%m-%d}"
 
     def answer_scope(self, project: str) -> str:
         """The scope of a stored answer: a copy that may hold content of any class, so it goes with the shortest-lived one."""
@@ -231,8 +233,9 @@ class ProjectCipher:
         return self._blocked.get(project) or self.kms.project_status(project)
 
     def readable(self, project: str) -> bool:
-        """False for a REVOKED or SHREDDED project (its content is withheld, never served)."""
-        return self.status(project) not in ("REVOKED", "SHREDDED")
+        """False for a REVOKED or SHREDDED project (its content is withheld, never served), and for one that this process's key session is
+        not for (another trial's, on the shared volume)."""
+        return self.kms.serves(project) and self.status(project) not in ("REVOKED", "SHREDDED")
 
     def _key(self, project: str, scope: str | None = None, *, create: bool) -> tuple[bytes, str]:
         if not isinstance(project, str) or not project:
@@ -414,10 +417,10 @@ def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = 
     base = Path(root)
     if not base.exists():
         return out
-    for dirpath, _dirs, files in os.walk(base):
+    for dirpath, _dirs, files in os.walk(base, onerror=listing.unread):
         for f in sorted(files):
             p = Path(dirpath) / f
-            if p.suffix in skip_suffixes or p.is_symlink() or not p.is_file():
+            if Path(f.removesuffix(".tmp")).suffix in skip_suffixes or p.is_symlink() or not p.is_file():
                 continue
             with open(p, "rb") as fh:
                 head = fh.read(len(MAGIC) * 2)

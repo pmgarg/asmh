@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
-from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic, write_text_atomic
+from asmh.evals.review_files import DECISION_SETTLE_S, settling, move_aside, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
 from asmh.sched.api import vacuity_run
@@ -1031,7 +1031,7 @@ class QualificationTestReview:
         except (ValueError, UnicodeDecodeError):
             # tools/reviewer_cli.py renames a complete file into place; a file written in place by another tool may
             # be read half-written, so it is refused as malformed only once it has stayed unchanged for a while
-            if time.time() - mtime < DECISION_SETTLE_S:
+            if settling(f, raw, mtime):
                 return None
             self._refuse(pid, gen, f, raw, "ValidationError: the decision file is not a complete JSON decision "
                                            f"(malformed, unchanged for {DECISION_SETTLE_S:g}s)")

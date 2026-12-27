@@ -16,6 +16,7 @@ legal holds and crypto-shredding (S1.13.1 NFR-PR-01/02/04, S1.13.2 NFR-PR-03; LL
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -24,16 +25,17 @@ import sqlite3
 import ssl
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap, aes_key_wrap
 
-from asmh.core.api import NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json, new_id
+from asmh.core.api import NotFound, PolicyDenied, SharedConnection, Unavailable, ValidationError, canonical_json, listing, new_id
 from asmh.security.dsse import IN_TOTO_PAYLOAD_TYPE
+from asmh.security.wrapping import LEGACY_BYTES, WRAPPED, NotWrapped, RemoteWrappingKeys, WrappingKeys
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
                 "EVIDENCE_AUDIT")
@@ -46,7 +48,6 @@ STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
 
 KEK_BYTES = 32                # a project key as it is; wrapped under a master key it is 8 bytes longer
-MASTER_CHECK = hashlib.sha256(b"asmh-kms-master-check-v1").digest()       # what a KMS file keeps wrapped to know its master key
 CONTENT_KEY_PREFIX = "pck:"            # cp23 B1: the KMS record of a project's content key (ProjectCipher)
 SCOPE_KEY_PREFIX = "scope:"            # SEC-01: the KMS record of the key of one scope of a project's content (`scope_record`)
 
@@ -96,17 +97,16 @@ class Kms:
     """Per-project KEKs and wrapped per-record data keys. Phase 1: a local SQLite file owned by the KMS service user
     (0600); production: an external KMS with the same operations.
 
-    `master` (SEC-09): a 32-byte key kept elsewhere (the deployment's `kms_master_key_file`). The project keys are then
-    stored wrapped under it, so a copy of this file, or of the whole data volume, opens nothing. A file from before is
+    `master` (SEC-09): a 32-byte key kept elsewhere (the deployment's `kms_master_key_file`), or the port to the service that holds it
+    (asmh.security.wrapping: this process then never has it). The project keys are then stored wrapped under it, so a copy of this file, or of the whole data volume, opens nothing. A file from before is
     wrapped when it is first opened with a master key; from then on it opens only with that key, and a project key written into it
     unwrapped is refused."""
 
     def __init__(self, path: str | os.PathLike, *, clock: Callable[[], float] = time.time,
-                 backup_window_s: float = 7 * 86400, master: bytes | None = None):
-        if master is not None and (not isinstance(master, (bytes, bytearray)) or len(master) != 32):
-            raise ValidationError("the KMS master key is a 32-byte AES-256 key")
-        self._master = None if master is None else bytes(master)
+                 backup_window_s: float = 7 * 86400, master: bytes | WrappingKeys | RemoteWrappingKeys | None = None):
+        self._keys = WrappingKeys.of(master)
         self.path, self.clock, self.backup_window_s = Path(path), clock, backup_window_s
+        self.clock_check: Callable[[], str | None] | None = None      # V-XE-03: why `clock` may not be believed
         self.custody: "KmsCustody | None" = None         # cp22d Fpolicy-05/08: the separate custodian backup target
         self._scope_keys: dict[str, tuple[tuple, bytes, str]] = {}      # record -> (the rows it was unwrapped from, key, key id)
         new = not self.path.exists()
@@ -143,7 +143,7 @@ class Kms:
         self._c.execute("BEGIN IMMEDIATE")
         try:
             row = self._c.execute("SELECT wrapped FROM master_check").fetchone()
-            if self._master is None:
+            if not self._keys.wraps:
                 if row is not None:
                     raise KeyUnavailable("this KMS file is wrapped under a master key that was not given "
                                          "(kms_master_key_file)", status="LOCKED")
@@ -151,16 +151,17 @@ class Kms:
                 if any(len(k) != KEK_BYTES for (k,) in self._c.execute("SELECT key FROM kek")):     # V-SB-08
                     raise KeyUnavailable("this KMS file holds wrapped project keys but not the mark of its master key: altered",
                                          status="LOCKED")
-                self._c.execute("INSERT INTO master_check VALUES (1, ?)", (aes_key_wrap(self._master, MASTER_CHECK),))
-                for project, key in self._c.execute("SELECT project, key FROM kek").fetchall():
-                    self._c.execute("UPDATE kek SET key=? WHERE project=?", (self._stored(key), project))
+                plain = self._c.execute("SELECT project, key FROM kek").fetchall()
+                if plain and isinstance(self._keys, RemoteWrappingKeys):
+                    self._keys.unwrap_legacy(b"")                      # refused, with the owner's step: these keys lay here in clear
+                self._c.execute("INSERT INTO master_check VALUES (1, ?)", (self._keys.mark(),))
+                for project, key in plain:
+                    self._c.execute("UPDATE kek SET key=? WHERE project=?", (self._stored(project, key), project))
             else:
-                try:
-                    ok = aes_key_unwrap(self._master, row[0]) == MASTER_CHECK
-                except InvalidUnwrap:
-                    ok = False
-                if not ok:
+                if not self._keys.is_mark(row[0]):
                     raise KeyUnavailable("this KMS file is wrapped under another master key", status="LOCKED")
+                for project, key in self._c.execute("SELECT project, key FROM kek WHERE length(key)=?", (LEGACY_BYTES,)).fetchall():
+                    self._c.execute("UPDATE kek SET key=? WHERE project=?", (self._stored(project, self._legacy(key)), project))
             self._c.execute("COMMIT")
         except BaseException:
             self._c.execute("ROLLBACK")
@@ -170,15 +171,25 @@ class Kms:
         # rotate_backups) left the journal's pages with the keys as they were
         self._scrub_journal()
 
-    def _stored(self, key: bytes) -> bytes:
-        return key if self._master is None else aes_key_wrap(self._master, key)
+    def serves(self, project: str) -> bool:
+        """Whether this process may have the project's key at all (asmh.security.wrapping: a session is for its own projects)."""
+        return self._keys.serves(project)
 
-    def _plain(self, stored: bytes) -> bytes:
-        if self._master is None:
+    def _legacy(self, stored: bytes) -> bytes:
+        try:
+            return self._keys.unwrap_legacy(stored)
+        except NotWrapped as e:
+            raise KeyUnavailable("a project key in the KMS file is not wrapped under its master key: forged or damaged", status="LOCKED") from e
+
+    def _stored(self, project: str, key: bytes) -> bytes:
+        return self._keys.wrap(project, key) if self._keys.wraps else key
+
+    def _plain(self, project: str, stored: bytes) -> bytes:
+        if not self._keys.wraps:
             return stored
         try:
-            return aes_key_unwrap(self._master, stored)
-        except (InvalidUnwrap, ValueError) as e:
+            return self._keys.unwrap(project, stored)
+        except NotWrapped as e:
             raise KeyUnavailable("a project key in the KMS file is not wrapped under its master key: forged or damaged",
                                  status="MISSING") from e
 
@@ -224,10 +235,10 @@ class Kms:
         self._usable(project)
         row = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
         if row:
-            return self._plain(row[0])
+            return self._plain(project, row[0])
         if self._recover(project):
             self._usable(project)
-            return self._plain(self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()[0])
+            return self._plain(project, self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()[0])
         if self._c.execute("SELECT 1 FROM project_key WHERE project=?", (project,)).fetchone():
             # the KMS keyed this project before and its key is gone (deleted row, partial loss): a new key is minted
             # only so that NEW writes can proceed; the loss is recorded (never silent) and reported by
@@ -235,7 +246,7 @@ class Kms:
             self._c.execute("INSERT INTO key_loss VALUES (?, 'project key', ?)", (project, self.clock()))
             self._c.execute("UPDATE project_key SET content_kid=NULL WHERE project=?", (project,))
         k = AESGCM.generate_key(256)
-        self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, self._stored(k)))
+        self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, self._stored(project, k)))
         self._c.execute("INSERT OR IGNORE INTO project_key VALUES (?, 'ACTIVE', ?, '', NULL)", (project, self.clock()))
         return k
 
@@ -245,7 +256,7 @@ class Kms:
         and never a key the custodian recorded SHREDDED (custody purges shredded keys). Recorded in key_recovery."""
         if self.custody is None:
             return False
-        for name in reversed(self.custody.backups()):
+        for name in self.custody.readable():
             body = self.custody._open(name)
             status = {e[0]: e for e in body.get("project_key", [])}
             if project in status and status[project][1] == "SHREDDED":
@@ -253,7 +264,7 @@ class Kms:
             kek = [k for p, k in body["kek"] if p == project]
             if not kek:
                 continue
-            self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, self._stored(bytes.fromhex(kek[0]))))
+            self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, self._from_copy(body, project, kek[0])))
             for r, p, w in body["dek"]:
                 if p == project and _is_content_key(r, project) and not self._c.execute(
                         "SELECT 1 FROM dek WHERE record=? UNION SELECT 1 FROM dek_destroyed WHERE record=?", (r, r)).fetchone():
@@ -352,7 +363,7 @@ class Kms:
             return key, kid
 
     def _recover_key(self, project: str, record: str) -> tuple[str, bytes] | None:
-        for name in reversed(self.custody.backups()) if self.custody is not None else ():
+        for name in self.custody.readable() if self.custody is not None else ():
             got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
             if got:
                 self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
@@ -471,7 +482,7 @@ class Kms:
         if kek is None or row is None or row[0] != project:
             return False
         try:
-            return content_kid(aes_key_unwrap(self._plain(kek[0]), row[1])) == kid
+            return content_kid(aes_key_unwrap(self._plain(project, kek[0]), row[1])) == kid
         except (InvalidUnwrap, KeyUnavailable):
             return False
 
@@ -523,7 +534,7 @@ class Kms:
             return self._c.execute("SELECT 1 FROM dek_destroyed WHERE record=?", (record,)).fetchone() is not None
 
     def project_keys_distinct(self) -> bool:
-        keys = [r[0] for r in self._c.execute("SELECT key FROM kek")]
+        keys = [self._plain(p, k) for p, k in self._c.execute("SELECT project, key FROM kek").fetchall()]
         return len(keys) == len(set(keys))
 
     def backup(self) -> None:
@@ -536,8 +547,14 @@ class Kms:
         """Drop the KMS's own snapshots older than backup_window_s, and the custodian's backups too (cp22d): after the
         window no copy of a destroyed data key exists anywhere, so crypto-shredding reaches every backup."""
         with self._lock:
-            n = self._c.execute("DELETE FROM backups WHERE taken_at < ?",
-                                (self.clock() - self.backup_window_s,)).rowcount
+            old = self.clock() - self.backup_window_s
+            why = self.clock_check() if self.clock_check is not None else None
+            if why is not None:                                          # V-XE-03: old or not, nobody can say
+                if self._c.execute("SELECT 1 FROM backups WHERE taken_at < ?", (old,)).fetchone() or \
+                        self.custody is not None and self.custody.older_than(old):
+                    raise Unavailable(f"no old key copy was deleted: {why}")
+                return 0
+            n = self._c.execute("DELETE FROM backups WHERE taken_at < ?", (old,)).rowcount
             if n:
                 self._scrub_journal()
         if self.custody is not None:
@@ -554,8 +571,9 @@ class Kms:
     def export_state(self) -> dict[str, Any]:
         """Every project key, wrapped data key and project key status (for the custodian's encrypted backup only)."""
         with self._lock:
-            return {"master": self._master is not None,          # V-SB-08: KmsCustody.require_same_binding
-                    "kek": [[p, self._plain(k).hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
+            return {"master": self._keys.wraps,          # V-SB-08: KmsCustody.require_same_binding
+                    WRAPPED: self._keys.wraps,           # owner choice A: who opens a copy has no project key yet
+                    "kek": [[p, k.hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
                     "dek": [[r, p, w.hex()] for r, p, w in
                             self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")],
                     "project_key": [list(r) for r in self._c.execute(
@@ -564,11 +582,21 @@ class Kms:
                     "dek_destroyed": [list(r) for r in self._c.execute(
                         "SELECT record, at FROM dek_destroyed ORDER BY record")]}
 
+    def _from_copy(self, copy: Mapping[str, Any], project: str, key: str) -> bytes:
+        """A project key of a key copy as this file stores it. It must be this project's under this wrapping key; one from a copy of
+        before the keys in it were wrapped is wrapped now."""
+        raw = bytes.fromhex(key)
+        if not copy.get(WRAPPED):
+            return self._stored(project, raw)
+        if not self._keys.wraps:
+            raise KeyUnavailable("this key copy is wrapped under a master key that was not given (kms_master_key_file)", status="LOCKED")
+        return raw
+
     def import_state(self, state: Mapping[str, Any]) -> None:
         with self._lock:
             if self._c.execute("SELECT 1 FROM kek").fetchone() or self._c.execute("SELECT 1 FROM dek").fetchone():
                 raise PolicyDenied("a KMS is restored only into an empty key store")
-            self._c.executemany("INSERT INTO kek VALUES (?, ?)", [(p, self._stored(bytes.fromhex(k))) for p, k in state["kek"]])
+            self._c.executemany("INSERT INTO kek VALUES (?, ?)", [(p, self._from_copy(state, p, k)) for p, k in state["kek"]])
             destroyed = [tuple(r) for r in state.get("dek_destroyed", [])]
             gone = {r for r, _at in destroyed}
             self._c.executemany("INSERT INTO dek VALUES (?, ?, ?)",
@@ -582,9 +610,6 @@ class Kms:
                    if any(e[0] == record for e in json.loads(snap)))
 
 
-CUSTODY_AAD = b"asmh-kms-custody-v1"
-
-
 class KmsCustody:
     """cp22d Fpolicy-05/Fpolicy-08 (owner decision 2026-12-18): the KMS's key backup at a SEPARATE custodian target.
     `export(kms)` writes every project key and wrapped data key, AES-256-GCM encrypted with the CUSTODIAN's own key
@@ -593,41 +618,79 @@ class KmsCustody:
     drill's proof that a data backup decrypts without the live KMS); `rotate(window_s)` deletes custodian backups
     older than the KMS backup window, so a crypto-shredded data key is gone from every custodian copy within it."""
 
-    def __init__(self, root: str | os.PathLike, key: bytes, *, clock: Callable[[], float] = time.time,
-                 master: bytes | None = None):
-        """`master`: the KMS master key a restored KMS file is wrapped under (Kms)."""
-        if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
+    def __init__(self, root: str | os.PathLike, key: bytes | WrappingKeys | RemoteWrappingKeys, *, clock: Callable[[], float] = time.time,
+                 master: bytes | WrappingKeys | RemoteWrappingKeys | None = None):
+        """`key`: the custodian key, or the port to its holder. `master`: the KMS master key a restored KMS file is wrapped under (Kms)."""
+        if key is None:
             raise ValidationError("the KMS custodian key is a 32-byte AES-256 key")
         self._master = master
-        self.root, self._key, self.clock = Path(root), bytes(key), clock
+        self.root, self._key, self.clock = Path(root), WrappingKeys.of(key, custodian=True), clock
+        self._opened: dict[bytes, dict[str, Any]] = {}
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
 
     def export(self, kms: "Kms") -> str:
         now = self.clock()
         body = canonical_json({"taken_at": now, **kms.export_state()})
-        nonce = os.urandom(12)
         name = f"kms-custody-{int(now * 1000):015d}-{new_id('art')[-6:]}.bin"
-        fd = os.open(self.root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(nonce + AESGCM(self._key).encrypt(nonce, body, CUSTODY_AAD))
-            f.flush()
-            os.fsync(f.fileno())
+        self._write(name, self._key.seal(body))
         return name
+
+    def _write(self, name: str, sealed: bytes) -> None:
+        """The whole copy or none, also when the disk is full or the power goes (V-XE-04)."""
+        with self._alone():
+            tmp = self.root / f".{name}.tmp"
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                f.write(sealed)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.root / name)
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """The planes of all trials write here, one at a time. What a killed one left half written holds keys too: it goes first."""
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            for left in listing.entries(self.root, ".kms-custody-*.tmp"):
+                left.unlink()
+            yield
+        finally:
+            os.close(fd)
 
     def _open(self, name: str) -> dict[str, Any]:
         if not name or "/" in name or not name.startswith("kms-custody-"):
             raise ValidationError(f"not a KMS custodian backup name: {name!r}")
         raw = (self.root / name).read_bytes()
-        try:
-            return json.loads(AESGCM(self._key).decrypt(raw[:12], raw[12:], CUSTODY_AAD))
-        except Exception as e:  # noqa: BLE001 - wrong key or tampered backup: refuse
-            raise PolicyDenied(f"KMS custodian backup {name} does not decrypt with the custodian key") from e
+        at = hashlib.sha256(raw).digest()                                # the copy as it is now; its content is kept by these very bytes
+        if at not in self._opened:
+            try:
+                body = json.loads(self._key.open(raw))
+            except (PolicyDenied, ValueError) as e:                      # wrong key or tampered backup; a holder that is away is no verdict
+                raise PolicyDenied(f"KMS custodian backup {name} does not decrypt with the custodian key: {e}") from e
+            if len(self._opened) >= 64:
+                self._opened.clear()
+            self._opened[at] = body
+        return dict(self._opened[at])
 
     def backups(self) -> list[str]:
         """Oldest first; two taken in the same millisecond in the order they were written."""
-        return [p.name for p in sorted(self.root.glob("kms-custody-*.bin"),
+        return [p.name for p in sorted(listing.entries(self.root, "kms-custody-*.bin"),
                                        key=lambda p: (p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.name))]
+
+    def _sweep(self) -> None:
+        if self.root.is_dir():
+            with self._alone():
+                pass
+
+    def readable(self) -> Iterator[str]:
+        """The copies that open, newest first. A damaged one is named by `unreadable` and keeps nobody from the others (V-XE-04)."""
+        for name in reversed(self.backups()):
+            try:
+                self._open(name)
+            except (PolicyDenied, OSError, ValueError):
+                continue
+            yield name
 
     def content_keys(self, name: str) -> set[str]:
         """The records of the content keys this custodian copy holds."""
@@ -663,13 +726,15 @@ class KmsCustody:
         kms.import_state(self._open(name))
         return kms
 
+    def older_than(self, cutoff: float) -> list[str]:
+        return [n for n in self.readable() if self._open(n)["taken_at"] < cutoff]
+
     def rotate(self, window_s: float, kms: "Kms | None" = None) -> int:
         """Delete the copies older than the window. When one of them alone holds the key of a project that `kms` still has (another
         plane's, on another clock), a new copy is taken first: its backups and shipped events need it (V-SA-03)."""
-        cutoff = self.clock() - window_s
-        old = [n for n in self.backups() if self._open(n)["taken_at"] < cutoff]
+        old = self.older_than(self.clock() - window_s)
         if old and kms is not None:
-            kept = set().union(*(self.content_keys(n) for n in self.backups() if n not in old))
+            kept = set().union(*(self.content_keys(n) for n in self.readable() if n not in old))
             if set().union(*(self.content_keys(n) for n in old)) & kms.content_keys() - kept:
                 self.export(kms)
         for name in old:
@@ -677,7 +742,7 @@ class KmsCustody:
         return len(old)
 
     def backups_containing(self, record: str) -> int:
-        return sum(1 for name in self.backups() if any(e[0] == record for e in self._open(name)["dek"]))
+        return sum(1 for name in self.readable() if any(e[0] == record for e in self._open(name)["dek"]))
 
     def unreadable(self) -> list[str]:
         """Custodian files that do not open with the custodian key (garbage, truncated, another key): they cannot be
@@ -696,6 +761,7 @@ class KmsCustody:
         Checkpoint 23 fix Fpolicy-04: a file that does not open is skipped (never stops the purge of the others) and
         listed by `unreadable()`."""
         n = 0
+        self._sweep()
         for name in self.backups():
             try:
                 body = self._open(name)
@@ -714,6 +780,7 @@ class KmsCustody:
     def purge_record(self, record: str) -> int:
         """SEC-01: remove one destroyed data key from every custodian copy that opens, and note there that it was destroyed."""
         n = 0
+        self._sweep()
         for name in self.backups():
             try:
                 body = self._open(name)
@@ -729,14 +796,17 @@ class KmsCustody:
 
     def _rewrite(self, name: str, body: Mapping[str, Any]) -> None:
         """Replace a copy's content under the custodian key, atomically."""
-        nonce = os.urandom(12)
-        tmp = self.root / f".{name}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(nonce + AESGCM(self._key).encrypt(nonce, canonical_json(dict(body)), CUSTODY_AAD))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.root / name)
+        self._write(name, self._key.seal(canonical_json(dict(body))))
+
+    def update(self, kms: "Kms") -> int:
+        """Owner choice A: wrap the project keys in the copies from before, once, with the key files at hand. Returns how many."""
+        n = 0
+        for name in [*self.readable()]:
+            body = self._open(name)
+            if not body.get(WRAPPED):
+                self._rewrite(name, {**body, "master": True, WRAPPED: True, "kek": [[p, kms._from_copy(body, p, k).hex()] for p, k in body["kek"]]})
+                n += 1
+        return n
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1088,10 @@ class ProtectedStore:
         return [{"proof": json.loads(b), "envelope": json.loads(e)} for b, e in self._c.execute(
             "SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id ORDER BY b.id")]
 
+    def any_due(self) -> bool:
+        return any(self.of_this_log(p) for (p,) in self._c.execute("SELECT project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
+                                                                    (self.clock(),)).fetchall())
+
     def retention_job(self, *, signer: Any) -> list[dict[str, Any]]:
         out = self.complete_pending(signer=signer)          # an interrupted deletion gets its proof first
         now = self.clock()
@@ -1080,11 +1154,13 @@ def restored_sample_problems(kms: "Kms", data_file: str | os.PathLike, *, live: 
     """cp22 Fpolicy-08: decrypt up to `sample` ACTIVE records of a RESTORED protected data file with the KMS's data
     keys and compare each with its recorded plaintext digest. A record without a key is expected only when the live
     store deleted or shredded it since the backup; a key missing for a record the live store still holds (a lost or
-    unbacked KMS), or a record that does not decrypt to its digest, is a problem."""
+    unbacked KMS), or a record that does not decrypt to its digest, is a problem. The volume is shared by all trials: the records of a
+    project that this process's key session is not for are left to that project's own drill."""
     c = sqlite3.connect(f"file:{os.fspath(data_file)}?mode=ro", uri=True)
     try:
-        rows = c.execute("SELECT id, project, class, nonce, ct, digest FROM rec WHERE status='ACTIVE' "
-                         "ORDER BY created DESC LIMIT ?", (int(sample),)).fetchall()
+        mine = [p for (p,) in c.execute("SELECT DISTINCT project FROM rec WHERE status='ACTIVE'") if kms.serves(p)]
+        rows = c.execute("SELECT id, project, class, nonce, ct, digest FROM rec WHERE status='ACTIVE' AND project IN "
+                         "(SELECT value FROM json_each(?)) ORDER BY created DESC LIMIT ?", (json.dumps(mine), int(sample))).fetchall()
     finally:
         c.close()
     problems: list[str] = []

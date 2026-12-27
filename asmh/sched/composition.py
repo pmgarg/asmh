@@ -48,7 +48,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import ArtifactType, build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
-from asmh.core.api import (ACCOUNTING_HOLD, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (ACCOUNTING_HOLD, listing, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -743,7 +743,7 @@ def restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list[
     from asmh.security.api import KeyUnavailable
     out: list[str] = []
     held: dict[str, set[str]] = {}
-    for f in sorted((clean / "trees" / "evidence").glob("*.sqlite")):
+    for f in listing.entries(clean / "trees" / "evidence", "*.sqlite"):
         pid = f.stem
         if not cipher.readable(pid):
             continue
@@ -769,7 +769,8 @@ def restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list[
         if missing and cipher.readable(pid):
             out.append(f"the restored state of {pid} names {len(missing)} evidence records that the backup does not hold: "
                        f"{', '.join(missing[:3])}")
-    objects = [f for f in (clean / "trees" / "artifacts").glob("prj_*/??/*") if f.suffix not in (".class", ".expired")]
+    objects = [f for f in listing.entries(clean / "trees" / "artifacts", "prj_*", "??", "*")
+               if f.suffix not in (".class", ".expired") and not f.name.startswith(".")]
     for f in sorted(objects, key=lambda p: p.stat().st_mtime_ns, reverse=True)[:sample]:
         root = f.parent.parent
         if cipher.readable(root.name):
@@ -1189,10 +1190,12 @@ class ControlPlane:
                                 other_stores: Mapping[str, Any] | None = None,
                                 retention_days: Mapping[tuple[str, str], int] | None = None,
                                 kms_backup_window_s: float = 7 * 86400.0,
-                                kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
-                                kms_master_key: bytes | None = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
+                                kms_custody_root: Any = None, kms_custodian_key: Any = None,
+                                kms_master_key: Any = None, evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
                                 logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
-                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None) -> Any:
+                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None,
+                                content_clock: Callable[[], float] | None = None,
+                                clock_check: Callable[[], str | None] | None = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
@@ -1218,7 +1221,18 @@ class ControlPlane:
 
         Checkpoint 23 fix wave 2: the gate applies to every store built with the plane's cipher (artifact, evidence,
         sealed log) and reads only a result computed with the COMPOSED encryption check (`encryption_status`, default
-        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in."""
+        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in.
+
+        V-WB-01: `content_clock` (epoch seconds) is the machine's time where the plane keeps a time of its own (a trial's stands still
+        between its processes, so that its deadline does). Everything about retention counts in it and in nothing else (owner choice G of
+        27 December 2026): the day content is sealed under, when a period is over, how old a key copy is, when the daily job is due. So a
+        trial's own job and the standing job of the deployment never disagree about a day.
+
+        Owner choice A of 27 December 2026: `kms_custodian_key` and `kms_master_key` are the two keys (32 bytes each) or, both, the port to
+        the service that holds them (asmh.security.api RemoteWrappingKeys), so that this process never has them.
+
+        V-XE-03: `clock_check` says why the machine's time may not be believed, or None. While it does, nothing whose period is over is
+        destroyed, no old key copy either, and the job is FAILED with that reason."""
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
@@ -1230,7 +1244,8 @@ class ControlPlane:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
         custody = None
-        if kms_master_key is not None and kms_master_key == kms_custodian_key:
+        now_ts = self.clock.ts if content_clock is None else lambda: float(content_clock())
+        if isinstance(kms_master_key, (bytes, bytearray)) and kms_master_key == kms_custodian_key:
             raise PolicyDenied("the KMS master key and the custodian key are two keys (one copy must not open both)")
         if (kms_custody_root is None) != (kms_custodian_key is None):
             raise ValidationError("the KMS custodian target needs both its root and the custodian's key")
@@ -1246,10 +1261,10 @@ class ControlPlane:
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o700)
         if kms_custody_root is not None:
-            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts, master=kms_master_key)
+            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=now_ts, master=kms_master_key)
             custody.require_same_binding(root / "kms.sqlite")            # V-SB-08
-        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s, master=kms_master_key)
-        kms.custody = custody
+        kms = Kms(root / "kms.sqlite", clock=now_ts, backup_window_s=kms_backup_window_s, master=kms_master_key)
+        kms.custody, kms.clock_check = custody, clock_check
         # cp23 B1 (Fpolicy-05 owner decision 2026-12-18): per-project envelope encryption at the content boundary:
         # one content key per project in this KMS; the state store seals every new event payload and projection data
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
@@ -1262,7 +1277,7 @@ class ControlPlane:
             pid = e.get("project") or e.get("project_id")
             if sealed_log is not None and isinstance(pid, str) and cipher.readable(pid):
                 sealed_log.append(pid, dict(e))           # the content of the event: sealed under its project's key
-        store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
+        store = ProtectedStore(root / "protected.sqlite", kms, clock=now_ts, retention_days=retention_days,
                                log=lifecycle_log)
         restored_kms: dict[tuple[str, str], Any] = {}
 
@@ -1822,8 +1837,15 @@ class ControlPlane:
             raise RetentionIncomplete("nothing was deleted: a signed legal hold waits in the inbox and could not be applied: " + "; ".join(waiting))
         out: dict[str, Any] = {}
         failures: list[Exception] = []
-        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("content", dp.expiry.run),
-                           ("retention", dp.lifecycle.run)):
+        why = dp.kms.clock_check() if dp.kms.clock_check is not None else None
+
+        def ended(step: Callable[[], Any], over: Callable[[], bool]) -> Any:
+            if why is not None and over():
+                from asmh.security.api import RetentionIncomplete
+                raise RetentionIncomplete(f"nothing was deleted: {why}")
+            return step()
+        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
+                           ("retention", lambda: ended(dp.lifecycle.run, dp.store.any_due))):
             try:
                 out[name] = step()
             except Exception as e:  # noqa: BLE001 - no step depends on another one; re-raised below
@@ -1852,14 +1874,14 @@ class ControlPlane:
                 known[key] = (project in shredded or dp.cipher.expired(project, scope)
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
-        return overdue(dp.expiry.items(), days=dp.store._days, now=self.clock.ts(), last=dp.expiry.last(), kept=kept)
+        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(), kept=kept)
 
     def kept_in_use(self) -> list[dict[str, Any]]:
         """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project
         and class (reported by the standing job and in the owner's status; no failure)."""
         from asmh.security.api import in_use_beyond
         dp = self._require_dp()
-        return in_use_beyond(dp.expiry.items(), days=dp.store._days, now=self.clock.ts(), last=dp.expiry.last(), gone=dp.cipher.expired)
+        return in_use_beyond(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(), gone=dp.cipher.expired)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log
@@ -1929,6 +1951,7 @@ class ControlPlane:
             out.append("no backup schedule is composed (NFR-PR-07)")
         else:
             out += dp.backups.shipping_problems()          # SEC-07: the events only the data volume holds
+            out += [f"backup {b}: its manifest does not read, so it can restore nothing (owner action: remove it)" for b in dp.backups.damaged()]
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")
@@ -1980,7 +2003,7 @@ class ControlPlane:
                            f"new store is required)")
         ev_files = [p for p in dict(dp.other_stores).values() if p is not None]
         if dp.roots.get("evidence") is not None and Path(dp.roots["evidence"]).is_dir():
-            ev_files += sorted(Path(dp.roots["evidence"]).glob("*.sqlite"))
+            ev_files += listing.entries(dp.roots["evidence"], "*.sqlite")
         for f in ev_files:
             try:
                 c = sqlite3.connect(f"file:{os.fspath(f)}?mode=ro", uri=True)
@@ -1998,7 +2021,7 @@ class ControlPlane:
                 out.append(f"evidence store {os.fspath(f)}: {bad} rows are not sealed per project")
         if self.protected_root is not None and Path(self.protected_root).is_dir():      # SEC-03
             from asmh.verify.api import unsealed_content
-            for f in sorted(Path(self.protected_root).glob("*.protected-tests.sqlite")):
+            for f in listing.entries(self.protected_root, "*.protected-tests.sqlite"):
                 try:
                     n = unsealed_content(f)
                 except sqlite3.Error as e:
@@ -2055,7 +2078,7 @@ class ControlPlane:
                            f"key loss; recover the KMS from its custodian backup")
         out += dp.expiry.problems()
         for (project, scope), kids in sorted(self._sealed_kids().items(), key=str):
-            if project in shredded or dp.cipher.expired(project, scope):
+            if project in shredded or dp.cipher.expired(project, scope) or (scope and dp.expiry.ended_by_another(project, scope)):
                 continue
             for kid in kids:
                 if not dp.kms.has_content_key(project, kid, scope):
@@ -3925,7 +3948,9 @@ class ControlPlane:
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
-        jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts,
+        dp = self._data_protection
+        clock = dp.cipher.today if dp is not None and project_id == dp.project else self.clock.ts
+        jobs = MaintenanceJobs(self.engine, project_id, clock=clock,
                                on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec),
                                on_recovered=lambda name, rec: self._maintenance_recovered(project_id, name, rec))
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
@@ -3979,7 +4004,6 @@ class ControlPlane:
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
-        dp = self._data_protection
         if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
             # checkpoint 23 fix: an interrupted project shred is completed first (Fpolicy-04), and the data-
             # protection status the sensitive-class gate reads is refreshed (Fpolicy-08)
