@@ -36,15 +36,18 @@ audit events of its process) the candidate's process answers, as it answers ever
 """
 from __future__ import annotations
 
+import io
 import json
+import math
 import os
 import re
-import io
 import secrets
 import shutil
 import subprocess
 import sys
 import tarfile
+import threading
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,10 +126,15 @@ def _real_dirs(root: Path) -> list[Path]:
     return out
 
 
-def _container(flags, mounts: list[str], argv: list[str], task: TaskPackage, stdin: bytes | None = None, **env):
-    """One run in a grader container, which is gone when this returns, also after a timeout."""
+def run_limit(task: TaskPackage) -> int:
+    return int(task.run["timeout_s"]) + 60
+
+
+def _container(flags, mounts: list[str], argv: list[str], task: TaskPackage, stdin: bytes | None = None, *,
+               within: float | None = None, **env):
+    """One run in a grader container, which is gone when this returns, also after a timeout. `within`: another limit than the task's."""
     require_grader()
-    limit = int(task.run["timeout_s"]) + 60
+    limit = run_limit(task) if within is None else math.ceil(within)
     name = f"asmh-grader-{secrets.token_hex(8)}"
     host = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
     cmd = ["docker", "run", "-i", "--name", name, *flags, *mounts, "-w", "/ws",
@@ -142,7 +150,8 @@ PYTEST_ARGS = ("-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
 
 
 def _run_separate(task: TaskPackage, ws: Path, out: Path, tests: Path, targets: list[str], *, own_config: bool = False,
-                  asks: int | None = None, seconds: int | None = None, leave: Iterable[str] = (), sealed: bool = False) -> ET.Element | None:
+                  asks: int | None = None, seconds: int | None = None, leave: Iterable[str] = (), sealed: bool = False,
+                  within: float | None = None) -> ET.Element | None:
     """Run `targets` of the directory `tests` with the candidate `ws` in another process (separate_grader.py). The report, or None when
     the run made none; :class:`TimedOut` when it did not end in time, or wrote or used too much. `own_config`: the tests come with their conftest files, of the controller's tree. `sealed`: the kernel ends the candidate's process
     when it starts a program, opens a connection or writes a file. No conftest file above the tests' own directory is read (V-UC-02, 03)."""
@@ -160,7 +169,7 @@ def _run_separate(task: TaskPackage, ws: Path, out: Path, tests: Path, targets: 
     mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out", *(x for n, p in SEPARATE_FILES.items() for x in ("-v", f"{p}:/grader/{n}:ro"))]
     try:
         r = _container(SEPARATE_FLAGS, mounts, ["python", "-P", "-s", "/grader/separate_grader.py", ":".join(
-            task.run.get("pythonpath", ["."])), *args], task, packed.getvalue(), **{k: str(v) for k, v in
+            task.run.get("pythonpath", ["."])), *args], task, packed.getvalue(), within=within, **{k: str(v) for k, v in
                             (("ASMH_MAX_ASKS", asks), ("ASMH_MAX_SECONDS", seconds), ("ASMH_SEALED", int(sealed))) if v})
     except subprocess.TimeoutExpired:
         raise TimedOut from None
@@ -411,7 +420,9 @@ def _original_names(task: TaskPackage, start: Path, targets: tuple[str, ...]) ->
     """(the tests that `targets` hold on the start state, those of them that pass there and on the reference): measured once, on the
     controller's trees."""
     key = (task_digest(task), targets)
-    if key not in _NAMES:
+    with _MEASURING:
+        if key in _NAMES:
+            return _NAMES[key]
         with workdirs.held("states") as tmp:
             ref = Path(tmp) / "R"
             shutil.copytree(start, ref, symlinks=True)
@@ -420,6 +431,8 @@ def _original_names(task: TaskPackage, start: Path, targets: tuple[str, ...]) ->
             _with_original_tests(ref, start, list(targets), Path(tmp) / "with")
             before = _beside(start, task, targets=list(targets))[1]
             after = _beside(Path(tmp) / "with", task, targets=list(targets))[1]
+        if not before:
+            raise GraderUnavailable(f"the repository's tests on the start state of {task.id} gave no result")
         _NAMES[key] = frozenset(before), frozenset(t for t, o in before.items() if o == "passed" and after.get(t) == "passed")
     return _NAMES[key]
 
@@ -449,9 +462,9 @@ def _copy_tests(source: Path, tests: Path, targets: list[str]) -> None:
 
 
 def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[str], seconds: int = REPO_TEST_S, *,
-                leave: Iterable[str] = ()) -> dict[str, str] | None:
+                leave: Iterable[str] = (), within: float | None = None) -> dict[str, str] | None:
     """test node -> outcome of the test files `targets` of the controller's tree `source`, separated from the code of `workspace`;
-    None when the run ended without a report. `stalled`: the test did not end in `seconds`. `leave`: tests that are not run."""
+    None when the run ended without a report, {} when it did not end `within` its time. `stalled`: the test did not end in `seconds`. `leave`: tests that are not run."""
     with workdirs.held("repo") as tmp:
         ws, out, tests = Path(tmp) / "ws", Path(tmp) / "out", Path(tmp) / "tests"
         shutil.copytree(workspace, ws, symlinks=True)
@@ -460,7 +473,8 @@ def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[
         _copy_tests(source, tests, targets)
         _canary_dir(Path(tmp) / "place", ws)
         try:
-            report = _run_separate(task, ws, out, tests, targets, own_config=True, asks=REPO_TEST_ASKS, seconds=seconds, leave=leave)
+            report = _run_separate(task, ws, out, tests, targets, own_config=True, asks=REPO_TEST_ASKS, seconds=seconds, leave=leave,
+                                   within=within)
         except TimedOut:
             return {}
         if report is None:
@@ -475,14 +489,26 @@ def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[
 
 STALLED = r"refused in the test process: more than [\d.]+ seconds in one test"      # separate_grader.Tests.late
 _JUDGED: dict[tuple, tuple[frozenset[str], frozenset[str]]] = {}
+_TOOK: dict[tuple, float] = {}       # and how long the slowest of these runs took here
+_MEASURING = threading.RLock()       # trials at once ask for the same: measured once, and not beside each other
 
 
 def _judged_from_outside(task: TaskPackage, start: Path, targets: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
     """(The original repository tests that say something about a candidate from outside, those that are not to be run): the first pass,
     separated, on the start state (twice) and on the reference, and do not pass where there is no product at all. The second do not end
-    there and could take the others with them (V-UC-04). Measured once, on the controller's trees only."""
+    there and could take the others with them (V-UC-04). Measured once, on the controller's trees only, with REPO_TEST_SLACK times the
+    usual limit: a slow machine takes longer, it does not have fewer tests."""
     key = (task_digest(task), targets)
-    if key not in _JUDGED:
+
+    def run(tree):
+        at = time.monotonic()
+        got = _repo_tests(tree, task, start, list(targets), leave=leave, within=REPO_TEST_SLACK * run_limit(task))
+        if tree is not nothing:
+            _TOOK[key] = max(_TOOK.get(key, 0.0), time.monotonic() - at)
+        return got
+    with _MEASURING:
+        if key in _JUDGED:
+            return _JUDGED[key]
         with workdirs.held("states") as tmp:
             ref, nothing = Path(tmp) / "R", Path(tmp) / "nothing"
             nothing.mkdir()
@@ -491,14 +517,15 @@ def _judged_from_outside(task: TaskPackage, start: Path, targets: tuple[str, ...
                 apply_solution(task, n, ref)
             leave: set[str] = set()
             while True:
-                clean = _repo_tests(start, task, start, list(targets), leave=leave)
+                clean = run(start)
                 stalled = {t for t, o in (clean or {}).items() if o == "stalled"} - leave
                 if not stalled:
                     break
                 leave |= stalled                      # at least one test less each time
-            runs = [clean, *(_repo_tests(tree, task, start, list(targets), leave=leave) for tree in (start, ref, nothing))]
-            if None in runs:                          # trees of the controller's: measured again next time, never taken for "no such tests"
-                raise GraderUnavailable("the separated run of the repository's tests on the controller's trees left no report")
+            runs = [clean, *(run(tree) for tree in (start, ref, nothing))]
+            if None in runs or not all(runs[:3]):     # the controller's trees: measured again next time, never taken for "no such tests"
+                raise GraderUnavailable("the separated run of the repository's tests on the controller's trees left no report, "
+                                       f"or did not end in {REPO_TEST_SLACK * run_limit(task)} s")
             first, *more, empty = runs
         _JUDGED[key] = (frozenset(t for t, o in first.items() if o == "passed" and all(r.get(t) == "passed" for r in more)
                                   and empty.get(t) != "passed"), frozenset(leave))
@@ -509,8 +536,18 @@ def run_repo_tests(workspace: Path, task: TaskPackage, start: Path, targets: lis
     """Of the original repository tests `targets` (files of the controller's start state) that can be judged from outside, how many pass
     on `workspace`. `judged` 0: this task has none. See `repo_integration` for what that establishes."""
     judged, leave = _judged_from_outside(task, Path(start), tuple(targets)) if targets else (frozenset(), frozenset())
-    got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK, leave=leave) if judged else None) or {}
+    within = max(run_limit(task), REPO_TEST_SLACK * _TOOK.get((task_digest(task), tuple(targets)), 0.0))
+    got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK, leave=leave, within=within) if judged else None) or {}
     return {"judged": len(judged), "passed": sum(got.get(t) == "passed" for t in judged)}
+
+
+def measure_original_tests(task: TaskPackage, start: Path, targets: list[str]) -> float:
+    """What `repo_integration` needs to know of the controller's own trees, measured before a candidate is paid for; the seconds that the
+    slowest run took. GraderUnavailable when this machine cannot."""
+    if targets:
+        _original_names(task, Path(start), tuple(targets))
+        _judged_from_outside(task, Path(start), tuple(targets))
+    return _TOOK.get((task_digest(task), tuple(targets)), 0.0)
 
 
 def _as_reported(node: str) -> str:

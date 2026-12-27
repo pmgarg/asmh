@@ -182,7 +182,7 @@ def test_a_program_that_signs_when_no_trial_runs_shows_in_the_next_trials_count(
 
 def test_the_separation_is_real_here_but_for_the_ways_to_root(host):
     _, runner = host
-    got = _says(runner("zones.root_ways = lambda: []\nzones._writable = (lambda real: lambda p, what: real(p, what) if str(p).startswith(top) "
+    got = _says(runner("zones.root_ways = zones.lost_limits = lambda: []\nzones._writable = (lambda real: lambda p, what: real(p, what) if str(p).startswith(top) "
                        "else [])(zones._writable)\nprint(json.dumps(zones.separation_problems(top + '/zones.json')))"))
     # /tmp of this test is sticky but root's, as the custody directory is
     assert got == [], got
