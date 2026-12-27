@@ -49,6 +49,8 @@ def _person(code: str, seen: list):
             return "EACH" if asked < FAILS else "PASS read it against the request"
         if "UNVERIFIABLE" in text:
             return FAILED if fresh else "PASS read it against the request"
+        if "security-relevant?" in text:
+            return "OK"
         return "PASS the page says it" if "Type PASS or FAIL" in text else ""
 
     def confirm(summary: str) -> str:
@@ -254,6 +256,18 @@ def test_the_requirement_questions_cover_every_item():
     # an answer that is not taken says why, instead of the same question again (the owner met that on 2026-12-25)
     assert asked[0].startswith("\n") and "Not taken: add what you checked" in asked[1]
     assert "Not taken: start with PASS, FAIL or UNVERIFIABLE" in asked[4] and "Not taken: leave out the = sign" in asked[6]
+
+
+def test_the_owner_sees_and_corrects_whether_a_requirement_is_security_relevant():
+    """CR-0084: the signature covers these answers, so the round shows them and takes a correction; what is certain stays."""
+    packet = {"requirements": [{"id": "req_1", "title": "Own lists"}, {"id": "req_2", "title": "Sign in"}],
+              "security": [{"requirement": "req_1", "relevant": False, "why": "no sign of it", "fixed": False},
+                           {"requirement": "req_2", "relevant": True, "why": "HTTP 401", "fixed": True}]}
+    said, asked = iter(["", "req_1 maybe", "req_2 NO it is not", "req_9 YES x", "req_1 YES each person sees one list: theirs", "ok"]), []
+    assert O._security_answers(packet, lambda t: (asked.append(t), next(said))[1]) == ["req_1=yes:each person sees one list: theirs"]
+    assert "NO  req_1 Own lists: no sign of it" in asked[0] and "YES req_2 Sign in: HTTP 401" in asked[0]
+    assert all("Not taken" in t for t in asked[1:5]) and "YES req_1 Own lists: each person sees one list: theirs (your answer)" in asked[5]
+    assert O._security_answers({"requirements": []}, None) == []
 
 
 def test_every_attended_paid_run_waits_and_changes_nothing_else(monkeypatch):

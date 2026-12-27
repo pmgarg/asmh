@@ -266,6 +266,7 @@ def _models_in_force(view: Any, project_id: str) -> list[Mapping]:
 def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | None, interfaces: Any = ()) -> tuple[bool, str]:
     """LLD C13.4 "security-relevant change" (level 3) of the committed records: (whether verifying `criteria` is one, why or why
     not); the plan carries the sentence into the attempt's record. The rule is asmh/verify/security_relevance.py (VER-06)."""
+    from asmh.req.api import security_answer
     from asmh.verify.security_relevance import relevance
     reqs: dict[str, Mapping] = {}
     parents: dict[str, Mapping] = {}
@@ -278,7 +279,8 @@ def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | 
         up = view.projection("requirement", str((ref or {}).get("id") if isinstance(ref, Mapping) else ref or ""))
         if up is not None and up.data.get("project_id") == project_id:
             parents[rid] = thaw(up.data)
-    return relevance(reqs, criteria or (), comp=comp, models=_models_in_force(view, project_id), interfaces=interfaces, parents=parents)
+    answers = {rid: security_answer(view, project_id, rid, d) for rid, d in reqs.items()}
+    return relevance(reqs, criteria or (), comp=comp, models=_models_in_force(view, project_id), answers=answers, interfaces=interfaces, parents=parents)
 
 
 def start_commit(engine: Any, task_id: str, project_id: str, candidate: str) -> str | None:

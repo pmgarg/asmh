@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound, one_person,
+from asmh.core.api import (AsmhError, DISABLED, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -361,9 +361,6 @@ class Directory:
 SOD_UNKNOWN = "the record does not name its requester and authors: separation of duties cannot be checked (fail closed)"
 
 
-PRINCIPAL_KINDS = ("human", "agent_role", "service")
-
-
 def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
     """Everyone separation of duties excludes: the requester (`created_by.id`) and every listed author. None when the
     record lacks either (review P01 sweep: a missing authority field is never read as "nobody"). An author written with
@@ -377,10 +374,8 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
 
 
 def _people(ids: Iterable[str]) -> frozenset[str]:
-    """The ids as people are compared (`one_person`): as given and as the directory writes them, `human:<id>` (a trace's writing) is <id>
-    (SEC-12)."""
-    bare = lambda i: i.partition(":")[2] if i.partition(":")[0] in PRINCIPAL_KINDS else i                      # noqa: E731
-    return frozenset(one_person(x) for i in ids for x in (i, bare(i)))
+    """The people behind the ids, asked with `one_person(id) in ...`: `human:<id>` (a trace's writing) is <id> (SEC-12), "Olivia " is "olivia"."""
+    return frozenset(map(one_person, ids))
 
 
 @dataclass

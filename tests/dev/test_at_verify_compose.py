@@ -147,7 +147,10 @@ def _make_nfr(s, target="p95 response time <= 200 ms", characteristic="performan
         d = thaw(pr.data)
         d.update(kind="NON_FUNCTIONAL", quality_characteristic=characteristic, target=target)
         from dataclasses import replace
+
+        from tests.dev.test_verify_build_jobs import _reviewed
         u.projections.put(replace(pr, data=d))
+        _reviewed(u, s.rid)
 
 
 def _risk(s, key="R-TENANT", likelihood="HIGH", impact="HIGH"):

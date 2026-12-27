@@ -418,6 +418,20 @@ class ProtectedTestStore:
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
 
+    def requirement_version_problems(self, versions: Mapping[str, int], handles: Iterable[str] | None = None) -> list[str]:
+        """Why evidence may not name these requirement versions (V-YAA-02: the caller's number was compared with itself). A test shows a
+        requirement at the version it was admitted for, or reviewed again for. ``handles``: the tests that ran; None: every test in force."""
+        out = {f"requirement {r} is at version {now}, not {v}" for r, v in versions.items() if (now := self.current_requirement_version(r, v)) != v}
+        for h in self._tests if handles is None else handles:
+            e = self._tests.get(h)
+            if e is None or handles is None and e.stale:
+                continue
+            r = e.record["requirement"]
+            of = r["version"] if e.stale else self.current_requirement_version(r["id"], r["version"])
+            if versions.get(r["id"], of) != of:
+                out.add(f"the protected tests of requirement {r['id']} are of its version {of}, not {versions[r['id']]}")
+        return sorted(out)
+
     def review_binding_problems(self, handle: str, approval: Mapping) -> list[str]:
         """Empty when `approval` binds exactly this test now (body digest + requirement at its current version)."""
         from asmh.gates.api import CurrentVersions, binding_problems

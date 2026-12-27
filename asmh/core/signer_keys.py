@@ -41,10 +41,10 @@ def key_counts(entry: Mapping[str, Any], now: datetime | None = None) -> bool:
 
 
 def one_person(identity: Any) -> str:
-    """The identity as it is compared between roles: "Olivia ", "olivia", "OLI VIA" and one with characters nobody sees are one person.
-    "" when nothing that can be seen is left: nobody."""
+    """The identity as it is compared between roles: "Olivia ", "olivia", "OLI VIA", "human:olivia" (a trace's writing) and one with
+    characters nobody sees are one person. Every such comparison goes through this function or :func:`named_in`. "" when nothing that can be seen is left: nobody."""
     seen = "".join(c for c in unicodedata.normalize("NFKC", str(identity)) if not _unseen(c))
-    return unicodedata.normalize("NFKC", seen.casefold())
+    return unicodedata.normalize("NFKC", seen.casefold()).removeprefix("human:")
 
 
 def _unseen(c: str) -> bool:
@@ -68,8 +68,9 @@ def check_name(value: Any, what: str) -> None:
 
 
 def named_in(identity: Any, people: Iterable[Any]) -> bool:
-    """Whether ``identity`` is one of ``people``: for "the author never approves it"."""
-    return one_person(identity) in {one_person(p) for p in people}
+    """Whether ``identity`` is one of ``people`` under any spelling. Who is not named (None, "", spaces) is nobody."""
+    who = one_person(identity) if identity is not None else ""
+    return bool(who) and who in {one_person(p) for p in people if p is not None}
 
 
 __all__ = ["check_expiry", "check_name", "expired", "key_counts", "named_in", "one_person", "utc_of"]
