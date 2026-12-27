@@ -66,7 +66,7 @@ from tests.dev import test_integration_flow as F  # noqa: E402
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401,E402 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Evidence  # noqa: E402
 from tests.dev.test_pi_composed import pi_image  # noqa: F401,E402 (fixture)
-from tests.dev.trial_accounting import CONTEXT_MANAGEMENT, earlier_generations, provider_total  # noqa: E402
+from tests.dev.trial_accounting import CONTEXT_MANAGEMENT, earlier_figures, earlier_generations, provider_total  # noqa: E402
 
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
@@ -1216,6 +1216,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         channel = requirement_review(report, state)
         agent_side = plane(allowance, trial_budget, gateways)
         broker = (agent_side.get("real_model") or {}).get("broker")
+        if broker is not None:
+            PC.require_whole_books(broker, earlier_figures(report.get("earlier_generations")))
         admission = _data_admission(report, state, channel, owner_only=paid(agent_side) or data_protection_required, acceptance=acceptance)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost

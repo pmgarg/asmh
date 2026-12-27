@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -560,6 +562,32 @@ def test_a_store_whose_period_ended_is_no_loss(svc):
     _ledgered(svc.now, prj)
     svc.restart()
     assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")
+
+
+def test_a_store_whose_process_was_killed_in_a_write_is_read_again(svc):
+    """V-TBB-03: with the journal of an unfinished write beside it, a read-only connection cannot open the file, and every later session of the
+    project was refused with "attempt to write a readonly database"."""
+    from asmh.verify.protected_persist import access_entries, stored_content
+    prj = new_id("prj")
+    _ledgered(svc.now, prj)
+    svc.restart()
+    stores = svc.now.state / "stores"
+    file = store_path(stores, prj)
+    before, uses = stored_content(file), access_entries(stores, prj)
+    kill = ("import os, signal, sqlite3, sys; c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('PRAGMA journal_mode=DELETE'); "
+            "c.execute('PRAGMA cache_size=1'); c.execute('BEGIN IMMEDIATE'); c.execute('CREATE TABLE big (x)'); "
+            "[c.execute('INSERT INTO big VALUES (randomblob(4000))') for _ in range(200)]; os.kill(os.getpid(), signal.SIGKILL)")
+
+    def killed():
+        assert subprocess.run([sys.executable, "-c", kill, str(file)]).returncode == -9 and file.with_name(f"{file.name}-journal").stat().st_size
+    killed()
+    assert stored_content(file) == before
+    killed()
+    assert access_entries(stores, prj) == uses
+    killed()
+    assert svc.look(prj).holdings()["items"]
+    killed()
+    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")) == 1
 
 
 @pytest.mark.parametrize("which", ["kms/kms.sqlite", "the key"])

@@ -38,10 +38,11 @@ import os
 import sqlite3
 import stat
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
+from urllib.parse import quote
 
 from asmh.core.api import (Conflict, PolicyDenied, ValidationError, audit_store_access, canonical_json,
                            prepare_state_dir)
@@ -79,9 +80,28 @@ def _json(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True).encode("utf-8")
 
 
+@contextmanager
+def _reading(path: str | os.PathLike) -> Iterator[sqlite3.Connection]:
+    """A read-only connection. V-TBB-03: a store whose process was killed in a write has a journal beside it that SQLite must roll back first,
+    which a read-only connection cannot; so the file is then opened for writing once, by its own user, and nothing else is done there."""
+    uri = f"file:{quote(os.fspath(path))}"
+    for again in (True, False):
+        with closing(sqlite3.connect(f"{uri}?mode=ro", uri=True)) as c:
+            try:
+                c.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            except sqlite3.OperationalError as x:
+                if not again or x.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
+                    raise
+            else:
+                yield c
+                return
+        with closing(sqlite3.connect(f"{uri}?mode=rw", uri=True)) as c:
+            c.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+
+
 def stored_content(path: str | os.PathLike) -> list[tuple[str, Any]]:
     """(test handle, stored value) of every content value of a protected test store file, as it lies there."""
-    with closing(sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)) as c:
+    with _reading(path) as c:
         rows = [(h, v) for h, *vs in c.execute("SELECT handle, record, body, authored_by FROM tests") for v in vs]
         rows += [r for t, col in (("disputes", "dispute"), ("notes", "notes")) for r in c.execute(f"SELECT handle, {col} FROM {t}")]
     return [(h, v) for h, v in rows if v is not None]
@@ -93,7 +113,7 @@ def access_entries(root: str | os.PathLike, project_id: str) -> int:
     n = 0
     for path in sorted(Path(root).glob(f"{store_path(root, project_id).name.split('.', 1)[0]}.*.sqlite")):
         try:
-            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as c:
+            with _reading(path) as c:
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'access_log'").fetchone():
                     n += c.execute("SELECT COUNT(*) FROM access_log").fetchone()[0]
         except sqlite3.DatabaseError as x:
