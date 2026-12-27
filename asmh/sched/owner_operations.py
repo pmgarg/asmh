@@ -67,7 +67,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, thaw
 
 RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
@@ -116,7 +116,6 @@ class OwnerOperations:
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
         """Apply every operation file of the project. Returns one line per file handled."""
-        from asmh.evals.api import move_aside, refuse_aside
         out: list[str] = []
         d = self.dir / project_id
         dp = getattr(self.cp, "data_protection", None)
@@ -124,30 +123,77 @@ class OwnerOperations:
         if plane:
             self._show_status(d)
         for f in sorted(d.glob("*.json")) if d.is_dir() else ():
-            if f.name == QUESTIONS_FILE:
-                continue
-            if f.is_symlink() or not f.is_file():
-                out.append(f"{f.name}: ignored: not a file")
-                continue
-            raw = f.read_bytes()
-            try:
-                rid = self.apply(project_id, _parse(raw))
-            except (PolicyDenied, ValidationError, NotFound) as e:
-                refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
-                out.append(f"{f.name}: refused: {e}"[:500])
-            except Unavailable as e:
-                log.warning("owner operation %s waits: %s", f.name, e)
-                out.append(f"{f.name}: waits: {e}"[:500])
-            except Exception as e:  # noqa: BLE001 - V-SB-02: one file never stops the owner's other files; it stays and is said
-                log.exception("owner operation %s failed", f.name)
-                out.append(f"{f.name}: waits: {type(e).__name__}: {e}"[:500])
-            else:
-                move_aside(f, raw, "applied")
-                out.append(f"{f.name}: applied ({rid})")
+            if f.name != QUESTIONS_FILE:
+                out.append(self._file(project_id, d, f)[1])
         if plane and out:
             self._show_status(d)
         self._show_questions(project_id, d)
         return out
+
+    def _file(self, project_id: str, d: Path, f: Path) -> tuple[bool, str]:
+        """Handle one operation file of the directory `d`: whether it still lies there, and the line that says what became of it."""
+        from asmh.evals.api import move_aside, refuse_aside
+        if f.is_symlink() or not f.is_file():
+            return True, f"{f.name}: ignored: not a file"
+        raw = f.read_bytes()
+        try:
+            rid = self.apply(project_id, _parse(raw))
+        except (PolicyDenied, ValidationError, NotFound) as e:
+            if self._late_hold(raw):
+                return True, f"{f.name}: waits: this legal hold is yours but {e}: sign it again, or take the file away"[:500]
+            refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
+            return False, f"{f.name}: refused: {e}"[:500]
+        except Unavailable as e:
+            log.warning("owner operation %s waits: %s", f.name, e)
+            return True, f"{f.name}: waits: {e}"[:500]
+        except Exception as e:  # noqa: BLE001 - V-SB-02: one file never stops the owner's other files; it stays and is said
+            log.exception("owner operation %s failed", f.name)
+            return True, f"{f.name}: waits: {type(e).__name__}: {e}"[:500]
+        move_aside(f, raw, "applied")
+        return False, f"{f.name}: applied ({rid})"
+
+    def take_holds(self) -> list[str]:
+        """V-UB-02: apply every legal hold that lies in the inbox, whichever project's directory it was put into (the signed record
+        names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
+        there unapplied: nothing may be destroyed until it is gone."""
+        dp, out = self.cp.data_protection, []
+        for f in sorted(self.dir.glob("prj_*/*.json")):
+            if f.name == QUESTIONS_FILE:
+                continue
+            try:
+                hold = _claims(_parse(f.read_bytes()))["capability"] == "LEGAL_HOLD"
+            except ValidationError:
+                hold = False                                # no operation at all: the owner's round refuses it with the reason
+            except OSError:
+                hold = True                                 # cannot be read, so nobody knows
+            if hold:
+                left, said = self._file(dp.project, f.parent, f)
+                if left:
+                    out.append(f"{f.parent.name}/{said}")
+        return out
+
+    def _late_hold(self, raw: bytes) -> bool:
+        """Whether the file is a legal hold the owner did sign, refused only because its hours are over (the machine was off) or not
+        begun (the clocks differ). It stays:
+        put aside, the content it is for would be destroyed next."""
+        from asmh.policy.api import envelope_digest, operation_claims, owner_operation_authorizer
+        try:
+            envelope = _parse(raw)
+            claim, trust = _claims(envelope), self.trust_of()
+            if (claim["capability"], claim["operation"]) != ("LEGAL_HOLD", "place") or trust is None or len(claim["projects"]) != 1:
+                return False
+            if any(r.get("authorization") == envelope_digest(envelope) for r in self.cp._security_rows("legal_hold", "legal hold")):
+                return False                                # applied before; only its file was left (a crash), or it is a copy
+            begins = datetime.fromisoformat(str(operation_claims(envelope)["granted_at"]).replace("Z", "+00:00"))
+            request = {k: claim[k] for k in ("capability", "operation", "target")} | {"project": claim["projects"][0]}
+            owner_operation_authorizer(trust, clock=lambda: begins)(envelope, request)
+        except (AsmhError, KeyError, TypeError, ValueError):
+            return False
+        try:
+            owner_operation_authorizer(trust, clock=self.now)(envelope, request)
+        except AsmhError:
+            return True
+        return False                                        # in force: it was refused for another reason (its plane, its scope)
 
     def _show_questions(self, project_id: str, d: Path) -> None:
         """What waits for an owner operation, for the owner's signing round: the agents' open questions, and the defect tickets a
@@ -220,6 +266,10 @@ class OwnerOperations:
         if dp is None or project_id != dp.project:
             raise PolicyDenied(f"{claim['capability']} is an operation of the plane: its file goes into the directory of "
                                f"the operations project{f' {dp.project}' if dp else ' (no data protection is composed)'}")
+        if claim["operation"] == "shred":            # V-UB-02: a hold the owner signed before it is applied first
+            waiting = self.take_holds()
+            if waiting:
+                raise Unavailable("a signed legal hold waits in the inbox: " + "; ".join(waiting))
         digest = envelope_digest(envelope)
         for rtype in ("project_key_status", "legal_hold"):
             for r in cp._security_rows(rtype, "owner operation"):

@@ -733,7 +733,7 @@ def _named_evidence(value: Any, under: bool = False) -> set[str]:
     return {value} if under and isinstance(value, str) and _EVIDENCE_ID.match(value) else set()
 
 
-def _restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list[str]:
+def restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list[str]:
     """SEC-02: whether the restored evidence and artifact stores are the ones the restored state needs. Every evidence id a
     readable project's restored records name is in that project's restored evidence store, and the newest evidence rows
     and artifact objects open with the RESTORED keys (an artifact to its own digest)."""
@@ -1318,7 +1318,7 @@ class ControlPlane:
             if custody is not None and not m.get("kms_custody"):
                 return ["no KMS custodian backup to restore the data keys from"]
             return (restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
-                    + _restored_tree_problems(Path(clean), restored_cipher(clean, m)))
+                    + restored_tree_problems(Path(clean), restored_cipher(clean, m)))
         # SEC-02 (NFR-PR-07 "state, event log and evidence"): the stores that hold one file per project or object
         trees = {"evidence": evidence_root, "artifacts": artifacts_root, "protected_tests": self.protected_root}
         backups = None
@@ -1587,7 +1587,9 @@ class ControlPlane:
             pid: {"prior": latest[pid]["_id"] if pid in latest else None,
                   "key": latest[pid]["status"] if pid in latest else "ACTIVE",
                   "legal_holds": [h["scope"] for h in dp.store.holds(pid)]}
-            for pid in sorted(projects | set(latest))}}
+            for pid in sorted(projects | set(latest))},
+            "kept_because_in_use": [f"{r['records']} {r['data_class']} records of {r['project_id']} older than {r['days']} days"
+                                    for r in self.kept_in_use()]}
 
     def revoke_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
                            actor: Mapping[str, str] | None = None) -> str:
@@ -1781,6 +1783,10 @@ class ControlPlane:
         a record past its period in a store that cannot delete it (RetentionIncomplete): never a silent success. The content of
         the plane's stores is deleted scope by scope (asmh.sched.content_expiry)."""
         dp = self._require_dp()
+        waiting = self.owner_operations.take_holds() if self.owner_operations is not None else []
+        if waiting:                              # V-UB-02: the owner signed it before this run, so nothing is destroyed under it
+            from asmh.security.api import RetentionIncomplete
+            raise RetentionIncomplete("nothing was deleted: a signed legal hold waits in the inbox and could not be applied: " + "; ".join(waiting))
         out: dict[str, Any] = {}
         failures: list[Exception] = []
         for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("content", dp.expiry.run),
@@ -1814,6 +1820,13 @@ class ControlPlane:
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
         return overdue(dp.expiry.items(), days=dp.store._days, now=self.clock.ts(), last=dp.expiry.last(), kept=kept)
+
+    def kept_in_use(self) -> list[dict[str, Any]]:
+        """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project
+        and class (reported by the standing job and in the owner's status; no failure)."""
+        from asmh.security.api import in_use_beyond
+        dp = self._require_dp()
+        return in_use_beyond(dp.expiry.items(), days=dp.store._days, now=self.clock.ts(), last=dp.expiry.last(), gone=dp.cipher.expired)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log

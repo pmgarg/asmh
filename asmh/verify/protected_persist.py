@@ -21,6 +21,11 @@ Storage
 * on a plane with per-project encryption (``cipher``; SEC-03, NFR-PR-04) the content columns (a test's record, body and
   author job, its dispute and its notes) are sealed under the project's key, bound to their test and column; ids, digests
   and the access log stay in clear. A file with content in clear is refused then: it was written before or beside the plane.
+* SEC-01, V-UB-01: that key is the one of the day of the last use. Every logged use of the store seals its usable tests again, so a test
+  ends with its retention period after its last use. A test that is stale or disputed is out of use: its content stays under the
+  day it had then and ends by itself (`retire_store`), while the store goes on. Its id, content digest and flags stay under the
+  seal; it is not loaded any more. The seal is over the content's digests for that reason (FORMAT 2; a store of FORMAT 1 is read
+  and written on as 2).
 * a second writer is detected: the persisted log length must equal what this process last wrote (else ``Conflict``).
 """
 from __future__ import annotations
@@ -42,7 +47,7 @@ from asmh.core.api import (Conflict, PolicyDenied, ValidationError, audit_store_
                            prepare_state_dir)
 from asmh.verify.protected_store import DEFAULT_REVIEWER_ROLES, AccessRecord, ProtectedTestStore, _Entry
 
-FORMAT = "asmh-protected-test-store/1"
+FORMAT, OLD_FORMAT = "asmh-protected-test-store/2", "asmh-protected-test-store/1"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tests (handle TEXT PRIMARY KEY, record TEXT NOT NULL, body BLOB NOT NULL,
@@ -51,6 +56,7 @@ CREATE TABLE IF NOT EXISTS req_versions (requirement TEXT PRIMARY KEY, version I
 CREATE TABLE IF NOT EXISTS refs (ref TEXT PRIMARY KEY, handle TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS disputes (handle TEXT PRIMARY KEY, dispute TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (handle TEXT PRIMARY KEY, notes TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS contents (handle TEXT PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT NOT NULL, action TEXT NOT NULL,
     purpose TEXT NOT NULL, suite_digest TEXT NOT NULL, target TEXT NOT NULL, allowed INTEGER NOT NULL, at TEXT NOT NULL,
     prev TEXT NOT NULL, hash TEXT NOT NULL);
@@ -59,6 +65,14 @@ CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT N
 _PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
                    "current_requirement_version", "review_binding_problems", "semantic_review",
                    "qualification_evidence", "vacuity_verified"})
+
+
+_COLUMN = {"disputes": "dispute", "notes": "notes"}
+
+
+def _sealed_test(content: str, scope: str | None, **flags: Any) -> dict:
+    """What the store's seal covers of one test (FORMAT 2)."""
+    return {"content": content, "scope": scope, **flags}
 
 
 def _json(value: Any) -> bytes:
@@ -80,11 +94,29 @@ def unsealed_content(path: str | os.PathLike) -> int:
 
 
 def retire_store(path: str | os.PathLike, scope: str) -> bool:
-    """SEC-01: the retention period of the tests in this file ended (`scope`: what they are sealed under; its key is destroyed).
-    The content is deleted; the ids, digests and the access log stay for the audit, in a file beside it that no plane
-    opens as a store. A project that goes on begins a new store. False: nothing in the file is under that scope."""
+    """SEC-01: the retention period of the tests under `scope` ended; its key is destroyed. Only stale or disputed tests are: their
+    content is deleted and the store goes on. A test that was in use is: the whole store was not used for its period. Its
+    content is deleted; the ids, digests and the access log stay for the audit, in a file beside it that no plane opens as a
+    store, and a project that goes on begins a new one. False: nothing in the file is under that scope."""
     from asmh.security.api import ProjectCipher
     p = Path(path)
+    if p.is_file():
+        ended = {h for h, v in stored_content(p) if ProjectCipher.header(v).get("scope") == scope}
+        with closing(sqlite3.connect(p, isolation_level=None)) as c:
+            out_of_use = {h for (h,) in c.execute("SELECT handle FROM tests WHERE stale = 1 UNION SELECT handle FROM disputes")}
+            if ended and ended <= out_of_use:
+                def empty(v: Any) -> Any:
+                    return None if v is None else v[:ProjectCipher.header(v)["_end"]]
+                c.create_function("emptied", 1, empty, deterministic=True)
+                c.execute("PRAGMA secure_delete=ON")
+                c.execute("BEGIN IMMEDIATE")
+                for h in sorted(ended):
+                    c.execute("UPDATE tests SET record=emptied(record), body=emptied(body), authored_by=emptied(authored_by) WHERE handle=?", (h,))
+                    c.execute("UPDATE disputes SET dispute=emptied(dispute) WHERE handle=?", (h,))
+                    c.execute("UPDATE notes SET notes=emptied(notes) WHERE handle=?", (h,))
+                c.execute("COMMIT")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                return True
     old = p.with_name(f"{p.name.split('.', 1)[0]}.expired-tests.{scope.rsplit('/', 1)[1]}.sqlite")
     if p.is_file() and any(ProjectCipher.header(v).get("scope") == scope for _h, v in stored_content(p)):
         with closing(sqlite3.connect(p, isolation_level=None)) as c:
@@ -124,6 +156,8 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     seal_key: bytes | None = None
     cipher: Any = None
     _persisted_log: int = 0
+    _on_disk: dict[str, tuple[str, str | None]] = field(default_factory=dict, repr=False)   # handle -> (content digest, scope)
+    _ended: dict[str, dict] = field(default_factory=dict, repr=False)      # handle -> what the seal covers of a deleted test
     _depth: int = field(default=0, repr=False)        # nested public calls flush once, at the outermost
     # A's cp21 drill: one object shared across threads (a worker and a proposal committer) must not interleave public
     # calls, or a reader sees half-applied state and _depth/flush race. Every public call, pure ones included, holds
@@ -132,28 +166,35 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     # ------------------------------------------------------------------ the seal
-    def _state(self) -> dict:
-        return {"format": FORMAT, "project_id": self.project_id,
-                "tests": {h: {"record": e.record, "body": base64.b64encode(e.body).decode(), "critical": e.critical,
-                              "reviewed_by": e.reviewed_by, "stale": e.stale, "authored_by": e.authored_by,
-                              **({"disputed": e.disputed} if e.disputed is not None else {}),
-                              **({"notes": e.notes} if e.notes else {})}                     # CR-0024
-                          for h, e in sorted(self._tests.items())},
+    @staticmethod
+    def _content(e: _Entry) -> dict:
+        return {"record": e.record, "body": base64.b64encode(e.body).decode(), "authored_by": e.authored_by,
+                **({"disputed": e.disputed} if e.disputed is not None else {}), **({"notes": e.notes} if e.notes else {})}      # CR-0024
+
+    def _content_digest(self, e: _Entry) -> str:
+        return "sha256:" + hashlib.sha256(canonical_json(self._content(e))).hexdigest()
+
+    def _state(self, fmt: str = FORMAT) -> dict:
+        def flags(e: _Entry) -> dict:
+            return {"critical": e.critical, "reviewed_by": e.reviewed_by, "stale": e.stale}
+        tests = {h: {**self._content(e), **flags(e)} for h, e in self._tests.items()} if fmt == OLD_FORMAT else {
+            **{h: _sealed_test(*self._on_disk[h], disputed=e.disputed is not None, **flags(e)) for h, e in self._tests.items()},
+            **self._ended}
+        return {"format": fmt, "project_id": self.project_id, "tests": dict(sorted(tests.items())),
                 "req_versions": dict(sorted(self._req_versions.items())), "refs": dict(sorted(self._refs.items())),
                 "log": {"length": len(self._log), "head": self._log[-1].hash if self._log else None}}
 
-    def _seal(self) -> str:
-        data = canonical_json(self._state())
+    def _seal(self, fmt: str = FORMAT) -> str:
+        data = canonical_json(self._state(fmt))
         if self.seal_key:
             return "hmac-sha256:" + hmac.new(self.seal_key, data, hashlib.sha256).hexdigest()
         return "sha256:" + hashlib.sha256(data).hexdigest()
 
     # ------------------------------------------------------------------ content columns
-    def _put(self, handle: str, column: str, data: bytes) -> Any:
+    def _put(self, handle: str, column: str, data: bytes, scope: str | None) -> Any:
         """The stored form of a content column: sealed bytes under a cipher, else the value itself."""
         if self.cipher is not None:
-            return self.cipher.seal(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, data,
-                                    scope=self.cipher.state_scope(self.project_id, "TEST_DATA"))
+            return self.cipher.seal(self.project_id, {"store": "protected_tests", "test": handle, "column": column}, data, scope=scope)
         return data if column == "body" else data.decode("utf-8")
 
     def _get(self, handle: str, column: str, stored: Any) -> bytes:
@@ -183,20 +224,30 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                     c.execute("INSERT INTO access_log VALUES (?,?,?,?,?,?,?,?,?,?)",
                               (r.seq, r.principal, r.action, r.purpose, r.suite_digest, r.target, int(r.allowed),
                                r.at, r.prev, r.hash))
+                today = None if self.cipher is None else self.cipher.day_scope("TEST_DATA")
+                on_disk = {}
                 for h, e in self._tests.items():
-                    c.execute("INSERT OR REPLACE INTO tests VALUES (?,?,?,?,?,?,?)",
-                              (h, self._put(h, "record", _json(e.record)), self._put(h, "body", e.body), int(e.critical),
+                    digest = self._content_digest(e)
+                    if (e.stale or e.disputed is not None) and self._on_disk.get(h, ("",))[0] == digest:      # out of use: as it lies there
+                        on_disk[h] = self._on_disk[h]
+                        c.execute("UPDATE tests SET critical=?, reviewed_by=?, stale=? WHERE handle=?",
+                                  (int(e.critical), e.reviewed_by, int(e.stale), h))
+                        continue
+                    on_disk[h] = (digest, today)
+                    c.execute("INSERT INTO tests VALUES (?,?,?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET record=excluded.record, body=excluded.body, "
+                              "critical=excluded.critical, reviewed_by=excluded.reviewed_by, stale=excluded.stale, authored_by=excluded.authored_by",
+                              (h, self._put(h, "record", _json(e.record), today), self._put(h, "body", e.body, today), int(e.critical),
                                e.reviewed_by, int(e.stale),
-                               None if e.authored_by is None else self._put(h, "authored_by", _json(e.authored_by))))
+                               None if e.authored_by is None else self._put(h, "authored_by", _json(e.authored_by), today)))
+                    c.execute("INSERT OR REPLACE INTO contents VALUES (?,?)", (h, digest))
+                    for table, value in (("disputes", e.disputed), ("notes", e.notes or None)):
+                        c.execute(f"DELETE FROM {table} WHERE handle=?", (h,))
+                        if value is not None:
+                            c.execute(f"INSERT INTO {table} VALUES (?,?)", (h, self._put(h, _COLUMN[table], _json(value), today)))
                 c.executemany("INSERT OR REPLACE INTO req_versions VALUES (?,?)", list(self._req_versions.items()))
                 c.executemany("INSERT OR REPLACE INTO refs VALUES (?,?)", list(self._refs.items()))
-                c.executemany("INSERT OR REPLACE INTO disputes VALUES (?,?)",
-                              [(h, self._put(h, "dispute", _json(e.disputed))) for h, e in self._tests.items()
-                               if e.disputed is not None])
-                c.execute("DELETE FROM notes")
-                c.executemany("INSERT INTO notes VALUES (?,?)", [(h, self._put(h, "notes", _json(e.notes)))
-                                                                 for h, e in self._tests.items() if e.notes])
-                c.execute("INSERT OR REPLACE INTO meta VALUES ('seal', ?)", (self._seal(),))
+                self._on_disk = on_disk
+                c.execute("INSERT OR REPLACE INTO meta VALUES ('format', ?), ('seal', ?)", (FORMAT, self._seal()))
                 c.execute("COMMIT")
             except BaseException:
                 c.execute("ROLLBACK")
@@ -214,6 +265,7 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                 refs = c.execute("SELECT ref, handle FROM refs").fetchall()
                 disputes = dict(c.execute("SELECT handle, dispute FROM disputes").fetchall())
                 notes = dict(c.execute("SELECT handle, notes FROM notes").fetchall())
+                digests = dict(c.execute("SELECT handle, digest FROM contents").fetchall())
                 log = c.execute("SELECT seq, principal, action, purpose, suite_digest, target, allowed, at, prev, hash "
                                 "FROM access_log ORDER BY seq").fetchall()
                 if not meta:                                 # a new store: write its identity and the empty seal
@@ -225,17 +277,24 @@ class PersistentProtectedTestStore(ProtectedTestStore):
         except sqlite3.DatabaseError as x:
             raise PolicyDenied(f"protected store {self.path.name} is unreadable or truncated ({x}); refused, "
                                "not reset") from None
-        if meta.get("format") != FORMAT or meta.get("project_id") != self.project_id:
+        fmt = meta.get("format")
+        if fmt not in (FORMAT, OLD_FORMAT) or meta.get("project_id") != self.project_id:
             raise PolicyDenied(f"protected store {self.path.name} is not this project's ({meta.get('project_id')})")
         try:
             def load(h: str, column: str, stored: Any) -> Any:
                 return json.loads(self._get(h, column, stored))
+            scopes = {t[0]: None if self.cipher is None or not isinstance(t[1], bytes) else self.cipher.scope_of(t[1]) for t in tests}
+            self._ended = {h: _sealed_test(digests[h], scopes[h], critical=bool(crit), reviewed_by=rev, stale=bool(st), disputed=h in disputes)
+                           for h, _rec, _body, crit, rev, st, _auth in tests
+                           if (st or h in disputes) and h in digests and scopes[h] and self.cipher.expired(self.project_id, scopes[h])}
+            tests = [t for t in tests if t[0] not in self._ended]
             self._tests = {h: _Entry(load(h, "record", rec), self._get(h, "body", body), h, critical=bool(crit),
                                      reviewed_by=rev, stale=bool(st),
                                      authored_by=None if auth is None else load(h, "authored_by", auth),
                                      disputed=load(h, "dispute", disputes[h]) if h in disputes else None,
                                      notes=load(h, "notes", notes[h]) if h in notes else {})
                            for h, rec, body, crit, rev, st, auth in tests}
+            self._on_disk = {h: (self._content_digest(e), scopes[h]) for h, e in self._tests.items()}
             self._req_versions = {r: int(v) for r, v in versions}
             self._refs = dict(refs)
             self._log = [AccessRecord(seq=s, principal=p, action=a, purpose=pu, suite_digest=sd, target=t,
@@ -245,13 +304,13 @@ class PersistentProtectedTestStore(ProtectedTestStore):
             raise PolicyDenied(f"protected store {self.path.name} has malformed rows ({type(x).__name__}); refused") \
                 from None
         problems = self.verify_log()
-        if problems or not hmac.compare_digest(self._seal(), str(meta.get("seal"))):
+        if problems or not hmac.compare_digest(self._seal(fmt), str(meta.get("seal"))):
             raise PolicyDenied(f"protected store {self.path.name} was altered, truncated or reordered since it was "
                                f"written (refused, not reset): {problems or ['state seal mismatch']}")
         self._persisted_log = len(self._log)
 
     def _reload(self) -> None:
-        self._tests, self._req_versions, self._refs, self._log = {}, {}, {}, []
+        self._tests, self._req_versions, self._refs, self._log, self._on_disk, self._ended = {}, {}, {}, [], {}, {}
         self._load()
 
 

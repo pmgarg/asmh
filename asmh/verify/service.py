@@ -781,6 +781,9 @@ class VerificationPlan:
     # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
     # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
     project_id: str | None = None
+    # CR-0088: the commit the change under verification began with (build_jobs.start_commit; the merge check: the target branch's
+    # head); None: the commit before the candidate
+    start_commit: str | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -1035,7 +1038,7 @@ class VerifierService:
         refused = None
         try:
             fc = freeze(repo, commit, base / "candidate")
-            require_no_mark_for_a_value(repo, commit)
+            require_no_mark_for_a_value(repo, plan.start_commit, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()

@@ -59,7 +59,7 @@ CORE_ENTITY_SCHEMAS: Mapping[str, str] = {
 # The K5 data class a new core entity records when the writer names none and no data-class policy is composed (the
 # same classes as the plane's policy, asmh.security data_protection MACHINE_CLASSES, NFR-PR-01).
 DEFAULT_DATA_CLASS: Mapping[str, str] = {"project": "SPEC", "task": "SPEC", "requirement": "SPEC",
-                                         "execution_run": "PROMPT_TRACE", "approval": "EVIDENCE_AUDIT",
+                                         "execution_run": "EVIDENCE_AUDIT", "approval": "EVIDENCE_AUDIT",
                                          "waiver": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT"}
 
 # The K5 property that carries the projection's lifecycle state, per K2 machine.

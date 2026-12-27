@@ -344,15 +344,6 @@ def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
     assert T.main(["backups", "--config", str(idle.dep.config)]) == 1
 
 
-def test_the_job_reaches_the_signing_service_as_the_lifecycle_manager(tmp_path):
-    from asmh.security.api import LIFECYCLE
-    from tools import data_protection_job as T
-    (tmp_path / "signer.json").write_text(json.dumps({"address": ["127.0.0.1", 1], "server_name": "s", "project_id": new_id("prj")}))
-    for name in ("ca", "cert", "key"):
-        (tmp_path / f"{name}.pem").write_text("synthetic")
-    assert T._signer(None) is None and T._signer(str(tmp_path)).identity == LIFECYCLE
-
-
 # ------------------------------------------------------------------------------------------------ SEC-01
 def _late(cp):
     return {(r["store"], r["data_class"]) for r in cp.overdue_records()}

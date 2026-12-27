@@ -75,3 +75,12 @@ def data_protection_plane(store, directory, now, protected_root=None):
 
 
 __all__ += ["data_protection_plane"]
+
+
+def restored_tree_problems(clean, cipher):
+    """Whether the evidence and the artifacts of a restored backup (its directory `clean`) are there and open (SEC-02, V-UB-06)."""
+    from asmh.sched.composition import restored_tree_problems as _problems
+    return _problems(clean, cipher)
+
+
+__all__ += ["restored_tree_problems"]
