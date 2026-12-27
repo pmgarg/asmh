@@ -101,7 +101,7 @@ def test_a_register_someone_else_can_write_or_that_names_no_owner_is_refused(reg
         assert not d.exists()
     refused("no reviewer register", reg=tmp_path / "none.json")
     register.write_text("")
-    refused("Expecting value")
+    refused("empty, cut off or not JSON")
     for entries in ([], [dict(synthetic_owner_key("olivia")[0], status="REVOKED")]):
         register.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": entries}))
         refused("no active OWNER_APPROVER")

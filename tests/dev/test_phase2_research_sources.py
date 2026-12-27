@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -138,6 +140,9 @@ def test_no_other_file_changes_the_catalogue(desk):
         assert "refused" in d.place(bad)[0], bad
         assert not records(f, CATALOG_RECORD) and in_force(f) == {}
     (d.dir / "decision.json").write_text("{")
+    assert d.job() == []                                                    # perhaps still being written
+    long_ago = time.time() - 3600
+    os.utime(d.dir / "decision.json", (long_ago, long_ago))
     assert "refused" in d.job()[0]
     f.cp.reviewer_trust = type(f.cp.reviewer_trust)(f.cp.reviewer_trust.register.revoke(good["signer"]["key_id"], "lost"))
     assert "revoked" in d.place(good)[0] and not records(f, CATALOG_RECORD)
