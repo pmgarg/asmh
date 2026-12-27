@@ -1111,7 +1111,7 @@ class DesignStageController:
                 b = self.waits.escalate(project_id, stage_wait_key(kind),
                                         f"stage {kind}: the rework of {rid} ({cause}) ended or is spent and the denied "
                                         f"deliverable is unchanged (digest {str(dig)[-16:]}): the owner decides "
-                                        f"(GRANT + release: another bounded rework round; DENY: it stays held)",
+                                        f"(GRANT: another bounded rework round; DENY: it stays held)",
                                         details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
                 if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
                     done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
@@ -1233,7 +1233,7 @@ class DesignStageController:
             # Fruntime-02: a spent stage is the owner's decision now (hold + ESCALATION ask), never only a record
             self.waits.escalate(project_id, stage_wait_key(kind),
                                 f"stage {kind}: {n} rework tasks spent without an accepted deliverable ({cause} of "
-                                f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
+                                f"{rid}); the owner decides (GRANT: another bounded round; DENY: held)",
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",

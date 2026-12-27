@@ -22,7 +22,11 @@ reason are kept) and creates the owner's ESCALATION approval (``escalation_in_tr
 bound to the digest of what is escalated. So the escalation is all or nothing, a crash never leaves the decision without
 its ask, and two controllers racing on the bound escalate exactly once (the loser re-reads and sees HELD).
 
-Release: the owner GRANTS this wait's OWN ESCALATION approval and the project hold is released through the K4 hold API.
+Release: the owner GRANTS this wait's OWN ESCALATION approval and the project hold is released: by ``release_holds`` (the
+conductor's turn and the ``persistent_waits`` job) when the hold is one a wait placed, or through the K4 hold API. V-SDD-05:
+before, only the API could, so a plane without one stopped for good after the owner's answer. ``release_holds`` never touches
+a hold somebody else placed, and never one that an open or a denied escalation still needs: a denial keeps the project held
+(``deny_ends``: except where the DENY is itself the step, a parked effect discarded) and is listed until the owner re-opens it.
 Only then does a later round start a new generation of the wait (count from zero). The hold flag is shared by every
 wait of the project, so it never releases a wait by itself (checkpoint 23 Fverify-05): an ask that lapsed undecided
 (EXPIRED, REVOKED, absent or not this wait's) is asked again (a new approval, same record; the project held again)
@@ -258,21 +262,91 @@ class WaitBounds:
         return (thaw(data.get("escalation")) or {}).get("hold", True) is not False
 
     def denied(self, project_id: str) -> list[dict]:
-        """P3-RV-07: the project's waits the owner DENIED (durable disposition, hold released): each a person's pending
-        item (only the owner re-opens it), never a silent stop. [{key, record, escalation, reason}]."""
+        """P3-RV-07: the project's waits the owner DENIED (durable disposition, the project held for it or not, V-SDD-05):
+        each a person's pending item (only the owner re-opens it), never a silent stop. [{key, record, escalation, reason}]."""
         out = []
         with self.engine.store.read() as u:
             view = ReadView(u)
-            prj = view.projection("project", project_id)
             for p in view.projections(f"record:{WAIT_RECORD}"):
                 d = p.data
                 if d.get("project_id") != project_id or d.get("status") != "ESCALATED":
                     continue
-                if self._release(view, d, prj, p.entity_id) == "DENIED":
+                apr = self._own_ask(view, d, p.entity_id)
+                if apr is not None and apr.state == "DENIED":
                     esc = thaw(d.get("escalation")) or {}
                     out.append({"key": d.get("key"), "record": p.entity_id, "escalation": esc.get("approval"),
                                 "reason": esc.get("reason")})
         return sorted(out, key=lambda x: str(x["key"]))
+
+    # ------------------------------------------------------------------------------------------------ the project's hold
+    @staticmethod
+    def _hold_of(data: Mapping) -> dict:
+        """The hold this wait places on its project. It always says which wait it is, so it is told from anybody else's."""
+        out = hold_fields(data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}")
+        return {"hold_detail": f"{WAIT_HOLD}: {data['key']}", **out}
+
+    def _holder(self, view: Any, project_id: str) -> tuple[Any, bool]:
+        """(the wait record that placed the project's present hold or None, whether a wait still needs a hold): a wait that
+        holds its project needs it until the owner granted it, or denied it where the DENY ends the wait (``deny_ends``)."""
+        prj = view.projection("project", project_id)
+        now = {k: prj.data.get(k) for k in ("on_hold", "hold_reason", "hold_detail")}
+        owner, needed = None, False
+        for p in view.projections(f"record:{WAIT_RECORD}"):
+            d = p.data
+            if d.get("project_id") != project_id:
+                continue
+            if self._hold_of(d) == now:
+                owner = p
+            if d.get("status") == "ESCALATED" and self._holds(d):
+                apr = self._own_ask(view, d, p.entity_id)
+                ends = ("GRANTED", "DENIED") if d["escalation"].get("deny_ends") else ("GRANTED",)
+                needed = needed or apr is None or apr.state not in ends
+        return owner, needed
+
+    def release_holds(self, project_id: str) -> list[str]:
+        """V-SDD-05: the owner answered what the project was held for, so the hold a wait placed ends with it. Nothing while
+        another wait's question is open or denied, and never a hold that no wait placed (a person's own). Decided in the
+        transaction that releases it. Returns the key of the wait whose hold ended."""
+        for _ in range(8):
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                prj = view.projection("project", project_id)
+                if prj is None or not prj.data.get("on_hold"):
+                    return []
+                p, needed = self._holder(view, project_id)
+            if p is None or needed:
+                return []
+
+            def then(ctx: Any, rid: str = p.entity_id) -> None:
+                now = ctx.view.projection("project", project_id)
+                holder, needed = self._holder(ctx.view, project_id)
+                if not now.data.get("on_hold") or needed or holder is None or holder.entity_id != rid:
+                    raise Conflict(f"the hold of project {project_id} changed")
+                ctx.put_entity("project", project_id, now.state, {**thaw(now.data), "on_hold": False}, now.version)
+            try:
+                self.engine.put_record(WAIT_RECORD, p.entity_id, {**thaw(p.data), "hold_released_at": _iso(self.clock())},
+                                       project_id=project_id, actor=self.actor, expected_version=p.version,
+                                       idempotency_key=f"wait-hold-release:{p.version + 1}", then=then)
+                return [str(p.data["key"])]
+            except Conflict:
+                continue
+        return []
+
+    def other_hold(self, project_id: str) -> list[dict]:
+        """The project is held and no escalation explains it: somebody placed the hold, and only a person ends it."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            if prj is None or not prj.data.get("on_hold") or self._holder(view, project_id)[1]:
+                return []
+            return [{"kind": "PROJECT_ON_HOLD", "reason": prj.data.get("hold_detail") or prj.data.get("hold_reason")}]
+
+    def escalated(self, project_id: str, prefix: str) -> list[str]:
+        """The keys of the project's ESCALATED waits that start with ``prefix``, decided or not."""
+        with self.engine.store.read() as u:
+            return sorted(str(p.data["key"]) for p in ReadView(u).projections(f"record:{WAIT_RECORD}")
+                          if p.data.get("project_id") == project_id and p.data.get("status") == "ESCALATED"
+                          and str(p.data.get("key")).startswith(prefix))
 
     def reopen(self, project_id: str, key: str, *, by: Mapping[str, str]) -> dict:
         """The owner re-opens a wait whose escalation they DENIED (P3-RV-07): a new generation that counts from zero
@@ -284,9 +358,8 @@ class WaitBounds:
             with self.engine.store.read() as u:
                 view = ReadView(u)
                 p = view.projection(f"record:{WAIT_RECORD}", rid)
-                prj = view.projection("project", project_id)
-                state = (self._release(view, p.data, prj, rid)
-                         if p is not None and p.data.get("status") == "ESCALATED" else None)
+                apr = self._own_ask(view, p.data, rid) if p is not None and p.data.get("status") == "ESCALATED" else None
+                state = apr.state if apr is not None else None
             if state != "DENIED":
                 raise Conflict(f"wait {key} of project {project_id} is not an owner-denied escalation ({state})")
             cur = thaw(p.data)
@@ -296,6 +369,7 @@ class WaitBounds:
             try:
                 self.engine.put_record(WAIT_RECORD, rid, data, project_id=project_id, actor=self.actor,
                                        idempotency_key=f"wait-reopen:{p.version + 1}", expected_version=p.version)
+                self.release_holds(project_id)          # the project was held for the denial (the sweep does it after a crash)
                 return {"action": "REOPENED", "record": rid, "key": key, "generation": data["generation"]}
             except Conflict:
                 continue
@@ -357,14 +431,15 @@ class WaitBounds:
         return self._step(project_id, key, reason, details, force=False, count=count)
 
     def escalate(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None,
-                 hold: bool = True, hold_reason: str | None = None) -> dict:
+                 hold: bool = True, hold_reason: str | None = None, deny_ends: bool = False) -> dict:
         """Escalate ``key`` now (a terminal result); a second call while held is HELD (escalated once).
         ``hold=False`` (checkpoint 23 pass 3 P3-ER-02: a verifier capability gap, which never held its project): an
         ASK-ONLY wait: the same owner ESCALATION bound to the escalation digest, asked again when it lapses, listed
         when DENIED, but the project is not put on hold, and the owner's decision counts without a hold release.
         ``hold_reason`` (checkpoint 23 pass 3: a site whose hold has its own reason, e.g. CONVERGENCE_STALLED): the
-        project's hold reason when this wait holds it (kept on the record, so a re-ask holds with the same reason)."""
-        return self._step(project_id, key, reason, details, force=True, hold=hold, hold_reason=hold_reason)
+        project's hold reason when this wait holds it (kept on the record, so a re-ask holds with the same reason).
+        ``deny_ends`` (V-SDD-05): the owner's DENY is itself the step the controller takes, so the hold ends with it too."""
+        return self._step(project_id, key, reason, details, force=True, hold=hold, hold_reason=hold_reason, deny_ends=deny_ends)
 
     def clear(self, project_id: str, key: str) -> None:
         """The subject moved on: a counting wait starts from zero. An ESCALATED wait is never cleared here (only the
@@ -405,7 +480,7 @@ class WaitBounds:
 
     def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
               reask_only: bool = False, count: bool = True, hold: bool = True,
-              hold_reason: str | None = None) -> dict:
+              hold_reason: str | None = None, deny_ends: bool = False) -> dict:
         if not isinstance(key, str) or not key or not str(reason or "").strip():
             raise ValueError("a wait needs a key and a reason")
         rid = wait_record_id(project_id, key)
@@ -461,6 +536,8 @@ class WaitBounds:
                            "terminal": bool(force)}
                     if not hold:
                         esc["hold"] = False
+                    if deny_ends:
+                        esc["deny_ends"] = True
                     esc["digest"] = record_digest(esc)
                     data["escalation"] = {**esc, "approval": new_id("apr"), "asks": 1}
                     action = "WAIT_ESCALATED"
@@ -481,7 +558,7 @@ class WaitBounds:
         prj = ctx.view.projection("project", project_id)
         if prj is not None and not prj.data.get("on_hold") and self._holds(data):
             ctx.put_entity("project", project_id, prj.state,
-                           {**thaw(prj.data), **hold_fields(data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}")},
+                           {**thaw(prj.data), **self._hold_of(data)},
                            prj.version)
         esc = data["escalation"]
         escalation_in_transaction(ctx, esc["approval"], subject=(WAIT_SUBJECT, rid),

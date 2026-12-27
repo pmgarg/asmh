@@ -1723,7 +1723,7 @@ class ControlPlane:
                     dp.project, key,
                     f"project {r['subject_project']}: the recorded crypto-shred intent {r['_id']} cannot be completed: "
                     f"{e} (owner: release the legal hold or record a new owner-authorized shred_project, then GRANT "
-                    f"this escalation and release the hold)",
+                    f"this escalation)",
                     details={"intent": r["_id"], "subject_project": r["subject_project"], "refusal": str(e)[:500]})
                 out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
                             "refused": str(e), "wait": b["action"], "escalation": b.get("escalation"),
@@ -3463,7 +3463,7 @@ class ControlPlane:
                 return                       # the owner DENIED it and released the hold: durable, listed
             self.waits.escalate(project_id, key,
                                 f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
-                                "decides (GRANT + hold release: the project continues, and the merge request is "
+                                "decides (GRANT: the project continues, and the merge request is "
                                 "integrated and verified again on the branch as it is now, or goes back to planning "
                                 "when its evidence is no longer current; DENY: it stays stopped)",
                                 details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
@@ -3849,7 +3849,7 @@ class ControlPlane:
             jobs.register("log_anchor", HEARTBEAT, lambda: self.anchor_due(force=True))
         # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
         # held again) even when no controller looks at its subject any more
-        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
+        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self._sweep_waits(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
@@ -4492,9 +4492,10 @@ class ControlPlane:
                 continue
             b = self.waits.escalate(pid, key,
                                     f"deferred effect {item.effect} PARKED after {item.attempts} attempts (the "
-                                    f"owner's GRANT requeues it, DENY discards it, once the hold is released)",
+                                    f"owner's GRANT requeues it, DENY discards it)",
                                     details={"event_id": item.event_id, "effect": item.effect,
-                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]})
+                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]},
+                                    deny_ends=True)
             out.append({"action": "PARKED_ESCALATED", "event": item.event_id, "effect": item.effect,
                         "wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]})
         return out
@@ -4535,6 +4536,14 @@ class ControlPlane:
             self.waits.dispose(project_id, key, approval=approval)   # used: no longer the owner's pending item
         return {"action": "PARKED_" + data["disposition"], "event": item.event_id, "effect": item.effect,
                 "approval": approval, "decision": state}
+
+    def _sweep_waits(self, project_id: str | None) -> list:
+        """The ``persistent_waits`` job: a lapsed question is asked again, and a hold ends with the owner's answer (V-SDD-05)."""
+        asked = self.waits.reask_lapsed(project_id)
+        with self.store.read() as u:
+            held = [p.entity_id for p in u.projections.list("project")
+                    if p.data.get("on_hold") and project_id in (None, p.entity_id)]
+        return asked + [k for pid in held for k in self.waits.release_holds(pid)]
 
     def reopen_wait(self, project_id: str, key: str, *, actor: Mapping[str, str]) -> dict:
         """Checkpoint 23 pass 2 P3-RV-07: the human owner re-opens a wait whose escalation they DENIED (a DENY is a
