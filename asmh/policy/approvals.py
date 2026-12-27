@@ -86,7 +86,7 @@ OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governanc
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
                  "renews", "decision_notes", "asked_for", "reask_reason")
-MAX_ASK_ATTEMPTS = 3                 # CR-0081: how often one exact question may be asked in all when nobody answered it
+MAX_ASK_ATTEMPTS = 3                 # CR-0081: how many requests of one exact question may stay without an answer in all, whatever was granted between
 WAITER_RECORD = "approval_waiter"    # V-TA-02: a run that waited for a request another run had opened (`wait_for`)
 MAX_DECISION_NOTES = 2000            # characters of the approver's words kept with a denial (as the signed reviews keep)
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
@@ -291,8 +291,10 @@ def scope_outcome(view: ReadView, project_id: str, action: str, target: str, par
     under a superseded policy bundle) is not an outcome for the current binding: it never answers "waiting" or
     "expired" for it, so a routine bundle update does not turn a pending ASK into a permanent DENY. A DENIED record
     stays a refusal whatever it binds (a human said no to exactly these parameters).
+    A REVOKED grant is a person's no and refuses like a DENIED one (CR-0081 clause 4).
     V-VC-02: an EXPIRED record is an outcome only until a later request of the same binding was granted. Then the question was
-    answered: once that grant ran out or was revoked there is no outcome, and the question is asked like a first one."""
+    answered: once that grant ran out there is no outcome, and the question is asked like a first one, unless MAX_ASK_ATTEMPTS
+    requests stayed without an answer already."""
     best: tuple[tuple[str, int], str, str] | None = None
     exact = [p for p in view.projections("approval") if p.data.get("project_id") == project_id
              and _exact(p.data.get("scope") or {}) == (action, target, params_digest)]
@@ -302,8 +304,8 @@ def scope_outcome(view: ReadView, project_id: str, action: str, target: str, par
                 and d.get("binds_digest") != current_binds_digest):
             continue
         if (d.get("project_id") == project_id and s.get("action") == action and s.get("target") == target
-                and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "EXPIRED")):
-            if p.state == "EXPIRED" and _answered_after(exact, p):
+                and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "REVOKED", "EXPIRED")):
+            if p.state == "EXPIRED" and _answered_after(exact, p) and len(_unanswered(exact, p)) < MAX_ASK_ATTEMPTS:
                 continue
             key = _asked_at(p)
             if best is None or key > best[0]:
@@ -323,6 +325,12 @@ def _answered_after(same_scope: Iterable[Any], p: Any) -> bool:
     """Whether a request of the same scope and binding, made after ``p``, was granted (also if the grant is over by now)."""
     return any(q.state in ("GRANTED", "REVOKED") and q.data.get("binds_digest") == p.data.get("binds_digest")
                and _asked_at(q) > _asked_at(p) for q in same_scope)
+
+
+def _unanswered(same_scope: Iterable[Any], p: Any) -> list[Any]:
+    """The requests of the scope and binding of ``p`` that no person answered, the open one included."""
+    return [q for q in same_scope if q.data.get("binds_digest") == p.data.get("binds_digest")
+            and (q.state in ("REQUESTED", "EXPIRED") or q.state == "STALE" and not q.data.get("approver"))]
 
 
 def asker(subject: Mapping[str, Any]) -> str:
@@ -1200,8 +1208,8 @@ class ApprovalService:
     def may_ask_again(self, rid: str, asked_for: str) -> bool:
         """CR-0081 (FR-POL-05): whether the action of `asked_for` may ask the expired request ``rid`` again. The expiry stays the
         DENY of every run that asked it before, so only another run may; MAX_ASK_ATTEMPTS requests of the exact scope and
-        binding in all, counted from the last one a person granted (V-VC-02); never once a person denied exactly this scope,
-        whatever it was bound to."""
+        binding without an answer in all, whatever was granted between; never once a person denied exactly this scope or took a
+        grant of it back, whatever it was bound to."""
         with self.engine.store.read() as u:
             p = u.projections.get("approval", rid)
             if p is None or p.state != "EXPIRED":
@@ -1209,8 +1217,8 @@ class ApprovalService:
             same = [q for q in u.projections.list("approval") if q.data.get("project_id") == p.data.get("project_id")
                     and thaw(q.data.get("scope")) == thaw(p.data["scope"])]
             asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
-            open_ = [q for q in asked if q.state not in ("GRANTED", "REVOKED") and not _answered_after(asked, q)]
-            return (not any(q.state == "DENIED" for q in same) and not _answered_after(asked, p) and len(open_) < MAX_ASK_ATTEMPTS
+            return (not any(q.state in ("DENIED", "REVOKED") for q in same) and not _answered_after(asked, p)
+                    and len(_unanswered(asked, p)) < MAX_ASK_ATTEMPTS
                     and not any(self._waited(u, q, asked_for) for q in asked))
 
     def expired_for(self, asked_for: str, project_id: str, action: str, target: str, params_digest: str | None,

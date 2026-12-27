@@ -152,6 +152,20 @@ def test_p2a_03_a_signature_that_says_nothing_is_still_refused(kind, sig, lacks)
     assert [x for x in compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems if x.split(" (if there are none")[0] == said]
 
 
+@pytest.mark.parametrize("kind,sig", [
+    ("CLI_COMMAND", {"command": "hello", "arguments": [], "exit_codes": [0]}),
+    ("LIBRARY_API", {"symbol": "pkg.version", "parameters": {}, "returns": "string"}),
+    ("UI_VIEW", {"layout_ref": "about.html", "events_out": [], "events_in": []})])
+@pytest.mark.parametrize("post", [[], None, "absent"])
+def test_a_declared_absence_of_arguments_leaves_nothing_else_out(kind, sig, post):
+    """The owner's condition on CR-0076 (clause 7): `arguments: []` answers that key only; an interface that states no postcondition is refused."""
+    i = iface("IF-X", kind, sig, ["C1", "C2"])
+    i["semantics"]["postconditions"] = post
+    if post == "absent":
+        del i["semantics"]["postconditions"]
+    assert any("IF-X" in p and "postcondition" in p for p in compiled(i).problems), compiled(i).problems
+
+
 def test_p2a_03_two_events_with_one_payload_are_two_events():
     def event(iid, name, crit):
         return iface(iid, "EVENT_MESSAGE", {"name": name, "payload_schema": EVENT}, [crit])

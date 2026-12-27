@@ -235,24 +235,26 @@ def paid(agent_side: dict) -> bool:
     return "scripted_upstream" not in (agent_side.get("real_model") or {"scripted_upstream": None})
 
 
-def require_protected_runner() -> None:
+def require_protected_runner(keys=None) -> None:
     """USD 0, before a paid trial opens (a refusal here uses no reservation): the owner's data-protection file is usable, every
     path it names and the trial states' lie on encrypted volumes, the wrapping keys are in a custody of their own and their
     recovery is demonstrated and attested by the owner (SEC-09), and no plaintext working copy of an ended process is left in
     the temporary root (deleted first: this job holds the paid runner alone). The composed plane is checked again, in full,
-    before the first call (`_data_protection`)."""
+    before the first call (`_data_protection`). ``keys``: the port to the key service (asmh.security.api RemoteWrappingKeys); without it
+    a paid trial is refused, because this process would read the wrapping keys itself (owner choice A)."""
     from asmh.core.api import PolicyDenied, workdirs
     from asmh.evals import deployment as D
     from asmh.evals import key_recovery
     from asmh.security.api import unencrypted_paths
-    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT)
+    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT,
+                                                      key_files="own" if keys is None else "away")
     if not problems:
         workdirs.sweep(tempfile.gettempdir())
         left = workdirs.leftovers(tempfile.gettempdir())
         problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
         problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
                                        "trial states": run_state("reservation:any").parent})
-        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=partial(owner_trust, patient=True), now=real_time())
+        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=partial(owner_trust, patient=True), now=real_time(), keys=keys)
     if problems:
         raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
                            issues=list(problems))
@@ -1279,7 +1281,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / TR.WORK_DIR, merges=True,
                                      policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
-                                     persistent=True,
+                                     persistent=True, clock=trial_clock(),
                                      resume=carry, conductor_opts=process_opts(conductor_opts, meta["generation"]),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
@@ -1412,8 +1414,15 @@ def owner_operations(cp, state: Path):
 
 
 def real_time():
-    """The machine's time: the owner signs in it, while the trial's plane keeps its own clock."""
+    """The machine's time: the owner signs in it, and what the trial writes is kept for its period from it (V-WB-01), while the
+    trial's plane keeps its own clock."""
     return datetime.now(timezone.utc)
+
+
+def trial_clock():
+    """The clock of a new trial's plane: it starts at the machine's time (V-WB-01: it began at a fixed day of the past) and then moves
+    while the conductor waits. A resumed trial goes on with its own: the time between two processes does not use up its deadline."""
+    return F.Clock(real_time())
 
 
 def owner_trust(*, patient: bool = False):
@@ -1459,7 +1468,7 @@ def protected_evidence(evidence, dp) -> None:
     evidence.opener = dp.evidence_store
 
 
-def _data_protection(report: dict, plane, producer, *, required: bool = False):
+def _data_protection(report: dict, plane, producer, *, required: bool = False, keys=None):
     """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
     owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
@@ -1467,6 +1476,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
     5438de11, P1): protection that is not composed or does not hold refuses the generation, before any provider call."""
     from asmh.core.api import workdirs
     from asmh.evals import deployment as D
+    from asmh.security.api import clock_problem
     if os.environ.get(D.DATA_PROTECTION_ENV):
         # phase 2 paid run 51758007523: the earlier steps of this dispatch (replay gate, scale preflight) and earlier
         # dispatches left plaintext working copies in the protected temporary root. This job holds the paid runner
@@ -1475,7 +1485,8 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None), owner_trust_of=owner_trust,
-                                   recovery_trust_of=partial(owner_trust, patient=True), owner_clock=real_time)
+                                   recovery_trust_of=partial(owner_trust, patient=True), owner_clock=real_time, clock_check=clock_problem,
+                                   keys=keys)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied

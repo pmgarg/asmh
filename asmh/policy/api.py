@@ -70,11 +70,11 @@ from asmh.policy.approvals import (TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,  # 
                                    TEST_REVIEW_QUALIFICATION_SUBJECT, TEST_REVIEW_SUBJECT)
 __all__ += ["TEST_REVIEW_AUTOMATED", "TEST_REVIEW_HUMAN", "TEST_REVIEW_QUALIFICATION_SUBJECT", "TEST_REVIEW_SUBJECT"]
 from asmh.policy.waiver_authority import (ATTESTATIONS, CONSULTATION, KEY_RECOVERY, EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVERY, OWNER_OPERATIONS,  # noqa: F401,E402
-                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE, RISK_ASSESSMENT, USAGE_RESOLUTION,
+                                         LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, QA_REPLACEMENT, REQUIREMENT_CHANGE, RISK_ASSESSMENT, USAGE_RESOLUTION,
                                          data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
                                          verify_attestation, verify_owner_authorization, operation_claims, sign_owner_operation)
-__all__ += ["asker", "REQUIREMENT_CHANGE", "RISK_ASSESSMENT", "ATTESTATIONS", "KEY_RECOVERY", "verify_attestation", "CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
+__all__ += ["asker", "QA_REPLACEMENT", "REQUIREMENT_CHANGE", "RISK_ASSESSMENT", "ATTESTATIONS", "KEY_RECOVERY", "verify_attestation", "CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
             "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402

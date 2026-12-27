@@ -119,6 +119,11 @@ def test_composed_the_owner_resumes_and_the_next_run_asks_again(tmp_path, ask_re
     assert states == ["EXPIRED", "REQUESTED"]
     p.cp.approvals.grant(new, {"id": "sam-sec", "kind": "human"}, p.cp.approvals.record(new)["binds_digest"], decision=signed_answer(new, "sam-sec"))
     assert answered(w, SHELL).body["decision"] == "ALLOW"
+    p.cp.approvals.revoke(new, {"id": "sam-sec", "kind": "human"})                      # a person took it back: no run asks again
+    said = answered(w, SHELL).body
+    assert said["decision"] == "DENY" and "ask_approval_revoked" in str(said)
+    with p.store.read() as u:
+        assert sorted(a.state for a in u.projections.list("approval") if a.data.get("kind") == "ASK") == ["EXPIRED", "REVOKED"]
 
 
 # ---------------------------------------------------------------- V-TA-02: the expiry is the DENY of every run that asked
@@ -171,24 +176,23 @@ def test_the_run_that_only_waited_is_told_of_the_expiry_after_another_run_asked_
 
 
 # ---------------------------------------------------------------- V-VC-02: a question that was answered is not "expired unanswered"
-def _over(w, rid, how):
-    if how == "revoked":
-        w.svc.revoke(rid, SEC)
-    else:
-        lapse(w)
-
-
-@pytest.mark.parametrize("how", ["ran out", "revoked"])
-@pytest.mark.parametrize("path", ["policy", "dependency"])
-def test_a_grant_that_is_over_lets_the_next_run_ask_and_the_owner_answer(env, how, path):  # noqa: F811
+def _asks(env, path):  # noqa: F811
+    """The same question by run n: over the policy's ASK or the dependency review."""
     ctl, reg, w, risk = env
     if path == "policy":
         publish(reg)
         risk["class"] = "HIGH"
-        ask = lambda n: ctl.request(LOCK, root="asmhdemo", subject=run(n))  # noqa: E731
-    else:
-        lock = new_package(reg, w)
-        ask = lambda n: ctl.request(lock, root="asmhnew", subject=run(n))  # noqa: E731
+        return lambda n: ctl.request(LOCK, root="asmhdemo", subject=run(n))
+    lock = new_package(reg, w)
+    return lambda n: ctl.request(lock, root="asmhnew", subject=run(n))
+
+
+REFUSED = (InstallRefused, PolicyDenied)
+
+
+@pytest.mark.parametrize("path", ["policy", "dependency"])
+def test_a_grant_that_ran_out_lets_the_next_run_ask_and_the_owner_answer(env, path):  # noqa: F811
+    w, ask = env[2], _asks(env, path)
     first = ask(1).approval_id
     lapse(w)
     second = ask(2).approval_id
@@ -196,8 +200,8 @@ def test_a_grant_that_is_over_lets_the_next_run_ask_and_the_owner_answer(env, ho
     d = w.svc.record(second)
     scope = (d["project_id"], *(d["scope"][k] for k in ("action", "target", "params_digest")), d["binds_digest"])
     assert w.svc.scope_outcome(*scope) is None                             # the run that got the yes is not told of an expiry
-    _over(w, second, how)
-    with pytest.raises((InstallRefused, PolicyDenied), match="was expired"):  # the run whose own request expired keeps its DENY
+    lapse(w)
+    with pytest.raises(REFUSED, match="was expired"):                      # the run whose own request expired keeps its DENY
         ask(1)
     third = ask(3)
     assert third.status == "APPROVAL_REQUIRED" and third.approval_id not in (first, second)
@@ -207,21 +211,56 @@ def test_a_grant_that_is_over_lets_the_next_run_ask_and_the_owner_answer(env, ho
     assert ask(3).status == "ADMITTED"
 
 
-def test_three_times_without_an_answer_is_counted_from_the_last_yes(env):  # noqa: F811
-    ctl, reg, w, _ = env
-    lock = new_package(reg, w)
-    ask = lambda n: ctl.request(lock, root="asmhnew", subject=run(n)).approval_id  # noqa: E731
+@pytest.mark.parametrize("ran_out_first", [False, True])
+@pytest.mark.parametrize("path", ["policy", "dependency"])
+def test_a_grant_a_person_took_back_is_a_no_that_no_run_asks_again(env, path, ran_out_first):  # noqa: F811
+    """V-XC, CR-0081 clause 4: the run after a revocation used to ask again by itself."""
+    w, ask = env[2], _asks(env, path)
     ask(1)
     lapse(w)
-    yes = ask(2)
+    yes = ask(2).approval_id
     w.svc.grant(yes, SEC, w.svc.record(yes)["binds_digest"])
-    _over(w, yes, "ran out")
-    asked = []
-    for n in (3, 4, 5):
-        asked.append(ask(n))
+    assert ask(2).status == "ADMITTED"
+    if ran_out_first:
         lapse(w)
-    assert len(set(asked)) == 3
-    with pytest.raises(InstallRefused, match="was expired"):
+    w.svc.revoke(yes, SEC)
+    for n in (1, 2, 3, 4):
+        with pytest.raises(REFUSED, match="was revoked"):
+            ask(n)
+    with w.engine.store.read() as u:
+        assert sorted(a.state for a in u.projections.list("approval")) == ["EXPIRED", "REVOKED"]
+
+
+@pytest.mark.parametrize("path", ["policy", "dependency"])
+def test_three_requests_stay_without_an_answer_in_all_whatever_was_granted_between(env, path):  # noqa: F811
+    """V-XC, the owner's condition of decision 23: a grant used to start the count again, nine requests for one question."""
+    w, ask = env[2], _asks(env, path)
+    asked = []
+    for n, answer in enumerate([None, "yes", None, "yes", None], start=1):
+        asked.append(ask(n).approval_id)
+        if answer:
+            w.svc.grant(asked[-1], SEC, w.svc.record(asked[-1])["binds_digest"])
+        lapse(w)
+    assert len(set(asked)) == 5
+    for n in (6, 7, 1):
+        with pytest.raises(REFUSED, match="was expired"):
+            ask(n)
+
+
+def test_the_count_also_holds_when_the_last_answer_was_a_yes(env):  # noqa: F811
+    """Three requests without an answer cannot be followed by a grant, except of a request made before the third one ran out."""
+    w, ask = env[2], _asks(env, "dependency")
+    asked = []
+    for n in (1, 2, 3):
+        asked.append(ask(n).approval_id)
+        lapse(w)
+    d = w.svc.record(asked[0])
+    late = w.svc.request(project_id=d["project_id"], kind="ASK", required_role=d["required_role"], scope=d["scope"], binds=d["binds"],
+                         subject=("policy_scope", d["scope"]["params_digest"]), requested_by={"id": "asmh", "kind": "service"})
+    w.svc.grant(late, SEC, w.svc.record(late)["binds_digest"])               # a person's own way in stays open, and holds while it lasts
+    assert ask(5).status == "ADMITTED"
+    lapse(w)
+    with pytest.raises(REFUSED, match="was expired"):
         ask(6)
 
 

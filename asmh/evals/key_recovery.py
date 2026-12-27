@@ -1,23 +1,28 @@
-"""Custody and recovery of the deployment's wrapping keys (SEC-09, owner decision 10 of 27 December 2026).
+"""Custody and recovery of the deployment's wrapping keys (SEC-09, owner decision 10 and choice A of 27 December 2026).
 
-Three things hold on every deployment whose data protection is said to hold (`problems`), the protected phase 1 environment and a
-paid trial included:
+These things hold on every deployment whose data protection is said to hold (`problems`), the protected phase 1 environment and a
+paid trial included. The numbers are the conditions under which the owner accepts two encrypted containers on one disk:
 
-1. both key files (the KMS wrapping key and the KMS custodian key) lie on an encrypted volume that is not the volume of the
-   data, evidence, artifacts, logs, backups or drills;
-2. the recovery copy was tried: `demonstrate` opened it and, with the keys FROM THE COPY alone, opened the KMS file in use and
-   restored the newest backup with its content: state, evidence and artifacts;
-3. the owner attested it: a KEY_RECOVERY record signed with their own key (tools/reviewer_cli.py owner-operation) that names this
-   demonstration and where they keep the copy.
+1. both key files (the KMS wrapping key and the KMS custodian key) lie on an encrypted volume that is not the volume of the data,
+   evidence, artifacts, logs, backups or drills (`custody_problems`), belong to another user than the runner, and the owner attests that
+   this volume has a passphrase of its own;
+2. the runner cannot get them: it reads neither file and cannot replace it, and works through the service of their user, which never gives
+   a wrapping key out (`separation_problems`, asmh.security.wrapping);
+3. the owner has a recovery copy of the keys away from the computer, and attests where;
+4. the owner has a backup away from the computer (asmh.evals.away_backup), which is not older than it may be, and attests where;
+5. the restoration was tried with these two things ALONE: `demonstrate` opened the KMS file in use with the keys from the copy, and
+   restored state, evidence and artifacts from the backup.
 
+The attestation is a KEY_RECOVERY record signed with the owner's key (tools/reviewer_cli.py owner-operation) that names the demonstration.
 The demonstration and the attestation lie beside the data-protection file. Commands: tools/data_protection_job.py recovery-copy,
-recovery-demo, recover-keys. How the owner uses them: tools/restore.md.
+away-backup, recovery-demo, recover-keys, update-keys. How the owner uses them: tools/restore.md.
 
 Trust anchors: the attestation counts by its signature against the owner's register on the protected governance ref; the
 demonstration counts because the attestation names its digest; the keys in use are read and compared by fingerprint. ABSENT:
 said, with the owner's step. EMPTY or ALTERED: a digest or a signature that does not verify. OLDER COPY: other fingerprints
 after a key change. ALTERNATE PATH: files are looked for beside the data-protection file only; the volumes come from the
-kernel's mount table. What it cannot show: that the owner still has the copy, and where; that is what they attest."""
+kernel's mount table. What it cannot show: that the owner still has the two copies, and where, and what the passphrases are; that is what
+they attest."""
 from __future__ import annotations
 
 import json
@@ -28,14 +33,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, workdirs
-from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, listing, record_digest, workdirs
+from asmh.evals import away_backup
+from asmh.evals.deployment import KEY_FILE, MASTER_KEY_FILE, OPERATIONS_PROJECT, PATH_KEYS, data_protection_config_problems, hand_over
 
-DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/1"
+DEMONSTRATION_FORMAT = "asmh-key-recovery-demonstration/2"
 DEMONSTRATION_FILE = "key-recovery.json"
 ATTESTATION_FILE = "key-recovery.signed.json"
 KEY_FILES = (KEY_FILE, MASTER_KEY_FILE)
 CUSTODY_ROOT = "kms_custody_root"
+OWN_PASSPHRASE = "own"
+ATTESTED: Mapping[str, str] = {"kept": "where you keep the copy of the keys", "backup_kept": "where you keep the backup, away from the computer",
+                               "custody_passphrase": OWN_PASSPHRASE}
 _STEP = "tools/restore.md, 'The recovery copy of the keys'"
 
 
@@ -44,17 +53,61 @@ def _status(port: Callable[..., Any] | None) -> Callable[..., Any]:
     return port or encryption_status
 
 
-def _fingerprints(doc: Mapping[str, Any]) -> dict[str, str]:
-    from asmh.security.api import key_fingerprint
-    return {name: key_fingerprint(name, Path(doc[name]).read_bytes()) for name in KEY_FILES}
+def _facts(doc: Mapping[str, Any], keys: Any = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """Of each key file, as the one who holds it says: fingerprint, volume, owner and mode."""
+    if keys is not None:
+        said = keys.facts().get("keys")
+        if not isinstance(said, Mapping) or set(said) != set(KEY_FILES):
+            raise PolicyDenied("the key service says nothing about the two key files")
+        return dict(said)
+    from asmh.security.api import key_file_facts
+    return key_file_facts({n: doc[n] for n in KEY_FILES}, status=_status(encryption_status))["keys"]
 
 
-def custody_problems(doc: Mapping[str, Any], *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
+def _fingerprints(doc: Mapping[str, Any], keys: Any = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, str]:
+    return {name: f["fingerprint"] for name, f in _facts(doc, keys, encryption_status).items()}
+
+
+def readable_here(path: str | os.PathLike) -> bool:
+    """Whether this process can read the file or put another in its place."""
+    try:
+        os.close(os.open(path, os.O_RDONLY))
+        return True
+    except OSError:
+        at = Path(path)
+        return any(os.access(p, os.W_OK) for p in (at, at.parent)) and not _sticky_for_others(at)
+
+
+def _sticky_for_others(at: Path) -> bool:
+    """A directory like the custody volume's root: everybody may add to it, nobody may move or remove what is another's."""
+    try:
+        d, f = os.stat(at.parent), os.lstat(at)
+    except OSError:                                     # not there: whoever may write the directory can put one there
+        return False
+    return bool(d.st_mode & 0o1000) and os.geteuid() not in (0, d.st_uid, f.st_uid) and not os.access(at, os.W_OK)
+
+
+def separation_problems(doc: Mapping[str, Any], keys: Any = None, *, encryption_status: Callable[..., Any] | None = None,
+                        key_readable: Callable[[str], bool] = readable_here) -> list[str]:
+    """Owner choice A, condition 2: why this process, the runner, could get the wrapping keys."""
+    if keys is None:
+        return ["OWNER: the runner reads the wrapping keys itself: set up the service that holds them under another user "
+                "(tools/setup_zones.md)"]
+    out = []
+    for name, f in _facts(doc, keys, encryption_status).items():
+        if key_readable(doc[name]):
+            out.append(f"OWNER: the runner can read or replace {name} ({doc[name]}): it belongs to the key service's user alone "
+                       "(tools/setup_zones.md)")
+        elif f["mode"] & 0o077 or f["uid"] == os.geteuid() != 0:
+            out.append(f"OWNER: {name} ({doc[name]}) is not its holder's alone (user {f['uid']}, mode {oct(f['mode'])})")
+    return out
+
+
+def custody_problems(doc: Mapping[str, Any], *, encryption_status: Callable[..., Any] | None = None, keys: Any = None) -> list[str]:
     """Why the key files are not in a custody of their own: on an encrypted volume, and on none of the protected data."""
     check, out = _status(encryption_status), []
     volumes = {k: check(doc[k])["device"] for k in PATH_KEYS if k != CUSTODY_ROOT}
-    for name in KEY_FILES:
-        st = check(doc[name])
+    for name, st in _facts(doc, keys, encryption_status).items():
         if not st["encrypted"]:
             out.append(f"{name} ({doc[name]}): storage encryption not verified: {st['reason']}")
         same = sorted(k for k, device in volumes.items() if device == st["device"])
@@ -65,7 +118,7 @@ def custody_problems(doc: Mapping[str, Any], *, encryption_status: Callable[...,
 
 
 def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trust_of: Callable[[], Any] | None,
-                      now: datetime) -> list[str]:
+                      now: datetime, keys: Any = None, max_age_s: float = away_backup.MAX_AGE_S) -> list[str]:
     """Why no recovery of the keys in use is demonstrated and attested by the owner."""
     from asmh.policy.api import KEY_RECOVERY, verify_attestation
     at = Path(config).expanduser().parent
@@ -74,8 +127,11 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
     except (OSError, ValueError, ValidationError) as e:
         return [f"OWNER: no demonstrated recovery of the keys ({type(e).__name__}: {DEMONSTRATION_FILE} beside the data-protection "
                 f"file): make the recovery copy and try it ({_STEP})"]
-    if demo["keys"] != _fingerprints(doc) or demo["operations_project"] != doc[OPERATIONS_PROJECT]:
+    if demo["keys"] != _fingerprints(doc, keys) or demo["operations_project"] != doc[OPERATIONS_PROJECT]:
         return [f"OWNER: the demonstrated recovery is of other keys than the ones in use: make a new recovery copy and try it ({_STEP})"]
+    old = away_backup.age_problem(demo["away"]["made_at"], now, max_age_s)
+    if old:
+        return [f"OWNER: {old}: make a new one, try it and sign ({_STEP})"]
     if trust_of is None:
         return ["the owner's attestation of the key recovery cannot be checked: no register of the owner's keys is composed"]
     try:
@@ -90,8 +146,11 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
         said = verify_attestation(envelope, trust, capability=KEY_RECOVERY, project=doc[OPERATIONS_PROJECT], now=now)
         if said.get("demonstration") != record_digest(demo):
             raise PolicyDenied("it names another demonstration")
-        if not str(said.get("kept") or "").strip():
-            raise PolicyDenied("it does not say where the owner keeps the copy")
+        for name, what in (("kept", "the copy of the keys"), ("backup_kept", "the backup away from the computer")):
+            if not str(said.get(name) or "").strip():
+                raise PolicyDenied(f"it does not say where the owner keeps {what}")
+        if said.get("custody_passphrase") != OWN_PASSPHRASE:
+            raise PolicyDenied("it does not say that the custody volume has a passphrase of its own")
         if said["granted_at"] < demo["at"]:
             raise PolicyDenied("it was signed before the demonstration")
     except (AsmhError, AttributeError, KeyError, TypeError, ValueError) as e:
@@ -100,29 +159,38 @@ def recovery_problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trus
 
 
 def problems(config: str | os.PathLike, doc: Mapping[str, Any], *, trust_of: Callable[[], Any] | None, now: datetime,
-             encryption_status: Callable[..., Any] | None = None) -> list[str]:
-    return custody_problems(doc, encryption_status=encryption_status) + recovery_problems(config, doc, trust_of=trust_of, now=now)
+             encryption_status: Callable[..., Any] | None = None, keys: Any = None, key_readable: Callable[[str], bool] = readable_here,
+             max_age_s: float = away_backup.MAX_AGE_S) -> list[str]:
+    """Every condition of the module doc. `keys`: the port to the service that holds the keys; None: this process reads the files."""
+    return [*custody_problems(doc, encryption_status=encryption_status, keys=keys),
+            *separation_problems(doc, keys, encryption_status=encryption_status, key_readable=key_readable),
+            *recovery_problems(config, doc, trust_of=trust_of, now=now, keys=keys, max_age_s=max_age_s)]
 
 
 def _demonstration(path: Path) -> dict[str, Any]:
     demo = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(demo, dict) or demo.get("format") != DEMONSTRATION_FORMAT or not isinstance(demo.get("keys"), dict) \
-            or not isinstance(demo.get("at"), (int, float)) or not demo.get("copy") or not demo.get("events"):
+            or not isinstance(demo.get("at"), (int, float)) or not demo.get("copy") or not demo.get("events") or not demo.get("evidence") \
+            or not isinstance(demo.get("away"), dict) or not isinstance(demo["away"].get("made_at"), (int, float)):
         raise ValidationError(f"not a {DEMONSTRATION_FORMAT} record")
     return demo
 
 
-def attestation_target(path: str | os.PathLike, kept: str) -> tuple[str, dict[str, Any]]:
+def attestation_target(path: str | os.PathLike, said: Mapping[str, str]) -> tuple[str, dict[str, Any]]:
     """(operations project, what the owner signs) for a demonstration file (tools/reviewer_cli.py)."""
     demo = _demonstration(Path(path))
-    if not kept.strip():
-        raise ValidationError("say where the recovery copy is kept (--target kept=...)")
-    return demo["operations_project"], {"demonstration": record_digest(demo), "copy": demo["copy"], "kept": kept.strip()}
+    if set(said) != set(ATTESTED) or not all(v.strip() for v in said.values()):
+        raise ValidationError("KEY_RECOVERY names the targets " + ", ".join(f"{n}=<{what}>" for n, what in ATTESTED.items()))
+    if said["custody_passphrase"].strip() != OWN_PASSPHRASE:
+        raise ValidationError(f"custody_passphrase={OWN_PASSPHRASE} says that the custody volume opens with another passphrase than the data "
+                              "volume, which you alone know and which is stored nowhere on the computer. Without that, do not sign")
+    return demo["operations_project"], {"demonstration": record_digest(demo), "copy": demo["copy"], "backup": demo["away"]["sha256"],
+                                        **{n: v.strip() for n, v in said.items()}}
 
 
 # ------------------------------------------------------------------------------------------------ the owner's commands
 def _doc(config: Any, checkout: Any) -> dict[str, Any]:
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="held")
     if doc is None or bad:
         raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
     return doc
@@ -143,16 +211,32 @@ def _write_new(path: Path, raw: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _apart(to: Path, doc: Mapping[str, Any], check: Callable[..., Any]) -> None:
+    here = check(to)["device"]
+    same = sorted(k for k in (*PATH_KEYS, *KEY_FILES) if check(doc[k])["device"] == here)
+    if same:
+        raise PolicyDenied(f"{to} is on the volume of {', '.join(same)}: the copy would be lost with what it is for")
+
+
+def make_away_backup(config: str | os.PathLike, to: str | os.PathLike, *, checkout: Path | str | None = None,
+                     encryption_status: Callable[..., Any] | None = None,
+                     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
+    """The backup for a drive that leaves the computer, as a new file in the directory `to` (asmh.evals.away_backup)."""
+    from asmh.evals import standing_maintenance as SM
+    doc, to = _doc(config, checkout), Path(to).expanduser()
+    if not to.is_dir():
+        raise ValidationError(f"{to} is no directory: is the drive connected?")
+    _apart(to, doc, _status(encryption_status))
+    return away_backup.make(doc, to, Path(doc[KEY_FILE]).read_bytes(), backups=SM.backups(config, checkout=checkout), now=now())
+
+
 def make_copy(config: str | os.PathLike, to: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
               encryption_status: Callable[..., Any] | None = None,
               now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
     """The recovery copy of the keys in use, into the new file `to`, which is on none of the deployment's volumes."""
     from asmh.security.api import seal_recovery_copy
     doc, to, check = _doc(config, checkout), Path(to).expanduser(), _status(encryption_status)
-    here = check(to.parent)["device"]
-    same = sorted(k for k in (*PATH_KEYS, *KEY_FILES) if check(doc[k])["device"] == here)
-    if same:
-        raise PolicyDenied(f"{to} is on the volume of {', '.join(same)}: the copy would be lost with what it is for")
+    _apart(to.parent, doc, check)
     raw = seal_recovery_copy({name: Path(doc[name]).read_bytes() for name in KEY_FILES}, passphrase,
                              made_at=now().strftime("%Y-%m-%dT%H:%M:%SZ"))
     _write_new(to, raw)
@@ -172,10 +256,12 @@ def _keys(raw: bytes, passphrase: str) -> dict[str, bytes]:
     return keys
 
 
-def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
+def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, *,
+                checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None,
                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, Any]:
-    """The restoration with the keys of the recovery copy alone: the KMS file in use opens, and the newest backup is restored with
-    its content. Writes the demonstration beside the data-protection file and returns it. What was restored is deleted again."""
+    """The restoration with nothing but what the owner keeps away from the computer: the keys of the recovery copy open the KMS file in
+    use, and from the backup `away` the newest trial with evidence is restored with its content. Writes the demonstration beside
+    the data-protection file and returns it. What was restored is deleted again."""
     from asmh.evals import standing_maintenance as SM
     from asmh.security.api import Kms, copy_database, key_fingerprint
     doc, raw = _doc(config, checkout), Path(copy).expanduser().read_bytes()
@@ -183,9 +269,9 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
     names = {n: key_fingerprint(n, k) for n, k in keys.items()}
     if names != _fingerprints(doc):
         raise PolicyDenied("the recovery copy holds other keys than the ones in use (an older copy): make a new one")
-    taken = sorted(SM.backups(config, checkout=checkout), key=lambda b: b["taken_at"])
-    live = Path(doc["data_root"]) / "kms.sqlite"
-    if not taken or not live.is_file():
+    live, away = Path(doc["data_root"]) / "kms.sqlite", Path(away).expanduser()
+    _apart(away.parent, doc, _status(encryption_status))
+    if not live.is_file():
         raise PolicyDenied("there is no backup to restore yet: let one trial without provider calls run on this deployment first")
     drills = Path(doc["drills_root"])
     drills.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -194,18 +280,29 @@ def demonstrate(config: str | os.PathLike, copy: str | os.PathLike, passphrase: 
         copy_database(live, work / "kms.sqlite")
         Kms(work / "kms.sqlite", master=keys[MASTER_KEY_FILE])                       # refuses another wrapping key
         (work / "restored").mkdir(mode=0o700)
-        out = SM.restore(config, taken[-1]["backup"], work / "restored", checkout=checkout, keys=(keys[KEY_FILE], keys[MASTER_KEY_FILE]))
+        head = away_backup.unpack(away, work / "away", keys[KEY_FILE], project=doc[OPERATIONS_PROJECT])
+        old = away_backup.age_problem(head["made_at"], now())
+        if old:
+            raise PolicyDenied(f"{old}: make a new one")
+        there = {**doc, "backups_root": os.fspath(work / "away" / away_backup.BACKUPS), CUSTODY_ROOT: os.fspath(work / "away" / away_backup.CUSTODY)}
+        taken = sorted((b for b in SM.backups_in(there) if b.get("files", {}).get("evidence")), key=lambda b: b["taken_at"])
+        if not taken:
+            raise PolicyDenied("no backup in it holds evidence, so restoring one would not show that evidence comes back: let one trial "
+                               "without provider calls run first")
+        out = SM.restore_in(there, taken[-1]["backup"], work / "restored", keys=(keys[KEY_FILE], keys[MASTER_KEY_FILE]))
         if out["content_problems"]:
             raise PolicyDenied("the state was restored, but not everything it needs: " + "; ".join(out["content_problems"][:5]),
                                issues=out["content_problems"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     demo = {"format": DEMONSTRATION_FORMAT, "operations_project": doc[OPERATIONS_PROJECT], "keys": names, "copy": _digest(raw),
-            "at": now().timestamp(), "backup": out["backup"], "backup_taken_at": out["taken_at"], "events": out["events"],
+            "away": {"sha256": away_backup.digest(away), "made_at": head["made_at"]}, "evidence": out["trees"]["evidence"],
+            "artifacts": out["trees"].get("artifacts", 0), "at": now().timestamp(), "backup": out["backup"], "backup_taken_at": out["taken_at"], "events": out["events"],
             "custodian_copy": out["keys"]}
     path = Path(config).expanduser().parent / DEMONSTRATION_FILE
     path.unlink(missing_ok=True)                       # an older demonstration; its attestation names it and stops counting
     _write_new(path, json.dumps(demo, indent=1, sort_keys=True).encode() + b"\n")
+    hand_over(path.parent, path)
     return {**demo, "written": os.fspath(path)}
 
 
@@ -236,12 +333,51 @@ def _foreign(doc: Mapping[str, Any], keys: Mapping[str, bytes], config: Path) ->
     return out
 
 
+def unpack_away(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, away: str | os.PathLike, to: str | os.PathLike, *,
+                checkout: Path | str | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """After the loss of the disk: what the backup away from the computer holds, into the new directory `to`, never outside an encrypted volume.
+    The key files need not be there; the keys are those of the recovery copy."""
+    from asmh.security.api import unencrypted_paths
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="away")
+    to = Path(to).expanduser()
+    if to.exists():
+        bad.append(f"{to} exists: nothing was written")
+    bad += unencrypted_paths({"the target": to.parent}, status=encryption_status)
+    if doc is None or bad:
+        raise PolicyDenied("; ".join(bad), issues=bad)
+    keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
+    head = away_backup.unpack(Path(away).expanduser(), to, keys[KEY_FILE], project=doc[OPERATIONS_PROJECT])
+    hand_over(to.parent, to, *to.rglob("*"))
+    return {"written": os.fspath(to), "made_at": head["made_at"],
+            "backups": [p.name for p in listing.entries(to / away_backup.BACKUPS, "backup-*")],
+            "kms_copies": len(listing.entries(to / away_backup.CUSTODY, "kms-custody-*.bin"))}
+
+
+def update_keys(config: str | os.PathLike, *, checkout: Path | str | None = None) -> dict[str, Any]:
+    """Once, with the key files at hand, before their service takes over: the project keys in the KMS file and in the custodian's copies are
+    wrapped so that each names its project. The service opens nothing older, because it could not tell whose key it gives out."""
+    from asmh.security.api import Kms, KmsCustody
+    doc = _doc(config, checkout)
+    custodian, master = (Path(doc[n]).read_bytes() for n in KEY_FILES)
+    live = Path(doc["data_root"]) / "kms.sqlite"
+    if not live.is_file():
+        return {"kms": "none yet", "copies": 0}
+    custody = KmsCustody(doc[CUSTODY_ROOT], custodian, master=master)
+    custody.require_same_binding(live)
+    kms = Kms(live, master=master)
+    kms.custody = custody
+    out = {"kms": "up to date", "copies": custody.update(kms), "unreadable_copies": custody.unreadable()}
+    hand_over(Path(doc["data_root"]), *Path(doc["data_root"]).glob("kms.sqlite*"))
+    hand_over(Path(doc[CUSTODY_ROOT]), *Path(doc[CUSTODY_ROOT]).glob("kms-custody-*.bin"))
+    return out
+
+
 def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase: str, *, checkout: Path | str | None = None,
                  encryption_status: Callable[..., Any] | None = None) -> dict[str, str]:
     """After the loss of the custody volume: the missing key files, from the recovery copy. A key file that is there is never
     replaced, and nothing is written to a directory that is on no encrypted volume (a closed volume looks like that)."""
     from asmh.security.api import key_fingerprint, unencrypted_paths
-    doc, bad = data_protection_config_problems(config, checkout=checkout)
+    doc, bad = data_protection_config_problems(config, checkout=checkout, key_files="held")
     if doc is None or any(not isinstance(doc.get(n), str) or not os.path.isabs(doc[n]) for n in KEY_FILES):
         raise PolicyDenied("the data-protection file is not usable: " + "; ".join(bad), issues=bad)
     keys = _keys(Path(copy).expanduser().read_bytes(), passphrase)
@@ -260,5 +396,6 @@ def recover_keys(config: str | os.PathLike, copy: str | os.PathLike, passphrase:
     return out
 
 
-__all__ = ["ATTESTATION_FILE", "DEMONSTRATION_FILE", "attestation_target", "custody_problems", "demonstrate", "make_copy", "problems",
-           "recover_keys", "recovery_problems"]
+__all__ = ["ATTESTATION_FILE", "DEMONSTRATION_FILE", "attestation_target", "custody_problems", "demonstrate", "make_away_backup", "make_copy",
+           "problems", "readable_here", "recover_keys", "recovery_problems", "separation_problems",
+           "unpack_away", "update_keys"]

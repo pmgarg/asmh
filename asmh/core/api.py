@@ -7,7 +7,7 @@ LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
-from asmh.core import bounded, line_log, patterns, workdirs  # noqa: F401
+from asmh.core import bounded, line_log, listing, patterns, workdirs  # noqa: F401
 from asmh.core.http_body import body_length  # noqa: F401
 from asmh.core.provider_refusals import ACCOUNTING_HOLD, cost_nothing, provider_refusal  # noqa: F401
 from asmh.core.shared_db import SharedConnection  # noqa: F401
@@ -65,6 +65,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
 from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402
                                  k5_record as entity_k5_record, problems as entity_problems)
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
+from asmh.core.gitobjects import GitObjects  # noqa: F401,E402  (V-XE-01)
 from asmh.core.gittree import GITLINK_PAX, TreeRefused, extract_tree, read_blobs, shown_path, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 from asmh.core.agent_repo import ENV as AGENT_GIT_ENV, AgentRepository, agent_repository, commit_product  # noqa: F401,E402  (P0A-04)
 __all__ += ["AGENT_GIT_ENV", "AgentRepository", "agent_repository", "commit_product"]
@@ -88,7 +89,7 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
             "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]
 from asmh.core.store import EVENT_COLUMNS, OUTBOX_COLUMNS, state_store_ddl  # noqa: F401,E402
 
-__all__ += ["bounded", "line_log", "patterns", "workdirs", "SharedConnection", "body_length", "cost_nothing", "provider_refusal", "EVENT_COLUMNS",
+__all__ += ["bounded", "line_log", "listing", "patterns", "workdirs", "SharedConnection", "body_length", "cost_nothing", "provider_refusal", "EVENT_COLUMNS",
             "OUTBOX_COLUMNS", "state_store_ddl"]
 from asmh.core.authority import check_proposal, violations as authority_violations  # noqa: F401,E402
 

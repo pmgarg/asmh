@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, new_id, rebuild, thaw
+from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, listing, new_id, rebuild, thaw
 from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
 
 BACKUP_RECORD = "backup"
@@ -103,7 +103,7 @@ def tree_files(root: str | os.PathLike) -> list[str]:
     database (its online copy covers them); a symbolic link is never followed."""
     base = Path(root)
     out = []
-    for d, _dirs, names in os.walk(base):
+    for d, _dirs, names in os.walk(base, onerror=listing.unread):
         for n in names:
             p = Path(d) / n
             if p.is_file() and not p.is_symlink() and not n.endswith(("-wal", "-shm", "-journal")):
@@ -115,7 +115,7 @@ def make_private(root: Path) -> None:
     """0700 and 0600 for `root` and everything in it: the stores refuse protected tests and keys that others can reach
     (V-RB-02). `root` itself comes first, so nobody else reads meanwhile."""
     os.chmod(root, 0o700)
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in os.walk(root, onerror=listing.unread):
         for n in (*dirs, *names):
             p = Path(d) / n
             if not p.is_symlink():
@@ -134,6 +134,25 @@ def _backup_tree(root: Path, target: Path) -> dict[str, dict[str, Any]]:
             shutil.copy2(src, dest)                      # with its time: the retention check reads it
         files[rel] = {"sha256": _sha256(dest), **({"counts": _counts(dest)} if db else {})}
     return files
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    """V-XE-04: the whole file or none, also when the disk is full or the power goes."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _manifest(backup: Path) -> dict[str, Any] | None:
+    """The manifest of a backup on the shared volume; None when it does not read (`BackupSchedule.damaged` names it)."""
+    try:
+        m = json.loads((backup / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return m if isinstance(m, dict) and isinstance(m.get("stores"), dict) else None
 
 
 def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike, *,
@@ -158,8 +177,8 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
     st = SqliteStateStore(out / "state.db", verify_on_open=False)
     manifest["newest_event"] = _newest_event_ts(st)
     manifest["events"] = sum(1 for _ in st.iter_events())
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
     make_private(out)
+    _write_whole(out / "manifest.json", json.dumps(manifest, indent=1, sort_keys=True).encode())      # last: with it, it is a backup
     return manifest
 
 
@@ -314,7 +333,7 @@ def _lost(before: Mapping[str, Any] | None, root: Path, manifest: Mapping[str, A
     backup)`: whether its deletion is recorded (SEC-01: its retention period ended); then it is not lost."""
     if before is None:
         return []
-    old = json.loads((root / before["dir"] / "manifest.json").read_text()).get("trees") or {}
+    old = (_manifest(root / before["dir"]) or {}).get("trees") or {}
     was = [{"file": f"{name}/{rel}", "rows": (m.get("counts") or {}).get("evidence")}
            for name, files in sorted(old.items()) for rel, m in sorted(files.items())]
     return [x for x in was if not _holds(manifest, x)
@@ -403,7 +422,7 @@ class BackupSchedule:
         now = self.clock()
         dest = self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}"
         self.backups_root.mkdir(parents=True, exist_ok=True)
-        before = self._newest()
+        before = self._newest(readable=True)
         manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes, trees=self.trees)
         digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
@@ -432,7 +451,7 @@ class BackupSchedule:
         copies = self._idle_copies()
         with self.engine.store.read() as u:
             last = u.events.last_seq()
-        if any(json.loads((d / "manifest.json").read_text())["notes"]["last_event"] == last for d in copies):
+        if any((_manifest(d) or {}).get("notes", {}).get("last_event") == last for d in copies):
             return False
         now = self.clock()
         self.backups_root.mkdir(parents=True, exist_ok=True)
@@ -446,11 +465,19 @@ class BackupSchedule:
 
     def _idle_copies(self) -> list[Path]:
         log_ = shipped_path(self.backups_root, self.stores["state"])
-        return [m.parent for m in sorted(self.backups_root.glob("backup-*/manifest.json"))
-                if log_ is not None and (json.loads(m.read_text()).get("notes") or {}).get(IDLE_OF) == log_.stem]
+        return [b for b in self._backups() if log_ is not None and ((_manifest(b) or {}).get("notes") or {}).get(IDLE_OF) == log_.stem]
 
-    def _newest(self) -> dict[str, Any] | None:
-        rows = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()]
+    def _backups(self) -> list[Path]:
+        """Every finished backup on the volume, of every trial."""
+        return [m.parent for m in listing.entries(self.backups_root, "backup-*", "manifest.json")]
+
+    def damaged(self) -> list[str]:
+        """V-XE-04: the backups whose manifest does not read, of whichever trial. They are left out everywhere and stop nothing."""
+        return [b.name for b in self._backups() if _manifest(b) is None]
+
+    def _newest(self, *, readable: bool = False) -> dict[str, Any] | None:
+        rows = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()
+                and (not readable or _manifest(self.backups_root / r["dir"]) is not None)]
         return max(rows, key=_age_order) if rows else None
 
     def _lag(self) -> tuple[int, float]:

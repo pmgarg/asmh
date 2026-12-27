@@ -633,10 +633,17 @@ _TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
 _STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 _COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
 # V-UC-07: the HTTP answers nearly every web test holds ("200 lines" says nothing of a test). A status that states a decision
-# of its own (409, 422, 429) is not among them. V-WC-03: such a number is common only as a status: where each protected line that holds
-# it speaks of one. `total == 500` is a value like any other.
+# of its own (409, 422, 429) is not among them. V-WC-03, V-XC-05: such a number is common only as a status: wherever the protected text holds
+# it, it is itself compared with one, or handed to a function that names one. `total == 500` is a value like any other, also beside a status.
 _COMMON_NUMBERS = frozenset("200 201 204 301 302 304 400 401 403 404 500 502 503 504".split())
-_SPEAKS_OF_A_STATUS = re.compile(r"status|(?<![a-z])code|http(?!s?://)|abort", re.I)
+_STATUS = r"(?<![A-Za-z0-9_])(?:(?:http|response|resp|res)_?)?(?:status(?:_?code)?|(?:http|response)_?code|(?<!_)code)(?![A-Za-z0-9_])"
+_NUMBER = r"""['"]?(?<![\w.])\d{3}(?![\w.])['"]?"""
+_NUMBERS = rf"""(?:[(\[{{]\s*{_NUMBER}(?:\s*,\s*{_NUMBER})*(?:\s*,)?\s*[)\]}}]|{_NUMBER})"""            # one, or a list of nothing else
+_A_STATUS = re.compile(
+    rf"""{_STATUS}['")\]]*\s*(?:(?:[=!<>]=?=?|:|,|-eq|-ne|(?:not\s+)?in\b|is\b(?:\s+not\b)?)\s*|\.to\w+\(\s*){_NUMBERS}"""   # status == 200, in (200, 201)
+    rf"""|(?<![\w.]){_NUMBERS}\s*(?:[=!]==?|,)\s*[^\s,=<>]*{_STATUS}"""                                           # 200 == r.status
+    rf"""|(?<![A-Za-z0-9])(?:\w*status(?:_?codes?)?|abort|HTTP\w*)\(\s*(?:[\w.]+\s*,\s*)?{_NUMBERS}"""         # abort(404), assertStatus(r, 404)
+    r"""|HTTP/\d(?:\.\d)?\s+\d{3}(?!\w)""", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
 WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
@@ -653,17 +660,18 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
 
     def grams(ts: list[str]) -> set[tuple]:
         return {tuple(ts[i:i + QUOTED_TOKENS]) for i in range(len(ts) - QUOTED_TOKENS + 1)}
+    words = "\n".join(words.splitlines())                                        # whatever ends a line: "\r\n" split a value unseen
     joined = re.sub(r"(?<=[\w-])[ \t]*\n[ \t]*(?=[\w-])", "", words)          # a value may run over the end of a line
     said, pub = tokens(words), "\n".join(public)
     known, open_text = set(tokens(pub)), pub.lower()
-    low, quoted = f"{words}\n{joined}".lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
+    low = f"{words}\n{joined}".lower()
+    quoted = {q.lower() for x in (words, re.sub(r"\s*\n\s*", " ", words)) for _, q in _STRING.findall(x.replace("`", '"'))}
     about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
     mine, open_grams = grams(said), grams(tokens(pub))
     said = [*said, *tokens(joined)]
 
     def common(text: str) -> set[str]:
-        return {n for n in _COMMON_NUMBERS if all(_SPEAKS_OF_A_STATUS.search(line) for line in text.splitlines()
-                                                if n in _TOKEN.findall(line))}
+        return _COMMON_NUMBERS - set(_TOKEN.findall(_A_STATUS.sub(" ", text)))
     for item in protected:
         text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
         for line in text.splitlines():

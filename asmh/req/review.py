@@ -258,10 +258,12 @@ def in_review_set(state: str, data: Mapping[str, Any]) -> bool:
 
 def requirement_authors(data: Mapping[str, Any]) -> list[str]:
     """Every principal that wrote the requirement's content: the drafting task, the design task of a derived child
-    and every task whose clarification is recorded."""
+    and every task whose clarification is recorded. ``same_person``: the other owners who are not shown to be another person than
+    the owner who wrote a change (CR-0083)."""
     d = thaw(data)
     out = {(d.get("created_by") or {}).get("id"), (d.get("derived_from") or {}).get("design_task")}
     out |= {c.get("by_task") for c in d.get("clarifications") or () if isinstance(c, Mapping)}
+    out |= set(d.get("same_person") or ())
     return sorted(a for a in out if isinstance(a, str) and a)
 
 

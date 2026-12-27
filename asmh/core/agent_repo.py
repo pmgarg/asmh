@@ -31,6 +31,7 @@ _CONFIG = """[core]
 \tfsmonitor = false
 \tuntrackedCache = false
 \tsplitIndex = false
+\tcommitGraph = false
 \trepositoryformatversion = {version}
 [gc]
 \tauto = 0

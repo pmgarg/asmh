@@ -6,19 +6,28 @@ Runs on the runner machine as the runner user. How to set the timer and how to r
       every trial store that no process holds: daily backup, monthly restore drill, retention, key backup, the owner's
       signed operations. Prints one JSON document; exit 1 when a store was refused or a job failed. --signer-zone: the signing
       service of the proofs of deletion runs beside the job and ends with it; its keys are in DIR, on the custody volume.
-      --signer: the client directory of a signing service that runs already. Neither: nothing is ever deleted.
+      --signer: the client directory of a signing service that runs already. Neither: nothing is ever deleted. A service that
+      does not start: the backups, drills and checks still run, nothing is deleted, exit 1.
   data_protection_job.py backups [--config FILE]
       the backups on the volume, oldest first, with the number of events shipped after them.
   data_protection_job.py restore [--config FILE] --backup NAME --to DIR
       the backup and the events shipped after it, verified, into the empty directory DIR. Nothing else is written.
 
-The recovery copy of the two wrapping keys (tools/restore.md). The passphrase is asked on the terminal, never an argument:
+The recovery copy of the two wrapping keys and the backup away from the computer (tools/restore.md). The passphrase is asked on the
+terminal, never an argument. Once the keys belong to the signer's user (tools/setup_zones.md), run these and `restore` with sudo:
   data_protection_job.py recovery-copy [--config FILE] --to FILE
       both keys under your passphrase in the new file FILE, which lies on none of the deployment's volumes.
-  data_protection_job.py recovery-demo [--config FILE] --copy FILE
-      restores the newest backup with the keys of the copy alone and writes key-recovery.json for you to sign.
+  data_protection_job.py away-backup [--config FILE] --to DIR
+      the newest backup of every trial with its keys, sealed, as one new file in DIR, a directory on a drive that you take away.
+      The older ones of this deployment in DIR are removed.
+  data_protection_job.py recovery-demo [--config FILE] --copy FILE --away FILE
+      restores a trial from these two files alone and writes key-recovery.json for you to sign.
   data_protection_job.py recover-keys  [--config FILE] --copy FILE
-      after the loss of the custody volume: writes the missing key files."""
+      after the loss of the custody volume: writes the missing key files.
+  data_protection_job.py unpack-away   [--config FILE] --copy FILE --away FILE --to DIR
+      after the loss of the disk: the backups and the KMS copies from the drive, into the new directory DIR on an encrypted volume.
+  data_protection_job.py update-keys   [--config FILE]
+      once, before the signer service takes the keys over: wraps the project keys so that each names its project."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +42,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import AsmhError  # noqa: E402
+from asmh.core.api import AsmhError, listing  # noqa: E402
 from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
 from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT  # noqa: E402
@@ -42,18 +51,33 @@ from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: 
 
 @contextmanager
 def _signer(a):
-    """The signing service of the lifecycle manager for the projects of the deployment, or None."""
+    """(the signing service of the lifecycle manager for the projects of the deployment or None, what is wrong with it). V-WB-02: only
+    a deletion needs it, so a service that does not start never keeps a store from its backup and its checks."""
+    zone, signer, bad = None, None, []
+    try:
+        signer, zone = _start(a)
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with the service is said, and fails the job at its end
+        bad = [f"the signing service does not start, so nothing past its retention period is deleted: {type(e).__name__}: {e}"[:600]]
+    try:
+        yield signer, bad
+    finally:
+        if zone is not None:
+            zone.close()
+
+
+def _start(a):
+    """(client of the service, the zone this process runs for it or None)."""
     from asmh.security.api import LIFECYCLE, logged_projects, unencrypted_paths
     from asmh.security.project_signer import RemoteSigner
     from asmh.security.signer_deploy import LocalZone
     from asmh.security import zones
     if (a.signer is None and a.signer_zone is None and not zones.DEPLOYMENT.exists()) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
-        yield None                                     # no service named, or a volume is closed: the job says that and touches nothing
-        return
+        return None, None                              # no service named, or a volume is closed: the job says that and touches nothing
     projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
-    for db in sorted(Path(a.state_root).expanduser().glob(f"*/{SM.STORE_FILE}")):
+    for db in listing.entries(Path(a.state_root).expanduser(), "*"):
         try:
-            projects |= set(logged_projects(db))
+            if (db / SM.STORE_FILE).is_file():
+                projects |= set(logged_projects(db / SM.STORE_FILE))
         except (sqlite3.Error, AsmhError, OSError, ValueError):
             pass                                       # the job names the store and why it is refused
     if a.signer is not None:                           # clients/<identity>/ of asmh.security.signer_deploy
@@ -61,33 +85,24 @@ def _signer(a):
         if doc["identity"] != LIFECYCLE or not projects <= set(doc["projects"]):
             raise ValueError(f"{a.signer} is the client of {doc['identity']}, and it is not certified for "
                              f"{sorted(projects - set(doc['projects']))}: the job needs {LIFECYCLE} for every project")
-        yield RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
-                           project_id=None)
-        return
+        return RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
+                            project_id=None), None
     if a.signer_zone is None:                          # the signer service of this host (tools/setup_zones.md), as long as this job runs
-        session = _session(zones, projects)
+        session = zones.ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
         try:
-            yield session and _session_client(zones, session)
-        finally:
-            if session is not None:
-                session.close()
-        return
+            return _session_client(zones, session), session
+        except BaseException:
+            session.close()
+            raise
     bad = unencrypted_paths({"the signing service": Path(a.signer_zone).expanduser()})
     if bad:
         raise ValueError("; ".join(bad))
     zone = LocalZone(Path(a.signer_zone).expanduser(), {LIFECYCLE: sorted(projects)})
     try:
-        yield zone.client(LIFECYCLE)
-    finally:
+        return zone.client(LIFECYCLE), zone
+    except BaseException:
         zone.close()
-
-
-def _session(zones, projects: set[str]):
-    try:
-        return zones.ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
-    except AsmhError as e:              # the backups do not wait for it; a deletion that is due fails, and nothing is deleted
-        print(f"PROBLEM: no signature for a deletion proof: {e}", file=sys.stderr)
-        return None
+        raise
 
 
 def _session_client(zones, session):
@@ -110,7 +125,7 @@ def _passphrase(new: bool) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "backups", "restore", "recovery-copy", "recovery-demo", "recover-keys"):
+    for name in ("run", "backups", "restore", "recovery-copy", "away-backup", "recovery-demo", "recover-keys", "unpack-away", "update-keys"):
         s = sub.add_parser(name)
         s.add_argument("--config", default=os.environ.get(DATA_PROTECTION_ENV))
         if name == "run":
@@ -120,23 +135,31 @@ def main(argv: list[str] | None = None) -> int:
             g.add_argument("--signer-zone")
         if name == "restore":
             s.add_argument("--backup", required=True)
-        if name in ("restore", "recovery-copy"):
+        if name in ("restore", "recovery-copy", "away-backup", "unpack-away"):
             s.add_argument("--to", required=True)
-        if name in ("recovery-demo", "recover-keys"):
+        if name in ("recovery-demo", "recover-keys", "unpack-away"):
             s.add_argument("--copy", required=True)
+        if name in ("recovery-demo", "unpack-away"):
+            s.add_argument("--away", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            with _signer(a) as signer:
+            with _signer(a) as (signer, unsigned):
                 out = SM.maintain(a.state_root, a.config, signer=signer, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
-            bad = SM.problems(out)
+            bad = unsigned + SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []
         elif a.cmd == "recovery-copy":
             out, bad = KR.make_copy(a.config, a.to, _passphrase(new=True), checkout=ROOT), []
         elif a.cmd == "recovery-demo":
-            out, bad = KR.demonstrate(a.config, a.copy, _passphrase(new=False), checkout=ROOT), []
+            out, bad = KR.demonstrate(a.config, a.copy, _passphrase(new=False), a.away, checkout=ROOT), []
+        elif a.cmd == "away-backup":
+            out, bad = KR.make_away_backup(a.config, a.to, checkout=ROOT), []
+        elif a.cmd == "unpack-away":
+            out, bad = KR.unpack_away(a.config, a.copy, _passphrase(new=False), a.away, a.to, checkout=ROOT), []
+        elif a.cmd == "update-keys":
+            out, bad = KR.update_keys(a.config, checkout=ROOT), []
         elif a.cmd == "recover-keys":
             out, bad = KR.recover_keys(a.config, a.copy, _passphrase(new=False), checkout=ROOT), []
         else:

@@ -18,11 +18,28 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 DECISION_SETTLE_S = 5.0     # a decision file that is still not complete JSON this long after its last change: refused
+
+
+_SEEN: dict[str, tuple[bytes, float]] = {}
+
+
+def settling(path: Any, raw: bytes, mtime: float) -> bool:
+    """Whether a decision file that is no complete JSON may still be being written: it changed within DECISION_SETTLE_S. A date after now
+    (V-XE-05: a copy that keeps the date of a machine whose clock is ahead) says nothing about that: then the time counts since this
+    process first saw these bytes."""
+    age = time.time() - mtime
+    if age >= 0:
+        return age < DECISION_SETTLE_S
+    seen = _SEEN.get(str(path))
+    if seen is None or seen[0] != raw:
+        _SEEN[str(path)] = seen = (raw, time.monotonic())
+    return time.monotonic() - seen[1] < DECISION_SETTLE_S
 
 
 def _fsync_dir(d: Path) -> None:
@@ -121,5 +138,5 @@ def refuse_aside(f: Any, raw: bytes, msg: str, refusal_file: Any) -> Path | None
     return dest
 
 
-__all__ = ["DECISION_SETTLE_S", "install_file", "move_aside", "refuse_aside", "temp_name", "write_json_atomic",
+__all__ = ["DECISION_SETTLE_S", "install_file", "move_aside", "refuse_aside", "settling", "temp_name", "write_json_atomic",
            "write_text_atomic"]
