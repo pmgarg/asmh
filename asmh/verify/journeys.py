@@ -25,7 +25,7 @@ from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists, plain_lists
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -225,7 +225,7 @@ class ShadowModel:
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
-                self.shown.change(ent, rid)
+                self.shown.change(ent, rid, body)
         elif eff == "delete":
             st.pop(rid, None)
         self.dirty_since_restart.add(ent)
@@ -491,6 +491,7 @@ class Explorer:
         """`d` without the records a view leaves out for a reason (V-RE-02, asmh.verify.partial_views; :meth:`_beyond_pages`). What only
         the rest of the exploration can explain is put aside for :meth:`_judge_later`."""
         shown, narrow = self.M.shown, narrowed_lists(self.M.ops.values())
+        shown.plain = plain_lists(self.M.ops.values())
         failed = {x[0] for x in d if x[2] == "observation failed"}
         exp, short = self.M.state.get(ent, {}), {}
         for v, rid, why in d:
@@ -499,7 +500,8 @@ class Explorer:
         views = [v for v in [*self.M.views_of(ent), *(f"page:{p}" for p in self.M.pages)] if v not in failed]
         lists = [v for v in views if v.startswith("page:") or self.M.ops[v].get("kind") == "list"]
         rest = self._beyond_pages(ent, d)
-        later = []
+        later, pages = [], self._pages_of(ent)
+        whole = [v for v in views if v in pages or (not v.startswith("page:") and self.M.ops[v].get("kind") != "search")]
         gone = [x for x in rest if x[2] == "missing" and x[0] in lists]
         if gone:
             full = {*self.M._full_views(ent), *(v for v in views if v not in lists and self.M.ops[v].get("kind") != "search")}
@@ -507,7 +509,7 @@ class Explorer:
             rows = (o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")) or ()
             held = {x[1] for x in gone if x[1] in rows or any(v not in failed and x[1] not in short.get(v, ()) for v in full - {x[0]})}
             for x in [x for x in gone if x[1] in held]:
-                if x[0] in narrow or shown.left(ent, x[0], x[1]):
+                if x[0] in narrow or shown.left(ent, x[0], x[1], any(v != x[0] and x[1] not in short.get(v, ()) for v in whole)):
                     self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
                                + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
                     rest.remove(x)
@@ -522,7 +524,7 @@ class Explorer:
             rest.remove(x)
             self._later.append((ent, where, x, shown.changed(ent, x[1]), copy.deepcopy(self.trajectory[-4:]), durable))
         for v in lists:
-            shown.show(ent, v, [i for i in exp if i not in short.get(v, ())] if v in short or not v.startswith("page:") or v in self._pages_of(ent)
+            shown.show(ent, v, [i for i in exp if i not in short.get(v, ())] if v in short or not v.startswith("page:") or v in pages
                        else ())
         return rest
 
