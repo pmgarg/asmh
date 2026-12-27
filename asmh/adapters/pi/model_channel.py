@@ -76,6 +76,20 @@ def sse_error(status: int, ctype: str, out: bytes) -> bytes:
     return b"event: error\ndata: " + json.dumps(data).encode() + b"\n\n"
 
 
+def provider_stream(out: bytes) -> bytes:
+    """The provider's event stream as it came, without the word only this channel may say: that a failed call was booked at nothing."""
+    lines = out.split(b"\n")
+    for n, line in enumerate(lines):
+        if line.startswith(b"data:") and b"error" in line:
+            try:
+                ev = json.loads(line[5:])
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(ev, dict) and isinstance(ev.get("error"), dict) and "booked" in ev["error"]:
+                lines[n] = b"data: " + json.dumps({**ev, "error": {k: v for k, v in ev["error"].items() if k != "booked"}}).encode()
+    return b"\n".join(lines)
+
+
 def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s: float | None = None,
                         ping_s: float | None = None) -> _UnixHTTPServer:
     """Serve `handler` (the run's model gateway) on a Unix socket. A response is relayed whole, except a streaming
@@ -123,7 +137,8 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
 
             def call() -> None:
                 try:
-                    got.append(handler(self.path, headers, body))
+                    status, ctype, out = handler(self.path, headers, body)
+                    got.append((status, ctype, provider_stream(out) if "text/event-stream" in (ctype or "") else out))
                 except Exception as e:          # a refusal raised by the gateway (policy, inventory): never forwarded
                     got.append((403, "application/json", json.dumps({"error": {
                         "type": getattr(e, "extensions", {}).get("gateway_error") or "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
@@ -145,7 +160,7 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 while not done.wait(ping_every):
                     self._chunk(PING)
                 status, ctype, out = got[0]
-                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "") 
+                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "")
                             else sse_error(status, ctype, out))
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()

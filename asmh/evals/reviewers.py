@@ -53,7 +53,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, key_counts, record_digest, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -321,7 +321,7 @@ def load_credential(path: Path) -> LoadedCredential:
 
 # ------------------------------------------------------------------ public register
 class ReviewerRegister:
-    """Public list of signer identities, roles, key ids and their status (ACTIVE or REVOKED). No secrets."""
+    """Public list of signer identities, roles, key ids, their status (ACTIVE or REVOKED) and, where given, their `expires_at`. No secrets."""
 
     def __init__(self, entries: list[Mapping[str, Any]]):
         seen: dict[str, str] = {}
@@ -331,6 +331,7 @@ class ReviewerRegister:
             _check_identity(e.get("identity"), e.get("role"))
             if e.get("algorithm") not in ALGORITHMS or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"register entry {e.get('key_id')}: unknown algorithm or status")
+            check_expiry(e)
             kid = e.get("key_id")
             if e["algorithm"] == SSH_ED25519:
                 key, want = parse_ssh_public_key(e.get("public_key", ""))
@@ -376,7 +377,7 @@ class ReviewerRegister:
 
     def active(self, identity: str | None, role: str) -> Mapping[str, Any] | None:
         for e in self.entries:
-            if e["identity"] == identity and e["role"] == role and e["status"] == "ACTIVE":
+            if e["identity"] == identity and e["role"] == role and key_counts(e):
                 return e
         return None
 
@@ -399,7 +400,7 @@ class ReviewerRegister:
 
 class ReviewerTrust:
     """What a verifier holds: the public register plus the HMAC keys it was given (by key id) on the owner's
-    evaluation account. A key only counts while its register entry is ACTIVE for the same identity and role."""
+    evaluation account. A key only counts while its register entry is ACTIVE, and not expired, for the same identity and role."""
 
     def __init__(self, register: ReviewerRegister, credentials: list[LoadedCredential] = ()):
         self.register = register
@@ -417,7 +418,7 @@ class ReviewerTrust:
         """Whether this key is, now, an ACTIVE register entry for this identity and role (current authority of an
         already verified record, re-review CP15-03)."""
         e = self.register.find(identity, role, key_id)
-        return e is not None and e["status"] == "ACTIVE"
+        return e is not None and key_counts(e)
 
     def _entry(self, identity: str, role: str, key_id: str) -> Mapping[str, Any]:
         e = self.register.find(identity, role, key_id)
@@ -425,6 +426,8 @@ class ReviewerTrust:
             raise PolicyDenied(f"signer {identity!r} with key {key_id or '(none)'} is not registered as {role}")
         if e["status"] != "ACTIVE":
             raise PolicyDenied(f"credential {key_id} of {identity!r} is revoked")
+        if expired(e):
+            raise PolicyDenied(f"credential {key_id} of {identity!r} expired on {e['expires_at']}")
         return e
 
     def verify(self, identity: str, role: str, key_id: str, body: Any, signature: Any, what: str) -> None:
@@ -664,16 +667,6 @@ def _evidence_phrase(body: Mapping[str, Any]) -> str:
     return "SIGN " + record_digest(body).split(":", 1)[1][:16]
 
 
-def _parse_utc(value: Any) -> datetime | None:
-    """A strict UTC timestamp YYYY-MM-DDTHH:MM:SSZ, else None."""
-    if not isinstance(value, str) or len(value) != 20 or not value.endswith("Z"):
-        return None
-    try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
 def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confirm: Callable[[str], str],
                   *, now: str | None = None) -> dict:
     """Run on the verifier's own account with the INDEPENDENT_VERIFIER credential, after the owner types the exact
@@ -694,7 +687,7 @@ def sign_evidence(record: Mapping[str, Any], credential: LoadedCredential, confi
     body = _evidence_body(record)
     phrase = _evidence_phrase(body)
     confirmed_at = now or _now()
-    if _parse_utc(confirmed_at) is None:
+    if utc_of(confirmed_at) is None:
         raise ValidationError("confirmed_at must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
     typed = confirm(f"Obligation {record['obligation_id']} {record['outcome']}\nCandidate {record['candidate']}\n"
                     f"Observations ({len(record['observations'])}):\n"
@@ -737,7 +730,7 @@ class SignedEvidenceResolver:
         s = r.get("signer") or {}
         oc = r.get("owner_confirmation")
         oc = oc if isinstance(oc, Mapping) else {}
-        verified_at = _parse_utc(oc.get("confirmed_at"))
+        verified_at = utc_of(oc.get("confirmed_at"))
         now = self.now or datetime.now(timezone.utc)
         trusted = False
         try:

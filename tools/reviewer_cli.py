@@ -98,7 +98,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
         OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
         reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
-        defective requirements back for revision. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
+        defective requirements back for revision. The packet shows what an agent proposes to withdraw; only OWNER_APPROVER answers it:
+        --withdraw accepts, signing without it refuses. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
         set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
         REQ_ID:necessary, and judge the SET items as the set will be without it
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
@@ -174,6 +175,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
         --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
+  reviewer_cli.py owner-operation --capability RISK_ASSESSMENT --operation record --project prj_...
+        --target assessment=@assessment.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the risks of the project were assessed: {"scope": "what was looked at", "requirements": "sha256:...", "outcome":
+        "NO_RISK_IDENTIFIED" or "RISKS_IDENTIFIED", "owner": {"id": "...", "kind": "human"}, "review_date": "...Z", "risks": [...]}; the
+        run's list of pending items holds the requirements digest. --operation accept --target risk=KEY --target digest=sha256:...
+        --target reason=TEXT accepts what is left of one risk you own
   reviewer_cli.py owner-operation --capability REQUIREMENT_CHANGE --operation propose --project prj_...
         --target requirement=req_... --target version=1 --target change=@change.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the next version of an approved requirement; change.json holds only the fields that change ({"statement": "..."}). Another
@@ -264,7 +271,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from asmh.core.api import PolicyDenied, ValidationError, record_digest  # noqa: E402
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, record_digest  # noqa: E402
 from asmh.evals.reviewers import (ALGORITHMS, EVALUATION_SERVICE, HMAC, OWNER_APPROVER, ROLES, VERDICTS, ReviewerRegister,  # noqa: E402
                                   ReviewerTrust, load_credential, prepare_record, provision, sign_record,
                                   verify_record)
@@ -422,6 +429,11 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
     report = report_from_archive(archive, artifact)       # the same report the body was derived from
     return ({"format": QUALIFICATION_EVIDENCE_FORMAT, "body": body,
              "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
+
+
+# V-SDD-04: said where the words are written (asmh.context.task_context words_reveal checks them)
+NOTES_HELP = ("why, in your own words. After a denial an agent reads them to correct its work, so name no protected test and no "
+              "value only a test holds: such notes are withheld from the agent as a whole")
 
 
 def _ask_verdict(item: str) -> str:
@@ -603,6 +615,11 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     extra = sorted(set(given) - set(packet.get("items") or ()))
     if extra:
         raise ValidationError(f"verdicts for items not in the review: {extra}")
+    for p in packet.get("withdrawal_proposals") or ():      # decision 14: shown before any verdict is asked for
+        sys.stderr.write(f"\nAn agent proposes to withdraw {p['requirement']} version {p['version']} for good: {p['reason']}\n  "
+                         + ("(you refused this before for the same content)\n" if p.get("status") != "OPEN" else
+                            "accepted with --withdraw and a FAIL verdict on one of its items" if p["requirement"] not in withdraw else "you accept it")
+                         + ("" if p["requirement"] in withdraw or p.get("status") != "OPEN" else "; signing without that refuses it\n"))
     items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
     body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
                                 notes=notes, withdraw=withdraw)
@@ -764,15 +781,17 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import ATTESTATIONS, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE
+    from asmh.policy.api import (ATTESTATIONS, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
+                                 REQUIREMENT_CHANGE, RISK_ASSESSMENT)
     known = {**OWNER_OPERATIONS, **ATTESTATIONS}
     if args.operation not in known.get(args.capability, ()):
         raise ValidationError(f"no operation {args.capability} {args.operation}; one of { {k: list(v) for k, v in known.items()} }")
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
-    if args.capability == REQUIREMENT_CHANGE and target.get("change", "").startswith("@"):      # the file's content is what is signed
-        target["change"] = json.dumps(json.loads(Path(target["change"][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment")):   # the file's content is what is signed
+        if args.capability == capability and target.get(name, "").startswith("@"):
+            target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
     bound = {}
@@ -883,13 +902,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p = sub.add_parser("provision")
     p.add_argument("--role", required=True, choices=ROLES)
     p.add_argument("--identity", required=True)
+    p.add_argument("--expires-at", help="the key counts until this time (YYYY-MM-DDTHH:MM:SSZ); without it, until it is revoked")
     p.add_argument("--credential-file", required=True)
     p.add_argument("--algorithm", default=HMAC, choices=ALGORITHMS)
     p = sub.add_parser("prepare")
     for a in ("--registry", "--task", "--review-author", "--review-ref", "--signer", "--key-id", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", required=True, choices=VERDICTS)
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("sign")
     p.add_argument("--credential-file")
     p.add_argument("--record", required=True)
@@ -940,7 +960,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out")
     p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("approval-review")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
@@ -958,13 +978,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p = sub.add_parser("requirement-review")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
@@ -1054,7 +1074,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--request", "--expect-digest", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
-    p.add_argument("--notes", default="")
+    p.add_argument("--notes", default="", help=NOTES_HELP)
     p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):
@@ -1081,7 +1101,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     from asmh.evals.trial_resume import TrialStateError
     try:
         if args.cmd == "provision":
-            entry = provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm)
+            until = {"expires_at": args.expires_at} if args.expires_at is not None else {}
+            check_expiry(until)                                    # before a key is made
+            entry = {**provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm), **until}
             print(json.dumps(entry, indent=1, sort_keys=True))
         elif args.cmd == "prepare":
             reg = json.loads(Path(args.registry).read_text(encoding="utf-8"))

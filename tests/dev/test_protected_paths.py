@@ -37,6 +37,24 @@ def test_protected_change_fails(repo, path):
     assert r.returncode == 1 and "PROTECTED PATH CHANGED: " + path in r.stdout  # AT-FR-VR-22: NEGATIVE protected-path-change-fails-ci-guard
 
 
+@pytest.mark.parametrize("path", ["governance/phase-exits/phase-0/exit.json", "governance/heldout-suite-approvals.json",
+                                  "governance/archive-chain-checkpoints.json", "governance/reviewers/register.json"])
+def test_a_signed_or_owner_record_is_protected_and_only_the_merged_line_approves_it(repo, path):
+    """P0C-08: these had no check; and an approved change of a protected file could never pass."""
+    f = repo / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("mine\n")
+    _git(repo, "add", "-A"); _git(repo, "commit", "-qm", "edit")
+    assert _check(repo).returncode == 1                                             # no governance line to compare with
+    assert _check(repo, {"ASMH_PROTECTED_CHANGE_APPROVED": "1"}).returncode == 1     # no label approves it
+    _git(repo, "update-ref", "refs/remotes/origin/governance/self-made", "HEAD")
+    assert _check(repo).returncode == 1                                             # a governance branch nobody merged
+    _git(repo, "update-ref", "refs/remotes/origin/governance/phase1-controls", "HEAD")
+    r = _check(repo)
+    assert r.returncode == 0 and "1 as on the merged governance line" in r.stdout
+    (repo / path).unlink(); _git(repo, "commit", "-qam", "drop"); _git(repo, "checkout", "-q", "-B", "main", "HEAD~1")
+    _git(repo, "checkout", "-q", "-")
+    assert _check(repo).returncode == 1                                             # a deletion is never the line's copy
+
+
 def test_source_change_passes(repo):
     (repo / "asmh/x.py").write_text("2\n"); _git(repo, "commit", "-qam", "edit")
     assert _check(repo).returncode == 0

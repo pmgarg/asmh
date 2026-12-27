@@ -25,6 +25,7 @@ from pathlib import Path
 from asmh.security.api import GatewayConfig, ModelGateway, Price
 from asmh.verify.explorer_job import ExplorationJob, ModelPolicy, job_inputs
 from asmh.verify.product_runtime import ProductSandbox, run_lifecycle
+from tests.dev.owner_protocol import owner_signed_protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_explorer_job import REAL_EXPECT, real_snapshot  # noqa: E402
@@ -42,6 +43,7 @@ MAX_CALLS_PER_RUN = 12
 
 
 def test_model_policy_explores_the_real_product_within_budget(tmp_path):
+    owner_signed_protocol(os.environ["ASMH_LEDGER_RUN"])             # owner decision EV2-09: no paid run without the owner's signature for it
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))

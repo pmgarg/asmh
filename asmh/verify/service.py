@@ -37,12 +37,13 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
 from asmh.schemas import k5
 from asmh.verify import behaviour as BEHAVIOUR
 from asmh.core.api import bounded as BOUNDED
@@ -54,6 +55,7 @@ from asmh.verify import mutation as MU
 from asmh.verify import own_coverage as COVERAGE
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
+from asmh.verify.test_values import tests_of
 from asmh.verify.policy import in_domain, policy_threshold
 from asmh.verify.testhost_tests import is_testhost
 from asmh.core.api import workdirs
@@ -92,6 +94,7 @@ DRIVER_BOOT = ("import os, socket, sys, time\n"
                "    if time.time() > end: sys.exit(3)\n"
                "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
+REMOVE_S = 2.0
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
 
@@ -136,13 +139,14 @@ def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
     """Snapshot `commit` (a full 40-hex SHA) of `repo` into `dest`, read-only. Uncommitted work never enters."""
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValidationError("the candidate must be named by a full commit SHA")
-    if _git(repo, "cat-file", "-t", commit) != "commit":
-        raise ValidationError(f"{commit} is not a commit")
-    tree = _git(repo, "rev-parse", f"{commit}^{{tree}}")
+    with agent_repository(repo) as own:         # P0A-04: a build task's repository is its agent's, and its settings never apply
+        if _git(own.dir, "cat-file", "-t", commit) != "commit":
+            raise ValidationError(f"{commit} is not a commit")
+        tree = _git(own.dir, "rev-parse", f"{commit}^{{tree}}")
+        data, got, _paths = tree_archive(own.dir, commit)
     # checkpoint 22 FEVALS-01: the exact tree (ls-tree and hashed blobs), never `git archive`, which obeys the
     # candidate's own .gitattributes (export-ignore hides files from the rebuild, the tests and the judged review;
     # export-subst and eol rewrite them)
-    data, got, _paths = tree_archive(repo, commit)
     if got != tree:
         raise ValidationError(f"{commit}: exported tree {got} is not its tree {tree}")
     dest.mkdir(parents=True, exist_ok=False)
@@ -344,6 +348,19 @@ def _recorded(out: Path, name: str = BEHAVIOUR.RECORD_FILE) -> str | None:
     return BOUNDED.read_text(out / name, BEHAVIOUR.MAX_RECORD)
 
 
+def remove_container(name: str, env: Mapping[str, str]) -> None:
+    """End a container whose client was ended (a time limit, too much output, a cancelled job): the engine goes on without its client,
+    and may still be making the container, so it is asked until it removed one, for REMOVE_S at most."""
+    until = time.monotonic() + REMOVE_S
+    try:
+        while name.encode() not in subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60).stdout.split():
+            if time.monotonic() > until:
+                return
+            time.sleep(0.1)
+    except subprocess.TimeoutExpired:
+        pass                                              # the engine is asked next
+
+
 @dataclass
 class DockerExecutor:
     image: str = RUNNER_IMAGE
@@ -369,11 +386,14 @@ class DockerExecutor:
         try:
             r = BOUNDED.run(cmd, timeout=timeout_s + 60, env=env)
         except subprocess.TimeoutExpired:
-            self._remove(name, env)
+            remove_container(name, env)
             self._engine_answers(env)
             return ExecResult(None, True, None, "host timeout")
+        except BaseException:                             # this process is being stopped (CORE-02)
+            remove_container(name, env)
+            raise
         if isinstance(r, BOUNDED.Flooded):               # its own fault, as a time or memory limit is (VM-04)
-            self._remove(name, env)
+            remove_container(name, env)
             return ExecResult(None, True, None, BOUNDED.FLOODED + "\n" + r.stdout[-1500:].decode(errors="replace"))
         if r.returncode != 0:
             self._engine_answers(env)
@@ -384,14 +404,6 @@ class DockerExecutor:
             junit = BOUNDED.read_text(out / "junit.xml")          # candidate code wrote it: no link is followed
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
-
-    @staticmethod
-    def _remove(name: str, env: Mapping[str, str]) -> None:
-        """The client of this container was ended, the container was not."""
-        try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60)
-        except subprocess.TimeoutExpired:
-            pass                                          # the engine is asked next
 
     @staticmethod
     def _engine_answers(env: Mapping[str, str]) -> None:
@@ -431,11 +443,8 @@ class DockerExecutor:
         uid = ISOLATION_FLAGS[ISOLATION_FLAGS.index("--user") + 1].split(":")[0]
         # root in the container holding ONLY CAP_FOWNER (chmod of files it does not own) and CAP_DAC_READ_SEARCH (walk
         # the controller's 0700 work directories); it changes modes only of files the sandbox uid owns
-        r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "FOWNER",
-                            "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
-                            "--read-only", "--env-file", "/dev/null",
-                            "-v", f"{root}:/ws", self.image, "find", "/ws", "-user", uid, "-exec", "chmod",
-                            "u+rwX,go+rwX", "{}", ";"], capture_output=True, timeout=300)
+        r = self._maintain(["--cap-add", "FOWNER", "--cap-add", "DAC_READ_SEARCH", "--user", "0:0", "-v", f"{root}:/ws"],
+                           ["find", "/ws", "-user", uid, "-exec", "chmod", "u+rwX,go+rwX", "{}", ";"], os.environ)
         if r.returncode != 0:
             raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
                                       + r.stderr.decode(errors="replace")[-300:])
@@ -447,10 +456,18 @@ class DockerExecutor:
         candidate made unreadable to others); "populate": the sandbox uid (copies the candidate tree in)."""
         user, ro = {"list": (["--user", "0:0", "--cap-add", "DAC_READ_SEARCH"], True),
                     "populate": (["--user", "10001:10001"], False)}[role]
-        return subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", *user,
-                               "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null",
-                               "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra, self.image, *argv],
-                              capture_output=True, timeout=timeout_s, env=dict(env))
+        return self._maintain([*user, "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra], argv, env, timeout_s)
+
+    def _maintain(self, flags: list[str], argv: list[str], env: Mapping[str, str], timeout_s: int = 300) -> subprocess.CompletedProcess:
+        """A trusted maintenance container; it ends with its client, however that ends."""
+        name = f"asmh-vk-{os.urandom(6).hex()}"
+        try:
+            return subprocess.run(["docker", "run", "--rm", "--name", name, "--network", "none", "--cap-drop", "ALL",
+                                   "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null", *flags,
+                                   self.image, *argv], capture_output=True, timeout=timeout_s, env=dict(env))
+        except BaseException:
+            remove_container(name, env)
+            raise
 
     def _disk_list(self, vol: str, env: Mapping[str, str]) -> Mapping:
         r = self._disk_tool(vol, ["python", "-I", "/opt/asmh/disk_list.py", "/work", str(DISK.LIST_MAX_ENTRIES),
@@ -551,11 +568,14 @@ class DockerExecutor:
             try:
                 r = BOUNDED.run(cmd, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
-                self._remove(f"{cand}-driver", env)
+                remove_container(f"{cand}-driver", env)
                 self._engine_answers(env)
                 return ExecResult(None, True, None, "host timeout")
+            except BaseException:                         # its network could not be removed while it runs
+                remove_container(f"{cand}-driver", env)
+                raise
             if isinstance(r, BOUNDED.Flooded):
-                self._remove(f"{cand}-driver", env)
+                remove_container(f"{cand}-driver", env)
                 return ExecResult(None, True, None, BOUNDED.FLOODED)
             if r.returncode != 0:
                 self._engine_answers(env)
@@ -581,10 +601,10 @@ class DockerExecutor:
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
                               listing, _recorded(out) if observe else None, peak)
         finally:
-            subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
+            remove_container(cand, env)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
             if vol:
-                subprocess.run(["docker", "rm", "-f", f"{vol}-hold"], capture_output=True, env=env, timeout=60)
+                remove_container(f"{vol}-hold", env)
                 subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
             shutil.rmtree(out, ignore_errors=True)
 
@@ -614,19 +634,12 @@ class DockerExecutor:
 
 # ------------------------------------------------------------------ result parsing (C13.5)
 def declared_tests(source: str) -> int:
-    """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
+    """Test functions a pytest file declares (of the module, of Test* and of unittest.TestCase classes), counted as data, never run."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return 0
-    n = 0
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            n += 1
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            n += sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")
-                     for b in node.body)
-    return n
+    return len(tests_of(tree))
 
 
 def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | None:
@@ -636,14 +649,7 @@ def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | 
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return None
-    ids = set()
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            ids.add((module, node.name))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            ids |= {(f"{module}.{node.name}", b.name) for b in node.body
-                    if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test")}
-    return frozenset(ids)
+    return frozenset((module if cls is None else f"{module}.{cls.name}", f.name) for f, cls in tests_of(tree))
 
 
 RESULT_STATES = frozenset({"PASS", "FAIL", "ERROR", "SKIPPED"})
@@ -1123,7 +1129,8 @@ class VerifierService:
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()
-            fc = FrozenCandidate(commit, _git(repo, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
+            with agent_repository(repo) as own:
+                fc = FrozenCandidate(commit, _git(own.dir, "rev-parse", f"{commit}^{{tree}}"), base / "refused", {})
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []

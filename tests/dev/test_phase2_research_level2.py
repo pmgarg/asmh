@@ -66,8 +66,12 @@ def first_run(f, plan, claims):
     f.step()
     run, tok = f.start(res)
     f.research.fetch(run, tok, PG_DOC)
-    for ack in (commit(f, res, run, tok, plan), evidence(f, res, run, tok, claims)):
-        assert ack["status"] == "ACCEPTED", json.dumps(ack)
+    assert (ack := commit(f, res, run, tok, plan))["status"] == "ACCEPTED", json.dumps(ack)
+    if any("answers" in c for c in claims):                      # a link the agent wrote itself never reaches the ledger (SR-00, SR-12)
+        ack = evidence(f, res, run, tok, claims)
+        assert ack["status"] == "REJECTED" and "/claim_ledger/claims/0/answers (SR-12)" in json.dumps(ack), json.dumps(ack)
+        claims = [{k: v for k, v in c.items() if k != "answers"} for c in claims]
+    assert (ack := evidence(f, res, run, tok, claims))["status"] == "ACCEPTED", json.dumps(ack)
     assert f.finish(res, run, tok) == "SUCCEEDED", f.result
     f.step()
     return res
@@ -358,7 +362,11 @@ def test_a_forged_answer_link_opens_no_experiment_and_no_dependant(plane):  # no
     g.step()
     q = {"id": R.LEVEL1_NODE, "question": g.data(res)["objective"], "type": "READ", "addresses": [R.LEVEL1_NODE]}
     link = [{"subtask_id": R.LEVEL1_NODE, "subtask_digest": R.subtask_spec_digest(q), "unknowns": [R.LEVEL1_NODE]}]
-    g.research_run(res, claims=[g.bodies().pg_claim(subtasks=["Q"], answers=link)])
+    run, tok = g.start(res)
+    g.research.fetch(run, tok, PG_DOC)
+    say = lambda **kw: g.propose(res, run, tok, "research_evidence.add", g.evidence_body(run, [g.bodies().pg_claim(subtasks=["Q"], **kw)]))
+    assert (ack := say(answers=link))["status"] == "REJECTED" and "/claim_ledger/claims/0/answers (SR-12)" in json.dumps(ack), ack
+    assert say()["status"] == "ACCEPTED" and g.finish(res, run, tok) == "SUCCEEDED"
     g.step()
     g.check_run(res, ScriptedJudge(relevance={(CLAIM, q["question"]): ("DOES_NOT_ANSWER", None)}))
     g.step()

@@ -76,7 +76,7 @@ def test_a_signed_approve_after_both_reworks_opens_another_round_and_the_run_goe
         assert len(made[1].signed) == 1 and p.proj("approval", made[1].signed[0]).state == "GRANTED"
         assert len(made[0].decided) == MAX_REWORK + 2                          # FAIL x3, then PASS after the owner's round
         assert not p.proj("project", p.prj).data["on_hold"]
-        assert any("project hold lifted by olivia" in str(x["action"]) for x in rec.actions)
+        assert any(x["actor"] == "answered holds" and str(x["action"]).startswith("hold of ") for x in rec.actions)
         assert rec.final_state not in ("INTAKE", "DISCOVERY", "REQUIREMENTS"), (rec.outcome, rec.final_state)
     finally:
         store.close()
@@ -98,7 +98,7 @@ def w(tmp_path):
         who.sign(rid, verdict)
         who.port.decide(record(rid))
         assert record(rid)["state"] == {"APPROVE": "GRANTED", "DENY": "DENIED"}[verdict], who.port.refused
-    return SimpleNamespace(p=p, waits=p.cp.waits, answer=answer, settle=lambda: who.port.settle(p.prj),
+    return SimpleNamespace(p=p, waits=p.cp.waits, answer=answer, settle=lambda: [*who.port.settle(p.prj), *p.cp.waits.release_holds(p.prj)],
                            ask=lambda key, **kw: p.cp.waits.escalate(p.prj, key, "spent", **kw)["escalation"],
                            held=lambda: bool(p.proj("project", p.prj).data.get("on_hold")))
 
@@ -122,8 +122,9 @@ def test_a_hold_with_another_ask_open_waits_for_both(w):
     w.answer(b, "APPROVE")
     assert w.settle() == [] and w.held()
     w.answer(a, "DENY")
-    assert len(w.settle()) == 1 and not w.held()
-    assert w.waits.held(w.p.prj, "a") and not w.waits.held(w.p.prj, "b")       # the denial stays, whatever the hold
+    assert w.settle() == [] and w.held() and w.waits.held(w.p.prj, "a")        # a denied wait keeps the project held (V-SDD-05) ...
+    w.p.cp.reopen_wait(w.p.prj, "a", actor=F.OWNER)
+    assert not w.held() and not w.waits.held(w.p.prj, "b")                     # ... until the owner opens it again
 
 
 def test_a_hold_somebody_else_set_is_never_lifted(w):
@@ -142,8 +143,13 @@ def test_a_hold_somebody_else_set_is_never_lifted(w):
     assert w.settle() == [] and w.held()
 
 
-def test_a_grant_without_a_signed_decision_lifts_nothing(w):
+def test_only_an_answer_to_this_waits_own_question_ends_its_hold(w):
+    """The plane's own rule (V-SDD-05): an owner's GRANT through the approval service counts, whichever way it came; the approval of
+    something else does not."""
     rid = w.ask("k")
-    a = w.p.proj("approval", rid)
-    w.p.cp.approvals.grant(rid, dict(F.OWNER), a.data["binds_digest"])
+    other = w.ask("other", hold=False)
+    a = w.p.proj("approval", other)
+    w.p.cp.approvals.grant(other, dict(F.OWNER), a.data["binds_digest"])
     assert w.settle() == [] and w.held()
+    w.p.cp.approvals.grant(rid, dict(F.OWNER), w.p.proj("approval", rid).data["binds_digest"])
+    assert w.settle() == ["k"] and not w.held()

@@ -92,7 +92,7 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
     """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
     if out := os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW"):      # signed before the run, as the owner does for a paid one
-        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", "--scope", P.BASE,
+        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", "--scope", P.BASE, "--scope", f"{P.BASE}-baseline",
                            "--out", out], confirm=_person("", [])[1]) == 0
     state, reviews, rounds, err = root / "s", root / "reviews" / "run-1", [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
@@ -123,6 +123,17 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
     return g, rounds, root, register
 
 
+def _as_paid(tmp_path, monkeypatch, request) -> None:
+    """The paid runner's data protection, runtime image and owner-signed admission and protocol."""
+    request.getfixturevalue("pi_image")
+    short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
+    request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
+    monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
+    monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
+    monkeypatch.setenv("ASMH_DATA_ADMISSION", "owner")         # a paid run takes no other (owner decision 21)
+    monkeypatch.setenv("ASMH_DRILL_PROTOCOL_REVIEW", str(tmp_path / "protocol-review.json"))
+
+
 @pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
 def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch, as_paid, request):
     """The owner fails three requirements. The agents, which had improved every draft after their report, rewrite two; the third
@@ -132,14 +143,7 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     monkeypatch.setenv("ASMH_DRILL_REVISES", "2")
     monkeypatch.setenv("ASMH_DRILL_NO_PERSISTENCE", "1")          # tests that observe the disk are reviewed and pass on the way
     if as_paid:
-        request.getfixturevalue("pi_image")
-        short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
-        request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
-        monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
-        monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
-    if as_paid:
-        monkeypatch.setenv("ASMH_DATA_ADMISSION", "owner")         # a paid run takes no other (owner decision 21)
-        monkeypatch.setenv("ASMH_DRILL_PROTOCOL_REVIEW", str(tmp_path / "protocol-review.json"))
+        _as_paid(tmp_path, monkeypatch, request)
     # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
     g, rounds, *_ = _attended(tmp_path, monkeypatch, [], pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
@@ -155,10 +159,23 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     assert g["report"].get("data_protection", {}).get("composed", False) is as_paid, g["report"].get("data_protection")
 
 
-def test_a_research_slice_takes_its_sources_and_claim_check_in_the_same_rounds(tmp_path, monkeypatch):
+@pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
+def test_a_research_slice_takes_its_sources_and_claim_check_in_the_same_rounds(tmp_path, monkeypatch, as_paid, request):
+    """`as_paid`: both arms' data are admitted by the owner's signature before the first model call, and the slice is archived opened from
+    stores that data protection keeps sealed (review finding V-TB-02)."""
+    if as_paid:
+        _as_paid(tmp_path, monkeypatch, request)
     seen = list(ANSWERED)                                                     # nothing fails this time
-    g, rounds, root, _ = _attended(tmp_path, monkeypatch, seen, research=True)
+    g, rounds, root, _ = _attended(tmp_path, monkeypatch, seen, research=True, pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
+    assert kinds.count(O.ADMISSION) == (2 if as_paid else 0) and (not as_paid or kinds[:2] == [O.ADMISSION] * 2), rounds
+    archive = Path(g["slice_archive"])
+    for arm in ("full", "baseline"):
+        records = json.loads((archive / arm / "records.json").read_text())
+        (signed,) = [r["data"]["statement"]["body"]["attested_by"] for r in records["record:data_admission"]]
+        assert (signed["identity"] == P.RR.OWNER_ID) is as_paid, (arm, signed)
+        events = [json.loads(x) for x in (archive / arm / "events.jsonl").read_text().splitlines()]
+        assert events and not [e["id"] for e in events if "sealed" in e["payload"]], arm
     assert kinds.count("research-catalog") == 1 and kinds.count("claim-check") == 1, rounds
     assert kinds.index("research-catalog") < kinds.index("claim-check") and kinds.count("requirement-review") == 1, rounds
     (shown,) = [t for t in seen if "Do the quoted passages say" in t]

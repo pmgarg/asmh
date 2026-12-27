@@ -48,7 +48,7 @@ from asmh.verify.jcs_values import encode
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists, plain_lists
 
 PROFILE = "product_explorer"
 GENESIS = "sha256:" + "0" * 64
@@ -256,15 +256,18 @@ class _Index:
 
     def showed(self) -> ShownSoFar:
         """What every view showed until the end of the log, and whether the record had been changed by then."""
-        out = ShownSoFar()
+        out = ShownSoFar(plain_lists(self.api.values()))
         for e in self.log:
             if (rid := self.changed(e)) is not None:
-                out.change(self.write_entity(e)[0], rid)
+                out.change(self.write_entity(e)[0], rid, e["action"].get("body"))
             if (made := self.made(e)) is not None:
                 out.make(*made)
             ent, view, ids = self.read_view(e)
             if view:
                 out.show(ent, view, ids)
+            one, rid = self.api.get(e["action"].get("name")) or {}, str((e["action"].get("body") or {}).get("id"))
+            if e["action"].get("op") == "api" and one.get("entity") and self.holds(e, one["entity"], rid):
+                out.hold(one["entity"], one["name"], [rid])
         return out
 
     def write_entity(self, e: Mapping) -> tuple[str | None, str | None]:
@@ -462,17 +465,17 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
         known: dict[str, set] = {}                             # every record any view showed
         listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
-        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(), ix.showed()
+        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(plain_lists(ix.api.values())), ix.showed()
 
         def odd(ent: str, view: str, missing: set) -> set:
             """The records whose absence from the view nothing explains (V-RE-02, asmh.verify.partial_views)."""
-            return set() if view in narrow else {r for r in missing if not views.left(ent, view, r)
+            return set() if view in narrow else {r for r in missing if not views.left(ent, view, r, end)
                                                       and not end.explains(ent, view, r, views.changed(ent, r))}
         single: dict[str, dict] = {}                           # entity -> record its own read operation showed since the last write -> entry
         for e in log:
             ent, eff = ix.write_entity(e)
             if (rid := ix.changed(e)) is not None:
-                views.change(ent, rid)
+                views.change(ent, rid, e["action"].get("body"))
             if (made := ix.made(e)) is not None:
                 views.make(*made)
             if ent and _ack_id(e["observation"]):

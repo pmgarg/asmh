@@ -168,6 +168,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/policy/risk.py::acceptance_grant_problem": (
         "AUTHORITY", "EV2-04: a risk is ACCEPTED only by a GRANTED, unexpired RISK_ACCEPTANCE of its owner whose binds "
         "digest is the digest of exactly this assessment, recomputed from the register's entry"),
+    "asmh/policy/risk.py::accept_signed": (
+        "NON_AUTHORITY", "decision 6: an acceptance of exactly this assessment that is GRANTED already is used again when the same signed "
+        "operation is applied twice; RiskRegister.accept judges the grant itself (acceptance_grant_problem)"),
     "asmh/policy/pep.py::known_ask_outcome": (
         "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: the known outcome of an ASK's exact scope; GRANTED only from "
         "approvals.find_grant, which requires the grant's binds digest to equal the ASK's current binds digest"),
@@ -219,12 +222,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
                      "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
                      "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
                      "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
-    "asmh/sched/waits.py::decided_hold": (
-        "AUTHORITY", "paid run 51946599942: a project hold set BY a persistent wait may be lifted only when the owner decided "
-                     "every wait that holds the project, each by its OWN escalation ask (WaitBounds._own_ask), at least one "
-                     "GRANTED and none of them older than the hold; it reads only, and its one caller "
-                     "(RunnerApprovalReviewer._lift_hold) acts for signed owner decisions; the wait itself is still "
-                     "released by _release alone"),
+    "asmh/sched/waits.py::_holder": (
+        "AUTHORITY", "V-SDD-05: the project hold a persistent wait placed ends only when EVERY wait that needs it has its "
+                     "OWN escalation (WaitBounds._own_ask) GRANTED by the owner, or DENIED where the denial is itself the "
+                     "step (deny_ends); decided again in the transaction that ends the hold, which must be exactly the "
+                     "hold of that wait: a person's own hold, or one another wait's question needs, stays"),
     "asmh/sched/waits.py::owner_decision": (
         "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
                      "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
@@ -241,6 +243,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::_refused_questions": (
         "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
                          "content is in force; authorises nothing"),
+    "asmh/sched/lapsed.py::needless": (
+        "NON_AUTHORITY", "V-SEE-03: a task question whose budget stop or ended state is over is withdrawn; a GRANTED one is "
+                         "only read to say that the subject has its answer; it grants nothing"),
     "asmh/policy/approvals.py::renew": (
         "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
     "asmh/sched/composition.py::_discovery_grants": (

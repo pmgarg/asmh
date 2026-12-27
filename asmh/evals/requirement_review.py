@@ -40,9 +40,9 @@ import json
 import os
 import shlex
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from asmh.core.api import AsmhError, thaw
+from asmh.core.api import AsmhError, key_counts, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
@@ -268,7 +268,7 @@ class RequirementReviewChannel:
         self.review_dir, self.trust = Path(review_dir), trust
         self.principals = {str(e["identity"]): {"kind": "human", "roles": [OWNER_ROLE]}
                            for e in trust.register.entries
-                           if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE"}
+                           if e["role"] == OWNER_APPROVER and key_counts(e)}
 
     def owner_steps(self, project_id: str | None) -> list[dict]:
         return owner_steps(self.review_dir, project_id)

@@ -135,17 +135,17 @@ def test_every_operation_is_handled_or_refused_by_phase():
 def test_request_to_discovery_through_the_cli(env):
     pid = new_project(env)
     code, req = env.run("t-owner", "requests", "submit", pid, "--body", json.dumps({"text": "approve expenses"}))
-    assert code == 0 and req["artifact_type"] == "PROJECT_REQUEST" and req["status"] == "SUBMITTED"
+    assert code == 0 and req["kind"] == "PROJECT_REQUEST" and req["created_by"] == {"id": "olivia", "kind": "human"}
     code, proj = env.run("t-owner", "requests", "accept", pid, req["id"], "--body", "{}")
     assert code == 0, proj
-    assert proj["state"] == "DISCOVERY" and proj["request_accepted"] is True and proj["owner"] == "olivia"
+    assert proj["lifecycle_state"] == "DISCOVERY" and proj["request_ref"]["artifact_id"] == req["id"]
     code, tasks = env.run("t-contrib", "tasks", "list", pid)
-    (t,) = tasks["items"]
+    (t,) = tasks
     assert t["kind"] == "DISCOVERY" and t["state"] == "PENDING"
     code, one = env.run("t-contrib", "tasks", "get", pid, t["id"])
     assert code == 0 and one["id"] == t["id"]
     code, art = env.run("t-contrib", "artifacts", "get", pid, req["id"])
-    assert code == 0 and art["status"] == "ACCEPTED"
+    assert code == 0 and art["version"] == 2 and art["artifact_digest"] == proj["request_ref"]["digest"]
     # batch 22: the project binds the accepted request as a K5 artifactRef (digest of the record's committed data)
     with env.store.read() as u:
         rec = u.projections.get("record:project_request", req["id"])
@@ -156,16 +156,16 @@ def test_request_to_discovery_through_the_cli(env):
     code, c = env.run("t-owner", "tasks", "cancel", pid, t["id"], "--body", json.dumps({"reason": "duplicate"}))
     assert code == 0 and c["state"] == "CANCELLED"
     code, evs = env.run("t-audit", "events", "list", pid)
-    assert code == 0 and len(evs["items"]) >= 5 and all(e["project_id"] == pid for e in evs["items"])
+    assert code == 0 and len(evs) >= 5 and all(e["project_id"] == pid for e in evs)
     code, lst = env.run("t-contrib", "requirements", "list", pid)
-    assert code == 0 and lst["items"] == []
+    assert code == 0 and lst == []
 
 
 def test_hold_and_release_hold(env):
     pid = new_project(env)
     code, p = env.run("t-owner", "projects", "hold", pid, "--body", json.dumps({"reason": "budget review"}))
-    # K5 project.hold_reason is the hold's class (FR-DT-01); the holder's text is kept in hold_detail
-    assert code == 0 and p["on_hold"] is True and p["hold_reason"] == "BUDGET" and p["hold_detail"] == "budget review"
+    # K5 project.hold_reason is the hold's class (FR-DT-01); the holder's text stays in the record's hold_detail
+    assert code == 0 and p["on_hold"] is True and p["hold_reason"] == "BUDGET"
     code, p = env.run("t-owner", "projects", "release-hold", pid, "--body", json.dumps({"reason": "done"}))
     assert code == 0 and p["on_hold"] is False
     code, prob = env.run("t-contrib", "projects", "hold", pid, "--body", json.dumps({"reason": "x"}))
@@ -184,8 +184,8 @@ def test_project_listing_is_scoped_to_the_callers_projects(env):
     other = new_project(env)
     env.grant_roles(pid)
     # K4 "any project role": a caller with roles in one project sees only that project
-    assert [p["id"] for p in env.run("t-owner", "projects", "list")[1]["items"]] == [pid]
-    assert {p["id"] for p in env.run("t-admin", "projects", "list")[1]["items"]} == {pid, other}
+    assert [p["id"] for p in env.run("t-owner", "projects", "list")[1]] == [pid]
+    assert {p["id"] for p in env.run("t-admin", "projects", "list")[1]} == {pid, other}
     code, prob = env.run("t-owner", "projects", "get", other)
     assert code == 1 and prob["status"] == 403
 
@@ -196,7 +196,7 @@ def test_approval_grant_and_deny_through_the_cli_with_binds_digest(env):
                                 "target": f"project/{pid}"}, binds={"artifact_digests": [record_digest({"project": pid})]},
                                 subject=("project", pid), requested_by={"id": "planner", "kind": "agent_role"})
     code, lst = env.run("t-contrib", "approvals", "list", pid)
-    (a,) = lst["items"]
+    (a,) = lst
     code, prob = env.run("t-owner", "approvals", "grant", pid, rid,
                          "--body", json.dumps({"expected_binds_digest": "sha256:" + "0" * 64}))
     assert code == 1 and prob["status"] == 409                         # stale binds digest

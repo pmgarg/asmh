@@ -17,7 +17,9 @@ preflight. The generation is then driven by the paid trial's OWN driver (kvm_rea
   continuation is a `<reservation>-resume-<N>` dispatch with its own owner-signed archive checkpoint;
 - the CR-0070 rollback witness on every resume (kvm_real_model_trial.owner_checkpointed_anchor_problems);
 - the source-provenance guard on every protected-branch move (merges=True), C's Pi runtime and D's verification
-  executor in Firecracker microVMs.
+  executor in Firecracker microVMs;
+- the evidence signed by the deployed signer zone, whose limits, with those of the secret broker and the egress proxy, are shown on
+  the runner before the trial opens (tests/dev/protected_composition.py). The verifier's qualification is stated, not required.
 
 The differences from a paid generation: no provider route is composed, and what the agents submit is a script. The
 agents are the scripted model double on Pi (tests/dev/test_integration_flow.PiRuntime with real_model=None), behind no
@@ -39,6 +41,7 @@ from pathlib import Path
 from tests.dev import kvm_real_model_trial as K   # first: its execution identity gate runs at import on the runner
 from tests.dev import protected_run_product
 from tests.dev.acceptance_run import acceptance_for
+from tests.dev.protected_composition import demonstrate_boundaries, evidence_problems
 from asmh.core.api import thaw
 from asmh.evals import trial_resume as TR
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
@@ -91,13 +94,17 @@ def e05_gate(report: dict) -> str:
     qa = report.get("acceptance") or {}
     assert qa.get("verdict_packet") and qa.get("verdict_packet_problems") == [], ("the QA person has nothing to sign a verdict on", qa)
     assert (qa.get("manifest") or {}).get("signer"), ("no manifest signed by the QA person", qa.get("manifest"))
-    return "TERMINAL PASS: DONE with a verified increment, the owner's source review decisions and the QA person's signed manifest"
+    assert evidence_problems(report) == [], evidence_problems(report)            # owner decisions 5 and 12 (2026-12-27)
+    qualified = (report.get("verifier_qualification") or {}).get("in_force") is True
+    return ("TERMINAL PASS: DONE with a verified increment, the owner's source review decisions and the QA person's signed manifest; "
+            + ("the verifier is qualified (FR-VR-19)" if qualified else "the verifier is NOT qualified (FR-VR-19): no qualified result"))
 
 
 def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
                                               pi_image, monkeypatch):
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev.owner_policy import owner_signed_policy
+    from tests.dev.owner_protocol import owner_signed_protocol
     require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
@@ -105,9 +112,11 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
     owner_trust, owner_bundle, activation = owner_signed_policy()
+    protocol = owner_signed_protocol(K.base_reservation(ledger_run))     # owner decision 4: signed for exactly this run
     acceptance = acceptance_for(K.base_reservation(ledger_run))     # CP33-IR04: no recorded suite and file, no run
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
     K.require_product_vm(artefacts, rootfs)
+    prechecks = {"security_boundaries": demonstrate_boundaries()}
 
     content = protected_run_product.compose(monkeypatch)
 
@@ -124,7 +133,8 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                            plane=plane, carry_of=K._pi_carry,
                            process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
                            anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True,
-                           conductor_opts=CONDUCTOR_OPTS, provider=False, acceptance=acceptance)
+                           conductor_opts=CONDUCTOR_OPTS, provider=False, acceptance=acceptance, protocol=protocol,
+                           prechecks=prechecks)
     # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
     # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
     # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.

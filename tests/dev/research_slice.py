@@ -11,7 +11,12 @@ Pairing. Both arms get REQUEST and the same per-trial budget; the baseline runs 
 engine, session identity, gateway and isolation rules. The full arm starts from an empty repository; the baseline's start tree
 holds one visible smoke test more, because an arm session needs a visible test command. The grader is this module's SUITE,
 written from REQUEST alone; neither arm sees it. Grading is development evidence: the candidate and the grading script run as
-one user in one container, so a hostile product could reach the script."""
+one user in one container, so a hostile product could reach the script.
+
+A PAID baseline is a paid run of its own (owner decisions EV2-09 and 21 of 2026-12-27; review finding V-TB-02): `BaselineOwner` gives it
+the owner's signed protocol for its own reservation, the governance register its data admission is verified against, and its data
+protection. The owner signs its admission before either arm spends. Without all of it the pair is refused. A scripted baseline runs on
+a synthetic owner key."""
 from __future__ import annotations
 
 import json
@@ -23,16 +28,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import TRIAL_RUNNER, SqliteStateStore, bytes_digest, new_id, record_digest
+from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, bytes_digest, new_id, record_digest
 from asmh.evals import slice_archive as SA
 from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
 from asmh.evals.arm_runner import ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.research import api as R
+from asmh.security.api import unencrypted_paths
 from asmh.security.reservation_rules import BENCHMARK, evaluate
 from asmh.sched.phase2_research import ResearchSettings
 from asmh.verify.service import RUNNER_IMAGE
 from tests.dev import kvm_real_model_trial as K
+from tests.dev import owner_admission
 from tests.dev import test_integration_flow as F
 from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
@@ -153,19 +160,34 @@ CASE = Case("research-slice", REQUEST, CRITERIA, SUITE_DIGEST, grade, _smoke_tre
 
 
 # ------------------------------------------------------------------------------------------------ the baseline (arm A)
+@dataclass(frozen=True)
+class BaselineOwner:
+    """What the owner gives a baseline. `protocol`: their signed review of the evaluation protocol (tests/dev/owner_protocol.OwnerProtocol),
+    whose scope names the baseline's own reservation. `trust`: the governance reviewer register. `protect(plane)`: the deployment's data
+    protection (asmh.evals.deployment.DataProtectionStatus), composed before the plane's first write."""
+    protocol: Any
+    trust: Any
+    protect: Callable[[Any], Any] | None = None
+    wait_s: float = K.DATA_ADMISSION_WAIT_S
+
+
 class Baseline:
     """Arm A on a plane of its own (its own store, the same signed policy bundle). `controls(root, plane)` gives the ArmRunner
     ports that differ between a scripted and a paid run: routes, transports, ledger, isolation, protected roots, secrets, model.
     `python`: the interpreter of the session's sandbox (its image's own, where the isolation boots an image)."""
 
     def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path, Any], Mapping[str, Any]],
-                 python: str = sys.executable, case: Case = CASE):
+                 python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None):
         root.mkdir(mode=0o700)
-        self.python, self.case = python, case
+        self.python, self.case, self.owner, self.protection = python, case, owner, None
         self.root, self.store = root, SqliteStateStore(root / "baseline.db")
         try:
             self.reg = PolicyBundleRegistry(policy_bundle[0])
-            p = F.Platform(self.store, F.Clock(), policy_engine=PolicyEngine(self.reg, self.store))
+            self.owners = owner_admission.owners(owner.trust, root / "review") if owner else {}
+            p = F.Platform(self.store, F.Clock(), policy_engine=PolicyEngine(self.reg, self.store), 
+                           **({} if owner is None else owner_admission.plane_kw(owner.trust, self.owners)))
+            if owner is not None and owner.protect is not None:
+                self.protection = owner.protect(p)
             self.eng, self.cp, self.prj = p.eng, p.cp, new_id("prj")
             self.reg.high_water = EngineBundleHighWater(p.eng, project_id=self.prj)
             self.reg.load(policy_bundle[1])
@@ -179,20 +201,43 @@ class Baseline:
     def _grade(self, task: str, commit: str | None, _suite: Mapping[str, Any]) -> dict[str, Any]:
         return {**self.case.grade(self.candidates, commit), "task": task}
 
-    def problems(self, budget: float) -> list[str]:
-        """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its
-        isolation, and its own reservation in the authoritative ledger under the benchmark rules (the gateway asks again)."""
+    def problems(self, budget: float, archive_root: Path | None = None) -> list[str]:
+        """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its isolation, its own
+        reservation in the authoritative ledger under the benchmark rules (the gateway asks again), what the owner owes a paid run, and
+        `archive_root` on encrypted storage, because the archive holds what the protected stores keep sealed, opened."""
         out = self.controls.paid_route_problems()
-        if self.controls.paid():
-            v = evaluate(self.controls.ledger, self.controls.ledger_run, budget, BENCHMARK)
-            out += [] if v.ok else [f"the baseline's reservation: {v.code}: {v.reason}"]
+        if not self.controls.paid():
+            return out
+        v = evaluate(self.controls.ledger, self.controls.ledger_run, budget, BENCHMARK)
+        out += [] if v.ok else [f"the baseline's reservation: {v.code}: {v.reason}"]
+        if self.owner is None:
+            return [*out, "the baseline has no evaluation protocol and no data admission signed by the owner"]
+        out += self.owner.protocol.problems(self.controls.ledger_run, self.owner.trust)
+        out += [] if self.owners else ["no active owner in the governance register: nobody can admit the baseline's data"]
+        st = self.protection
+        if st is None or not st.as_report()["holds"]:
+            out.append("the baseline's data protection does not hold" + (": " + "; ".join(st.problems) if st is not None else ""))
+        elif archive_root is not None:
+            out += unencrypted_paths({"slice archive": archive_root}, status=self.cp.data_protection.encryption_status)
         return out
 
-    def run(self, budget: float) -> dict[str, Any]:
+    def admit(self) -> None:
+        """The baseline's project and its data admission, before either arm's first model call: signed by the owner (tools/owner_round.py
+        brings the packet and the answer), or by a synthetic key where nobody gave the owner's register."""
+        if self.owner is not None:
+            owner_admission.admit(self.cp, self.prj, self.root, self.owners, what=f"the request of {self.case.id} (synthetic or public) and what "
+                                  "the paired comparison agent builds from it", source="tests/dev/research_slice.py",
+                                  protocol=self.owner.protocol.protocol, trial_id="slice-A", arm="A", wait=self.owner.wait_s)
+            return
         self.eng.create("project", self.prj, project_id=self.prj, actor=TRIAL_RUNNER, idempotency_key="baseline",
                         data=k5_project(project_id=self.prj, risk_class="LOW", owner="olivia", evaluation={
                             "trial_id": "slice-A", "arm": "A", "protocol_digest": record_digest(PROTOCOL)}))
         admit_synthetic(self.cp, self.prj)
+
+    def run(self, budget: float) -> dict[str, Any]:
+        refused = [*self.problems(budget), *self.cp.data_admission_problems(self.prj)]
+        if refused:
+            raise PolicyDenied("the paired baseline is refused before its first model call: " + "; ".join(refused), issues=refused)
         start, c = self.root / "start", self.case
         start.mkdir()
         c.start(start)
@@ -203,7 +248,8 @@ class Baseline:
                         {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
                         product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
-        return ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m, protocol=PROTOCOL,
+        return ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
+                                            protocol=PROTOCOL if self.owner is None else self.owner.protocol.protocol,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
 
     def close(self) -> None:
@@ -213,6 +259,28 @@ class Baseline:
 
 
 # ------------------------------------------------------------------------------------------------ the paired run
+def keep_planes(monkeypatch) -> list[Any]:
+    """The plane of every generation driven from here on: only its own cipher opens a protected store once the generation closed it."""
+    kept, real = [], F.trial
+
+    def trial(*a, **kw):
+        out = real(*a, **kw)
+        kept.append(out[0])
+        return out
+    monkeypatch.setattr(F, "trial", trial)
+    return kept
+
+
+def full_record(state: Path, plane: Any) -> tuple[bytes, bytes]:
+    """(records, events) of the finished full run, read again from its closed store: opened where data protection seals it."""
+    full = SqliteStateStore(state / "trial.db")
+    try:
+        full.content_cipher = getattr(plane.store, "content_cipher", None)
+        return SA.records_of(full, plane.prj), SA.events_of(full, plane.prj)
+    finally:
+        full.close()
+
+
 def _bundle(repo: Path, commit: str | None) -> bytes:
     """The product's commit as a git bundle; nothing where there is no commit (the archive then says so)."""
     if not commit:
@@ -232,17 +300,20 @@ def _merged(records: Mapping[str, Any]) -> str | None:
 
 
 def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, provenance: str, baseline_controls, plane, policy_bundle,
-          monkeypatch, research: ResearchSettings, script=None, extra_workers=None, baseline_python: str = sys.executable, **drive_kw: Any) -> tuple[Path | None, dict]:
-    """The slice: the baseline's controls are checked, the full run is driven, and once it has ended for good the baseline
-    runs and both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on
+          monkeypatch, research: ResearchSettings, script=None, extra_workers=None, baseline_python: str = sys.executable,
+          baseline_owner: BaselineOwner | None = None, **drive_kw: Any) -> tuple[Path | None, dict]:
+    """The slice: the baseline's controls are checked and its data admitted, the full run is driven, and once it has ended for good the
+    baseline runs and both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on
     its continuation reservation, and the baseline is not run yet)."""
-    base = Baseline(state.parent / f"{state.name}-baseline-{TRN(ledger_run)}", policy_bundle, baseline_controls, baseline_python)
+    base = Baseline(state.parent / f"{state.name}-baseline-{TRN(ledger_run)}", policy_bundle, baseline_controls, baseline_python, owner=baseline_owner)
     try:
         # a continuation's own budget is what the trial has left; the baseline is matched to the trial's
         kept = K.TR.read_record(state) if K.is_resume(ledger_run) else None
-        refused = base.problems(float(kept["budget_usd"]) if kept else budget)
+        refused = base.problems(float(kept["budget_usd"]) if kept else budget, archive_root)
         if refused:
             raise RuntimeError("the paired baseline cannot run, so the full run is not started: " + "; ".join(refused))
+        base.admit()
+        planes = keep_planes(monkeypatch)
         monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": REQUEST})
         if script is not None:
             real = F.trial
@@ -257,13 +328,7 @@ def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, pr
             return None, rep
         full_budget = float(rep["trial_budget_usd"])
         arm = base.run(full_budget)
-        full = SqliteStateStore(state / "trial.db")
-        try:
-            with full.read() as u:
-                (prj,) = [p.entity_id for p in u.projections.list("project")]
-            records, events = SA.records_of(full, prj), SA.events_of(full)
-        finally:
-            full.close()
+        records, events = full_record(state, planes[-1])
         commit, repo = _merged(json.loads(records)), state / "w" / "product.git"
         facts = {"story": "S2.7.6", "qualification": rep["qualification"], "request": REQUEST, "question": QUESTION, "outcome": rep["outcome"],
                  "model": rep["model"] if provenance == "PROVIDER" else "scripted", "budget_usd": full_budget,
@@ -275,7 +340,7 @@ def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, pr
         parts = {"slice.json": json.dumps(facts, indent=1, sort_keys=True, default=str).encode(),
                  "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(),
                  "suite.py": SUITE.encode(), "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": _bundle(repo, commit),
-                 "baseline/events.jsonl": SA.events_of(base.store), "baseline/records.json": SA.records_of(base.store, base.prj),
+                 "baseline/events.jsonl": SA.events_of(base.store, base.prj), "baseline/records.json": SA.records_of(base.store, base.prj),
                  "baseline/product.bundle": _bundle(base.candidates, arm["candidate"])}
         parts.update({f"full/evidence/{f.name}": f.read_bytes() for f in (state / "evidence").iterdir() if f.is_file()})
         return SA.write(archive_root, archive_name(ledger_run), parts), {**rep, "slice": facts, "baseline": arm}

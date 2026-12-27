@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
@@ -242,7 +242,7 @@ class ApprovalReviewPort(SourceReviewPort):
     def __init__(self, review_dir: Any, trust: ReviewerTrust, *, log: Callable[[str], None] = print):
         super().__init__(review_dir, trust, log=log)
         for e in trust.register.entries:
-            if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE":
+            if e["role"] == OWNER_APPROVER and key_counts(e):
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
         for e in trust.register.entries:                        # CR-0079: a person who may also hold an INDEPENDENT_VERIFIER key, never the owner's
             if e["role"] == SECURITY_APPROVER and e["status"] == "ACTIVE":
@@ -398,9 +398,7 @@ class RunnerApprovalReviewer:
         controller fires; the packet says so). Read from the committed approval, so a process lost between the grant and
         the reopen loses nothing; T17's own guard refuses a grant of an earlier failure.
 
-        The signed APPROVE of a persistent wait's ESCALATION also lifts the project hold that wait set, once the owner
-        decided every wait that holds the project: a wait is released by the grant AND the lifted hold (asmh.sched.waits),
-        and in an attended trial nobody calls the hold API. A hold somebody else set, or a DENY, is left as it is."""
+        The project hold of a persistent wait ends by itself with the owner's answer (WaitBounds.release_holds)."""
         from asmh.core.api import Command
         with self.p.store.read() as u:
             tasks = {t.entity_id: t for t in u.projections.list("task")
@@ -409,7 +407,6 @@ class RunnerApprovalReviewer:
                     and (a.data.get("decision_binding") or {}).get("format") == DECISION_FORMAT]
         out = self._questions(project_id)
         self._withdraw_packets(project_id)
-        out += self._lift_hold(project_id, {a.entity_id: str((a.data.get("approver") or {}).get("id")) for a in asks})
         for a in asks:
             subj, who = thaw(a.data.get("subject") or {}), thaw(a.data["approver"])
             t = tasks.get(subj.get("id")) if subj.get("type") == "task" else None
@@ -422,18 +419,6 @@ class RunnerApprovalReviewer:
             except PreconditionFailed:
                 pass                                            # the grant answers an earlier failure of the task
         return out
-
-    def _lift_hold(self, project_id: str, signed: Mapping[str, str]) -> list[str]:
-        waits = getattr(self.p.cp, "waits", None)
-        got = waits.decided_hold(project_id) if waits is not None else None
-        by = [i for i in (got[1] if got else []) if i in signed]        # granted with a signed decision, by whom
-        if not by:
-            return []
-        try:
-            self.p.cp.lifecycle.release_hold(project_id, actor=dict(waits.actor), expected_version=got[0])
-        except Conflict:
-            return []                                           # the project moved on: judged again next round
-        return [f"project hold lifted by {signed[i]} ({i})" for i in by]
 
     def _refuse(self, rid: str, f: Path, raw: bytes, msg: str) -> None:
         self.refused.append({"approval": rid, "reason": msg})

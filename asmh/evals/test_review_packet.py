@@ -1213,7 +1213,7 @@ class QualificationTestReview:
                     if want == "GRANTED":
                         res = self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")), decision=item)
                     else:
-                        res = self.cp.approvals.deny(x.entity_id, who, decision=item)
+                        res = self.cp.approvals.deny(x.entity_id, who, decision=item, notes=str(body.get("notes") or ""))
                 except (Conflict, NotFound, PreconditionFailed, PolicyDenied) as exc:
                     now = next((a for a in self._approvals(pid) if a.entity_id == x.entity_id), None)
                     if now is not None and now.state == want and \

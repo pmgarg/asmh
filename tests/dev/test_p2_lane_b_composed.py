@@ -12,6 +12,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, new_id, thaw
 from asmh.core.store import InMemoryStateStore
+from asmh.policy.api import HumanToken
 from asmh.sched.integration.githost import init_bare
 from asmh.sched.integration.plane import verification_plane
 from asmh.sched.phase2_package import BRANCH
@@ -285,7 +286,7 @@ def flow(producer, verifier, tmp_path, base_registry):  # noqa: F811
     made = []
 
     def make(**kw):
-        d = tmp_path / f"f{len(made)}"
+        d = tmp_path / f"f{len(list(tmp_path.glob('f*')))}"             # one more than made: a flow may be refused
         d.mkdir()
         made.append(Flow(producer, verifier, d, base_registry, **kw))
         return made[-1]
@@ -359,6 +360,10 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     assert p10(f) == []
     with p.store.read() as u:
         assert p10_foreign(p, ReadView(u))
+    read = lambda: p.cp.api(verify_token=lambda b: HumanToken("olivia", frozenset({"owner"}), {p.prj: frozenset({"owner"})})).handle(    # noqa: E731
+        "GET", f"/v1/projects/{p.prj}/trace/validation", headers={"Authorization": "Bearer t"})
+    got = read()                                                                     # K4: the report a person reads is this one
+    assert got.status == 200 and got.body == thaw(p.listing("record:trace_validation_report")[0].data)["report"], got.body
     n = len(f.evidence.store(p.prj).all_evidence())
     assert f.worker("phase2") == [] and len(f.evidence.store(p.prj).all_evidence()) == n       # idempotent
     # a report made for older requirements or an older design, then an altered one: neither carries P10
@@ -366,6 +371,8 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     p.eng.put_record("trace_validation_report", rep.entity_id, {**thaw(rep.data), "facts": "sha256:" + "0" * 64},
                      project_id=p.prj, actor=IF.SVC, idempotency_key="older", expected_version=rep.version)
     assert "older requirements" in p10(f)[0]
+    got = read()
+    assert got.status == 404 and "older requirements" in json.dumps(got.body), got.body
     f.worker("phase2")
     assert p10(f) == []                                                              # validated again
     (rep,) = p.listing("record:trace_validation_report")
@@ -488,10 +495,11 @@ def test_a_denied_trajectory_review_ends_the_task(flow):
 
 @needs_grader
 def test_phase_1_composes_none_of_it(flow):
-    f = flow(phase=None, constraints=[NO_PICKLE], tool_calls=[["curl", f"https://{PROD}/dump"]])
+    with pytest.raises(ValidationError, match="Product code never imports pickle.*waits for its rewrite"):       # CR-0023: kept, never enforced here
+        flow(phase=None, constraints=[NO_PICKLE])
+    f = flow(phase=None, tool_calls=[["curl", f"https://{PROD}/dump"]])
     assert f.p.cp.phase2 is None and f.p.cp.design_first is False and f.plane.phase2 is None
     assert set(f.plane.workers()) == {"verification", "system", "integration"}
-    assert f.acks[0]["status"] == "REJECTED" and "CR-0023" in str(f.acks[0])
     assert not {"constraint", "constraint_check", "trajectory_review"} & set(f.p.cp.subject_binds)
     assert f.verify()[0]["action"] == "T12"
     assert f.worker("integration")[0]["action"] == "AUTHORISED"

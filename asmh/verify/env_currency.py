@@ -294,12 +294,14 @@ class EnvironmentChange:
                      bound=b["action"])]
 
     def _finish(self, pin: Mapping) -> list[dict]:
-        """The live environment is the pinned one. A refused change that was undone is settled (the owner has nothing left
-        to do), and a re-pin whose recovery a crash cut short is completed: its GRANT is still unused."""
-        pid = self.currency.project_id
+        """The live environment is the pinned one. A change that was undone is settled, refused or still open (the owner has
+        nothing left to do), and a re-pin whose recovery a crash cut short is completed: its GRANT is still unused."""
+        pid, asked = self.currency.project_id, "environment-change:"       # also one about an environment before a re-pin
         for w in self.waits.denied(pid):
-            if str(w["key"]).startswith(self.key(pin["digest"], "")):
+            if str(w["key"]).startswith(asked):
                 self.waits.dispose(pid, w["key"], approval=w["escalation"])
+        for key in self.waits.escalated(pid, asked):       # V-SDD-03: still asked, or lapsed: there is nothing left to answer
+            self.waits.settle(pid, key)
         old = (pin.get("history") or [{}])[-1].get("digest")
         if not old:
             return []

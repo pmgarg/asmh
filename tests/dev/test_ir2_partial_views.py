@@ -126,7 +126,7 @@ def test_what_explains_a_record_that_is_left_out():
         s.make("e", r)
     s.show("e", "v", ["old", "a"])
     assert not s.explains("e", "v", "b", False) and not s.explains("e", "v", "older", False)
-    s.change("e", "a")
+    s.change("e", "a", {"id": "a"})
     s.show("e", "v", ["old"])
     assert s.explains("e", "v", "a", True) and s.explains("e", "v", "older", False)       # it drops what is changed
     assert not s.explains("e", "v", "b", False)                                            # a new unchanged record is no such thing

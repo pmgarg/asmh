@@ -12,8 +12,9 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
+from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
 ACTOR = {"id": "asmh-requirements", "kind": "service"}
@@ -189,6 +190,13 @@ class RequirementsService:
         # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
         data = {**data, "quality_defects": [], "quality_review": None}
         self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
+        old = WD.proposal_id(req_id, int(p.data.get("version") or 1), records.spec_binding(p.data))
+        with self.engine.store.read() as u:
+            w = u.projections.get(f"record:{WD.RECORD}", old)
+        if w is not None and w.data.get("status") == "OPEN" and records.spec_binding(self.get("requirement", req_id).data) != w.data["spec_binding"]:
+            self.engine.put_record(WD.RECORD, old, {**{k: v for k, v in thaw(w.data).items() if k != "project_id"}, "status": "SUPERSEDED"},
+                                   project_id=task["project_id"], actor=ACTOR, idempotency_key=f"withdrawal-superseded:{old}",
+                                   expected_version=w.version)
         return req_id
 
     def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
@@ -528,6 +536,12 @@ class RequirementsService:
             rec = {"assurance_type": "REQUIREMENT_REVIEW", "status": "OPEN", "set": entries,
                    "stakeholder_map_digest": thaw(m.data).get("digest"), "set_digest": digest,
                    "items": RV.quality_items([e["id"] for e in entries]), "opened_at": self.now()}
+            with self.engine.store.read() as u:
+                proposed = WD.standing(ReadView(u), project_id, entries)
+            if RV.set_digest(entries, rec["stakeholder_map_digest"], proposed) != digest:
+                raise Conflict(f"the requirement set of {project_id} changed while its review was opened: retried")
+            if proposed:
+                rec["withdrawal_proposals"] = proposed
             try:
                 self.engine.put_record(RV.QUALITY_RECORD, rid, rec, project_id=project_id, actor=ACTOR,
                                        idempotency_key=f"requirement-review-open:{rid}", expected_version=0)
@@ -756,7 +770,7 @@ class RequirementsService:
                      if a.state == "REQUESTED")
         body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
                                   set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
-                                  ask=ask[-1][1] if ask else None)
+                                  ask=ask[-1][1] if ask else None, proposals=rec.get("withdrawal_proposals"))
         who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
         if fixed := [r for r in body.get("withdraw") or () if self.get("requirement", r).state not in WITHDRAWABLE]:
             raise ValidationError(f"cannot withdraw {fixed}: an approved requirement is changed by a change request, not by the "
@@ -810,6 +824,9 @@ class RequirementsService:
             raise PolicyDenied(f"{who['id']} does not hold the role {need!r} the REVIEW ask {apr} of requirement review "
                                f"{rid} needs: nothing recorded (P2-RV-02)")
         d = thaw(p.data)
+        if use != "HUMAN" and (open_ := WD.unanswered(d.get("withdrawal_proposals") or ())):
+            raise PolicyDenied(f"an agent proposes to withdraw {[x['requirement'] for x in open_]}: only the owner's signed decision answers "
+                               "that (RUN-09), never a caller-named principal")
         items = list(d["items"])
         v = thaw(verdicts) if isinstance(verdicts, Mapping) else None
         if v is None:
@@ -1074,7 +1091,7 @@ class RequirementsService:
                     raise PolicyDenied("the row holds no signed decision")
                 body = SR.verify_decision(auth["signed"], self.reviewer_trust, project_id=project_id, review_id=rid,
                                           set_digest=digest, binding=RV.review_binding(rec),
-                                          items=list(rec["items"]), ask=ask)
+                                          items=list(rec["items"]), ask=ask, proposals=rec.get("withdrawal_proposals"))
                 got = {i: {"verdict": body["verdicts"][i]["verdict"],
                            "evidence": str(body["verdicts"][i]["evidence"])[:2000]} for i in rec["items"]}
                 if got != rec.get("verdicts") or str(body["reviewer"]["identity"]) != who.get("id"):
@@ -1139,7 +1156,7 @@ class RequirementsService:
                 if want == "GRANTED":
                     self.approvals.grant(ask, who, a.data["binds_digest"])
                 else:
-                    self.approvals.deny(ask, who)
+                    self.approvals.deny(ask, who, notes=str(rec.get("notes") or ""))
             except AsmhError as exc:
                 if not self._decided_by(ask, want, who):
                     return self._settle_failed(project_id, rid, key, [f"REVIEW {ask}: {exc}"])
@@ -1165,7 +1182,7 @@ class RequirementsService:
                     if not own:          # returned with its set: nothing of its own to revise (spec_denial skips it)
                         self._put("requirement", q.entity_id, {"returned_with_set": rid},
                                   "returned with its requirement set (requirement review DEFECTS)")
-                    self.approvals.deny(spec, who)
+                    self.approvals.deny(spec, who, notes=str(rec.get("notes") or ""))
                     out.append(f"denied SPEC {spec} of {q.entity_id} by {who.get('id')}: "
                                + (f"requirement-quality defects {own[:4]} (Q03: back to DRAFT for revision)" if own
                                   else "returned with its set (no defect of its own; resubmitted with the revised "
@@ -1178,6 +1195,10 @@ class RequirementsService:
                 out += done
             if failed:
                 return out + self._settle_failed(project_id, rid, key, failed)
+        done, failed = self._answer_proposals(project_id, rid, d, rec, who)
+        out += done
+        if failed:
+            return out + self._settle_failed(project_id, rid, key, failed)
         self._put_row(project_id, sid, {"status": "SETTLED", "settled_at": self.now(), "effects": out})
         if self.waits is not None:
             self.waits.clear(project_id, key)
@@ -1197,7 +1218,8 @@ class RequirementsService:
         try:
             body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
                                       set_digest=rec["set_digest"], binding=RV.review_binding(rec),
-                                      items=list(rec["items"]), ask=row.get("ask"))
+                                      items=list(rec["items"]), ask=row.get("ask"),
+                                      proposals=rec.get("withdrawal_proposals"))
             if body["reviewer"]["identity"] != who.get("id"):
                 raise PolicyDenied("the signed decision is not its reviewer's")
         except AsmhError as exc:
@@ -1218,6 +1240,83 @@ class RequirementsService:
                 done.append(f"withdrew {r} by {who.get('id')} (Q05, requirement review {rid})")
             except AsmhError as exc:
                 failed.append(f"{r} not withdrawn: {exc}"[:500])
+        return done, failed
+
+    def propose_withdrawal(self, task: Mapping[str, Any], req_id: str, reason: str, *, run_id: str | None = None) -> str:
+        """Decision 14: record an agent's proposal to withdraw the DRAFT or PROPOSED requirement ``req_id`` as it is now
+        (asmh/req/withdrawal.py). Changes no state: the owner's signed review accepts or refuses it. The defects of the last review
+        are answered by the proposal (as by a revision), so the set can be submitted and the owner is asked."""
+        q = self.get("requirement", req_id)
+        d = thaw(q.data)
+        if d.get("project_id") != task["project_id"]:
+            raise ValidationError(f"{req_id} is not a requirement of this project. Nothing was recorded.")
+        if q.state not in WITHDRAWABLE or d.get("derived_from"):
+            raise ValidationError(f"{req_id} is {'a derived requirement' if d.get('derived_from') else q.state}: only a DRAFT or PROPOSED requirement "
+                                  "of the request is proposed for withdrawal. Nothing was recorded.")
+        if self.reviewer_trust is None:
+            raise PolicyDenied("no owner's signed review is composed here, so nobody could answer the proposal: revise the requirement instead")
+        reason = " ".join(str(reason or "").split())
+        if len(reason) < 10 or reason == " ".join(str(d.get("statement") or "").split()):
+            raise ValidationError(f"`statement` says why {req_id} is wrong and has to go; it is not the requirement's own text. Nothing was recorded.")
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            entries = records.current_review_set(view, task["project_id"])[0]
+            others = {e["id"] for e in entries} - {req_id} - {p["requirement"] for p in WD.unanswered(WD.standing(view, task["project_id"], entries))}
+            needs = sorted(p.entity_id for p in u.projections.list("requirement") if p.entity_id in others and any(
+                f'"{req_id}"' in json.dumps(thaw(p.data).get(k)) for k in ("depends_on", "parent", "derived_from")))
+            binding = records.spec_binding(d)
+            wid = WD.proposal_id(req_id, int(d.get("version") or 1), binding)
+            prior = u.projections.get(f"record:{WD.RECORD}", wid)
+        if prior is not None and prior.data.get("status") != "OPEN":
+            raise ValidationError(f"the withdrawal of {req_id} with this content was {str(prior.data.get('status')).lower()} "
+                                  f"({(thaw(prior.data).get('answer') or {}).get('by', 'its content changed since')}): it is not proposed again. Revise it.")
+        if not others:
+            raise ValidationError("a set keeps at least one requirement: revise this one instead. Nothing was recorded.")
+        if needs:
+            raise ValidationError(f"{needs} depend on {req_id}: revise them first. Nothing was recorded.")
+        if prior is None:
+            by = {"role": task.get("role"), "task": task["id"], "run": run_id}
+            self.engine.put_record(WD.RECORD, wid, {"requirement": req_id, "version": int(d.get("version") or 1), "spec_binding": binding,
+                                                    "reason": reason[:1000], "proposed_by": by, "proposed_at": self.now(), "status": "OPEN",
+                                                    "title": d.get("title"), "answers_defects": list(d.get("quality_defects") or ())},
+                                   project_id=task["project_id"], actor=ACTOR, idempotency_key=f"withdrawal-proposal:{wid}", expected_version=0)
+        if d.get("quality_defects"):
+            self._put("requirement", req_id, {"quality_defects": [], "quality_review": None}, f"withdrawal proposed ({wid}): the owner decides")
+        return wid
+
+    def _answer_proposals(self, project_id: str, rid: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                          who: Mapping[str, str]) -> tuple[list[str], list[str]]:
+        """The owner's signed answers to the withdrawals proposed in review ``rid`` are kept with each proposal: ACCEPTED (the
+        requirement is WITHDRAWN), REFUSED, or SUPERSEDED (its content changed before the acceptance applied). The signature is
+        verified again. Returns (done, failed)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        if not WD.unanswered(rec.get("withdrawal_proposals") or ()):
+            return [], []
+        try:
+            body = SR.verify_decision((row.get("authentication") or {}).get("signed"), self.reviewer_trust, project_id=project_id, review_id=rid,
+                                      set_digest=rec["set_digest"], binding=RV.review_binding(rec), items=list(rec["items"]),
+                                      ask=row.get("ask"), proposals=rec["withdrawal_proposals"])
+            if body["reviewer"]["identity"] != who.get("id"):
+                raise PolicyDenied("the signed decision is not its reviewer's")
+        except AsmhError as exc:
+            return [], [f"answers to the proposed withdrawals: {exc}"[:500]]
+        done, failed = [], []
+        for a in body["withdrawal_answers"]:
+            try:
+                p = self.get(f"record:{WD.RECORD}", a["id"])
+                if p.data.get("status") != "OPEN":
+                    continue                               # answered before a crash
+                status = a["answer"]
+                if status == "ACCEPTED" and self.get("requirement", a["requirement"]).state != "WITHDRAWN":
+                    status = "SUPERSEDED"
+                self.engine.put_record(WD.RECORD, a["id"], {
+                    **{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "status": status,
+                    "answer": {"by": who.get("id"), "answer": a["answer"], "review_id": rid, "ask": row.get("ask"), "at": self.now()}},
+                    project_id=project_id, actor=dict(who), idempotency_key=f"withdrawal-answer:{a['id']}:{p.version}", expected_version=p.version)
+                done.append(f"proposed withdrawal of {a['requirement']} {status} by {who.get('id')}")
+            except AsmhError as exc:
+                failed.append(f"answer to {a['id']} not kept: {exc}"[:500])
         return done, failed
 
     def _review_without_withdrawn(self, project_id: str) -> list[str]:

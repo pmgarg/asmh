@@ -174,8 +174,11 @@ def records_of(store: Any, project_id: str) -> bytes:
     return json.dumps(out, sort_keys=True, default=str, indent=1).encode()
 
 
-def events_of(store: Any) -> bytes:
-    return b"".join(json.dumps(thaw(e.envelope), sort_keys=True, default=str).encode() + b"\n" for e in store.iter_events())
+def events_of(store: Any, project_id: str) -> bytes:
+    """The project's events with their payloads opened: under data protection the stored ones are sealed (the hash chain covers the stored
+    form), and only the plane's own cipher opens them."""
+    return b"".join(json.dumps({**thaw(e.envelope), "payload": thaw(e.payload)}, sort_keys=True, default=str).encode() + b"\n"
+                    for e in store.iter_events() if e.project_id == project_id)
 
 
 __all__ = ["FORMAT", "MANIFEST", "REVIEW", "REVIEW_FORMAT", "events_of", "records_of", "review_body",

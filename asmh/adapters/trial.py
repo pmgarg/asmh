@@ -471,9 +471,17 @@ class PiTrial:
     def live(self) -> list[str]:
         return [rid for rid in list(self.adapter._runs) if self.adapter.alive(rid)]
 
-    def close(self) -> None:
+    def close(self, *, stopped: bool = False) -> None:
+        """End every sandbox. ``stopped``: the trial was stopped by a signal, so no guest gets time to finish its own exit."""
+        from asmh.security.api import TRIAL_STOPPED
+        left: list[Exception] = []
         for rid in list(self.adapter._runs):
-            self.adapter.destroy(rid, reason="trial ended")
+            try:
+                self.adapter.destroy(rid, reason=TRIAL_STOPPED if stopped else "trial ended")
+            except Exception as exc:                     # one sandbox that does not end keeps no other one alive
+                left.append(exc)
+        if left:
+            raise left[0]
         if getattr(self, "b2", None) is not None:
             self.b2.close()
 

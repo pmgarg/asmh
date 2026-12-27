@@ -26,22 +26,15 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from asmh.core.api import PolicyDenied, PreconditionFailed, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, agent_repository, thaw
 
 RECORD = "increment_workspace"
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
-
-
-def _git(cwd: Path, *args: str) -> tuple[int, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="backslashreplace", env=env, check=False)
-    return r.returncode, r.stdout.strip()
 
 
 def workspace_mode(role: Any) -> str:
@@ -214,7 +207,11 @@ class IncrementWorkspaces:
         if path.is_symlink() or not (path / ".git").is_dir():
             raise PreconditionFailed(f"increment workspace of {rec['task_id']} is gone or not a self-contained "
                                      "repository: not checked out again")
-        rc, _ = _git(path, "merge-base", "--is-ancestor", rec["workspace_commit"], "HEAD")
+        try:
+            with agent_repository(path) as own:               # an agent may have worked in it: its settings never apply (P0A-04)
+                rc = own.run("merge-base", "--is-ancestor", rec["workspace_commit"], "HEAD").returncode
+        except TreeRefused as exc:
+            raise PreconditionFailed(f"increment workspace of {rec['task_id']}: {exc}") from None
         if rc != 0:
             raise PreconditionFailed(f"increment workspace of {rec['task_id']} no longer descends from its "
                                      f"verified baseline {rec['workspace_commit']}")

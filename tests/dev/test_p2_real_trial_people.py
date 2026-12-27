@@ -12,14 +12,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from asmh.core.api import thaw
+from asmh.core.api import PolicyDenied, Unavailable, sign_data_statement, thaw
 from asmh.evals import trial_resume as TR
+from asmh.evals.api import DataAdmissionChannel, load_protocol
+from asmh.evals.protocol import verify_protocol_review
 from asmh.evals.reviewers import REGISTER_FORMAT
 from tests.dev import test_cp23_trial_requirement_review as RR
+from tests.dev.k5_fixtures import typed_phrase
+from tests.dev.owner_protocol import OwnerProtocol
+from tests.dev.owner_signing import owner_key, owner_register
+from tests.dev.test_owner_protocol import protocol_record
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -216,6 +223,20 @@ def _slice_finished(asked: list, g: dict, tmp_path: Path, costs: tuple = ("no me
 def test_the_paid_slice_checks_the_baselines_own_reservation_before_anything_runs(tmp_path, monkeypatch, policy_trust, signed_base,
                                                                                   entry, code):
     """The dispatch names one reservation; the baseline's is `<ledger_run>-baseline`. No VM boots and no call is made here."""
+    with _paid_baseline(tmp_path, monkeypatch, (policy_trust, signed_base), entry) as base:
+        found = base.problems(5.0)
+    assert (found == []) if code is None else (len(found) == 1 and code in found[0]), found
+
+
+def _protects(holds=True):
+    from asmh.evals.deployment import DataProtectionStatus
+    return lambda plane: DataProtectionStatus(qualified=False, config="x", composed=holds, problems=[] if holds else ["no volume"])
+
+
+@contextmanager
+def _paid_baseline(tmp_path, monkeypatch, bundle, entry={}, *, scope=("res-x", "res-x-baseline"), signer=None, trust=None, protect=_protects(),
+                   owner=True, wait_s=0.0):
+    """The paid driver's own baseline, with the owner's part given as each test says. Closed on exit; nothing here can reach a provider."""
     from asmh.security.api import MicrovmRuntime
     from tests.dev import kvm_rm_research_slice as KS
     from tests.dev import research_slice as S
@@ -229,15 +250,82 @@ def test_the_paid_slice_checks_the_baselines_own_reservation_before_anything_run
     key.parent.mkdir()
     key.write_text("synthetic-test-credential-0004")
     vms = Path(tempfile.mkdtemp(prefix="asmh-vms-"))
-    base = S.Baseline(tmp_path / "b", (policy_trust, signed_base), KS.baseline_controls(
+    signed = OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=scope, key=signer), owner_register(
+        (signer or owner_key())[0])), "test")
+    base = S.Baseline(tmp_path / "b", bundle, KS.baseline_controls(
         budget=5.0, ledger_run="res-x-resume-2", key=key, image="asmh-pi-runtime:dev",
-        runtime=lambda rec: MicrovmRuntime(tmp_path / "artefacts", vms, recorder=rec)), "python3")
+        runtime=lambda rec: MicrovmRuntime(tmp_path / "artefacts", vms, recorder=rec)), "python3",
+        owner=S.BaselineOwner(signed, trust or owner_register(), protect, wait_s) if owner else None)
     try:
-        found = base.problems(5.0)
+        yield base
     finally:
         base.close()
         shutil.rmtree(vms)
-    assert (found == []) if code is None else (len(found) == 1 and code in found[0]), found
+
+
+@pytest.mark.parametrize("given,why", [
+    ({"owner": False}, "no evaluation protocol and no data admission signed by the owner"),
+    ({"scope": ("res-x",)}, "is not for res-x-baseline"),
+    ({"signer": ("someone-else",)}, "is no longer an ACTIVE register entry"),
+    ({"trust": ("someone-else", "RELEVANCE_REVIEWER")}, "nobody can admit the baseline's data"),
+    ({"protect": _protects(False)}, "data protection does not hold: no volume"), ({"protect": None}, "data protection does not hold")],
+    ids=["no-owner", "other-scope", "unregistered-signer", "no-active-owner", "unprotected", "no-protection"])
+def test_a_paid_baseline_is_refused_without_what_its_owner_must_give(tmp_path, monkeypatch, policy_trust, signed_base, given, why):
+    """Review finding V-TB-02: refused when it is asked, before the full run starts, and again by the arm itself."""
+    given = dict(given)
+    if "signer" in given:
+        given["signer"] = owner_key(*given["signer"])
+    if "trust" in given:
+        given["trust"] = owner_register(owner_key(*given["trust"])[0])
+    with _paid_baseline(tmp_path, monkeypatch, (policy_trust, signed_base), **given) as base:
+        assert any(why in x for x in base.problems(5.0)), base.problems(5.0)
+        with pytest.raises(PolicyDenied, match="before its first model call"):
+            base.run(5.0)
+
+
+def test_only_the_owners_signature_admits_the_paid_baselines_data(tmp_path, monkeypatch, policy_trust, signed_base):
+    """The packet waits where tools/owner_round.py looks; a synthetic key's answer is refused, the owner's is taken, and only then the arm
+    starts (it is stopped at its first step: no VM and no provider here)."""
+    from tests.dev import research_slice as S
+    reached = []
+    monkeypatch.setattr(S.ArmRunner, "run", lambda self, spec, m, **kw: reached.append((spec, kw["protocol"]["id"])))
+    monkeypatch.setattr(S.owner_admission.K, "DATA_ADMISSION_WAIT_S", 0.0)
+    answers = [owner_key("synthetic-owner")[1], owner_key()[1]]
+
+    def sleep(_s):
+        (packet,) = (tmp_path / "b" / "data-admission").glob("prj_*/packet.json")
+        out = packet.with_name("admission.json")
+        out.write_text(json.dumps(sign_data_statement(json.loads(packet.read_text()), answers.pop(0), typed_phrase)))
+        os.utime(out, (1, 1))
+    init = DataAdmissionChannel.__init__
+    monkeypatch.setattr(DataAdmissionChannel, "__init__", lambda self, d, **kw: init(self, d, **{**kw, "sleep": sleep}))
+    with _paid_baseline(tmp_path, monkeypatch, (policy_trust, signed_base), wait_s=60.0) as base:
+        with pytest.raises(PolicyDenied):                                  # nobody asked yet: no project, no admission
+            base.run(5.0)
+        base.admit()
+        assert answers == [] and "refused" in (tmp_path / "b" / "data-admission" / base.prj / "refused.txt").read_text()
+        with base.store.read() as u:
+            by = thaw(u.projections.get("record:data_admission", base.prj).data)["statement"]["body"]["attested_by"]
+        assert by["identity"] == owner_key()[0]["identity"] and by["key_id"] == owner_key()[0]["key_id"]
+        base.run(5.0)
+    assert [(s.project_id, p) for s, p in reached] == [(base.prj, load_protocol()["id"])]
+
+
+def test_without_an_answer_in_time_the_paid_pair_does_not_start(tmp_path, monkeypatch, policy_trust, signed_base):
+    with _paid_baseline(tmp_path, monkeypatch, (policy_trust, signed_base)) as base, pytest.raises(Unavailable, match="no valid signed data admission"):
+        base.admit()
+
+
+def test_the_owners_round_offers_the_admission_of_the_newest_baseline_only(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import owner_round as O
+    for d in ("s", "s-baseline-0", "s-baseline-2", "s-baseline-10", "s-baseline-x", "other-baseline-0"):
+        f = tmp_path / d / "data-admission" / f"prj_{d}" / "packet.json"
+        f.parent.mkdir(parents=True)
+        f.write_text("{}")
+    asked = O.pending(tmp_path / "s", tmp_path / "reviews")
+    assert sorted(asked) == ["data-admission/prj_s", "data-admission/prj_s-baseline-10"]
+    assert asked["data-admission/prj_s-baseline-10"]["answer"] == tmp_path / "s-baseline-10/data-admission/prj_s-baseline-10/admission.json"
 
 
 # ------------------------------------------------------------------------------------------- who may decide, in process

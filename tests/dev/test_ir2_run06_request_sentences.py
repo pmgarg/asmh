@@ -110,6 +110,14 @@ NATURAL = [
     ("Return 404 for a note that does not exist.", [(NOTE7, "a client asks for note 7", "the response is HTTP 404")]),
     ("Reject requests that are not valid JSON.", [(RUN, "a client sends a body that is not JSON", "the response is HTTP 400")]),
     ("Users not signed in see the page /welcome.", [("a user who is not signed in", "they open the site", "the page /welcome is shown")]),
+    # ---- a list of cases that ends in a negated one (verifier, Dec 27)
+    ("A request whose `a` is missing, empty or not an integer answers with status 400.",
+     [(RUN, f"a client sends GET /add?{q}, where a is {w}", "the response status is 400")
+      for q, w in (("b=2", "missing"), ("a=&b=2", "empty"), ("a=x&b=2", "not an integer"))]),
+    ("GET /add with an `a` that is missing, empty or not an integer answers with status 400.",
+     [(RUN, "a client sends GET /add?a=x&b=2, where a is not an integer", "the response status is 400")]),
+    ("DELETE /notes/7 for a note that does not exist answers with status 404.",
+     [(NOTE7, "a client sends DELETE /notes/7 for a note that does not exist", "the response status is 404")]),
     # ---- a positive result with a negated detail
     ("DELETE /notes/<id> answers 204 without a body.",
      [("note 7 exists", "a client sends DELETE /notes/7", "the response is HTTP 204 and has no body")]),
@@ -171,6 +179,10 @@ def test_the_set_has_at_least_fifty_sentences():
 
 REFUSED = [
     # ---- reversals
+    ("A request whose `a` is missing, empty or not an integer must not answer with status 200.",
+     [(RUN, "a client sends GET /add?a=x, where a is not an integer", "the response status is 200")], "REVERSED"),
+    ("GET /add with an `a` that is missing, empty or not an integer answers with status 400.",
+     [(RUN, "a client sends GET /add?a=x, where a is not an integer", "the response status is never 400")], "REVERSED"),
     ("If the note does not exist, the service returns 404.", [(NOTE7, "a client opens the note", "the response is not HTTP 404")], "REVERSED"),
     ("The password must not be shorter than 12 characters.",
      [("a sign-up form", "the user enters a password", "the password has at most 12 characters")], "REVERSED"),

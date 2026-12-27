@@ -131,6 +131,20 @@ def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
     return None
 
 
+def artifact_types(make: Any) -> dict[str, Any]:
+    """The typed records a person reads as K5 artifacts (K4 artifacts/{id}; `make` = asmh.api ArtifactType): what a SPEC or a
+    REVIEW approval is about. The digest is the one that approval, or the requirement's reference, names. A protected test
+    is never among them."""
+    def at(schema: str, digest: Any) -> Any:
+        return make("TYPED_RECORD", digest, k5().schema(f"{schema}.schema.json")["$id"])
+    out = {"record:elicitation_report": at("artifacts/elicitation-report", lambda _id, d: d["digest"])}
+    for rt, schema in ((RESEARCH_PLAN, "artifacts/research-plan"), (CLAIM_LEDGER, "artifacts/claim-ledger"),
+                       (INTERFACE_CONTRACT, "artifacts/interface-contract"), (COMPARISON, "artifacts/architecture-comparison"),
+                       (ADR, "entities/architecture-decision"), ("design_compilation", "artifacts/design-compilation")):
+        out[f"record:{rt}"] = at(schema, lambda _id, d: content_digest(d))
+    return out
+
+
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
@@ -877,13 +891,14 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     service recorded (the evaluation operator's record:operator_decision; a human denial records none). None when
     there is no such requirement. The digest covers the requirement ids and the denied approvals, so a new denial is a
     new digest and a revised requirement drops out."""
-    from asmh.req.api import requirement_binds, spec_binding
+    from asmh.req.api import requirement_binds, spec_binding, withdrawals_awaiting_owner
     # Fruntime-02 (pass 2): a member returned with its set by a DEFECTS requirement review, with no defect of its own,
     # has nothing to revise: it is resubmitted with the revised set (never a rework of its own)
     drafts = {p.entity_id for p in view.projections("requirement")
               if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")
               and not (p.data.get("returned_with_set") and not p.data.get("quality_defects")
                        and (p.data.get("quality_review") or {}).get("review_id") == p.data.get("returned_with_set"))}
+    drafts -= withdrawals_awaiting_owner(view, project_id)      # RUN-09: nothing to revise until the owner answers the proposal
     if not drafts:
         return None
     defective = {p.entity_id: thaw(p.data) for p in view.projections("requirement")
@@ -1120,7 +1135,7 @@ class DesignStageController:
                 b = self.waits.escalate(project_id, stage_wait_key(kind),
                                         f"stage {kind}: the rework of {rid} ({cause}) ended or is spent and the denied "
                                         f"deliverable is unchanged (digest {str(dig)[-16:]}): the owner decides "
-                                        f"(GRANT + release: another bounded rework round; DENY: it stays held)",
+                                        f"(GRANT: another bounded rework round; DENY: it stays held)",
                                         details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
                 if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
                     done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
@@ -1245,7 +1260,7 @@ class DesignStageController:
             # Fruntime-02: a spent stage is the owner's decision now (hold + ESCALATION ask), never only a record
             self.waits.escalate(project_id, stage_wait_key(kind),
                                 f"stage {kind}: {n} rework tasks spent without an accepted deliverable ({cause} of "
-                                f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
+                                f"{rid}); the owner decides (GRANT: another bounded round; DENY: held)",
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",

@@ -5,7 +5,10 @@
 
 The CLI is a client of the HTTP API only (no direct store access), so it has exactly the caller's permissions.
 URL and token default to ASMH_URL and ASMH_TOKEN. Mutating commands send an Idempotency-Key (a fresh one unless
-given, so a retried command can reuse it). Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
+given, so a retried command can reuse it). `spec submit` opens one approval per requirement version and answers with
+the first: `approvals list` shows them all. `events list` answers with at most 5000 events: go on with
+--query afterSeq=<last seq>. The reason given to `approvals deny` is read by the agent that does the rework: never
+quote a hidden test in it. Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
 The command table is checked against the enforced OpenAPI (frozen K4 + approved overlays) by the tests: no human
 operation without a command. `environments state`, `architecture basis`, `architecture rule` (<project>) and
 `regressions review <project> <scenario>` are shorthands
@@ -105,7 +108,10 @@ def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: S
             raise SystemExit(f"invalid {n}: {v!r}")
         path = path.replace("{" + n + "}", v)
     if query:
-        path += "?" + "&".join(q for q in query)
+        bad = [q for q in query if not q.partition("=")[1]]
+        if bad:
+            raise SystemExit(f"--query is name=value, not {bad[0]!r}")
+        path += "?" + urllib.parse.urlencode([(k, v) for k, _, v in (q.partition("=") for q in query)])
     headers = {"Accept": "application/json"}
     if method != "GET":
         headers["Idempotency-Key"] = idempotency_key or f"cli-{secrets.token_hex(12)}"
@@ -161,7 +167,8 @@ def call(url: str, token: str | None, method: str, path: str, body: Any, headers
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)")
+    p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)",
+                                epilog="The reason of `approvals deny` is read by agents: never quote a hidden test in it.")
     p.add_argument("--url", default=os.environ.get("ASMH_URL"))
     p.add_argument("--token", default=os.environ.get("ASMH_TOKEN"))
     p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *STATEMENTS]}))

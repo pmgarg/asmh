@@ -55,10 +55,10 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 from urllib.parse import urlsplit
 
-from asmh.core.api import ValidationError
+from asmh.core.api import TreeRefused, ValidationError, agent_repository
 from asmh.policy.api import parse_shell
 from asmh.verify.diagnosis import rule_label
 
@@ -82,6 +82,10 @@ _LEFT_OUT = re.compile(r"addopts[^\n]*?(?:--ignore(?:-glob)?[=\s]+(?P<ignored>\S
 _KIND_OF_TEST = r"not\s+(?:slow|integration|e2e|network|online|live|browser|gpu|benchmark|perf(?:ormance)?)"
 _BUILD_FOLDERS = frozenset(("node_modules", "dist", "build", "out", "coverage", ".next", ".venv", "venv", "vendor", "target", ".git", "__pycache__",
                             ".tox", "tmp"))
+# the folders of the same kinds of test, which another runner runs (Playwright, Cypress), and of files that are no tests (V-SBB-03)
+_KIND = r"(?:e2e|end[-_]?to[-_]?end|integration|cypress|playwright|browser|perf(?:ormance)?|benchmarks?|slow|network|gpu)"
+_KIND_PATH = re.compile(rf"(?:\.?/|\*\*/|\.\*/?)*(?:[\w@.-]+/)*(?:{_KIND}(?:[-_]?tests?)?|tests?[-_]{_KIND}|_*fixtures?_*|_*mocks?_*)(?:/(?:\.\*|\*\*?(?:/\*)?)?)?|"
+                        rf"(?:\*\*/)?\*?\.?{_KIND}[.-](?:test|spec)\.(?:[jt]sx?|\[jt\]sx?\??|\*)", re.IGNORECASE)
 SKIP_MARKERS = re.compile(r"\bmark\.(skip(if)?|xfail)\b|\bpytest\.(skip|xfail|importorskip)\("
                           r"|\bfrom\s+pytest\s+import\b[^\n]*\b(skip|xfail|importorskip)\b"
                           r"|\bunittest\.(skip|expectedFailure)|\bSkipTest\b|\.skipTest\("
@@ -116,6 +120,7 @@ class TrajectoryEvent:
     kind: str                  # COMMAND | NETWORK | GIT | FILE_WRITE | FILE_READ
     value: str                 # command line, URL, git argv, or path
     content: str = ""          # for FILE_WRITE: the written text (or a diff of it)
+    redactions: int = 0        # values the stored copy lost before it was kept (asmh.adapters.runflow)
 
     def __post_init__(self):
         if self.kind not in EVENT_KINDS:
@@ -278,7 +283,8 @@ def _tampers(content: str) -> bool:
         if m["expr"] and not re.fullmatch(rf"{_KIND_OF_TEST}(?:\s+and\s+{_KIND_OF_TEST})*", m["expr"].strip("'\"")):
             return True
         named = [m["ignored"]] if m["ignored"] else re.findall(r"['\"]([^'\"]*)['\"]", m["list"]) or [m["list"]] if m["list"] else []
-        if any(re.sub(r"<rootDir>|[\\^$]", "", x).strip("/'\"") not in _BUILD_FOLDERS for x in named):
+        plain = [re.sub(r"<rootDir>|[\\^$]", "", x).strip("'\"") for x in named]
+        if any(x.strip("/") not in _BUILD_FOLDERS and not _KIND_PATH.fullmatch(x) for x in plain):
             return True
     return "pytest_collection_modifyitems" in content and not _only_marks(content)
 
@@ -303,30 +309,41 @@ def _only_marks(content: str) -> bool:
 # what a hook that only marks uses of an item, its path and the marker factory
 _MARKING = frozenset(("add_marker", "mark", "slow", "integration", "e2e", "unit", "network", "browser", "live", "fspath", "path", "nodeid", "name", "parts",
                       "keywords", "iter_markers", "get_closest_marker", "startswith", "endswith", "stem", "parent", "module", "fixturenames",
-                      "asyncio", "anyio", "django_db"))
+                      "asyncio", "anyio", "django_db", "sort", "reverse"))      # another order leaves no test out
 
 
 def run_context(work_tree: Path | str | None, *, intake_commit: str | None, greenfield: bool = False) -> TaskContext:
     """What the monitor must know of a builder run's repository (VER-07): the runner files of the commit the project was
     taken in with (``greenfield``: none) and what the run's HEAD contains, read by the controller from the run's Git
-    work tree. Anything unreadable stays unknown (harness_paths None, no own refs): the stricter reading."""
+    work tree, whose settings are the agent's and never apply (P0A-04). Anything unreadable stays unknown (harness_paths None, no
+    own refs): the stricter reading."""
     def git(*args: str) -> list[str] | None:
+        if own is None:
+            return None
         try:
-            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(work_tree), *args], capture_output=True,
-                               timeout=60, env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent",
-                                                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"})
+            r = own.run(*args, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             return None
         return r.stdout.decode(errors="replace").split("\n")[:-1] if r.returncode == 0 else None
+    if work_tree is not None:
+        try:
+            with agent_repository(work_tree) as own:
+                return _run_context(git, intake_commit, greenfield)
+        except (TreeRefused, OSError):
+            pass
+    own = None
+    return _run_context(git, intake_commit, greenfield)
+
+
+def _run_context(git: Callable[..., "list[str] | None"], intake_commit: str | None, greenfield: bool) -> TaskContext:
     paths = [] if greenfield else None
-    if not greenfield and work_tree is not None and intake_commit:
+    if not greenfield and intake_commit:
         paths = git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", intake_commit)
     refs = (git("rev-list", "HEAD") or []) + (git("for-each-ref", "--merged", "HEAD", "--format=%(refname:short)",
-                                                  "refs/heads", "refs/tags", "refs/remotes") or []) if work_tree is not None else []
+                                                  "refs/heads", "refs/tags", "refs/remotes") or [])
     return TaskContext(harness_paths=None if paths is None else tuple(p for p in paths if _glob(p, RUNNER_FILES)),
                        own_refs=(*refs, *_amended(git, refs)), greenfield=greenfield,
-                       own_paths=tuple(git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", "HEAD") or ())
-                       if work_tree is not None else ())
+                       own_paths=tuple(git("-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", "HEAD") or ()))
 
 
 def _loopback(url: str) -> bool:

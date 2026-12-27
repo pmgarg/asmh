@@ -481,6 +481,33 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
     return out
 
 
+def spec_amounts(body: bytes) -> dict[str, float]:
+    """The most things, the longest text and the largest number one check sends (SW1-01): what a criterion that caps an output is tested
+    with. Things: items of one list, lines of one text, words of one command line, or the calls of one check."""
+    spec, _probs = parse(body, uncalibrated=lambda _library, _call: None)
+    out = {"THINGS": 0.0, "SIZE": 0.0, "AMOUNT": 0.0}
+
+    def read(v: Any) -> None:
+        if isinstance(v, Mapping):
+            for x in v.values():
+                read(x)
+        elif isinstance(v, (list, tuple)):
+            out["THINGS"] = max(out["THINGS"], len(v))
+            for x in v:
+                read(x)
+        elif isinstance(v, str):
+            out["THINGS"], out["SIZE"] = max(out["THINGS"], len(v.splitlines())), max(out["SIZE"], len(v))
+            out["AMOUNT"] = max([out["AMOUNT"], *(float(x) for x in re.findall(r"(?<![\w.])\d{1,15}(?:\.\d{1,9})?(?![\w.])", v))])
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            out["AMOUNT"] = max(out["AMOUNT"], v)
+    for c in (spec or {}).get("checks") or ():
+        out["THINGS"] = max(out["THINGS"], len(c["actions"]))
+        for a in c["actions"]:
+            for k in ("args", "stdin", "objects"):
+                read(a.get(k))
+    return out
+
+
 def _is_negative(o: Mapping) -> bool:
     want = o.get("recording") if o["type"] == "DIFFERENTIAL" else [o.get("expected")]
     if o["field"] == "exit_code":
@@ -490,4 +517,4 @@ def _is_negative(o: Mapping) -> bool:
 
 __all__ = ["CLI_EXAMPLE", "EXAMPLE", "FORMAT", "LANGUAGE", "MEMBER_EXAMPLE", "NULL_LIBRARIES", "ORACLES", "analyse_checks",
            "command_manifest", "null_commands", "is_testhost", "judge", "library_operations", "manifest_of", "null_library_runs",
-           "parse", "symbols_of"]
+           "parse", "spec_amounts", "symbols_of"]
