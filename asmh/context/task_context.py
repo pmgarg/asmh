@@ -1308,7 +1308,7 @@ class TaskContext:
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
-        out = self._refused_design(u, pid, task) if kind == "DESIGN" else []
+        out = self._refused_design(u, pid, task) + self._open_effects(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue
@@ -1601,6 +1601,24 @@ class TaskContext:
             text = "\n".join(["No design of the earlier design task was accepted. The last one was refused for (each must be resolved in the "
                               "design you submit):", *(f"- {w}" for w in why)])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/design/{before.entity_id[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _open_effects(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """V-UBA-01: a DESIGN task opened because the owner said no to effects or events that no version of the design said for certain. Shown
+        only when the committed gap record of this project says so (disposition DESIGN_TASK, same digest), with the owner's own words."""
+        out = []
+        for r in task.get("reason") or ():
+            g = u.projections.get("record:verifier_capability_gap", str(r.get("record"))) \
+                if isinstance(r, Mapping) and r.get("type") == "VERIFIER_CAPABILITY_GAP_DENIED" else None
+            d = thaw(g.data) if g is not None else {}
+            if d.get("project_id") != pid or d.get("disposition") != "DESIGN_TASK" or d.get("digest") != r.get("digest"):
+                continue
+            text = "\n".join(["The current design leaves open what these expected effects or events are, and the owner said no to that. Submit a new "
+                              "design that says each one for certain, or leaves it out when neither a criterion nor the owner's words ask for it:",
+                              *(f"- obligation {e.get('obligation')}, {e.get('field')}: {e.get('said')!r}" for e in d.get("unsaid") or ()),
+                              "The reasons it was refused for name the words to use:", *(f"- {w}" for w in list(d.get("gaps") or ())[:20])])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/open-effects/{str(r.get('digest'))[-16:]}", _cap(text, self.max_chars), "SPEC", pinned=True))
+            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))), of="leaving these effects open")
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
