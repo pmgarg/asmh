@@ -528,7 +528,15 @@ class VmExecutor:
 
     def not_run(self) -> dict[tuple[str, str, int], str]:
         """For run_comparison: the trials whose loss ended an earlier start."""
-        return {(c, t, int(k.removeprefix("trial-"))): why for x, why in self.folder.not_run().items() for c, t, k in [x.split("/")]}
+        return self._keys(self.folder.not_run())
+
+    def run_again(self) -> dict[tuple[str, str, int], list[str]]:
+        """For the report: the trials that ran again, and why each earlier attempt was lost."""
+        return self._keys(self.folder.run_again())
+
+    @staticmethod
+    def _keys(of: dict) -> dict:
+        return {(c, t, int(k.removeprefix("trial-"))): why for x, why in of.items() for c, t, k in [x.split("/")]}
 
     def _count_faults(self, trial: str, why: str | None) -> None:
         with self._lock:
@@ -637,6 +645,7 @@ class RegradeExecutor:
         _plain_folder(out)
         self.run_dir, self.out, self.cache = run_dir, out, cache
         self.trials = {(c["id"], t["task"], t["trial"]): t for c in report["configurations"] for t in c["trials"]}
+        self.again = {c["id"]: c.get("trials_run_again", ()) for c in report["configurations"]}
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self._lock = threading.Lock()
         self.env_digests: set[str] = set()
@@ -685,6 +694,18 @@ class RegradeExecutor:
         if problems or not samples:
             return TrialResult({}, orig["spend_usd"], "INFRA_FAILURE", json.dumps(rec), env)
         return TrialResult(outcomes, orig["spend_usd"], "OK", json.dumps(rec), env, metrics, GRADING)
+
+
+    def run_again(self) -> dict[tuple[str, str, int], list[str]]:
+        """What the earlier report says of trials that ran again, for those graded here."""
+        out: dict[tuple[str, str, int], list[str]] = {}
+        for c, said in self.again.items():
+            for x in said:
+                name, _, why = x.partition(": ")
+                task, _, k = name.rpartition("/trial-")
+                if load_task(ROOT / "evals" / "corpus" / task).steps == 1:
+                    out.setdefault((c, task, int(k)), []).append(why)
+        return out
 
 
 def regrade(a) -> int:
@@ -829,7 +850,7 @@ def main(argv=None) -> int:
         d.mkdir(parents=True, exist_ok=True)
         (d / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(json.dumps({k: report[k] for k in ("status", "environment_digest") if k in report} | {
-        "scores": {c["id"]: {k: c[k] for k in ("mean", "n_trials", "lost_trials") if k in c} for c in report["configurations"]}}, indent=1))
+        "scores": {c["id"]: {k: c[k] for k in ("mean", "n_trials", "lost_trials", "trials_run_again") if k in c} for c in report["configurations"]}}, indent=1))
     return 0 if report.get("status") == "COMPLETE" else 1
 
 

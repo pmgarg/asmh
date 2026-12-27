@@ -97,7 +97,10 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
             jobs = cp.maintenance(cp.data_protection.project)
             for name in set(jobs.jobs) - set(JOBS):              # the project's other jobs belong to its control plane
                 del jobs.jobs[name]
-            ran = jobs.run_due()                                 # its data_lifecycle takes the signed holds out of the inbox first
+            waiting = cp.owner_operations.take_holds()           # V-XBB-03: on every run, in whichever directory; a signature counts for a day only
+            ran = jobs.run_due()
+            if waiting:
+                ran["legal_holds"] = f"FAILED: a signed legal hold or release could not be applied: {'; '.join(waiting)}"[:500]
             files, unread = _files(inbox)
             if unread:
                 ran["owner_operations"] = f"FAILED: {unread}"

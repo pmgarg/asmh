@@ -8,6 +8,9 @@ What is kept, on the backup volume of the data-protection file (`backups_root`):
 
 The keys are not there. They are at the KMS custodian (`kms_custody_root`), encrypted with the custodian key.
 
+What the signer, the broker and the verification controller keep is not there either, because the runner's user cannot read it. It is only in
+the backup that you take away (next section).
+
 ## Before a paid run: the copy of the keys, and the backup away from the computer
 
 Two keys on the custody volume open everything: `kms-wrapping.key` (the project keys in the KMS file) and `kms-custodian.key` (the
@@ -37,10 +40,14 @@ whole path. As soon as the tool has read the two keys it goes on as the runner's
    asks for a new passphrase of at least 16 characters. The file must not be on the two volumes. Keep the passphrase in your password
    manager, not with the copy.
 3. The backup, onto a drive that you take away: `sudo $JOB away-backup --config CONFIG --to /mnt/usb`. It
-   makes one sealed file with the newest backup of every trial and removes the older ones of this deployment there.
+   makes one sealed file with the newest backup of every trial and removes the older ones of this deployment there. Once `tools/setup_zones.md`
+   was done, the file also holds what the three services keep, so make it after that setup, and while no trial and no daily job runs: the
+   services may run, but when they write meanwhile the command says so and makes nothing. Its answer counts their files; a file it does not
+   know is named under `not_in_it`.
 4. Try both: `sudo $JOB recovery-demo --config CONFIG --copy /mnt/usb/asmh-recovery.json
-   --away /mnt/usb/asmh-away-backup-....bin` (in one line). It restores a trial with its evidence from the two files alone, deletes the
-   result again, and writes `key-recovery.json` beside the data-protection file.
+   --away /mnt/usb/asmh-away-backup-....bin` (in one line). It restores a trial with its evidence from the two files alone, opens the
+   ledgers, protected tests, signature log and books of the three services from them, deletes the results again, and writes
+   `key-recovery.json` beside the data-protection file.
 5. Take the drive away from the computer. Keep the copy of the keys and the backup in two places if you can: together they open everything
    for somebody who also has the passphrase.
 6. On your own machine, with `key-recovery.json` copied there, sign it (the command is in one line):
@@ -70,28 +77,51 @@ refuses a KMS file that did not go through this, and says so.
 1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
    `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
 2. `sudo $JOB recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
-   never replaced. Then give them to the signer's user again (`tools/setup_zones.md`, section 4), and put the
-   controller's `seal.key` back from your drive (same guide, "Later").
-3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
+   never replaced. Run `setup` again.
+3. The signer's records, the broker's books and the controller's `seal.key` were on that volume too: put them back as the next section says,
+   then give the two keys to the signer's user again (`tools/setup_zones.md`, section 4). Then `tools/setup_data_protection.sh verify`.
 4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run --signer-zone /srv/asmh/custody/signer`. It makes a new
    signing key; the old proofs of deletion stay bound in the logs, but their signature can no longer be checked. The KMS copies on the lost volume are
    gone; this makes new ones from the KMS file on the data volume.
 
+### What the signer, the broker and the verification controller keep is lost
+
+For the loss of one service's directory, of a volume, or of the disk. You need the copy of the keys and the newest backup from the drive.
+
+1. Stop the runner service and the three services: `sudo python3 /opt/asmh-zones/src/tools/setup_zones.py stop`. After the loss of the whole disk
+   do `tools/setup_zones.md`, sections 1 and 2, first (`install`), and do not start the services yet.
+2. A directory that is there but damaged: move it away as a whole, for example
+   `sudo mv /srv/asmh/custody/asmh-signer /srv/asmh/custody/asmh-signer.old`. The next command never replaces what is there.
+3. Look into the provider's console: what was spent since the backup was made? Then, with that number of US dollars for `N` (0 for nothing):
+   `sudo $JOB restore-services --config CONFIG --copy KEYS --away BACKUP --spent-since N`. Each service that has nothing gets its files
+   back; the others are named as not touched. It says how many files came back and how many new signing keys were made. When it is cut off,
+   run it again; until it is through, that service does not start.
+4. `install` again with the same `N` and `M` as before (`tools/setup_zones.md`, section 2), which makes the rest: directories, images. Then the provider's
+   key, when the broker's directory was lost (section 3), the two wrapping keys (section 4) when the custody volume was, and `start` and `check`.
+5. Give again what you ordered after the backup was made, because the restored files do not know it: orders about a project's keys or evidence
+   (`tools/reviewer_cli.py owner-operation`), a project's retirement, a revoked signing key when the answer says that the register's public copy is
+   "not there", and a suite or a QA decision (`tools/setup_zones.md`, section 5).
+6. Make a new backup, try it and sign ("Before a paid run", from step 3). When all works, delete what you moved away.
+
+**What does not come back.** The signer's private keys are in no backup, on purpose: they never leave the signer. The command makes a new key for
+each one that was in use. What the old ones signed can still be checked, because the register with their public halves comes back. What the services
+wrote after the backup is gone, up to seven days: protected tests, outcomes, signatures. A trial that worked in that time, or that was
+interrupted when the signer's keys were lost, may be refused when it goes on; then begin a new one.
+
 ### The whole disk is lost
 
-You need the copy of the keys and the newest backup from the drive.
+You need the copy of the keys and the newest backup from the drive. The loss of the data volume alone is the same, because the daily backups lie on
+it: then the two keys are still there, and of step 1 only `setup` is needed.
 
 1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
    in the first line of the backup file. Do step 1 and 2 of "The custody volume is lost", so that the old keys are back.
 2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
    drive's file onto the data volume, for the runner's user.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
+4. Put back what the three services keep (the section before this one).
 
-The drive's file does not hold the verification controller's store: the protected tests, what they printed, the QA manifests and its record of what it
-signed. After its loss give the suite and the QA answers again (`tools/setup_zones.md`, section 5). Tests that a trial's agents wrote cannot be given
-again, so no trial that had begun can be finished or accepted; new trials can. The state and the evidence of earlier trials stay.
-
-What was written after that backup is gone, so a loss of the disk can cost up to seven days. A loss of one volume costs less than a second.
+What was written after that backup is gone, so the loss of the disk or of the data volume can cost up to seven days. The loss of the custody volume
+costs nothing of the trials' stores; of what the services kept there it costs the same up to seven days.
 
 ## The standing job
 

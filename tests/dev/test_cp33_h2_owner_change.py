@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from asmh.core.api import AsmhError, InMemoryStateStore, PreconditionFailed, new_id, thaw
+from asmh.core.api import AsmhError, InMemoryStateStore, PreconditionFailed, Unavailable, new_id, thaw
 from asmh.policy.api import Directory
 from asmh.sched.api import OwnerOperations
 from tests.dev import test_integration_flow as IF
@@ -379,6 +379,43 @@ def test_the_register_is_asked_again_at_the_review_and_at_the_approval(w, when, 
         assert "same person" in str(e.value.extensions["failed"])
         p.cp.triggers.advance(p.prj)
         w.untouched()
+
+
+@pytest.mark.parametrize("cause", ["person corrected", "key revoked"])
+def test_a_review_that_stopped_counting_names_the_way_on_and_the_owner_is_told(w, cause):
+    """V-WAA-01: the approval and a second review were refused, nothing said what to do, and the open change blocked every other one."""
+    p = w.p
+    _joins(w, "Third Person")
+    w.change()
+    new = w.next()
+    apr, told = new.data["pending_spec_approval"], w.ops / "questions.json"
+
+    def listed():
+        p.cp.owner_operations.step(p.prj)
+        return json.loads(told.read_text()).get("changes") if told.is_file() else None
+    IF.quality_review(p, reviewer=SECOND)
+    assert not listed()                                                     # it counts: nothing waits for the owner
+    if cause == "person corrected":
+        w.people[SECOND["id"]] = "Olivia One"
+    else:
+        w.ended = {SECOND["id"]: {"status": "REVOKED"}}
+    way = f"withdraws {new.entity_id} (owner operation REQUIREMENT_CHANGE / withdraw"
+    with pytest.raises(PreconditionFailed) as e:
+        p.cp.approvals.grant(apr, IF.OWNER, p.cp.approvals.record(apr)["binds_digest"])
+    assert way in str(e.value.extensions["failed"])
+    with pytest.raises(AsmhError) as e:
+        IF.quality_review(p, reviewer=IF.OWNER)
+    assert "never decided again" in str(e.value) and way in str(e.value)
+    (row,) = listed()
+    assert (row["kind"], row["requirement"]) == ("OWNER_CHANGE_REVIEW_LAPSED", new.entity_id) and way in row["action"]
+    asked, p.cp.requirements.other_person = p.cp.requirements.other_person, lambda *_: (_ for _ in ()).throw(Unavailable("the register cannot be read"))
+    (row,) = listed()
+    assert "cannot be read" in row["why"] and "withdraws" not in row["action"]      # unreadable says nothing about the review
+    p.cp.requirements.other_person = asked
+    assert "applied" in w.sign("withdraw", requirement=new.entity_id) and not listed()
+    assert "applied" in w.change({"statement": NEW + " Again."})
+    last = [r for r in p.listing("requirement") if r.data.get("supersedes") == w.old and r.state != "WITHDRAWN"][-1]
+    assert _approve(p, last.entity_id, IF.OWNER) == "APPROVED"
 
 
 def test_a_review_by_somebody_who_turns_out_to_be_the_author_does_not_carry_another_ones_approval(w):

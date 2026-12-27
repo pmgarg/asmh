@@ -4243,7 +4243,8 @@ class ControlPlane:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         dp = self._data_protection
-        clock = dp.cipher.today if dp is not None and project_id == dp.project else self.clock.ts
+        operations = dp is not None and project_id == dp.project       # the lifecycle's own records: no requirement and no test
+        clock = dp.cipher.today if operations else self.clock.ts
         jobs = MaintenanceJobs(self.engine, project_id, clock=clock,
                                on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec),
                                on_recovered=lambda name, rec: self._maintenance_recovered(project_id, name, rec))
@@ -4265,7 +4266,7 @@ class ControlPlane:
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
             jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
-        if self.protected_store_of is not None:          # checkpoint 30 (D7, FR-SM-07): a new protected suite version
+        if self.protected_store_of is not None and not operations:     # checkpoint 30 (D7, FR-SM-07): a new protected suite version
             jobs.register("test_suite_version", 60.0, lambda: self.announce_test_suite(project_id))
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer

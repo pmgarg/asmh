@@ -33,7 +33,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from statistics import fmean
-from typing import Any, Mapping, Protocol
+from typing import Any, Iterable, Mapping, Protocol
 
 from asmh.core.api import (SEPARATE_GRADING, PolicyDenied, ValidationError, config_model, freeze, record_digest, thaw,
                            validate_config)
@@ -270,7 +270,9 @@ def run_comparison(spec: ComparisonSpec, executor: TrialExecutor, verifier: Admi
     the first rule violation stops new trials (trials already running are still recorded, with their spend); results
     are recorded in the canonical configuration/task/trial order, so the report does not depend on timing. `journal`: a file that
     keeps each finished trial (trial_journal.py); the same comparison started again with it runs only the trials it does not hold.
-    `not_run`: (configuration, task, trial) -> why, for lost trials that it holds and that are to run again (V-ZC-01)."""
+    `not_run`: (configuration, task, trial) -> why, for lost trials that it holds and that are to run again (V-ZC-01). An executor that
+    runs trials again says so with `run_again()`: the same keys -> why each earlier attempt was lost; the report shows them beside the
+    score (V-WAA-03)."""
     if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= MAX_PARALLEL_TRIALS:
         raise ValidationError(f"parallel must be an integer 1..{MAX_PARALLEL_TRIALS}")
     admitted_by_task = preflight(spec, verifier)
@@ -421,6 +423,7 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
     violations: list[dict] = []
     env_violations: list[dict] = []
     ran = _execute_trials(spec, executor, admitted_by_task, n_trials, parallel, journal)
+    repeated = executor.run_again() if hasattr(executor, "run_again") else {}
     for c in spec.configurations:
         r = ConfigurationResult(c.id, c.role, spend_usd=c.optimisation_spend_usd)
         allocation = c.trial_budget_usd / n_trials
@@ -497,7 +500,8 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
         cand = results[spec.candidate]
         comps = compare_paired(spec.candidate, cand.per_task,
                                {cid: r.per_task for cid, r in results.items() if cid != spec.candidate},
-                               mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose)
+                               mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose,
+                               if_passed={cid: lost_as_passed(r.trials) for cid, r in results.items() if r.infra_failures})
         report["comparisons"] = [{**asdict(x), "corrected_interval": asdict(x.corrected_interval)} for x in comps]
     for c in spec.configurations:
         r = results[c.id]
@@ -511,7 +515,9 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
             "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
             "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials]),
-            **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {})})
+            **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {}),
+            **({"trials_run_again": again} if (again := [f"{t}/trial-{k}: {w}" for (cid, t, k), whys in sorted(repeated.items())
+                                                         if cid == c.id for w in whys]) else {})})
     report["report_digest"] = record_digest(report)
     return report
 
@@ -527,6 +533,14 @@ def lost_trials(trials: list[dict]) -> list[str]:
                 why = t["detail"]
             out.append(f"{t['task']}/trial-{t['trial']}: {str(why)[:300]}")
     return out
+
+
+def lost_as_passed(trials: Iterable[Mapping]) -> dict[str, float]:
+    """task -> its mean score if every trial that the infrastructure lost had passed: the most that nobody can rule out (V-WAA-02)."""
+    by: dict[str, list[float]] = {}
+    for t in trials:
+        by.setdefault(t["task"], []).append(1.0 if t["status"] == "INFRA_FAILURE" else t["score"])
+    return {task: fmean(xs) for task, xs in by.items()}
 
 
 _RATE_KEYS = ("strict_sequence_success", "final_state_success", "recovered")
@@ -630,6 +644,9 @@ def render_markdown(report: dict) -> str:
         if c.get("lost_trials"):
             lines += ["", f"{len(c['lost_trials'])} of {c['n_trials']} trials of {c['id']} were lost by the infrastructure and count 0 in its score "
                           "and rates, which says nothing about the configuration:", *(f"* {x}" for x in c["lost_trials"])]
+        if c.get("trials_run_again"):
+            lines += ["", f"{len(c['trials_run_again'])} earlier attempts at trials of {c['id']} are in no score: their loss ended the whole run, and the "
+                          "trials ran again when the owner had it continued:", *(f"* {x}" for x in c["trials_run_again"])]
     if any(c.get("metrics_summary") for c in report["configurations"]):
         lines += ["", "Multi-step and project metrics (share of all trials, one that did not finish counts as not successful; "
                   "regression rate: of the measured trials; review 05 IR19):", "",
@@ -659,6 +676,9 @@ def render_markdown(report: dict) -> str:
         lines.append(f"| {x['candidate']} | {x['baseline']} | {x['mean_difference']:+.4f} | "
                      f"[{ci['low']:+.4f}, {ci['high']:+.4f}] | {x['p_value']:.4f} | {x['p_holm']:.4f} | "
                      f"{x['verdict']} |")
+    if any(x["verdict"] == "NOT_ESTABLISHED" for x in report["comparisons"]):
+        lines += ["", "NOT_ESTABLISHED: the difference is claimed for neither side, because it does not hold when the trials that the infrastructure "
+                      "lost are counted as passed."]
     if not report["comparisons"]:
         lines.append("| - | - | - | - | - | - | no verdicts (comparison not complete) |")
     return "\n".join(lines) + "\n"

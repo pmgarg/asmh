@@ -51,6 +51,15 @@ def _usd(v: Any, what: str) -> float:
 CALL_LOG = "calls.jsonl"
 
 
+def _put(path: Path, rows: Mapping[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(json.dumps(rows, indent=1, sort_keys=True))
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+
+
 class SpendBook:
     """What every trial may spend, has spent and holds for calls under way, in a file of the service's own. A call whose end this
     process never saw (it was killed) counts at its highest price."""
@@ -95,12 +104,7 @@ class SpendBook:
                               "session was served for it: put the books back (tools/setup_zones.md says how); no session is opened until then")
 
     def _write(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            f.write(json.dumps(self._rows, indent=1, sort_keys=True))
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(self.path)
+        _put(self.path, self._rows)
 
     @staticmethod
     def _used(row: Mapping[str, Any]) -> float:
@@ -154,6 +158,23 @@ class SpendBook:
             session, _ = row["held"].pop(ticket)
             row["spent"][session] = row["spent"].get(session, 0.0) + charged
             self._write()
+
+
+def kept_books(state: Path) -> dict[str, Any]:
+    """What a copy of the broker's books holds; refused when it cannot be counted."""
+    if not (state / "spend.json").exists() and not (state / CALL_LOG).exists():
+        return {"reservations": 0}
+    book = SpendBook(state / "spend.json", total_usd=999_999.0)
+    return {"reservations": len(book._rows)}
+
+
+def spent_by_hand(state: Path, reservation: str, usd: float) -> float:
+    """What the owner says was spent after the books in a backup, as a reservation of its own: it counts for the total."""
+    if usd > 0:
+        path = state / "spend.json"
+        rows = documents.read(path, "the broker's books", refuse=Unavailable) if path.exists() else {}
+        _put(path, {**rows, reservation: {"limit": usd, "spent": {"by hand": usd}, "held": {}}})
+    return usd
 
 
 class _Account:

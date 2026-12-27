@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import standing_maintenance as SM
 from asmh.verify import controller_orders as orders
 from asmh.verify import controller_retention as R
+from asmh.verify.protected_persist import store_path
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
 from tests.dev import test_verify_service as TVS
@@ -509,3 +511,67 @@ def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
                 Session(svc.now, prj)
         f.write_bytes(raw)
     assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")) == 2
+
+
+def _ledgered(service, project):
+    """As the control plane has a test admitted: through the call, which writes the ledger's line."""
+    s, body = Session(service, project).real, TVS.PROT1
+    s.id = "s1"
+    s._store(method="admit", args=[CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": project}, body],
+             kwargs={"critical": False, "approved_criteria": [TVS.C1], "obligation": {"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}}})
+    assert len(s.store.inventory(CONTROLLER, purpose="test")) == 1
+
+
+@pytest.mark.parametrize("how, said", [("empty", "are not whole: 0 of the 1 uses"), ("no table", "are not whole: 0 of the 1 uses"),
+                                       ("cut off", "truncated|are not whole"), ("older", "are not whole: 2 of the 4 uses")])
+def test_a_projects_store_with_fewer_uses_than_the_ledger_names_is_a_loss(svc, how, said):
+    """V-XBB-02: an empty file in the place of the protected tests opened as a new store, and the session began with 0 of 2 tests."""
+    prj, other = new_id("prj"), new_id("prj")
+    for p in (prj, other):
+        _ledgered(svc.now, p)
+    file = store_path(svc.now.state / "stores", prj)
+    svc.restart()
+    good = file.read_bytes()
+    if how == "older":
+        s = Session(svc.now, prj).real
+        s.id = "s2"
+        s._store(method="dispute", args=[CONTROLLER, s.store.inventory(CONTROLLER, purpose="test")[0]["handle"]], kwargs={"reason": "test"})
+        svc.restart()
+        newest = file.read_bytes()
+    file.write_bytes({"empty": b"", "no table": b"", "cut off": good[:len(good) // 2], "older": good}[how])
+    if how == "no table":
+        sqlite3.connect(file).executescript("CREATE TABLE other (x)")
+    with pytest.raises(Unavailable, match=f"OWNER: the protected tests of {prj} .*({said}).*backup"):
+        Session(svc.now, prj)
+    assert len(Session(svc.now, other).store.inventory(CONTROLLER, purpose="test")) == 1
+    file.write_bytes(newest if how == "older" else good)
+    assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")
+
+
+def test_a_store_whose_period_ended_is_no_loss(svc):
+    """The other direction: its access log goes on in the file kept for the audit, and the project begins a new store."""
+    prj = new_id("prj")
+    _ledgered(svc.now, prj)
+    svc.restart()
+    svc.days = 400
+    svc.look(prj).end_scope(_scope(svc.look(prj)), 365)
+    svc.restart()
+    assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test") == []
+    _ledgered(svc.now, prj)
+    svc.restart()
+    assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")
+
+
+@pytest.mark.parametrize("which", ["kms/kms.sqlite", "the key"])
+def test_a_cut_off_key_file_is_named_with_the_way_on(svc, which):
+    """V-XBB-05: the service ended with a raw DatabaseError that named no file."""
+    _ledgered(svc.now, new_id("prj"))
+    file = Path(json.loads(svc.path.read_text())["controller"]["seal_key_file"]) if which == "the key" else svc.now.state / which
+    svc.now.close()
+    good = file.read_bytes()
+    for less in (good[:len(good) // 2], b"x" * len(good) if which != "the key" else good[:1]):
+        file.write_bytes(less)
+        with pytest.raises(Unavailable, match=f"OWNER: .*{file}.*(backup|your copy)"):
+            svc.start()
+    file.write_bytes(good)
+    svc.start()

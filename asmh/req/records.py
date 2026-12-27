@@ -484,7 +484,7 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
             or named_in(reviewer["id"], RV.simulated_stakeholders(smap)):
         return "the requirement-quality reviewer is not a human independent of the authors"
     if author and (why := not_shown(other_person, reviewer["id"], author)):
-        return f"the requirement-quality reviewer is not shown to be independent now: {why} (CR-0083)"
+        return f"the requirement-quality reviewer is not shown to be independent now: {why} (CR-0083); {way_on(requirement_id)}"
     want = RV.review_binding(rec)
     for a in view.projections("approval"):
         ad = a.data
@@ -495,6 +495,12 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
                 and (ad.get("approver") or {}).get("id") == reviewer["id"]):
             return None
     return "the requirement-quality review is not GRANTED (REVIEW approval) by its reviewer for the current binding"
+
+
+def way_on(requirement: str) -> str:
+    """What to do with a change whose review does not count any more: a review is given once, so nobody can repeat it (V-WAA-01)."""
+    return (f"unless the register is put right, an owner withdraws {requirement} (owner operation REQUIREMENT_CHANGE / withdraw, targets "
+            "requirement, reason) and the change is proposed again")
 
 
 def not_shown(other_person: Callable[[str, str], str | None] | None, who: str, author: str) -> str | None:

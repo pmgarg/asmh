@@ -54,7 +54,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, line_log
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, documents, line_log
 from asmh.security.privacy import LIFECYCLE, Kms
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, RemoteSigner, parse_scope,
                                           project_principal, retire_project_keys)
@@ -76,6 +76,43 @@ def keyring(state: Path) -> ProjectKeyring:
                           "(tools/setup_zones.md says what to do without one); nothing is signed and no key is made until then")
     kms = ProjectKms(Kms(file), "signer")
     return ProjectKeyring(_private_dir(state / "keys"), kms)
+
+
+def kept_records(state: Path) -> dict[str, int]:
+    """What a copy of the signer's records holds; refused when a part of it cannot be read or does not belong to the rest."""
+    log, register = line_log.CountedLines(state / "signature-log.jsonl"), state / "keys" / "keyring.json"
+    lines = [json.loads(line) for line in log.read()]
+    keys = documents.read(register, "the key register", shape=list, refuse=Unavailable) if register.exists() else []
+    if keys:
+        documents.read(state / "keys" / "retired-projects.json", "the list of retired projects", shape=list, refuse=Unavailable)
+        if not log.count.exists():
+            raise Unavailable("keys are registered, but there is no signature log")
+    return {"signatures": sum(e["result"] == "SIGNED" for e in lines), "keys": len(keys)}
+
+
+def keys_after_a_loss(state: Path, published: Path) -> dict[str, Any]:
+    """The records of the signer are back from a backup, its private keys are not: they are in none (A-VER-10). Every key that was in use is
+    replaced by a new one, as the operator's `rotate` does it, so what the old one signed still verifies. `published`: the register's copy that
+    everybody reads. It is on another volume and renewed with every change, so where it is there it knows younger keys and revocations."""
+    state = _private_dir(Path(state))
+    ring = ProjectKeyring(_private_dir(state / "keys"), ProjectKms(Kms(_private_dir(state / "kms") / "kms.sqlite"), "signer"))
+    if not ring.register_path.exists():
+        return {"new_keys": 0}
+    newer = documents.read(published, "OWNER: the public copy of the key register (move it away to go on without it)", shape=list, refuse=Unavailable) if published.exists() else []
+    with ring._locked() as entries:
+        at = {(e["project_id"], e["identity"], e["version"]): n for n, e in enumerate(entries)}
+        for e in newer:
+            n = at.get((e["project_id"], e["identity"], e["version"]))
+            if n is None:
+                entries.append(e)
+            elif entries[n]["keyid"] != e["keyid"]:
+                raise Unavailable(f"OWNER: {published} names another key {e['version']} of {e['identity']} in {e['project_id']} than the backup: "
+                                  "it is of another signer; look at it and move it away")
+            elif entries[n]["status"] == "ACTIVE" or e["status"] == "REVOKED":
+                entries[n] = e
+        active = sorted({(e["project_id"], e["identity"]) for e in entries if e["status"] == "ACTIVE"})
+    made = [ring.rotate(*who) for who in active if not ring.retired(who[0])]
+    return {"new_keys": len(made), "register's public copy": "used" if newer else "not there"}
 
 
 def _private_dir(p: Path) -> Path:
@@ -234,6 +271,9 @@ class SignerSessions:
             except (ValueError, KeyError, TypeError) as e:
                 raise Unavailable(f"line {n} of the signature log {self._log_path} cannot be read ({type(e).__name__}): the signer does "
                                   "not start on a log that it cannot count") from None
+        if self._signed and not self.keyring.records():              # V-XBB-05: a signature came after its key
+            raise Unavailable(f"OWNER: the signature log {self._log_path} names signatures, but {self.keyring.dir} holds no key: put that folder "
+                              "back from a backup (tools/setup_zones.md says what to do without one); no key is made until then")
 
     def _log(self, entry: Any) -> None:
         doc = asdict(entry)

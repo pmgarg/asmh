@@ -1249,7 +1249,11 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
         groups.append((a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)}, q))
     # FEVALS-02 (FR-EV-13, LLD C17.3): one family, the main comparisons and every REGISTERED ablation of the protocol
     # (an ablation of a slice not analysed here counts as never rejected), never one uncorrected family per ablation
-    family = compare_family(groups, mmi=a["mmi"], family_size=correction_family_size(p))
+    # V-WAA-02: a claim must not rest on the zeros of trials that the infrastructure lost (None)
+    lost = {x: _task_means(p, x, {t: [1.0 if v is None else v for v in vs] for t, vs in scores[x].items()},
+                           tasks if x in arms else list(abl[x]["tasks"]))
+            for x in [*arms, *abl] if any(v is None for vs in scores[x].values() for v in vs)}
+    family = compare_family(groups, mmi=a["mmi"], family_size=correction_family_size(p), if_passed=lost)
     main, ablations = family[0], [c for g in family[1:] for c in g]
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,

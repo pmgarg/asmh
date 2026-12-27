@@ -861,8 +861,12 @@ class RequirementsService:
         got = {i: {"verdict": v[i]["verdict"], "evidence": str(v[i]["evidence"])[:2000]} for i in items}
         if d.get("status") == "DECIDED":
             if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use or use == "HUMAN" and d.get("security") != thaw(security):
-                raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never "
-                                   "decided again or otherwise")
+                by = (d.get("reviewer") or {}).get("id", "")
+                lapsed = [q.entity_id for q in members.values() if q.state == "PROPOSED" and q.data.get("supersedes") and RV.human_author(q.data)
+                          and records.not_shown(self.other_person, by, RV.human_author(q.data))]
+                raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never decided again or otherwise"
+                                   + (f". It does not count now, because the register does not show {by} to be another person than the author; "
+                                      + records.way_on(lapsed[0]) if lapsed else ""))
             stored = p
             if ack is not None:
                 # the same decision signed again (another signed digest: e.g. a re-signature with an ACTIVE key after a

@@ -92,7 +92,7 @@ def test_a_sealed_project_log_goes_on_behind_a_line_that_was_cut_off(tmp_path):
     from asmh.security.project_crypto import SealedLog
 
     class Plain:                                                    # what is sealed is not the matter here
-        def day_scope(self, tag): return tag
+        def day_scope(self, tag, _project): return tag
         def scope_of(self, blob): return ""
         def expired(self, project, scope): return False
         def seal(self, project, aad, blob, *, scope): return json.dumps([aad["line"], blob.decode()]).encode()

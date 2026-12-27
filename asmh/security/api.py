@@ -176,13 +176,15 @@ from asmh.security.wrapping import service as wrapping_service, summary as wrapp
 # the services of zones Z2 and Z3 as processes of their own users, and what a caller holds of them (HLD section 8)
 from asmh.security.project_signer import PROJECT_ID  # noqa: F401,E402
 from asmh.security.signer_server import SignerCa  # noqa: F401,E402
-from asmh.security.signer_deploy import session_keys  # noqa: F401,E402
+from asmh.security.broker_zone import kept_books, spent_by_hand  # noqa: F401,E402
+from asmh.security.signer_deploy import kept_records, keys_after_a_loss, session_keys  # noqa: F401,E402
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
 from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment, refuse_foreign_code_as_root,  # noqa: F401,E402
-                                 lost_limits, own_state)
+                                 RESTORING, lost_limits, own_state)
 
 __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential", "refuse_foreign_code_as_root",
-            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state"]
+            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state",
+            "RESTORING", "kept_books", "kept_records", "keys_after_a_loss", "spent_by_hand"]
 __all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
             "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy"]
