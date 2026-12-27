@@ -27,7 +27,7 @@ from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
-                             RemotePublisher, RemoteVerifier, SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
+                             RemoteProduct, RemotePublisher, RemoteVerifier, SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
 from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
 
@@ -156,7 +156,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
     runs_on = PlaneEngine(executor, lambda: [
-        *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})])
+        *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})]) if service is None else None
     env = EnvironmentCurrency(cp.engine, project_id, executor, lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
                               **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
@@ -170,7 +170,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     bundle_of = in_force if callable(in_force) else (lambda: {"version": policy["version"], "digest": policy["digest"]})
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   bundle_of, harness_version) if service is None else \
-        RemotePublisher(service, evidence_store_of(project_id), project_id, cp.clock.iso, bundle_of, harness_version)
+        RemotePublisher(service, evidence_store_of(project_id), project_id, cp.clock.iso, bundle_of, harness_version,
+                        repo=getattr(host, "repo", None))
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
@@ -225,7 +226,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
                            dependencies=dependencies,                    # B section 9: PV installs admitted deps too
-                           runs_on=runs_on)
+                           runs_on=runs_on, remote=RemoteProduct(service) if service is not None else None)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
     if isinstance(getattr(cp, "products", None), dict):

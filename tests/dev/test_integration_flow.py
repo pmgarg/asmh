@@ -3394,8 +3394,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None, synthetic_admission=None, project_id=None, protocol_review=None,
-          verification_service=None, clock=None):
+          project_owners=None, synthetic_admission=None, project_id=None, protocol_review=None, clock=None,
+          verification_service=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 

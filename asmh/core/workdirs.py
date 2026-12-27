@@ -20,7 +20,7 @@ import re
 import shutil
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
@@ -63,13 +63,20 @@ def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False
     return d
 
 
+def _remove(path: str | os.PathLike) -> None:
+    for d, _dirs, _files in os.walk(path):                            # a frozen candidate in it is read-only, its directories too
+        with suppress(OSError):                                       # a container that ran as root left it: as much as this user can
+            os.chmod(d, 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def release(path: str | os.PathLike) -> None:
     """Remove a working directory this process made (idempotent)."""
     p = os.fspath(path)
     with _LOCK:
         mine = _MINE.pop(p, None) == os.getpid()
     if mine:
-        shutil.rmtree(p, ignore_errors=True)
+        _remove(p)
 
 
 @contextmanager
@@ -126,7 +133,7 @@ def sweep(root: str | os.PathLike) -> list[str]:
         if p.is_symlink() or not p.is_dir():
             p.unlink(missing_ok=True)
         else:
-            shutil.rmtree(p, ignore_errors=True)
+            _remove(p)
         if not os.path.lexists(p):
             gone.append(n)
     return gone
@@ -138,4 +145,4 @@ def _remove_mine() -> None:
         mine = [p for p, pid in _MINE.items() if pid == os.getpid()]
         _MINE.clear()
     for p in mine:
-        shutil.rmtree(p, ignore_errors=True)
+        _remove(p)

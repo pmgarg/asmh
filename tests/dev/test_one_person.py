@@ -1,5 +1,5 @@
 """Kind 17 of the avoid list (V-YB-03; FR-POL-06, SEC-12): one table for persons, roles, spelling, end date and revocation over the
-shared functions `one_person`, `is_one_of` and `key_counts`, and over every place that asks whether two people are different."""
+shared functions `one_person`, `named_in` and `key_counts`, and over every place that asks whether two people are different."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, is_one_of, key_counts, one_person
+from asmh.core.api import PolicyDenied, ValidationError, named_in, key_counts, one_person
 from asmh.evals.reviewers import BUILDER_IDENTITIES, ROLES, ReviewerRegister
 from tests.dev.owner_signing import owner_key
 
@@ -19,12 +19,12 @@ NOBODY = [None, "", "  ", "\u200b"]
 
 @pytest.mark.parametrize("name", SAME)
 def test_every_spelling_is_one_person(name):
-    assert one_person(name) == "nehasecurity" and is_one_of(name, ["x", "Neha Security"]) and is_one_of("Neha Security", [name])
+    assert one_person(name) == "nehasecurity" and named_in(name, ["x", "Neha Security"]) and named_in("Neha Security", [name])
 
 
 @pytest.mark.parametrize("name", OTHER + NOBODY)
 def test_another_name_and_nobody_are_not_that_person(name):
-    assert not is_one_of(name, ["Neha Security", None, ""])
+    assert not named_in(name, ["Neha Security", None, ""])
 
 
 NOW = datetime(2027, 1, 10, tzinfo=timezone.utc)
@@ -154,3 +154,21 @@ def test_no_place_compares_people_in_its_own_way():
     found = [f"{f.relative_to(root)}:{n}: {line.strip()}" for f in sorted(root.rglob("*.py")) for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
              if own.search(line)]
     assert found == []
+
+
+SPELLINGS = ["Olivia", " olivia ", "OLI VIA", "oli\u00a0via", "\uff2flivia"]
+
+
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_an_approval_a_waiver_and_a_threat_model_refuse_their_authors_other_spelling(name):
+    from asmh.policy.approvals import _people, _sod_parties
+    from asmh.verify import threat_model as T
+    record = {"created_by": {"id": "agent-1"}, "authors": ["human:olivia"]}
+    assert one_person(name) in _sod_parties(record) and one_person("martin") not in _sod_parties(record)
+    assert one_person(name) in _people(["olivia"])
+    book = object.__new__(T.ThreatModelRegistry)
+    book._log = [T.ThreatModelRecord("art_1", 1, {}, "sha256:0", "human:olivia", None)]
+    book.human_roles, book._put = (lambda _i: {"owner"}), (lambda r: r)
+    with pytest.raises(PolicyDenied, match="own threat model"):
+        book.review("art_1", {"kind": "human", "id": name})
+    assert book.review("art_1", {"kind": "human", "id": "martin"}).reviewed_by == "human:martin"

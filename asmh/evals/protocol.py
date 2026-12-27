@@ -27,7 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, is_one_of, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, named_in, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -1001,7 +1001,7 @@ def run_authorised(p: Mapping[str, Any], review: ProtocolReview | None, slice_id
         raise PolicyDenied("review is bound to a different protocol digest (protocol changed after review)")
     if review.decision != "APPROVED":
         raise PolicyDenied(f"review decision is {review.decision}")
-    if not review.reviewer or is_one_of(review.reviewer, [p.get("author")]):
+    if not review.reviewer or named_in(review.reviewer, [p.get("author")]):
         raise PolicyDenied("the author cannot review their own protocol")
     if not _positive_number((p.get("budget") or {}).get("human_review_rate")):
         raise PolicyDenied("budget.human_review_rate must be set to a positive number before any run")

@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, is_one_of, key_counts, one_person, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, named_in, key_counts, one_person, record_digest, thaw
 
 NAMESPACE = "asmh-qa-attestation"
 REGISTER_FORMAT = "asmh-qa-signer-register/1"
@@ -112,7 +112,7 @@ class QaSignerRegister:
         for e in entries:
             e = dict(e)
             ident = e.get("identity")
-            if not isinstance(ident, str) or not ident.strip() or ident.lower() in NOT_QA:
+            if not isinstance(ident, str) or not ident.strip() or one_person(ident) in NOT_QA:
                 raise ValidationError(f"QA signer identity {ident!r} is not a human QA identity")
             if e.get("role") != ROLE or e.get("algorithm") != SSH_ED25519 or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: role QA, algorithm SSH-ED25519, ACTIVE|REVOKED")
@@ -151,7 +151,7 @@ def independence_problem(author: Mapping | None, approver: Mapping | None) -> st
     """Why ``approver`` is not shown to be another human than ``author`` (register entries, as they are now); None if they are two."""
     if author is None or approver is None:
         return "the author's or the approver's key is not ACTIVE in its register now"
-    if is_one_of(approver.get("identity"), [author.get("identity")]):
+    if named_in(approver.get("identity"), [author.get("identity")]):
         return f"{approver.get('identity')} wrote the replacement: its author never approves it"
     a, b = person_of(author), person_of(approver)
     if not a or not b:
@@ -305,7 +305,7 @@ def verify_attestation(att: Mapping, register: QaSignerRegister | None, *, requi
     if body.get("format") != fmt:
         return [f"attestation body format is not {fmt}"]
     qa = body.get("qa") if isinstance(body.get("qa"), Mapping) else {}
-    if qa.get("kind") != "human" or qa.get("role") != ROLE or str(qa.get("identity", "")).lower() in NOT_QA:
+    if qa.get("kind") != "human" or qa.get("role") != ROLE or one_person(qa.get("identity", "")) in NOT_QA:
         return ["the attester is not a human in the QA role (K07: the operator or a service never attests)"]
     entry = register.active(qa.get("identity"), qa.get("key_id"))
     if entry is None:

@@ -155,9 +155,9 @@ __all__ += ["SECRET_LOCATIONS", "secret_locations"]
 from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
 
 __all__ += ["scan_container", "container_pids", "scan_microvm"]
-from asmh.security.drive_tree import dump_tree, listing as drive_listing  # noqa: F401,E402
+from asmh.security.drive_tree import dump_tree, listing as drive_listing, size_problem as drive_size_problem  # noqa: F401,E402
 
-__all__ += ["drive_listing", "dump_tree"]
+__all__ += ["drive_listing", "drive_size_problem", "dump_tree"]
 # SEC-09: the owner's recovery copy of the wrapping keys
 from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
 
@@ -165,15 +165,16 @@ from asmh.security.restore import copy_database  # noqa: F401,E402
 from asmh.security.wrapping import RemoteWrappingKeys, WrappingKeys, key_file_facts, keys_of_files  # noqa: F401,E402
 from asmh.security.wrapping import service as wrapping_service, summary as wrapping_summary  # noqa: F401,E402
 
-__all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
-            "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy"]
 # the services of zones Z2 and Z3 as processes of their own users, and what a caller holds of them (HLD section 8)
 from asmh.security.project_signer import PROJECT_ID  # noqa: F401,E402
 from asmh.security.signer_server import SignerCa  # noqa: F401,E402
+from asmh.security.signer_deploy import session_keys  # noqa: F401,E402
 from asmh.security.zone_calls import CallClient, CallServer  # noqa: F401,E402
 from asmh.security.zone_calls import raised as call_raised, refusal as call_refusal  # noqa: F401,E402
 from asmh.security.zones import (DEPLOYMENT, Credential, ServiceSession, SessionDesk, code_facts, deployment,  # noqa: F401,E402
-                                 own_state)
+                                 lost_limits, own_state)
 
 __all__ += ["PROJECT_ID", "SignerCa", "CallClient", "CallServer", "call_raised", "call_refusal", "DEPLOYMENT", "Credential",
-            "ServiceSession", "SessionDesk", "code_facts", "deployment", "own_state"]
+            "ServiceSession", "SessionDesk", "session_keys", "code_facts", "deployment", "lost_limits", "own_state"]
+__all__ += ["RemoteWrappingKeys", "WrappingKeys", "copy_database", "key_file_facts", "key_fingerprint", "keys_of_files",
+            "wrapping_service", "wrapping_summary", "open_recovery_copy", "seal_recovery_copy"]

@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, is_one_of, key_counts, one_person, record_digest, utc_of
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, named_in, key_counts, one_person, record_digest, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -174,9 +174,9 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
 def _check_identity(identity: str, role: str) -> None:
     if not isinstance(identity, str) or not one_person(identity) or len(identity) > 128:
         raise ValidationError("identity must be a non-empty string of at most 128 characters")
-    if is_one_of(identity, BUILDER_IDENTITIES):
+    if named_in(identity, BUILDER_IDENTITIES):
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
-    if role == OWNER_APPROVER and is_one_of(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
+    if role == OWNER_APPROVER and named_in(identity, ("asmh-eval-operator", "asmh-evaluation-service")):
         raise PolicyDenied("the owner approver is a human, never the evaluation operator or service")
     if role not in ROLES:
         raise ValidationError(f"role must be one of {ROLES}")
@@ -486,7 +486,7 @@ def prepare_record(registry: Mapping[str, Any], task_id: str, *, verdict: str, r
     """Unsigned review record bound to the task's current digest and exact admitted test inventory."""
     if verdict not in VERDICTS:
         raise ValidationError(f"verdict must be one of {VERDICTS}")
-    if not review_author or is_one_of(review_author, BUILDER_IDENTITIES):
+    if not review_author or named_in(review_author, BUILDER_IDENTITIES):
         raise PolicyDenied("the technical review author must be named and must not be the builder")
     if not review_ref:
         raise ValidationError("review_ref (digest or location of the review text) is required")

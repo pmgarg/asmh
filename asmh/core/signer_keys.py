@@ -43,15 +43,15 @@ def key_counts(entry: Mapping[str, Any], now: datetime | None = None) -> bool:
 def one_person(identity: Any) -> str:
     """An identity as it is compared wherever two people must be different, or a name must not be used: "Olivia", "olivia " and
     "human:olivia" are one person, and so are "Neha Security" and "NehaSecurity". Every such comparison goes through this function
-    or :func:`is_one_of`. Two names that differ are no proof of two people: a register that states the person says that."""
+    or :func:`named_in`. Two names that differ are no proof of two people: a register that states the person says that."""
     text = unicodedata.normalize("NFKC", str(identity)).casefold()
     return "".join(c for c in text if not c.isspace() and unicodedata.category(c) not in ("Cc", "Cf")).removeprefix("human:")
 
 
-def is_one_of(identity: Any, people: Iterable[Any]) -> bool:
+def named_in(identity: Any, people: Iterable[Any]) -> bool:
     """Whether ``identity`` is one of ``people`` under any spelling. Who is not named (None, "", spaces) is nobody."""
     who = one_person(identity) if identity is not None else ""
     return bool(who) and who in {one_person(p) for p in people if p is not None}
 
 
-__all__ = ["check_expiry", "expired", "is_one_of", "key_counts", "one_person", "utc_of"]
+__all__ = ["check_expiry", "expired", "key_counts", "named_in", "one_person", "utc_of"]

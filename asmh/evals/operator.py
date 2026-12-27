@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, is_one_of, record_digest, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, named_in, record_digest, thaw
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
@@ -88,7 +88,7 @@ class RuleCheck:
             return False, "the protocol review is not a verified owner-signed record (E07)"
         if r.decision != "APPROVED" or r.protocol_digest != want:
             return False, "the protocol digest is not owner-approved (CR-0012 C2)"
-        if not r.reviewer or is_one_of(r.reviewer, [self.protocol.get("author")]):
+        if not r.reviewer or named_in(r.reviewer, [self.protocol.get("author")]):
             return False, "the protocol review is not independent of its author"
         hs = self.protocol.get("human_steps") or {}
         if hs.get("operator_rule_digest") != rule_digest(self.rule):

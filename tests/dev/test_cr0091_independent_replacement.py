@@ -99,6 +99,7 @@ def test_the_author_never_approves_their_own_replacement(c):
 
 @pytest.mark.parametrize("people, why", [
     ({"second": {"person": " quinn  ONE"}}, "are the same person"),                  # their second key under another name
+    ({"second": {"person": "QuinnOne"}}, "are the same person"),                     # V-YB-03: names that differ by a space only
     ({"second": {"person": None}}, "do not say which person holds the key of rhea"),
     ({"author": {"person": None}}, "do not say which person holds the key of quinn"),
     ({"second": {"status": "REVOKED"}}, "not an ACTIVE QA key"),
@@ -253,3 +254,32 @@ def test_without_signatures_another_qa_or_an_owner_decides(decider):
 def test_without_signatures_no_author_decides(kw):
     with pytest.raises(ValidationError, match="its author never approves it"):
         _second(**kw)
+
+
+def test_with_the_verification_service_the_approver_reads_the_checks_in_the_authors_answers(loaded, tmp_path):  # noqa: F811
+    """Owner decision I: the request that the runner writes names checks by digest. Nothing is approved until the author's answers fill it in."""
+    from asmh.verify.api import filled_in
+    from asmh.verify.acceptance_suite import outline
+    w, taken = T.World(loaded, tmp_path), []
+    w.pv.qa_signers = w.ch.signers = lambda: T.register()
+    w.pv.remote, w.ch.suite = object(), {k: v for k, v in loaded.items() if k != "suite"}
+    w.ch.answers = lambda packet: {"manifest": outline(taken[-1]["manifest"]), "signed": taken[-1]["signed"]} if taken else None
+    w.ch.step(w.pv, w.prj)
+    taken.append(w.signed())
+    assert "registered" in w.ch.step(w.pv, w.prj)[-1] and w.ch.step(w.pv, w.prj) == []        # the same answer again changes nothing
+    w.pv._open_obligations = lambda pid: {"a-1.code"}
+    w.ch.step(w.pv, w.prj)
+    d = w.ch.folder(w.prj)
+    taken.append(Q.answer(json.loads((d / Q.CORRECTION_FILE).read_text()), loaded, ask=T.typed("", "2"), **T.signer(), replaced=WHY))
+    assert "waits for an independent approval of 2 replacements" in w.ch.step(w.pv, w.prj)[-1] and w.ch.step(w.pv, w.prj) == []
+    ask = json.loads((d / Q.REPLACEMENT_FILE).read_text())
+    assert "/add" not in json.dumps(ask)
+    for known in ([], [taken[1]["manifest"]] * 2):
+        given = filled_in(ask, known) if not known else {**filled_in(ask, known), "replaced": ask["replaced"]}
+        with pytest.raises(PolicyDenied, match="by its digest only"):
+            Q.approve(given, ask=T.typed("I trust it"), **T.approver())
+    whole = filled_in(ask, [a["manifest"] for a in taken])
+    assert Q.request_problems(whole) == [] and "/add" in json.dumps(whole["replaced"])
+    (d / Q.APPROVAL_FILE).write_text(json.dumps(Q.approve(whole, ask=T.typed("it shows the same"), **T.approver())))
+    assert "registered" in w.ch.step(w.pv, w.prj)[-1] and not (d / Q.REPLACEMENT_FILE).exists() and not (d / Q.APPROVAL_FILE).exists()
+    assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.step(w.pv, w.prj) == []

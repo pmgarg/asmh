@@ -421,9 +421,12 @@ def test_the_separation_is_asked_with_the_services_and_the_accounts_own_keys(ser
         PC.require_zones(**ask)
     broker = Z.start_broker(services.path, lambda *a: None)
     try:
-        with pytest.raises(PolicyDenied, match="the controller service opens .*runs candidates as CONTAINER_NOT_MICROVM"):
+        with pytest.raises(PolicyDenied, match="the controller service opens .*(register of QA signers|runs candidates as)"):
             PC.require_zones(**ask)
         monkeypatch.setattr(services.controller.executor, "identity", lambda: {"isolation": "MICROVM"}, raising=False)
+        with pytest.raises(PolicyDenied, match="knows no register of QA signers"):
+            PC.require_zones(**ask)
+        services.controller.qa_signers = tmp_path / "qa-signers.json"
         with pytest.raises(PolicyDenied, match="a stand-in answers"):
             PC.require_zones(**ask)
         broker.upstream = "api.anthropic.com:443"

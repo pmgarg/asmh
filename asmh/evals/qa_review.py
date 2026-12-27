@@ -29,99 +29,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
-import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, is_one_of, record_digest, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, named_in, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
-from asmh.verify.api import (CONTROLLER, REPLACEMENT_REQUEST_FORMAT, VERDICT_FORMAT, QaSignerRegister, ReplacementApprovalNeeded,
-                             manifest_obligations, parse_public_key, project_attestation_body, replaced_obligations,
-                             replacement_approval_body, sign_attestation, template_digest, verdict_body, verify_attestation)
+from asmh.verify.api import (ANSWER_FORMAT, CONTROLLER, REPLACEMENT_REQUEST_FORMAT, SUITE_FORMAT, VERDICT_FORMAT, QaSignerRegister,
+                             ReplacementApprovalNeeded, filled_in, load_suite, manifest_obligations, parse_public_key, project_attestation_body,
+                             replaced_obligations, replacement_approval_body, sign_attestation, suite_checks, suite_problems, template_digest,
+                             verdict_body, verify_attestation, withheld)
 
-SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
 CORRECTION_FILE = "correction-packet.json"
 REPLACEMENT_FILE, APPROVAL_FILE, APPROVAL_REFUSAL_FILE = "replacement-request.json", "replacement-approval.json", "approval-refused.txt"
 VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
-CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
-FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)\Z")
 SOURCE_ITEM = "the source and the packaged product satisfy criterion "
-
-
-# ---------------------------------------------------------------------------------------------- the independent suite
-def _suite(raw: bytes) -> dict:
-    try:
-        s = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise ValidationError("the acceptance suite is not JSON") from None
-    checks = s.get("checks") if isinstance(s, dict) else None
-    if not isinstance(s, dict) or s.get("format") != SUITE_FORMAT or not isinstance(checks, list) or not checks:
-        raise ValidationError(f"not an acceptance suite ({SUITE_FORMAT} with a non-empty checks list)")
-    seen: set[str] = set()
-    for n, c in enumerate(checks, 1):          # a problem names the position only: the content never reaches a log
-        ok = isinstance(c, dict) and isinstance(c.get("id"), str) and CHECK_ID.match(c["id"]) and c["id"] not in seen \
-            and c.get("method") == "GET" and c.get("body") is None \
-            and isinstance(c.get("path"), str) and c["path"].startswith("/") and not re.search(r"\s", c["path"])
-        exp = c.get("expect") if ok else None
-        if not ok or not isinstance(exp, list) or not exp or any(
-                not isinstance(e, dict) or set(e) != {"field", "equals"} or not FIELD.match(str(e["field"])) for e in exp) \
-                or len({e["field"] for e in exp}) != len(exp):
-            raise ValidationError(f"check {n} of the acceptance suite is not a GET request with exact expected answers")
-        seen.add(c["id"])
-    return s
-
-
-def load_suite(path: Any, *, sha256: str | None = None) -> dict:
-    """{"task", "suite", "digest", "file_sha256"} of a suite file: a ZIP holding task.txt and checks.json, or checks.json alone
-    (task None). ``sha256``: the committed hash of the file; any other file is refused."""
-    import hashlib
-    raw = Path(path).read_bytes()
-    got = hashlib.sha256(raw).hexdigest()
-    if sha256 is not None and got != sha256:
-        raise PolicyDenied("the acceptance suite file is not the one whose hash is recorded")
-    task = None
-    if zipfile.is_zipfile(Path(path)):
-        with zipfile.ZipFile(path) as z:
-            by = {}
-            for i in z.infolist():
-                if not i.is_dir() and Path(i.filename).name in ("task.txt", "checks.json"):
-                    if Path(i.filename).name in by or i.file_size > 1_000_000:
-                        raise ValidationError("the acceptance suite ZIP holds task.txt and checks.json once each")
-                    by[Path(i.filename).name] = z.read(i)
-        if set(by) != {"task.txt", "checks.json"}:
-            raise ValidationError("the acceptance suite ZIP holds task.txt and checks.json once each")
-        task, raw = by["task.txt"].decode("utf-8").strip(), by["checks.json"]
-        if not task:
-            raise ValidationError("the acceptance suite's task is empty")
-    s = _suite(raw)
-    return {"task": task, "suite": s, "digest": record_digest(s), "file_sha256": got}
-
-
-def suite_checks(suite: Mapping) -> list[dict]:
-    """The suite as runtime-manifest checks without criteria: one per expected value, so a failure names exactly one."""
-    return [{"id": f"{c['id']}.{e['field']}", "channel": "API", "mandatory": True,
-             "actions": [{"op": "api", "method": c["method"], "path": c["path"]}],
-             "oracle": {"type": "EXPECTED_OUTPUT", "field": e["field"], "expected": e["equals"]}}
-            for c in suite["checks"] for e in c["expect"]]
-
-
-def suite_problems(manifest: Mapping, suite: Mapping) -> list[str]:
-    """Why ``manifest`` does not run the whole independent suite unchanged (ids only, never a request or an answer)."""
-    have = {c.get("id"): {k: v for k, v in c.items() if k != "criteria"} for c in manifest.get("checks") or []
-            if isinstance(c, Mapping)}
-    out = []
-    for c in suite_checks(suite):
-        got = have.get(c["id"])
-        if got is None:
-            out.append(f"independent check {c['id']} is missing")
-        elif got != c:
-            out.append(f"independent check {c['id']} was changed")
-    return out
 
 
 # ---------------------------------------------------------------------------------------------- the manifest QA signs
@@ -220,7 +145,10 @@ class QaManifestChannel:
     QUALIFIED for a run with the owner's own QA key; a rehearsal with a synthetic key names DEVELOPMENT."""
 
     def __init__(self, review_dir: Any, signers: Callable[[], QaSignerRegister | None], suite: Mapping, *, require_use: str,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print, answers: Callable[[Mapping], dict | None] | None = None):
+        """``answers(packet)``: the verification controller's service, which then has the person's answer and the suite's checks (a Mapping
+        without ``suite`` here) and gives the outline of the manifest it accepted (asmh/verify/controller_acceptance.py)."""
+        self.answers, self._refused = answers, set()
         self.dir, self.signers, self.suite, self.require_use, self.log = Path(review_dir), signers, suite, require_use, log
 
     def folder(self, project_id: str) -> Path:
@@ -239,13 +167,15 @@ class QaManifestChannel:
             write_json_atomic(cf, packet)
             self.log(f"A defect ticket is about {packet['open_defects']}. If the manifest and not the product is wrong, the QA person "
                      f"answers {cf} (asmh.evals.qa_review answer)")
-        if ready and not f.is_file():
+        if ready and self.answers is None and not f.is_file():
             return []
         d.mkdir(parents=True, exist_ok=True)
         if not ready and (not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet):
             write_json_atomic(pf, packet)
             self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
             out.append(f"QA packet written for {len(packet['criteria'])} criteria")
+        if self.answers is not None:
+            return out + self._from_service(pv, project_id, packet, d)
         try:
             raw = f.read_bytes()
         except (FileNotFoundError, IsADirectoryError):
@@ -271,12 +201,38 @@ class QaManifestChannel:
             (d / REPLACEMENT_FILE).unlink(missing_ok=True)       # its approval is not asked for any more
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
-        for x in (REPLACEMENT_FILE, APPROVAL_FILE):
+        self._answered(d)
+        return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
+
+    @staticmethod
+    def _answered(d: Path) -> None:
+        for x in (REPLACEMENT_FILE, APPROVAL_FILE, PACKET_FILE):          # nothing is asked any more; a changed design asks again
             if (d / x).is_file():
                 move_aside(d / x, (d / x).read_bytes(), "answered")
-        if pf.exists():
-            move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
-        return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
+
+    def _from_service(self, pv: Any, project_id: str, packet: Mapping, d: Path) -> list[str]:
+        sent = None
+        try:
+            a = self.answers(packet)
+            if a is None:
+                return []
+            sent = a["signed"].get("signature")
+            if sent in self._refused or any((v.signed or {}).get("signature") == sent for v in pv.registry(project_id).versions()[-1:]):
+                return []                                            # the service gives its accepted answer as often as it is asked
+            if (a["signed"]["body"].get("acceptance") or {}).get("digest") != self.suite["digest"]:
+                raise PolicyDenied("it was signed for another acceptance suite")
+            r = pv.register_signed(project_id, a["manifest"], a["signed"], registrar=CONTROLLER, require_use=self.require_use, approval=self._approval(d))
+        except ReplacementApprovalNeeded as exc:
+            return self._wait_for_approval(d, exc)
+        except (Unavailable, NotFound):
+            raise
+        except AsmhError as exc:
+            self._refused.add(sent)
+            (d / REPLACEMENT_FILE).unlink(missing_ok=True)
+            (d / REFUSAL_FILE).write_text(f"{type(exc).__name__}: {exc}"[:2000], encoding="utf-8")
+            return ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
+        self._answered(d)
+        return [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     @staticmethod
     def _approval(d: Path) -> Any:
@@ -482,6 +438,8 @@ def request_problems(request: Mapping) -> list[str]:
         old.setdefault(p["id"], []).append((p["version"], p["content"]))
     if not rows:                 # one left out here is refused by the plane: the approval names exactly what is shown
         out.append("it shows no replacement")
+    if any(withheld(o) is not None for r in rows for o in [*(b["obligation"] for b in r["before"]), *r["after"]]):
+        return [*out, "a check is shown by its digest only: give the signed answers of its author (--answers)"]
     for r in rows:
         shown = sorted((b["version"], next(o["content"] for o in manifest_obligations({"checks": [b["obligation"]]}, 0))) for b in r["before"])
         if shown != sorted(old.get(r["obligation"], [])):
@@ -499,7 +457,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
         why = request_problems(request)
     except (KeyError, TypeError, AttributeError, StopIteration) as e:
         why = [f"the request is malformed ({type(e).__name__})"]
-    if not why and is_one_of(identity, [request["author"]["identity"]]):
+    if not why and named_in(identity, [request["author"]["identity"]]):
         why = [f"{identity} wrote the replacement: its author never approves it"]
     if why:
         raise PolicyDenied("not to be approved: " + "; ".join(why))
@@ -566,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument(x, required=True)
         if name == "answer":
             p.add_argument("--replacements", help='for a corrected manifest: a JSON file [{"obligation": ID, "by": [ID], "reason": TEXT}]')
+        if name == "approve":
+            p.add_argument("--answers", nargs="*", default=(), help="the author's signed answers, for a request that shows checks by digest only")
     p = sub.add_parser("check-verdict")
     for x in ("--packet", "--verdict", "--register"):
         p.add_argument(x, required=True)
@@ -577,6 +537,8 @@ def main(argv: list[str] | None = None) -> int:
                                    QaSignerRegister.load(Path(a.register)), require_use="QUALIFIED")
             print("\n".join(why) or "VALID: a QUALIFIED QA key signed PASS for exactly this packet")
             return 1 if why else 0
+        if a.cmd == "approve" and a.answers:
+            packet = filled_in(packet, [json.loads(Path(f).read_text(encoding="utf-8"))["manifest"] for f in a.answers])
         key = Path(a.key).expanduser()
         who = {"identity": a.identity, "key_id": key_id_of(key), "use": a.use, "sign": lambda body: signed_with(body, key)}
         got = decide(packet, **who) if a.cmd == "verdict" else approve(packet, **who) if a.cmd == "approve" else answer(
