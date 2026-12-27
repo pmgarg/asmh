@@ -43,7 +43,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, hand_back, \
+    record_digest, shown_path, tree_archive
 from asmh.schemas import k5
 from asmh.core.api import bounded as BOUNDED
 from asmh.verify import disk as DISK
@@ -123,9 +124,11 @@ def _git(repo: Path, *args: str, binary: bool = False):
 
 def _hash_tree(root: Path) -> dict[str, str]:
     """Every file's digest by its shown name (V-RD-04: a record can hold no other). Two files whose names would be shown alike are refused, so a change of one
-    can never hide behind the other."""
+    can never hide behind the other. A folder that cannot be read is an error, never a tree with a part missing."""
+    def unread(e: OSError) -> None:
+        raise e
     out = {}
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=unread):
         for n in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
             p = Path(dirpath) / n
             rel = p.relative_to(root).as_posix()
@@ -419,29 +422,20 @@ class DockerExecutor:
         out.mkdir(parents=True, exist_ok=True)
         out.chmod(0o777)
         try:
-            return self._run(["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out", "-e", "ASMH_BUILD_OUT=/out",
-                              "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
+            r = self._run(["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out", "-e", "ASMH_BUILD_OUT=/out",
+                           "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
+            if not tmp:
+                self.release(out)                         # the controller reads it, and the tests of the same run
+            return r
         finally:
             if tmp:
                 workdirs.remove_tree(out)
 
     def release(self, root: Path) -> None:
-        """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
-        controller's own uid can remove its work directory: a trusted maintenance container (no network, no candidate
-        code executed; root holding only CAP_FOWNER and CAP_DAC_READ_SEARCH) makes the files THAT uid owns
-        owner/group/other read-writable. Files the controller owns (the frozen candidate, read-only) are not touched.
-        Raises when it cannot run, so a caller never silently leaves sandbox-owned files behind."""
-        root = Path(root)
-        if not root.exists():
-            return
-        uid = ISOLATION_FLAGS[ISOLATION_FLAGS.index("--user") + 1].split(":")[0]
-        # root in the container holding ONLY CAP_FOWNER (chmod of files it does not own) and CAP_DAC_READ_SEARCH (walk
-        # the controller's 0700 work directories); it changes modes only of files the sandbox uid owns
-        r = self._maintain(["--cap-add", "FOWNER", "--cap-add", "DAC_READ_SEARCH", "--user", "0:0", "-v", f"{root}:/ws"],
-                           ["find", "/ws", "-user", uid, "-exec", "chmod", "u+rwX,go+rwX", "{}", ";"], os.environ)
-        if r.returncode != 0:
-            raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
-                                      + r.stderr.decode(errors="replace")[-300:])
+        """Hand back what the sandbox's users wrote under ``root`` (asmh.core.handback). Raises when that cannot be done, so a caller never
+        silently leaves such files behind."""
+        if os.path.lexists(root) and (why := hand_back(root, self.image)):
+            raise ExecutorUnavailable(f"could not release sandbox-written files under {root}: {why}")
 
     def _disk_tool(self, vol: str, argv: list[str], extra: list[str], env: Mapping[str, str], *, role: str,
                    timeout_s: int = 300) -> subprocess.CompletedProcess:

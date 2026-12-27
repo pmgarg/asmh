@@ -162,16 +162,32 @@ class OwnerOperations:
         move_aside(f, raw, "applied")
         return False, f"{f.name}: applied ({rid})"
 
+    def holds(self) -> bool:
+        """Whether something in the inbox may be a legal hold or a release (`take_holds` says what); writes nothing."""
+        files, unread = self._hold_files()
+        return bool(files or unread)
+
     def take_holds(self) -> list[str]:
         """V-UB-02: apply every legal hold that lies in the inbox, whichever project's directory it was put into (the signed record
         names the plane and the project), before content is destroyed. Returns one line per file that may be a hold and is still
         there unapplied: nothing may be destroyed until it is gone."""
-        dp, out = self.cp.data_protection, []
+        dp = self.cp.data_protection
+        files, out = self._hold_files()
+        for f in files:
+            left, said = self._file(dp.project, f.parent, f)
+            if left:
+                out.append(f"{f.parent.name}/{said}")
+        return out
+
+    def _hold_files(self) -> tuple[list[Path], list[str]]:
+        """The files of the inbox that are, or may be, a legal hold or a release, and what of the inbox cannot be read."""
+        found: list[Path] = []
         files: list[Path] = []
+        out: list[str] = []
         try:
             boxes = listing.entries(self.dir, "prj_*")
         except OSError as e:
-            return [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
+            return [], [f"{self.dir.name}: waits: the inbox cannot be read, so nobody knows what lies there: {e}"]
         for d in boxes:                                     # V-XE-02: what cannot be read is not empty
             try:
                 files += listing.entries(d, "*.json")
@@ -189,10 +205,8 @@ class OwnerOperations:
             except OSError:
                 hold = True                                 # cannot be read, so nobody knows
             if hold:
-                left, said = self._file(dp.project, f.parent, f)
-                if left:
-                    out.append(f"{f.parent.name}/{said}")
-        return out
+                found.append(f)
+        return found, out
 
     def _owners_hold(self, raw: bytes) -> bool:
         """Whether a refused file is a legal hold on this plane that the owner did sign and that was never applied: its hours are over

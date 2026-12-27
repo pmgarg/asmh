@@ -201,6 +201,14 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there. Without a backup: the list of retired
   projects (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. An
   empty `signature-log.jsonl` is right only if nothing was ever signed; else a trial that was interrupted cannot be resumed, new ones can.
+* **"kms.sqlite, which opens the signing keys, is gone or empty":** put it back the same way. Without a backup the old signing keys are lost: stop the
+  signer and move its whole directory away; do not delete it. Then install and start again. New trials get new keys; one that was interrupted cannot be
+  resumed, and `retired-projects.json` in the new directory's `keys` must name the projects you retired before.
+* **"The verification controller's keys ... are gone or empty" or "the protected tests (log of its runs, QA manifests, ledger) of prj_... are gone":**
+  the controller does not start, or opens no session for that project, rather than begin anew and forget what was tested, ended or revoked. Put the
+  named file back from a backup of the controller's directory. Without one: stop the services and move the whole directory away (all projects), or for
+  one project every file with its id in `stores`, `ledger`, `log` and `qa`; do not delete them. Then install and start again and give the
+  protected tests again (section 5). A trial that was interrupted cannot be resumed after that.
 * **"The broker's books are gone" or "cannot be counted":** the broker opens no session, because it would count what was spent as nothing.
   Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.

@@ -121,7 +121,7 @@ from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessi
                                WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,
                                transport_paid)
-from asmh.core.api import workdirs
+from asmh.core.api import open_to_owner, workdirs
 
 ARM_SESSION_HISTORY_RECORD = "arm_session_history"   # the runner's history; record:arm_session is B's identity
 ARM_TRIAL_RECORD = "arm_trial"
@@ -358,6 +358,7 @@ class NamespaceIsolation:
         dest = self.root / "ws" / key
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
+        open_to_owner(source)                               # what an agent closed against its own user (V-YDD-03)
         shutil.copytree(source, dest, symlinks=True, ignore=_special)
         return dest
 

@@ -22,6 +22,7 @@ from typing import Iterator, Mapping
 
 from asmh.core import workdirs
 from asmh.core.gittree import TreeRefused
+from asmh.core.handback import open_to_owner
 
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
        "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ALLOW_PROTOCOL": "file"}
@@ -133,8 +134,12 @@ def agent_repository(tree: Path | str) -> Iterator[AgentRepository]:
 
 def copy_product(tree: Path, dest: Path) -> None:
     """Every regular file and link of a work tree an agent wrote, as it is, without any ``.git`` (nested ones too). What is neither (a pipe, a
-    socket) is no part of a product. Links are copied, never followed."""
-    for at, dirs, files in os.walk(tree):
+    socket) is no part of a product. Links are copied, never followed. What the agent closed against its own user is opened first; a folder
+    that cannot be read is an error, never a product with a part missing (V-YDD-03)."""
+    def unread(e: OSError) -> None:
+        raise e
+    open_to_owner(tree)
+    for at, dirs, files in os.walk(tree, onerror=unread):
         to = dest / os.path.relpath(at, tree)
         to.mkdir(exist_ok=True)
         links = [d for d in dirs if os.path.islink(os.path.join(at, d))]
@@ -146,8 +151,6 @@ def copy_product(tree: Path, dest: Path) -> None:
             if kind == stat.S_IFLNK:
                 (to / n).symlink_to(os.readlink(src))
             elif kind == stat.S_IFREG:
-                if not os.access(src, os.R_OK):
-                    os.chmod(src, 0o600 | stat.S_IMODE(os.lstat(src).st_mode))
                 shutil.copy2(src, to / n, follow_symlinks=False)
 
 

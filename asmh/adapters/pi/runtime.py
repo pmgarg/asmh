@@ -37,6 +37,7 @@ from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, NO_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
+from asmh.core.api import open_to_owner
 from asmh.core.interfaces import ValidationError
 from asmh.context.api import SECRET_PATTERNS, LoopDetector, WorkState
 
@@ -100,12 +101,25 @@ def redact(text: str, canaries: list[str]) -> tuple[str, int]:
     return text, n
 
 
+CLOSED = "unreadable"
+
+
+class CommitRefused(Exception):
+    """Git could not take the workspace as the run left it; the text is git's."""
+
+
 def snapshot(root: Path) -> dict[str, str]:
+    """The digest of every file of the workspace. What the agent closed against its own user is opened first (V-YDD-02: `chmod 000` on one
+    file ended the whole run); a file that stays closed, one of another user or on a read-only mount, is CLOSED."""
+    open_to_owner(root)
     out = {}
     for f in sorted(root.rglob("*")):
         rel = f.relative_to(root)
         if f.is_file() and not f.is_symlink() and not (rel.parts and rel.parts[0] in (".asmh", ".git", ".pi")):
-            out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+            try:
+                out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+            except PermissionError:
+                out[rel.as_posix()] = CLOSED
     return out
 
 
@@ -118,7 +132,8 @@ def git(ws: Path, *args: str) -> subprocess.CompletedProcess:
 def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str | None:
     """Commit the run's changes on the workspace branch (the result names this commit). Harness files under .asmh/
     stay out of the commit. Returns the commit SHA, or None when the workspace is not a git repository. A read-only
-    workspace (planner, K5 start-request) cannot change: its result names the commit it was given."""
+    workspace (planner, K5 start-request) cannot change: its result names the commit it was given. CommitRefused when git cannot
+    take all of it (V-YDD-02): such a run never passes for one that changed nothing."""
     if git(ws, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return None
     if read_only:
@@ -128,7 +143,10 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     if excl.parent.is_dir() and ".asmh/" not in (excl.read_text() if excl.exists() else ""):
         with excl.open("a") as f:
             f.write("\n.asmh/\n")
-    git(ws, "add", "-A")
+    open_to_owner(ws)
+    r = git(ws, "add", "-A")
+    if r.returncode != 0:
+        raise CommitRefused(r.stderr.strip()[-600:] or f"git add ended with {r.returncode}")
     if git(ws, "diff", "--cached", "--quiet").returncode != 0:
         r = git(ws, "commit", "-q", "--no-verify", "-m", message)
         if r.returncode != 0:
@@ -662,18 +680,20 @@ class Runtime:
         """The K1 status, failure and result body of what Pi did so far (all of its turns)."""
         after = snapshot(self.ws)
         changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
-        arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if p in after]
+        arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if after.get(p, CLOSED) != CLOSED]
         arts += list(self.outputs.values())             # uploaded run outputs (content-addressed)
         claims, refused = claims_of(text, self.cfg.get("criteria"))
         if refused:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
-        failure, commit = None, None
+        failure, commit, refused_tree = None, None, None
         failed_call = self.failed_last_call()
         if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
                 and self.pi.returncode == 0 and failed_call is None and not self.cut_off():
-            commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
-                                      read_only=self.cfg.get("workspace_mode") == "ro")
+            try:
+                commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}", read_only=self.cfg.get("workspace_mode") == "ro")
+            except CommitRefused as e:
+                refused_tree = str(e)
         if self.config_refused:
             status, failure = "FAILED", {"class": "POLICY", "detail": self.config_refused[:2000]}
         elif self.start_failed:
@@ -693,6 +713,8 @@ class Runtime:
             status, failure = "FAILED", {"class": "OUTPUT_INVALID", "detail": (
                 f"the last answer was cut off ({self.last_model_call['stop_reason']}), after {CUT_CONTINUES} requests to finish "
                 "it in smaller parts")}
+        elif refused_tree is not None:
+            status, failure = "FAILED", {"class": "OUTPUT_INVALID", "detail": f"the workspace cannot be committed as it was left: {refused_tree}"}
         elif commit is None:
             status, failure = "FAILED", {"class": "ENVIRONMENT",
                                          "detail": "workspace is not a git repository or the commit failed"}

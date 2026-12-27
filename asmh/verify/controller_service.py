@@ -74,6 +74,7 @@ JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
 REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
+BEGUN = "BEGUN"
 _LOG = logging.getLogger("asmh.verify.controller")
 
 
@@ -218,6 +219,7 @@ class ControllerSession:
         if self.project in self.service.withheld and not reinstated:
             self.store = None                                            # no call reaches it (`call`)
             return
+        self.service.begin(self.project)
         self.store = persistent_protected_store(self.service.stores, self.project, now_iso, seal_key=self.service.seal_key, cipher=self.service.cipher,
                                                 operator_allowed=lambda _p: getattr(self._operator, "on", False))
 
@@ -485,8 +487,10 @@ class ControllerService:
         self.retention_days: dict[str, int] = dict(entry.get("retention_days", {}))
         self.clock, self.clock_check = time.time, S.clock_problem
         master = retention.master_key(entry)
+        self._keys_are_there(own_key=master is None)
         self.seal_key = self._key("seal.key") if master is None else hmac.digest(master, b"asmh protected store seal", "sha256")
-        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master)
+        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master, clock=lambda: self.clock())
+        self.kms.clock_check = lambda: self.clock_check()           # V-ZB-03: asked before a test is written too
         self.cipher = S.ProjectCipher(self.kms)
         # each log its own cipher: what an ended scope held is listed for each of them
         self.details = S.SealedLog(self.state / "log", S.ProjectCipher(self.kms), name="verification")
@@ -503,12 +507,25 @@ class ControllerService:
         self.ca, self._code = ca, S.code_facts()
         self.desk = S.SessionDesk(entry["socket"], uids=(uid,), open_=self._open)
 
+    def _keys_are_there(self, *, own_key: bool) -> None:
+        """A key is made at the first start only (V-ZF-01): beside content of earlier sessions a missing one is a loss, and a new one would
+        open nothing of that content and forget which keys were destroyed."""
+        used = [d for d in ("stores", "log", "qa", "ledger") if any((self.state / d).iterdir())]
+        for name in ("kms/kms.sqlite", *(["seal.key"] if own_key else [])):
+            p = self.state / name
+            if used and not (p.is_file() and p.stat().st_size):
+                raise Unavailable(f"OWNER: the verification controller's keys {p} are gone or empty, but its directories {', '.join(used)} hold what "
+                                  "was sealed with them: put the file back from a backup (tools/setup_zones.md says what to do without one)")
+
     def _key(self, name: str) -> bytes:
         p = self.state / name
-        if not p.exists():
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        if not p.is_file():
+            fd, half = tempfile.mkstemp(dir=self.state)              # 0600
             with os.fdopen(fd, "wb") as f:
                 f.write(secrets.token_bytes(32))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(half, p)                                      # never half a key
         key = p.read_bytes()
         if len(key) != 32:
             raise Unavailable(f"{p} is not a key of 32 bytes")
@@ -533,7 +550,31 @@ class ControllerService:
                 f.seek(0, os.SEEK_END)
                 line_log.append_line(f, json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
 
+    def begin(self, project: str) -> None:
+        """The project's first line, before anything of it is stored: from here on a missing ledger is a loss."""
+        if not self.entries(project):
+            self.ledger(project, {"kind": BEGUN})
+
+    def _is_whole(self, project: str, lines: Sequence[Mapping[str, Any]]) -> None:
+        """What the ledger says and what lies here belong together. A file that is gone is not a project's beginning: its stored outcomes, orders
+        and ended periods would be forgotten."""
+        if any(e.get("kind") == orders.KEY and e.get("status") == "SHREDDED" for e in lines):
+            return                                                   # its files are deleted on purpose
+        there = {"STORE": any(self.stores.glob(f"{project}.*")), "RUN": self.details.path(project).exists(), "QA": self.qa.path(project).exists()}
+        gone = [what for kind, what in (("STORE", "protected tests"), ("RUN", "log of its runs"), ("QA", "QA manifests"))
+                if not there[kind] and any(e.get("kind") == kind for e in lines)]
+        if not lines and any(there.values()):
+            gone = ["ledger"]
+        if gone:
+            raise Unavailable(f"OWNER: the {' and the '.join(gone)} of {project} in {self.state} are gone, though other files there say that they were "
+                              "written: put them back from a backup (tools/setup_zones.md says what to do without one)")
+
     def entries(self, project: str) -> list[dict[str, Any]]:
+        lines = self._lines(project)
+        self._is_whole(project, lines)
+        return lines
+
+    def _lines(self, project: str) -> list[dict[str, Any]]:
         try:
             raw = self._ledger_file(project).read_bytes()
         except FileNotFoundError:

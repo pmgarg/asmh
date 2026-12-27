@@ -15,6 +15,7 @@ runner exclusively (the paid trial driver), never for the data-protection check 
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
+
+from asmh.core.handback import hand_back
 
 __all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree"]
 
@@ -65,9 +68,23 @@ def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False
 
 
 def remove_tree(path: str | os.PathLike) -> bool:
-    """Remove a folder that a program we do not trust may have written into, however deep it nested folders (V-YC-03: shutil.rmtree ends
-    in a RecursionError, and a path longer than PATH_MAX opens nothing). Each folder is emptied into the top one, so nothing here goes
-    deeper than two. No link is followed. Never raises for what it cannot remove; returns whether the folder is gone."""
+    """Remove a folder that a program we do not trust may have written into. V-YDD-01: what a sandbox's own user wrote there is handed back
+    to this process first when it is in the way. No link is followed. Never raises for what it cannot remove; that is logged, and the answer
+    is whether the folder is gone."""
+    if _remove(path):
+        return True
+    why = hand_back(path)
+    if not why and _remove(path):
+        return True
+    if not os.path.lexists(path):
+        return True
+    logging.getLogger("asmh.workdirs").warning("a working copy stays, it could not be removed: %s%s", os.fspath(path), f" ({why})" if why else "")
+    return False
+
+
+def _remove(path: str | os.PathLike) -> bool:
+    """However deep folders are nested (V-YC-03: shutil.rmtree ends in a RecursionError, and a path longer than PATH_MAX opens nothing):
+    each folder is emptied into the top one, so nothing here goes deeper than two."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         shutil.rmtree(path)

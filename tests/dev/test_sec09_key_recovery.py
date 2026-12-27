@@ -333,6 +333,7 @@ def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
     monkeypatch.setattr(security, "encryption_status", dep.status)
     monkeypatch.setattr(security, "unencrypted_paths", functools.partial(security.unencrypted_paths, status=dep.status))
     monkeypatch.setattr(KR, "problems", functools.partial(KR.problems, key_readable=NOT_HERE["key_readable"]))
+    monkeypatch.setattr(security, "clock_problem", lambda: None)
     keys = key_service(dep.doc, dep.status)
     with pytest.raises(PolicyDenied, match="nothing was opened or spent.*no demonstrated recovery of the keys"):
         T.require_protected_runner(keys)
@@ -340,6 +341,9 @@ def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
     T.require_protected_runner(keys)
     with pytest.raises(PolicyDenied, match="nothing was opened or spent.*the runner reads the wrapping keys itself"):
         T.require_protected_runner()
+    monkeypatch.setattr(security, "clock_problem", lambda: "the clock is not synchronised")                  # V-ZB-03
+    with pytest.raises(PolicyDenied, match="nothing was opened or spent: the clock is not synchronised"):
+        T.require_protected_runner(keys)
 
 
 @pytest.mark.parametrize("cmd", [["recovery-copy", "--to", "x"], ["recovery-demo", "--copy", "x", "--away", "y"], ["recover-keys", "--copy", "x"]])
