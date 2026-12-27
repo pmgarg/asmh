@@ -45,6 +45,10 @@ def _design(mine=("list",), others=(("other",),)):
     (dict(statement="Only the owner can delete a note."), "authorization"),
     (dict(statement="A member never sees another member's notes."), "authorization"),
     (dict(then="HTTP 403"), "HTTP 403"), (dict(then="the answer is 401"), "HTTP 401"),
+    # V-XAA-03: a success beside the refusal takes nothing back
+    (dict(then="HTTP 200 for the owner of the note and HTTP 403 for anybody else"), "HTTP 403"), (dict(then="HTTP 403, not 200"), "HTTP 403"),
+    (dict(then="HTTP 201 with the header and HTTP 401 without it"), "HTTP 401"),
+    (dict(then="HTTP 403 and the note is unchanged, GET /notes/1 answers HTTP 200"), "HTTP 403"),
     (dict(statement="The command encrypts the backup file."), "sensitive data"),
     (dict(statement="The card number is masked in the export."), "sensitive data"),
     (dict(statement="The parser refuses path traversal in archive names."), "attack"),
@@ -66,7 +70,7 @@ def test_a_requirement_derived_from_a_security_requirement_counts():
 
 @pytest.mark.parametrize("kw", [
     {}, dict(given="a logged-in user"), dict(statement="A logged-in user lists the notes."), dict(statement="No login is needed."),
-    dict(statement="The service has no authentication and no user accounts."), dict(then="HTTP 200, not 401 or 403"),
+    dict(statement="The service has no authentication and no user accounts."), dict(then="HTTP 200, not 401 or 403"), dict(then="HTTP 200 instead of 403"), dict(then="neither HTTP 401 nor 403 is returned"),
     dict(statement="The service must not require authentication."), dict(statement="Authentication is out of scope."),
     dict(statement="No user accounts, logins, or permissions are added."), dict(statement="Anyone can use it without logging in."),
     dict(statement="GET /health answers 200."), dict(statement="The workshop session starts at 10."), dict(then="HTTP 404"),

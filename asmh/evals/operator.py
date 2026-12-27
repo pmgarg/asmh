@@ -602,9 +602,8 @@ def _analysis_problem(analysis: Any) -> str:
         if not asked:
             return ""
         # V-YA-01, V-ZD-02: each question says how a test is written that leaves none
-        how = {"send the test in the form that the question about the bound names" if str(q).startswith("capacity:") else
-               "assert each value directly in the test function, `assert answer == value`, not through an object that collects results": 0 for q in asked}
-        return f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: {'; and '.join(how)}"
+        return f"{'; '.join(map(str, asked))} Nobody but a person can answer that, and this review is a rule: assert each value directly in the " \
+               "test function, `assert answer == value`, not through an object that collects results"
     failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
               if isinstance(c, Mapping) and c.get("ok") is False]
     return "; ".join(failed) or "the controller analysis did not pass"
@@ -618,8 +617,15 @@ def _vacuity_problem(facts: Mapping[str, Any]) -> str:
     for an IN_PROCESS test that imports no candidate module; a test whose mode the facts do not state is judged as
     BLACK_BOX (fail closed)."""
     from asmh.verify.api import vacuity_verdict
-    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, facts.get("vacuity"))
-    return "" if ok else (why or "the test's vacuity is not verified")
+    ran = facts.get("vacuity")
+    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, ran, analysis=facts.get("analysis"))
+    if not ok:
+        return why or "the test's vacuity is not verified"
+    # CR-0024 amendment 1: whether the test sees the bound of its criterion. A question is for a person; the author gets the test back
+    asked = ran.get("review", None if ran.get("capacities") else ())
+    if not isinstance(asked, (list, tuple)):
+        return "the vacuity result does not say whether the test sees the bound of its criterion"
+    return f"{'; '.join(map(str, asked))}. Nobody but a person can answer that, and this review is a rule" if asked else ""
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

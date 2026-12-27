@@ -2013,8 +2013,10 @@ class ControlPlane:
                 logging.getLogger("asmh.lifecycle").error("data lifecycle, also: %s: %s", type(e).__name__, e)
             raise failures[0]
         late = self.overdue_records()
-        if late:
+        if late or dp.expiry.silent is not None:
             from asmh.security.api import RetentionIncomplete
+            if not late:
+                raise RetentionIncomplete(f"nobody can say whether more is past its retention period in the verification controller's service: {dp.expiry.silent}")
             raise RetentionIncomplete("kept past the retention period, and only the whole project can be deleted: " + "; ".join(
                 f"{r['records']} {r['data_class']} in {r['store']} of {r['project_id']} ({r['days']} days)" for r in late[:10]))
         return out
@@ -2026,15 +2028,15 @@ class ControlPlane:
         shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
         known: dict[tuple[str, str, str | None], bool] = {}
 
-        last = dp.expiry.last()
-
         def kept(project: str, data_class: str, scope: str | None) -> bool:
             key = (project, data_class, scope)
             if key not in known:
                 known[key] = (project in shredded or dp.cipher.expired(project, scope) or dp.expiry.not_yet(project, scope, last.get(project))
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
-        return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=last, kept=kept)
+        with dp.expiry.one_answer():
+            last = dp.expiry.last()
+            return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=last, kept=kept)
 
     def kept_in_use(self) -> list[dict[str, Any]]:
         """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project

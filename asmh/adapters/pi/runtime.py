@@ -138,8 +138,7 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     take all of it (V-YDD-02): such a run never passes for one that changed nothing."""
     if not read_only:
         open_to_owner(ws)
-        if not (ws / ".git").is_symlink():
-            open_to_owner(ws / ".git", write=True)           # V-XCC-06: `chmod -R a-w .` takes git's own files too
+        open_to_owner(ws / ".git", write=True)               # V-XCC-06: `chmod -R a-w .` takes git's own files too
     if git(ws, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return None
     if read_only:
@@ -147,9 +146,11 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
         return r.stdout.strip() if r.returncode == 0 else None
     excl = ws / ".git" / "info" / "exclude"
     try:
-        if excl.parent.is_dir() and ".asmh/" not in (excl.read_text() if excl.exists() else ""):
-            with excl.open("a") as f:
-                f.write("\n.asmh/\n")
+        if excl.exists() and not excl.is_file():
+            raise CommitRefused(".git/info/exclude is no file")      # a pipe would hold the run for ever
+        if excl.parent.is_dir() and b".asmh/" not in (excl.read_bytes() if excl.exists() else b""):
+            with excl.open("ab") as f:
+                f.write(b"\n.asmh/\n")
     except OSError as e:
         raise CommitRefused(f".git/info/exclude cannot be written: {type(e).__name__}") from e
     r = git(ws, "add", "-A")

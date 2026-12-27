@@ -230,7 +230,7 @@ def test_the_paid_slice_checks_the_baselines_own_reservation_before_anything_run
 
 def _protects(holds=True):
     from asmh.evals.deployment import DataProtectionStatus
-    return lambda plane: DataProtectionStatus(qualified=False, config="x", composed=holds, problems=[] if holds else ["no volume"])
+    return lambda plane, project, ends: DataProtectionStatus(qualified=False, config="x", composed=holds, problems=[] if holds else ["no volume"])
 
 
 @contextmanager

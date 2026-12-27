@@ -39,6 +39,7 @@ never the test's.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, Callable, Iterable, Mapping
 
@@ -481,30 +482,65 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
     return out
 
 
-def spec_amounts(body: bytes) -> dict[str, float]:
-    """The most things, the longest text and the largest number one check sends (SW1-01): what a criterion that caps an output is tested
-    with. Things: items of one list, lines of one text, words of one command line, or the calls of one check."""
-    spec, _probs = parse(body, uncalibrated=lambda _library, _call: None)
-    out = {"THINGS": 0.0, "SIZE": 0.0, "AMOUNT": 0.0}
-
-    def read(v: Any) -> None:
+def _amounts(values: Iterable[Any]) -> dict[str, list[float]]:
+    """Every amount in ``values``: of things (items of one list, lines or words of one text), of characters (one line, one text), and the
+    numbers themselves."""
+    out: dict[str, list[float]] = {"THINGS": [], "SIZE": [], "AMOUNT": []}
+    todo = list(values)
+    while todo:
+        v = todo.pop()
         if isinstance(v, Mapping):
-            for x in v.values():
-                read(x)
+            todo += v.values()
         elif isinstance(v, (list, tuple)):
-            out["THINGS"] = max(out["THINGS"], len(v))
-            for x in v:
-                read(x)
+            out["THINGS"].append(len(v))
+            todo += v
         elif isinstance(v, str):
-            out["THINGS"], out["SIZE"] = max(out["THINGS"], len(v.splitlines())), max(out["SIZE"], len(v))
-            out["AMOUNT"] = max([out["AMOUNT"], *(float(x) for x in re.findall(r"(?<![\w.])\d{1,15}(?:\.\d{1,9})?(?![\w.])", v))])
+            lines = v.splitlines()
+            out["THINGS"] += [len(lines), len(v.split())]
+            out["SIZE"] += [len(v), *map(len, lines)]
+            out["AMOUNT"] += [float(x) for x in re.findall(r"(?<![\w.])\d{1,15}(?:\.\d{1,9})?(?![\w.])", v)]
         elif isinstance(v, (int, float)) and not isinstance(v, bool):
-            out["AMOUNT"] = max(out["AMOUNT"], v)
-    for c in (spec or {}).get("checks") or ():
-        out["THINGS"] = max(out["THINGS"], len(c["actions"]))
-        for a in c["actions"]:
-            for k in ("args", "stdin", "objects"):
-                read(a.get(k))
+            out["AMOUNT"].append(v)
+    return out
+
+
+def _reach(sent: list[list[Any]], kind: str) -> float:
+    """The most that a product could make of what one check sends (one entry per call): the counts of all calls together, the sum or the
+    product of its numbers, for a bound on characters also their number. Only a bound beyond all of these is certainly never reached."""
+    each = [_amounts(x) for x in sent]
+    numbers = [abs(n) for a in each for n in a["AMOUNT"]]
+    return max(len(sent), sum(numbers), math.prod(n for n in numbers if n > 1) if numbers else 0,
+               *(sum(max(a[k], default=0) for a in each) for k in (("THINGS", "SIZE") if kind == "SIZE" else ("THINGS",))))
+
+
+def bounds_seen(body: bytes, capacities: Iterable[Mapping]) -> list[dict[str, str]]:
+    """CR-0024 amendment 1 for a test that is data: whether it sees each bound that its criterion puts on an output, one entry each as
+    asmh.verify.reference_run gives them. BLIND: it sends something, and nothing a product could make of it (_reach) is beyond the bound. SEES: a check that sends more than the bound expects an exact answer that ends at the bound. OPEN, a question for the person
+    who reviews the test: everything else, also a test that sends nothing, since the product may bring the data itself."""
+    from asmh.verify.reference_run import BLIND, OPEN, SEES
+    spec, _probs = parse(body, uncalibrated=lambda _library, _call: None)
+    checks = [([[a[k] for k in ("args", "stdin", "objects") if a.get(k)] for a in c["actions"]], c["oracle"]) for c in (spec or {}).get("checks") or ()]
+    out = []
+    for c in capacities:
+        text, limit, strict = str(c.get("text") or c["limit"]), c["limit"], bool(c.get("strict"))
+        most, sees, over = limit - 1 if strict else limit, False, False
+        kind = c["kind"] if c["kind"] in ("THINGS", "SIZE") else "AMOUNT"
+        for sent, oracle in checks:
+            if _reach(sent, kind) <= most:
+                continue
+            over = True
+            exact = [oracle.get("expected")] if oracle["type"] == "EXPECTED_OUTPUT" else ()
+            sees = sees or oracle["field"] in ("stdout", "json", "result") and any(most in _amounts([x])[kind] for x in exact)
+        send = f"send what would make more than {most:g} of them" if kind == "THINGS" else f"send what is over {most:g}"
+        do = f"{send}, and expect the exact answer that ends at the bound"
+        if sees:
+            status, detail = SEES, ""
+        elif not over and any(any(sent) for sent, _o in checks):
+            status, detail = BLIND, f"the test never sends what would exceed the bound \"{text}\", so it passes on a product without it: {do}"
+        else:
+            status, detail = OPEN, f"whether the test sees the bound \"{text}\" is not known" + \
+                (": it sends nothing, so does the product bring that much itself?" if not over else f": no exact answer that ends at the bound is expected: {do}")
+        out.append({"text": text, "status": status, "detail": detail})
     return out
 
 
@@ -515,6 +551,6 @@ def _is_negative(o: Mapping) -> bool:
     return any(isinstance(x, str) and x for x in want) if o["field"] == "exception" else any(x is False for x in want or ())
 
 
-__all__ = ["CLI_EXAMPLE", "EXAMPLE", "FORMAT", "LANGUAGE", "MEMBER_EXAMPLE", "NULL_LIBRARIES", "ORACLES", "analyse_checks",
+__all__ = ["CLI_EXAMPLE", "EXAMPLE", "FORMAT", "LANGUAGE", "MEMBER_EXAMPLE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "bounds_seen",
            "command_manifest", "null_commands", "is_testhost", "judge", "library_operations", "manifest_of", "null_library_runs",
-           "parse", "spec_amounts", "symbols_of"]
+           "parse", "symbols_of"]

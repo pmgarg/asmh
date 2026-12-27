@@ -373,7 +373,7 @@ write_config() {
 # ------------------------------------------------------------------------------------------- verify (no root)
 verify() {
   [ -e "$CONFIG" ] || die "no config file at $CONFIG (run setup first, or give --config)"
-  "$PYTHON" - "$CONFIG" "$REPO_ROOT" <<'PY'
+  "$PYTHON" -I -B - "$CONFIG" "$REPO_ROOT" <<'PY'
 import os, stat, sys
 cfg, repo = sys.argv[1], sys.argv[2]
 sys.path.insert(0, repo)
