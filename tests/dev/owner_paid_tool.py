@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT, OwnerPolicyRefused, protected_register
-from tests.dev.owner_protocol import REGISTER_PATH, OwnerProtocolRefused, owner_signed_protocol
+from tests.dev.owner_protocol import REGISTER_PATH, OwnerProtocol, OwnerProtocolRefused, PaidRun, owner_signed_protocol
 
 ADMISSIONS_DIR = "governance/reviews/data-admission"
 # tool -> what it sends: the description the owner signs, and the committed files (or folders) that hold it
@@ -49,13 +49,18 @@ def statement(tool: str, reservation: str, root: Path = ROOT) -> dict:
                              phase=RUNTIME_PHASE)
 
 
-def require_owner(tool: str, reservation: str, *, protocol: bytes | None = None, admission: bytes | None = None, register: bytes | None = None,
-                  root: Path = ROOT) -> dict:
-    """What the owner signed for this paid run, for its report; OwnerProtocolRefused when either signature is missing or for something
-    else. The records and the register are parameters for the tests; a run passes none of them."""
+def require_owner(tool: str, reservation: str, **kw) -> dict:
+    """What the owner signed for this paid run, for its report (:func:`owner_signed_run`)."""
+    return owner_signed_run(tool, reservation, **kw)[1]
+
+
+def owner_signed_run(tool: str, reservation: str, *, budget_usd: float, model: str, protocol: bytes | None = None, admission: bytes | None = None,
+                     register: bytes | None = None, root: Path = ROOT) -> tuple[OwnerProtocol, dict]:
+    """(the protocol under the owner's review for this run, what the owner signed, for its report); OwnerProtocolRefused when either
+    signature is missing or for something else. The records and the register are parameters for the tests; a run passes none of them."""
     from asmh.core.api import AsmhError, verify_data_statement
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
-    signed = owner_signed_protocol(reservation, record=protocol, register=register, root=root)
+    signed = owner_signed_protocol(PaidRun(reservation, budget_usd, tool, model), record=protocol, register=register, root=root)
     path = f"{ADMISSIONS_DIR}/{reservation.removeprefix('reservation:')}.json"
     try:
         raw = protected_register(root, path) if admission is None else admission
@@ -66,7 +71,8 @@ def require_owner(tool: str, reservation: str, *, protocol: bytes | None = None,
         body = verify_data_statement(json.loads(raw), trust, expect=statement(tool, reservation, root))
     except (AsmhError, OwnerPolicyRefused, KeyError, TypeError, ValueError, RecursionError) as e:
         raise OwnerProtocolRefused(f"the data admission {GOVERNANCE_REF}:{path} is refused: {e}") from None
-    return {"protocol_review": signed.as_report(), "data_admission": {k: body[k] for k in ("attested_by", "attested_at", "dataset", "provenance")}}
+    return signed, {"protocol_review": signed.as_report(),
+                    "data_admission": {k: body[k] for k in ("attested_by", "attested_at", "dataset", "provenance")}}
 
 
 def main(argv: list[str] | None = None) -> int:

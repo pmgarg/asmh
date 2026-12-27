@@ -16,4 +16,5 @@ CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "human_wait_s": HUMAN_WAIT_S, "wall_limit_
 
 def test_the_attended_slice2_t2(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     monkeypatch.setattr(K, "CONDUCTOR_OPTS", CONDUCTOR_OPTS)       # read by the environment identity and by drive_trial
+    monkeypatch.setattr(RUN, "PROGRAM", "tests/dev/kvm_rm_attended_slice2_t2.py")
     RUN.test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_image)

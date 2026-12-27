@@ -32,7 +32,7 @@ from asmh.research import api as R
 from asmh.sched.phase2_research import ResearchSettings
 from tests.dev import test_integration_flow as IF
 from tests.dev.kvm_real_model_trial import MODEL_ID
-from tests.dev.owner_paid_tool import require_owner
+from tests.dev.owner_paid_tool import owner_signed_run
 from tests.dev.paid_gateway import paid_gateway
 from tests.dev.phase2_research_world import QA, Plane
 from tests.dev.research_world import DictTransport
@@ -85,8 +85,9 @@ class Model:
     def opened(cls):
         assert 0 < BUDGET <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
         assert os.environ["ASMH_LEDGER_RUN"], "a paid run names its ledger reservation"
-        require_owner("research_level1_run", os.environ["ASMH_LEDGER_RUN"])      # owner decisions 4 and 21: the protocol and the data, signed for it
-        with paid_gateway(os.environ["ASMH_LEDGER_RUN"], BUDGET, classes=frozenset({"SPEC", "SOURCE_CODE"})) as g:
+        # owner decisions 4 and 21: the protocol and the data, signed for exactly this run
+        protocol, _signed = owner_signed_run("research_level1_run", os.environ["ASMH_LEDGER_RUN"], budget_usd=BUDGET, model=MODEL_ID)
+        with paid_gateway(protocol, classes=frozenset({"SPEC", "SOURCE_CODE"})) as g:
             yield cls(g)
 
     @property

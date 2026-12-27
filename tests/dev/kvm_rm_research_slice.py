@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
@@ -34,23 +35,25 @@ from tests.dev.paid_gateway import key_places, provider_key
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
 
+PROGRAM = "tests/dev/kvm_rm_research_slice.py"            # what the owner signs as the program; the attended file names itself
+
 
 def baseline_run(ledger_run: str) -> str:
     """The baseline's own reservation: one per trial, whichever generation finishes it."""
     return f"{K.TR.continuation_of(ledger_run)[0]}-baseline"
 
 
-def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runtime, image: str):
+def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runtime, image: str, protocol=None):
     """Baseline(controls=...): the provider's route on the baseline's own reservation, and one sandbox per session made by
-    `runtime(recorder)` from `image`. `key` None: through the broker service, once
-    the full run has given its session back."""
+    `runtime(recorder)` from `image`. `key` None: through the broker service, under the owner's signed `protocol`, once the full run has
+    given its session back."""
     from asmh.evals import protected_roots
     from asmh.evals.arm_isolation import MicrovmSessionIsolation
     from asmh.evals.arm_runner import ModelConfiguration
     from asmh.security.api import IsolationRecorder, RunRequirements
 
     def controls(root: Path, cp) -> dict:
-        real = K._real_model(budget, baseline_run(ledger_run), key, [], later=True)
+        real = K._real_model(budget, baseline_run(ledger_run), key, [], protocol=protocol, later=True)
         roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
                                                                for p in protected_roots.PURPOSES]}
         for r in roots["roots"]:
@@ -75,7 +78,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
-    from tests.dev.owner_protocol import owner_signed_protocol
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
     refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
@@ -85,18 +88,19 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    protocol = owner_signed_protocol(K.base_reservation(run), also=(baseline_run(run),))       # EV2-09: signed for both arms of this run
+    paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
+    protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
     K.require_protected_runner()
     K.require_product_vm(artefacts, rootfs)
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
         archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(run).parent / "slices"),
-        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image,
+        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image, protocol=protocol,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         baseline_python="python3",
         plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
-                                                         "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
+                                                         "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget, protocol=protocol)},
         policy_bundle=(owner_trust, owner_bundle), policy_activation=activation, protocol=protocol,
         baseline_owner=baseline_owner(protocol, register, producer),
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,

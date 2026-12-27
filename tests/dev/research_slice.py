@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -195,7 +195,8 @@ class Baseline:
         out += [] if v.ok else [f"the baseline's reservation: {v.code}: {v.reason}"]
         if self.owner is None:
             return [*out, "the baseline has no evaluation protocol and no data admission signed by the owner"]
-        out += self.owner.protocol.problems(self.controls.ledger_run, self.owner.trust)
+        out += self.owner.protocol.problems(self.owner.trust, run=replace(self.owner.protocol.run, reservation=self.controls.ledger_run,
+                                                                              budget_usd=budget))
         out += [] if self.owners else ["no active owner in the governance register: nobody can admit the baseline's data"]
         st = self.protection
         if st is None or not st.as_report()["holds"]:
@@ -236,7 +237,8 @@ class Baseline:
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
         for _name, broker in self._brokers():               # kept with the paid result, never a reason to lose it: broker_problems reads it
             try:
-                books = broker.report(float(out["spend"]["model_usd"]))
+                books = broker.report({"calls": out["spend"]["calls"], "upper_usd": out["spend"]["model_usd"],
+                                       "uncertain_usd": out["spend"]["uncertain_usd"]})
             except Exception as e:  # noqa: BLE001 - the answer is missing, and that is what the result says
                 books = {"agrees": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
             out = {**out, "broker": books}

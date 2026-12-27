@@ -118,7 +118,7 @@ from asmh.evals.arm_guest import _DIR_OPEN, _LEAF, IsolationRefused, WorkspaceFi
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS, require_separated_grader
 from asmh.core.api import bounded
-from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
+from asmh.security.api import (RESERVATION_BENCHMARK, USAGE_TRANSPORT_ERROR, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,
                                transport_paid)
@@ -1125,6 +1125,9 @@ class ArmRunner:
             commit = grading = None                     # an infrastructure failure carries no grading
         spend = {"model_usd": round(t.spent, 6), "calls": sum(len(s["model_calls"]) for s in t.sessions),
                  "refused_calls": sum(1 for s in t.sessions for m in s["model_calls"] if m["status"] != 200),
+                 # the part that was booked at the highest price because nobody here knows how the call ended
+                 "uncertain_usd": round(sum(m["charged_usd"] for s in t.sessions for m in s["model_calls"]
+                                            if m.get("usage_status") == USAGE_TRANSPORT_ERROR), 6),
                  "sessions": {s["key"]: s["spent_usd"] for s in t.sessions}}
         budget_rule = spend_problems(mechanism.kind, t.spent, spec.budget_usd, spec.reference_budget_usd)
         if end:
@@ -1327,6 +1330,7 @@ class ArmRunner:
                 rec["model_calls"].append({"status": r.status, "model": r.model, "reserved_usd": r.reserved_usd,
                                            "charged_usd": r.charged_usd, "input_tokens": r.input_tokens,
                                            "output_tokens": r.output_tokens, "usage_reported": r.usage_reported,
+                                           "usage_status": r.usage_status,
                                            "refused": r.refused})
             if status != 200:
                 own_budget = _own_budget_refusal(status, rbody, gw.gateway.records[n0:])

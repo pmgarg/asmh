@@ -27,7 +27,7 @@ from pathlib import Path
 from asmh.verify.explorer_job import ExplorationJob, ModelPolicy, job_inputs
 from asmh.verify.product_runtime import ProductSandbox, run_lifecycle
 from tests.dev.kvm_real_model_trial import MODEL_ID
-from tests.dev.owner_paid_tool import require_owner
+from tests.dev.owner_paid_tool import owner_signed_run
 from tests.dev.paid_gateway import paid_gateway
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,10 +39,11 @@ MAX_CALLS_PER_RUN = 12
 
 
 def test_model_policy_explores_the_real_product_within_budget(tmp_path):
-    require_owner("kvm_explorer_model_run", os.environ["ASMH_LEDGER_RUN"])       # owner decisions 4 and 21: the protocol and the data, signed for it
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
-    with paid_gateway(os.environ["ASMH_LEDGER_RUN"], budget) as gw:
+    # owner decisions 4 and 21: the protocol and the data, signed for exactly this run
+    protocol, _signed = owner_signed_run("kvm_explorer_model_run", os.environ["ASMH_LEDGER_RUN"], budget_usd=budget, model=MODEL_ID)
+    with paid_gateway(protocol) as gw:
         report = explore(gw, budget, tmp_path)
     assert report["model_calls"] > 0, report
     assert report["charged_usd"] <= budget, report["charged_usd"]

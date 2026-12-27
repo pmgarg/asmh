@@ -15,8 +15,8 @@
 What it trusts: root and the two service users of this host (deployment file, services' code, register, books), the trust policy of the
 approved-policy register, GitHub's record of the sandbox workflow, and for the qualification the protected governance ref. What it does not
 separate: the trial's process is the control plane and holds the controller's certificate while it runs. Another program of the runner's
-account cannot use that session, but can open one of its own when none is held; its signatures are then in the signer's count and not in the
-trial's, and the evidence is not accepted (:func:`evidence_problems`)."""
+account cannot use that session, but can open one of its own when none is held; its signatures then count for a session that is not the
+trial's, and the evidence is not accepted (:func:`evidence_problems`), unless that program also writes its session into the trial's state."""
 from __future__ import annotations
 
 import json
@@ -24,18 +24,22 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, workdirs
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, workdirs
+from asmh.evals.api import write_text_atomic
 
 ROOT = Path(__file__).resolve().parents[2]
 TRUST_FILE = ROOT / "governance" / "policies" / "asmh-trust-policy-v3.json"
 CONTROLLER, LIFECYCLE = "asmh-verification-controller", "asmh-lifecycle-manager"
 DEPLOYED, TEST_KEYS = "DEPLOYED_SIGNER", "TEST_KEYS:labelled-development-run"
 BOUNDARY_TESTS = ("tests/dev/test_signer_deploy.py", "tests/dev/test_egress_proxy.py", "tests/dev/test_zones.py")
+REOPEN_S = 30.0                                  # how long a service that was started again may take until it answers
+SESSIONS = "zone-sessions.json"                  # in the trial's state directory
 REPOSITORY, SANDBOX_WORKFLOW = "pmgarg/asmh", ".github/workflows/kvm-role-sandbox.yml"
 
 
@@ -62,17 +66,84 @@ def operations_project() -> str:
     return doc[D.OPERATIONS_PROJECT]
 
 
+class SessionList:
+    """The sessions that were this trial's own, over all its generations: written before a session is used, so a killed generation's count
+    too (V-XA-02, 03). It lies in the trial's state, which this account writes. The services count by session, so an entry left out or
+    lost makes the trial refused; one added by a program of this account would hide what that program had signed (CR-0093)."""
+
+    _one_writer = threading.Lock()                                        # one file for both services
+
+    def __init__(self, path: Path | None, service: str):
+        self.path, self.service, self.ids = path, service, []
+        self.ids = self._read().get(service, [])
+
+    def _read(self) -> dict[str, list[str]]:
+        return json.loads(self.path.read_text()) if self.path is not None and self.path.exists() else {}
+
+    def add(self, session: str) -> None:
+        with self._one_writer:
+            self.ids = [*self.ids, session]
+            if self.path is not None:
+                write_text_atomic(self.path, json.dumps({**self._read(), self.service: self.ids}, sort_keys=True))
+
+
+class _Zone:
+    """A session that is opened again when the service was started again meanwhile."""
+    _open: Callable[[], Any]
+
+    def __init__(self, service: str, sessions: Path | None):
+        self.mine, self._opening = SessionList(sessions, service), threading.RLock()
+        self._take(self._open())
+
+    def _take(self, session: Any) -> None:
+        self.session = session
+        self.mine.add(session.answer["session"])
+
+    def renewed(self, stale: Any) -> Any:
+        """The session that counts now: `stale` itself while its service still answers in it."""
+        with self._opening:
+            if self.session is stale:
+                try:
+                    stale.status()
+                except (AsmhError, OSError):
+                    stale.close()
+                    until = time.monotonic() + REOPEN_S
+                    while True:
+                        try:
+                            self._take(self._open())
+                            break
+                        except Unavailable:                               # it is still starting
+                            if time.monotonic() > until:
+                                raise
+                            time.sleep(0.5)
+            return self.session
+
+    def status(self) -> dict[str, Any]:
+        try:
+            return self.session.status()
+        except Unavailable:
+            return self.renewed(self.session).status()
+
+    def close(self) -> None:
+        self.session.close()
+
+
 class _Clients:
     """The two client certificates as the one signer the plane's parts ask by identity; every other identity is refused. Counts what the
     trial's project had signed here."""
 
-    def __init__(self, clients: Mapping[str, Any]):
-        self.clients, self.made, self._lock = dict(clients), 0, threading.Lock()
+    def __init__(self, zone: "SignerZone"):
+        self._zone, self.clients, self.made, self._lock = zone, {}, 0, threading.Lock()
 
     def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
         if identity not in self.clients:
             raise PolicyDenied(f"this trial holds no signer client of {identity!r}")
-        envelope = self.clients[identity].sign(identity, payload, payload_type)
+        session = self._zone.session
+        try:
+            envelope = self.clients[identity].sign(identity, payload, payload_type)
+        except (Unavailable, OSError):                                    # asked again once: a signature whose answer was lost harms nothing
+            self._zone.renewed(session)
+            envelope = self.clients[identity].sign(identity, payload, payload_type)
         if identity == CONTROLLER:
             with self._lock:
                 self.made += 1
@@ -82,65 +153,82 @@ class _Clients:
         return self.clients[CONTROLLER].public_keys()
 
 
-class SignerZone:
-    """One trial's session with the signer service. `signed_before`: the signatures its earlier generations left behind. The session ends
-    with this process, also when this process is killed."""
+class SignerZone(_Zone):
+    """One trial's session with the signer service. `sessions`: the file with the trial's own sessions of all generations. The session
+    ends with this process, also when this process is killed."""
 
-    def __init__(self, *, project: str, operations: str, signed_before: int = 0):
-        from asmh.security import zones
+    def __init__(self, *, project: str, operations: str, sessions: Path | None = None):
         from asmh.security.api import LiveKeyRegister
-        from asmh.security.project_signer import RemoteSigner
         from asmh.security.signer import verified_trust_policy
-        from asmh.thread.api import EvidenceProducer, EvidenceVerifier, register_file
+        from asmh.thread.api import EvidenceProducer, EvidenceVerifier
         policy = verified_trust_policy(json.loads(TRUST_FILE.read_text(encoding="utf-8")))
-        self.project, self.before = project, signed_before
-        self.session = zones.ServiceSession("signer", {"project": project, "lifecycle": [operations, project]},
-                                            doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
-        try:
-            a = self.session.answer
-            records = register_file(a["register"])
-            clients = {who: RemoteSigner(tuple(a["address"]), credential=zones.Credential(a["ca_pem"], c["cert"], c["key"]),
-                                         server_name=a["server_name"], identity=who, project_id=pid, register=records)
-                       for who, pid in ((CONTROLLER, project), (LIFECYCLE, None)) for c in (a["clients"][who],)}
-        except BaseException:
-            self.close()
-            raise
-        self.signer = _Clients(clients)
+        self.project, self.operations, self.signer = project, operations, _Clients(self)
+        super().__init__("signer", sessions)
         self.producer = EvidenceProducer(self.signer)
-        self.verifier = EvidenceVerifier(policy, LiveKeyRegister(records), security_approvers=(), require_project_keys=True)
-        self.records = records
+        self.verifier = EvidenceVerifier(policy, LiveKeyRegister(self.records), security_approvers=(), require_project_keys=True)
 
-    def close(self) -> None:
-        self.session.close()
+    def _open(self) -> Any:
+        from asmh.security import zones
+        return zones.ServiceSession("signer", {"project": self.project, "lifecycle": [self.operations, self.project]},
+                                    doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
+
+    def _take(self, session: Any) -> None:
+        from asmh.thread.api import register_file
+        try:
+            super()._take(session)
+            self.records = register_file(session.answer["register"])
+            self.signer.clients = {CONTROLLER: _signer_client(session.answer, CONTROLLER, self.project, self.records),
+                                   LIFECYCLE: _signer_client(session.answer, LIFECYCLE, None, self.records)}
+        except BaseException:
+            session.close()
+            raise
 
     def report(self) -> dict:
-        """The keys that signed for this trial's project by the service's own count, and whether that is what the trial asked for."""
-        signed = self.session.status()["signed"]
-        total = sum(signed.values())
+        """The keys that signed for this trial's project by the service's own count, and whether that is what the trial asked for: every
+        signature of the project, whoever asked for it, was made in one of the trial's own sessions."""
+        signed = self.status()["signed"]
+        own = sum(n for s in self.mine.ids for who, n in signed.get(s, {}).items() if who.startswith(f"{CONTROLLER}@"))
+        foreign = {s: n for s, n in signed.items() if s not in self.mine.ids}
         return {**signing_report(self.records(), DEPLOYED), "project_id": self.project, "service_uid": self.session.uid, "signed": signed,
-                "signatures": {"before": self.before, "made": self.signer.made, "total": total,
-                               "not_by_this_trial": total - self.before - self.signer.made}}
+                "signatures": {"made": self.signer.made, "in_own_sessions": own, "own_sessions": list(self.mine.ids),
+                               "not_by_this_trial": sum(sum(n.values()) for n in foreign.values())}}
 
 
-class Broker:
+def _signer_client(answer: Mapping[str, Any], who: str, project: str | None, records: Any) -> Any:
+    from asmh.security import zones
+    from asmh.security.project_signer import RemoteSigner
+    c = answer["clients"][who]
+    return RemoteSigner(tuple(answer["address"]), credential=zones.Credential(answer["ca_pem"], c["cert"], c["key"]),
+                        server_name=answer["server_name"], identity=who, project_id=project, register=records)
+
+
+class Broker(_Zone):
     """One trial's session with the broker service: `transport` takes the place of the provider's connection."""
 
-    def __init__(self, *, reservation: str, budget_usd: float, prices: Mapping[str, Any]):
+    def __init__(self, *, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None,
+                 sessions: Path | None = None):
+        from asmh.security.broker_zone import BrokerTransport
+        self._ask = dict(reservation=reservation, budget_usd=budget_usd, prices=prices, protocol_review=protocol_review)
+        super().__init__("broker", sessions)
+        self.transport = BrokerTransport(self.session, reopen=self.renewed)
+
+    def _open(self) -> Any:
         from asmh.security import zones
-        from asmh.security.broker_zone import BrokerTransport, open_broker
-        self.session = open_broker(zones.deployment(zones.DEPLOYMENT), reservation=reservation, budget_usd=budget_usd, prices=prices,
-                                   checkout=ROOT)
-        self.transport = BrokerTransport(self.session)
+        from asmh.security.broker_zone import open_broker
+        return open_broker(zones.deployment(zones.DEPLOYMENT), checkout=ROOT, **self._ask)
 
-    def close(self) -> None:
-        self.session.close()
-
-    def report(self, charged_usd: float) -> dict:
-        """The broker's books of this generation beside the trial's own (`charged_usd`)."""
-        s = self.session.status()
-        spent = s["spent_usd"] - s["before_usd"]
-        return {"service_uid": self.session.uid, "calls": s["calls"], "spent_usd": round(spent, 6), "before_usd": round(s["before_usd"], 6),
-                "agrees": abs(spent - charged_usd) < 5e-6 * max(1, s["calls"])}
+    def report(self, booked: Mapping[str, Any]) -> dict:
+        """The broker's books of the whole trial beside the trial's own (`booked`: tests/dev/trial_accounting.provider_total). They agree
+        when nothing was spent outside the trial's sessions and the broker's figure lies between what the trial booked and that without
+        its calls of unknown end, which it books at their highest price while the broker may have seen what they really cost (V-XA-07)."""
+        s = self.status()
+        spent = s["spent_by_session"]
+        own = sum(spent.get(i, 0.0) for i in self.mine.ids)
+        foreign = sum(spent.values()) - own
+        upper, unsure, eps = booked["upper_usd"], booked["uncertain_usd"], 5e-6 * max(1, booked["calls"])
+        return {"service_uid": self.session.uid, "calls": s["calls"], "own_sessions": list(self.mine.ids), "spent_usd": round(own, 6),
+                "not_by_this_trial_usd": round(foreign, 6), "booked_usd": round(upper, 6), "uncertain_usd": round(unsure, 6),
+                "agrees": foreign < eps and upper - unsure - eps <= own <= upper + eps}
 
 
 def zones_deployed() -> bool:
@@ -155,19 +243,45 @@ def provider_key_places() -> list[str]:
     return sorted(files) + [f"${n}" for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if os.environ.get(n)]
 
 
-def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, Any]) -> dict:
+def _signer_answers(session: Any, project: str) -> None:
+    """One request over the real connection, which the signer must refuse: address, certificates and service work (V-XA-01)."""
+    try:
+        _signer_client(session.answer, LIFECYCLE, project, None).sign(LIFECYCLE, b"{}", "application/vnd.asmh.look")
+    except (PolicyDenied, ValidationError):
+        return
+    raise PolicyDenied("the signer service signed what is no evidence record")
+
+
+def _broker_answers(session: Any) -> None:
+    import http.client
+
+    from asmh.security.zones import Credential
+    a = session.answer
+    conn = http.client.HTTPSConnection(*a["address"], timeout=30, context=Credential(a["ca_pem"], a["client"]["cert"], a["client"]["key"]).context)
+    try:
+        conn.request("GET", "/")
+        if conn.getresponse().status != 501:                              # it takes POST only
+            raise PolicyDenied("the broker service answers a GET")
+    finally:
+        conn.close()
+
+
+def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol_review: Mapping[str, Any] | None) -> dict:
     """USD 0, before a protected trial opens: signer and broker run this checkout's code under users of their own, this account cannot
-    reach their keys or become root without a password, holds no provider key itself, and the broker would take these prices and budget."""
+    reach their keys, has none of the known ways to root and holds no provider key itself; the broker would take these prices, this
+    budget and the owner's protocol, and has the rest of the budget left; and both answer over their real connections."""
     from asmh.security import zones
-    from asmh.security.broker_zone import LOOK, open_broker
+    from asmh.security.broker_zone import open_broker
     problems = zones.separation_problems(zones.DEPLOYMENT, checkout=ROOT)
     problems += [f"this account still holds a provider key ({p}): only the broker keeps it" for p in provider_key_places()]
     uids: dict[str, int] = {}
     if not problems:
-        doc = zones.deployment(zones.DEPLOYMENT)
-        for name, ask in (("signer", lambda: zones.ServiceSession("signer", {"project": None, "lifecycle": [operations_project()]}, doc=doc,
-                                                                  checkout=ROOT)),
-                          ("broker", lambda: open_broker(doc, reservation=LOOK, budget_usd=budget_usd, prices=prices, checkout=ROOT))):
+        doc, operations = zones.deployment(zones.DEPLOYMENT), operations_project()
+        for name, ask, answers in (
+                ("signer", lambda: zones.ServiceSession("signer", {"project": None, "lifecycle": [operations]}, doc=doc, checkout=ROOT),
+                 lambda s: _signer_answers(s, operations)),
+                ("broker", lambda: open_broker(doc, reservation=reservation, budget_usd=budget_usd, prices=prices,
+                                               protocol_review=protocol_review, look=True, checkout=ROOT), _broker_answers)):
             try:
                 session = ask()
             except AsmhError as e:
@@ -176,6 +290,10 @@ def require_zones(*, reservation: str, budget_usd: float, prices: Mapping[str, A
             uids[name] = session.uid
             if name == "broker" and not session.answer["upstream"]:
                 problems.append("the broker service does not speak with the provider: a stand-in answers")
+            try:
+                answers(session)
+            except (AsmhError, OSError) as e:
+                problems.append(f"the {name} service opens a session but does not serve it: {type(e).__name__}: {e}")
             session.close()
     out = {"problems": problems, "trial_uid": os.geteuid(), "service_uids": uids}
     print(f"SEPARATION OF SIGNER AND BROKER ({reservation}): {json.dumps(out, sort_keys=True)}", flush=True)
@@ -210,10 +328,11 @@ def _github(url: str) -> Any:
         return json.loads(r.read(20_000_000))
 
 
-def protected_prechecks(*, reservation: str, budget_usd: float, prices: Mapping[str, Any]) -> dict:
+def protected_prechecks(*, reservation: str, budget_usd: float, prices: Mapping[str, Any], protocol: Any) -> dict:
     """Everything of decision 12 that is asked before a protected trial opens, cheapest first; for the trial's report."""
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
-    return {"separation": require_zones(reservation=reservation, budget_usd=budget_usd, prices=prices),
+    return {"separation": require_zones(reservation=reservation, budget_usd=budget_usd, prices=prices,
+                                        protocol_review=getattr(protocol, "record", None)),
             "sandbox_proof": require_sandbox_proof(commit), "security_boundaries": demonstrate_boundaries()}
 
 
@@ -231,7 +350,8 @@ def evidence_problems(report: Mapping) -> list[str]:
     keys = {(k["identity"], k["project_id"]) for k in signing.get("keys") or () if k.get("status") == "ACTIVE"}
     if signing.get("mode") != DEPLOYED or (CONTROLLER, signing.get("project_id")) not in keys:
         out.append(f"the evidence was not signed by the deployed signer with a key of this project ({signing.get('mode')})")
-    if signing.get("mode") == DEPLOYED and (signing.get("signatures") or {}).get("not_by_this_trial") != 0:
+    count = signing.get("signatures") or {}
+    if signing.get("mode") == DEPLOYED and (count.get("not_by_this_trial") != 0 or not count.get("made", 1) <= count.get("in_own_sessions", 0)):
         out.append(f"the signer's count for this project is not what the trial asked it to sign ({signing.get('signatures')})")
     if (report.get("separation") or {}).get("problems") != []:
         out.append("signer and broker were not shown to be separated from the trial's account")

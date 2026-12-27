@@ -25,6 +25,7 @@ from asmh.arch.design_content import field_problems, fits, names_of, role_of, sa
 from asmh.arch.design_facts import MAX_TEXT, reading, told
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.sched.phase2_gates import GateControl
+from tests.dev.test_owner_protocol import candidate  # noqa: F401 (autouse)
 from tests.dev.design_eval_formulas import RIGHT_FORMULAS, WRONG_FORMULAS
 from tests.dev.design_eval_phrases import RIGHT as RIGHT_PHRASES, WRONG as WRONG_PHRASES
 from tests.dev.design_eval_scripts import RIGHT, Scripted
@@ -592,19 +593,18 @@ def _paid(scope="reservation:eval-1", signer=None):
     from asmh.evals.protocol import verify_protocol_review
     from tests.dev.owner_protocol import OwnerProtocol
     from tests.dev.owner_signing import owner_key, owner_register
-    from tests.dev.test_owner_protocol import protocol_record
+    from tests.dev.test_owner_protocol import paid, protocol_record
     key = signer or owner_key()
-    return OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=(scope,), key=key), owner_register(key[0])), "test")
+    return OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=(scope,), key=key), owner_register(key[0])), "test",
+                         paid("reservation:eval-1"))
 
-
-PAID = {"budget": 5.0, "reservation": "reservation:eval-1-resume-1"}
 
 
 def test_the_owner_admits_exactly_this_set_before_a_model_sees_it(tmp_path, monkeypatch):
     from tests.dev import design_eval_model as DM
     from tests.dev.owner_signing import owner_key, owner_register
     asked = _owner_signs(monkeypatch, owner_key("synthetic-owner"), owner_key())
-    project = DM.owner_admits(PAID, _paid(), owner_register(), tmp_path / "state", 60.0)
+    project = DM.owner_admits(_paid(), owner_register(), tmp_path / "state", 60.0)
     assert len(asked) == 2                                                                 # another key's answer admitted nothing
     said = json.dumps(asked[-1])
     assert load_set(SET)["digest"] in said and project in said
@@ -620,7 +620,7 @@ def test_a_paid_evaluation_without_the_owners_word_for_it_asks_for_nothing(tmp_p
     from tests.dev.owner_signing import owner_key, owner_register
     asked, trust = _owner_signs(monkeypatch), owner_register({**owner_key()[0], **holder})
     with pytest.raises(PolicyDenied, match=f"{why}.*nothing was sent"):
-        DM.owner_admits(PAID, _paid(scope, signer and owner_key(signer)), trust, tmp_path / "state", 0.0)
+        DM.owner_admits(_paid(scope, signer and owner_key(signer)), trust, tmp_path / "state", 0.0)
     assert asked == [] and not (tmp_path / "state/data-admission").exists()
 
 
@@ -629,7 +629,7 @@ def test_without_the_owners_answer_the_paid_evaluation_ends_before_its_first_cal
     from tests.dev import design_eval_model as DM
     from tests.dev.owner_signing import owner_register
     with pytest.raises(Unavailable, match="no valid signed data admission"):
-        DM.owner_admits(PAID, _paid(), owner_register(), tmp_path / "state", 0.0)
+        DM.owner_admits(_paid(), owner_register(), tmp_path / "state", 0.0)
 
 
 def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
@@ -639,7 +639,7 @@ def test_every_paid_evaluation_driver_asks_the_owner_before_it_sends():
     from tests.dev import kvm_explorer_model_run as E
     from tests.dev import research_level1_run as L
     text = inspect.getsource(DM.test_the_set_with_the_configured_model)
-    order = [text.index(x) for x in ("owner_signed_protocol(K.", "require_protected_runner()", "owner_admits(", "evaluate(")]
+    order = [text.index(x) for x in ("owner_signed_protocol(PaidRun(K.", "require_protected_runner()", "owner_admits(", "evaluate(")]
     assert order == sorted(order)
     for mod in (E, L):
-        assert f"require_owner(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"])" in inspect.getsource(mod)
+        assert f"owner_signed_run(\"{mod.__name__.rsplit('.')[-1]}\", os.environ[\"ASMH_LEDGER_RUN\"], budget_usd=" in inspect.getsource(mod)

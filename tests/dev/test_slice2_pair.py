@@ -65,7 +65,8 @@ def test_the_development_grader_tells_a_solution_from_the_start_tree_and_from_a_
 
 # --------------------------------------------------------------------------------- arm F on the running plane, scripted
 SPEC = [  # title, request parts, given, when, then, (argument, expected), prohibitions
-    ("ASCII text", ("S1.a", "S2.a", "S4.a"), "the installed library simdjson", 'simdjson::is_ascii is called with "plain"', "it returns true",
+    ("ASCII text", ("S1.a", "S2.a", "S4.a"), "the installed library simdjson", 'simdjson::is_ascii is called with "plain", where every byte is below 128',
+     "it returns true",
      ("plain", True), ()),
     ("Text with another byte", ("S3.a",), "the installed library simdjson",
      'simdjson::is_ascii is called with "caf\u00e9" in UTF-8, where not every byte is below 128', "it returns false", ("caf\u00e9", False), ()),
@@ -167,6 +168,7 @@ def test_the_baseline_arm_builds_and_solves_the_same_task_in_its_own_sandbox(tmp
     base = S.Baseline(tmp_path / "b", (policy_trust, signed_base), controls, "python3", P.case("S2-T2-compatible-api-extension"))
     try:
         assert base.problems(5.0) == []                    # scripted: nothing to spend
+        base.admit()
         arm = base.run(5.0)
         (s,) = arm["sessions"]
         with base.store.read() as u:
