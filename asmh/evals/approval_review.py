@@ -55,12 +55,23 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
                                       "NOT_A_DEFECT": ("reason", "basis")},
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
-# needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
-SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
-                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP", "OWNER_DENIED_QUESTION",      # the last two: the owner's no was the answer
-                           "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
-# no item of the signing round: the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083)
-STATED_BY_API = frozenset({"INTENT_MISMATCH", "OWNER_CHANGE_REFUSED", "OWNER_CHANGE_REVIEW_LAPSED"})
+# every kind of a person's work that is no open approval -> how it is answered in the signing round: the item of tools/owner_round.py; or
+# ENDS: only a change of the project itself answers it (the requirement change path), never a decision about a packet;
+# API: no item of the round, the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083);
+# LATER: nobody's work, the run goes on when it can be read again. A kind that is not here is named at once: nobody waits for it in silence.
+NEED_ROUTES = {
+    "STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest",
+    "QA_REPLACEMENT": "qa-replacement", "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket", "UNCERTAIN_CHARGE": "unclear-charge",
+    "TASK_BUDGET": "task-budget", "STAGE_WORK_REFUSED": "approval-review",          # with the ESCALATION of its task, which it explains
+    "OWNER_DENIED_ESCALATION": "approval-review",                                   # as DENIED_ESCALATION, a question of Statements.questions
+    "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS", "RESEARCH_SOURCE_DENIED": "ENDS",
+    "REQUIREMENT_REVIEW_REVOKED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",      # the last two: the owner's no was the answer
+    "REFUSED_CONSTRAINT": "ENDS",                                                   # SW3-05: no agent writes requirements any more
+    "INTENT_MISMATCH": "API", "OWNER_CHANGE_REFUSED": "API", "OWNER_CHANGE_REVIEW_LAPSED": "API",
+    "PROJECT_ON_HOLD": "API",                                                       # V-ZAE-05: whoever holds it releases it (K4 release-hold)
+    "QA_SIGNER_REGISTER": "LATER", "NEED_UNREADABLE": "LATER"}
+SCOPE_CHANGES = frozenset(k for k, way in NEED_ROUTES.items() if way == "ENDS")
+STATED_BY_API = frozenset(k for k, way in NEED_ROUTES.items() if way == "API")
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
@@ -321,7 +332,7 @@ class RunnerApprovalReviewer:
         does not wait for these."""
         if item.get("kind") in SCOPE_CHANGES:
             return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
-        if item.get("kind") in STATED_BY_API:
+        if item.get("kind") in STATED_BY_API or "approval" not in item and item.get("kind") not in NEED_ROUTES:
             return f"{item['kind']}: {item.get('action')}. The signing round has no item for this; the run is resumed after it"
         if item.get("kind") == "STAGE_WORK_REFUSED":           # it only tells what the task's escalation is about: answered with that one
             with self.p.store.read() as u:

@@ -141,18 +141,28 @@ class LapsedQuestions:
             out = self._refused_questions(view, project_id)
             for a in view.projections("approval"):
                 s = a.data.get("subject") or {}
-                where = WAITING_STATES.get(("ESCALATION", s.get("type")))
-                if a.state != "DENIED" or a.data.get("kind") != "ESCALATION" or where is None \
+                if a.state != "DENIED" or a.data.get("kind") != "ESCALATION" or ("ESCALATION", s.get("type")) not in WAITING_STATES \
                         or a.data.get("project_id") != project_id:
                     continue
                 p = view.projection(s["type"], s["id"])
-                if p is None or p.state not in where or self.guards.current_digest(view, (s["type"], s["id"])) != \
-                        a.data.get("binds_digest"):
+                if p is None or not self._refuses(view, a, p, s):
                     continue
                 out.append({"kind": "OWNER_DENIED_STOP", s["type"]: s["id"], "state": p.state, "escalation": a.entity_id,
                             "reason": p.data.get("suspension_reason") or p.data.get("last_failure_class"),
                             "action": "the owner resumes, reopens or cancels it, or changes the requirement"})
         return sorted(out, key=lambda x: x["escalation"])
+
+    def _refuses(self, view: Any, a: Any, p: Any, s: Mapping[str, Any]) -> bool:
+        """This DENIED escalation is the owner's no to the stop its subject has now."""
+        return p.state in WAITING_STATES[("ESCALATION", s["type"])] and \
+            self.guards.current_digest(view, (s["type"], s["id"])) == a.data.get("binds_digest")
+
+    def refused_stop(self, view: Any, stype: str, sid: str) -> str | None:
+        """The owner's no to going on with this stopped task or intent, or None: the same rule as `refused_stops`, for one subject."""
+        p = view.projection(stype, sid)
+        return next((a.entity_id for a in view.projections("approval") if a.state == "DENIED" and a.data.get("kind") == "ESCALATION"
+                     and [(a.data.get("subject") or {}).get(k) for k in ("type", "id")] == [stype, sid] and p is not None
+                     and self._refuses(view, a, p, a.data["subject"])), None)
 
     def _refused_questions(self, view: Any, project_id: str) -> list[dict[str, Any]]:
         """V-RD-02: DENIED answers about the CURRENT content (``ANSWERED_NO``) that nothing open or in force replaced and

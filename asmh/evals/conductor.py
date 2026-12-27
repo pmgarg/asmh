@@ -197,7 +197,7 @@ class TrialRecord:
     audit: dict | None = None
     # CR-0024 amendment 1: tests the owner accepted although a question about them was open: {test, criterion, approval, person, questions}
     accepted_questions: list[dict] = field(default_factory=list)
-    # phase 2: research experiments that ended without a result, with the reason: {task, experiments, why}
+    # phase 2: research experiments that ended without a result, with the reason: {research, task, experiments, why}
     experiments_left_out: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
@@ -788,12 +788,9 @@ class Conductor:
         return [{"test": tests[i], "review": i, **d["accepted_questions"]} for i, d in sorted(rows)]
 
     def experiments_left_out(self) -> list[dict]:
-        """The research experiments the control plane ended without a result (asmh.sched.experiments), so that nobody takes them for done."""
-        with self.cp.store.read() as u:
-            rows = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
-                    and t.data.get("research_of") and t.state == "CANCELLED"]
-        return [{"task": t.entity_id, "experiments": thaw(t.data.get("experiment_subtasks") or []), "why": t.data.get("cancel_reason")}
-                for t in sorted(rows, key=lambda t: t.entity_id)]
+        """The planned research experiments that gave no result (asmh.sched.experiments), so that nobody takes them for done."""
+        research = getattr(self.cp, "phase2_research", None)
+        return research.experiments_left_out(self.project_id) if research is not None else []
 
     def _end_outage(self, rec: TrialRecord) -> TrialRecord:
         """Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which would

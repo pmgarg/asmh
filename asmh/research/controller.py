@@ -709,7 +709,8 @@ class ResearchController:
         exp = S.experiment_digest(rep)
         for r in self._list(SPIKE, project_id):
             if r.data.get("experiment_digest") == exp and r.data.get("status") != "REPLAY_FAILED" \
-                    and (r.data.get("task_id"), r.data["report"].get("subtask_id")) != (task_id, rep.get("subtask_id")):
+                    and (r.data.get("task_id"), r.data["report"].get("subtask_id")) != (task_id, rep.get("subtask_id")) \
+                    and self._asks_now(project_id, str(r.data.get("task_id"))):       # V-ZAE-03: not of a plan that another task replaced
                 raise ValidationError("SR-16: this experiment already backs another SPIKE subtask; one experiment cannot "
                                       "answer two subtasks (RV10-H07-a)")
         sid = new_id("art")
@@ -719,6 +720,12 @@ class ResearchController:
         c["spikes"] = list(c["spikes"]) + [sid]
         self._put_control(project_id, task_id, c, f"spike:{idempotency_key}")
         return rec
+
+    def _asks_now(self, project_id: str, task_id: str) -> bool:
+        """No other task asks the question of this research task again."""
+        from asmh.research.proposals import repeated_by
+        with self.engine.store.read() as u:
+            return repeated_by(ReadView(u), project_id, task_id) == task_id
 
     def _run_lost(self, report: Mapping) -> bool:
         with self.engine.store.read() as u:
@@ -753,6 +760,10 @@ class ResearchController:
         c = self.control(project_id, task_id)
         c["flags"] = dict(c["flags"], **{flag: True})
         self._put_control(project_id, task_id, c, f"flag:{flag}:{idempotency_key}")
+
+    def experiments_planned(self, task_id: str) -> list[dict[str, Any]]:
+        """The SPIKE and REPRODUCTION subtasks of the committed plan."""
+        return [x for x in (self.plan(task_id) or {}).get("subtasks") or [] if x.get("type") in ("SPIKE", "REPRODUCTION")]
 
     def ready_experiments(self, project_id: str, task_id: str) -> list[str]:
         """The SPIKE and REPRODUCTION subtasks of the committed plan that may run now (SR-09, C09.8 Eq. 3): PENDING, and every
