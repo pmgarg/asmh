@@ -635,8 +635,12 @@ def expert_reviewed_research(p):
         rec = DS.put_artifact(p.eng, DS.RESEARCH_PLAN, plan, project_id=p.prj, actor=DESIGNER,
                               idempotency_key=new_id("evt"))
     else:                                        # phase 2 (C09): the plan of the project's research task
-        rec = p.cp.research.commit_plan_update(project_id=p.prj, task_id=p.task_of("RESEARCH").entity_id, run_id="expert",
+        res = p.task_of("RESEARCH")
+        rec = p.cp.research.commit_plan_update(project_id=p.prj, task_id=res.entity_id, run_id="expert",
                                                plan=plan, actor=DESIGNER, idempotency_key=new_id("evt"))
+        with p.store.transaction() as u:         # the expert's work ends the task: a REVIEW counts only then (FR-RS-11)
+            p.eng._write_entity(u, Command("task", res.entity_id, "", res.version, SVC, "", p.prj), "task", res.entity_id, "SUCCEEDED",
+                                {**thaw(res.data), "project_id": p.prj}, res.version, causation_id=None, note="fixture")
     apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
                               "target": f"artifact/{rec.entity_id}"},
                               binds={"artifact_digests": [DS.content_digest(rec.data)]},

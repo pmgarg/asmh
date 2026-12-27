@@ -20,6 +20,8 @@ def test_happy_path_reaches_sufficient_and_resolves():
     assert w.claims()["CLM-1"]["checked_by"]["method"] == "HUMAN"          # before phase 4 a QA decision applies it
     assert w.ctl.audit_pass(w.prj, w.task)
     assert w.ctl.outcome(w.prj, w.task) == "SUFFICIENT"
+    assert "has not ended (RUNNING)" in w.ctl.resolution(w.prj, w.task)[1]                # a run at work can still find something else
+    w.end()
     assert w.ctl.resolution(w.prj, w.task) == (True, "")
     assert w.ctl.project_resolved(w.prj, [w.task]) == (True, "")
 
@@ -343,6 +345,7 @@ def test_failed_research_blocks_until_risk_acceptance_bound_to_plan():
                           "rationale": "literature search failed"}]
     rec = w.commit(pruned)
     assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+    w.end()
     ok, why = w.ctl.dependency_ok(w.prj, w.task)
     assert not ok and "RISK_ACCEPTANCE" in why
     w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))   # the wrong kind does not resolve
@@ -369,6 +372,7 @@ def test_budget_exhausted_resolves_only_with_risk_acceptance():
     w = World(phase=5)
     rec = w.commit(w.std_plan())
     w.ctl.mark(project_id=w.prj, task_id=w.task, flag="budget_exhausted", idempotency_key="m")
+    w.end("FAILED_TERMINAL")
     assert w.ctl.outcome(w.prj, w.task) == "BUDGET_EXHAUSTED"
     assert not w.ctl.resolution(w.prj, w.task)[0]
     w.approvals.grant("RISK_ACCEPTANCE", rec.entity_id, R.plan_record_digest(rec.data))
@@ -405,6 +409,7 @@ def test_level1_research_evidence_with_sources():
     assert ev["level"] == 1 and ev["outcome"] == "SUFFICIENT" and ev["sources"][0]["credibility"] == "PRIMARY"
     assert ev["sources"][0]["source_type"] == "OFFICIAL_DOCS" and ev["claim_ledger"]["artifact_id"]
     assert w.ctl.level1_linked(w.prj, w.task) and w.approvals.rows == {}
+    w.end()
     assert w.ctl.resolution(w.prj, w.task) == (True, "") and w.ctl.project_resolved(w.prj, [w.task]) == (True, "")
 
 
@@ -438,6 +443,7 @@ def test_level1_failed_research_resolves_only_with_the_bound_risk_acceptance():
     w = level1(judge=ScriptedJudge(entail={("Serializable isolation prevents lost updates", "lost"): "NEUTRAL"}))
     rec = w.ctl.resolution_subject(w.prj, w.task)
     assert rec.entity_type == "record:research_evidence" and w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+    w.end()
     w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))
     assert not w.ctl.resolution(w.prj, w.task)[0]
     w.approvals.grant("RISK_ACCEPTANCE", rec.entity_id, R.plan_record_digest(rec.data))
@@ -470,7 +476,7 @@ def test_level1_ended_task_waits_for_its_check_and_ends_when_the_check_does():
 
 
 def test_foreign_project_and_non_research_task_never_resolve():
-    w = level1()
+    w = level1().end()
     assert w.ctl.resolution(w.prj, w.task)[0]
     assert not w.ctl.resolution("prj_other", w.task)[0]
     assert not w.ctl.resolution(w.prj, w.order_job())[0]
@@ -495,6 +501,7 @@ def test_before_phase_5_level2_ends_at_expert_review():
     w = World(phase=2)
     w.happy_path()
     assert w.ctl.outcome(w.prj, w.task) == "EXPERT_REVIEW_REQUIRED"
+    w.end()
     assert not w.ctl.resolution(w.prj, w.task)[0]
     rec = w.ctl._get("research_plan", w.ctl.control(w.prj, w.task)["plan_id"])
     w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))

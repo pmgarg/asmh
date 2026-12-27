@@ -76,6 +76,24 @@ def plan_record_digest(record_data: Mapping) -> str:
     return record_digest({k: v for k, v in thaw(record_data).items() if k != "project_id"})
 
 
+def plan_task(view: Any, plan_id: str) -> str | None:
+    """The research task whose plan this is; None: no plan of this pipeline (a phase 1 plane has none)."""
+    return next((str(p.data.get("task_id")) for p in view.projections(f"record:{CONTROL}") if p.data.get("plan_id") == plan_id), None)
+
+
+def research_found(view: Any, plan_id: str) -> str | None:
+    """V-TCC-02: the digest of what the research of this plan found so far (its claims with the status the independent check gave them, its
+    experiments, its reports); None: nothing yet, or no plan of this pipeline. A person's REVIEW of a plan binds it beside the plan, so a yes
+    never covers evidence that came after it."""
+    c = next((p for p in view.projections(f"record:{CONTROL}") if p.data.get("plan_id") == plan_id), None)
+    if c is None:
+        return None
+    rows = [(CLAIM_LEDGER, c.data.get("ledger_id")), *((SPIKE, x) for x in c.data.get("spikes") or ()),
+            *((REPORT, x) for x in c.data.get("reports") or ())]
+    got = {f"{rt}/{rid}": plan_record_digest(p.data) for rt, rid in rows if rid and (p := view.projection(f"record:{rt}", rid)) is not None}
+    return record_digest(got) if got else None
+
+
 def subtask_subject(plan_id: str, subtask_id: str) -> str:
     """Approval subject of one subtask's waiver (structural fix type 4: the approval names THIS subtask)."""
     return f"{plan_id}#{subtask_id}"
@@ -89,7 +107,8 @@ class ResearchController:
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
                  selected_level: Callable[[Any, str, str], int | None] | None = None,
-                 report_body: Callable[[str, str], bytes | None] | None = None):
+                 report_body: Callable[[str, str], bytes | None] | None = None,
+                 experiments_paid: Callable[[str, Any], bool] = lambda _pid, _view: False):
         self.engine, self.approvals = engine, approvals
         # project id -> its curated catalog, read at use (one catalog for every project when given as such)
         self.catalog_of = catalog if callable(catalog) else (lambda _pid: catalog)
@@ -103,6 +122,8 @@ class ResearchController:
         # (run id, digest) -> the report body the run uploaded. With the port, a report without its body is refused: the
         # audit could not read what it audits.
         self.report_body = report_body
+        # (project_id, view or None) -> a budget for experiments is in force: only then does an experiment that has no run yet get one
+        self.experiments_paid = experiments_paid
 
     # ================================================================== store helpers
     _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
@@ -742,6 +763,29 @@ class ResearchController:
                 and j.data[JOB_BINDING].get("ledger_digest") == dg]
         return bool(jobs) and all(j.state in ENDED for j in jobs)
 
+    def open_work(self, project_id: str, task_id: str) -> str | None:
+        """V-TCC-02: why this research can still find something, so that nobody decides about its outcome yet; None: it has ended. An
+        experiment nobody granted a budget for is no such work: it never runs, and the person decides without it."""
+        t = self._task(task_id)
+        if t is None or t.state not in ENDED:
+            return f"research task {task_id} has not ended ({'gone' if t is None else t.state})"
+        if not self._ended(project_id, task_id):
+            return f"the independent check of the claims of research task {task_id} is open"
+        rep = self._latest_report_for_check(project_id, task_id)
+        led, _ = self.ledger(self.control(project_id, task_id)["ledger_id"])
+        if rep is not None and not rep["audited"] and (led or {}).get("claims"):          # without claims no check is ordered
+            jobs = {j.entity_id: j.state in ENDED for j in self._tasks(project_id) if (b := j.data.get(JOB_BINDING) or {}).get("task_id") == task_id
+                    and b.get("report_digest") == rep["report_version_digest"]}
+            waits = any(k.data.get("status") in ("AWAITING_HUMAN", "PENDING_APPLY") and (k.data.get("checker") or {}).get("job_id") in jobs
+                        for k in self._list(CLAIM_CHECK, project_id))
+            if waits or not jobs or not all(jobs.values()):
+                return f"the independent audit of the report of research task {task_id} is open"
+        for x in self._tasks(project_id):
+            if x.data.get(RESEARCH_OF) == task_id and x.state not in ENDED and (
+                    x.data.get("current_run_id") or self.experiments_paid(project_id, self._view)):
+                return f"experiment task {x.entity_id} of research task {task_id} has not ended ({x.state})"
+        return None
+
     def _tasks(self, project_id: str) -> list:
         if self._view is not None:
             return [p for p in self._view.projections("task") if p.data.get("project_id") == project_id]
@@ -798,7 +842,7 @@ class ResearchController:
 
     def resolution(self, project_id: str, task_id: str) -> tuple[bool, str]:
         """FR-RS-11 / P05: the research resolves on SUFFICIENT with a PASSing audit, or with the approval its outcome
-        needs bound to the CURRENT digest of its subject record; SOURCE_UNAVAILABLE never. Level 1 has no plan and
+        needs bound to the CURRENT digest of its subject record, once the research has ended (`open_work`); SOURCE_UNAVAILABLE never. Level 1 has no plan and
         no synthesis report: its audit is the independent check of every claim (SUFFICIENT needs it) and its linked
         ResearchEvidence, which must be about the current ledger."""
         t = self._task(task_id)
@@ -807,6 +851,8 @@ class ResearchController:
         rec = self.resolution_subject(project_id, task_id)
         if rec is None:
             return False, f"research task {task_id} has no research plan and no evidence"
+        if why := self.open_work(project_id, task_id):
+            return False, why
         out = self.outcome(project_id, task_id)
         kinds = []
         if self.approvals is not None:

@@ -178,6 +178,18 @@ def completion_problem(view: Any, task: Any, run_id: str) -> str | None:
     return None
 
 
+def refused_deliverable(view: Any, task: Any) -> list[str] | None:
+    """Why the task's last deliverable was refused, from the committed acks of all its runs (None: one was accepted). Empty: none came
+    in a form that could be judged at all."""
+    ob = obligation_of(thaw(task.data))
+    acks = sorted((p for p in view.projections(f"record:{ACK_RECORD}") if p.data.get("task_id") == task.entity_id
+                   and p.data.get("kind") in (ob.deliverables if ob is not None else ())), key=lambda p: p.last_seq)
+    if any(p.data.get("status") == "ACCEPTED" for p in acks):
+        return None
+    last = thaw(acks[-1].data).get("ack") or {} if acks else {}
+    return [str(e.get("message") if isinstance(e, Mapping) else e)[:1000] for e in last.get("errors") or ()][:5]
+
+
 # ------------------------------------------------------------------------------------------- completion extras
 def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
     """The project's requirement set passes the draft-level part of the automated specification review (FR-RQ-07):
@@ -480,4 +492,4 @@ def all_deliverables() -> Sequence[str]:
 
 __all__ = ["CHECKS", "COMPLETION_GATE", "CONSTRAINT_CHECKERS", "OWNER_CHECKS", "STAGE_OBLIGATIONS",
            "StageObligation", "all_deliverables", "completion_problem", "derived_field_findings",
-           "instruction_lines", "obligation_of", "stage_key", "submission_findings", "table_rows"]
+           "instruction_lines", "obligation_of", "refused_deliverable", "stage_key", "submission_findings", "table_rows"]

@@ -162,12 +162,15 @@ def test_the_main_scenario_ends_with_an_audited_report_and_a_replayed_spike(plan
     assert rep.data["body"] == BODY.decode() and "0" * 64 not in json.dumps(thaw(rep.data["report"]))
     items = dict(f.research.claim_check_items(f.data(f.check_job())))
     assert BODY.decode() in items["claim-check-report"] and items["claim-check-report"].startswith("<untrusted-source")
+    asked = lambda: [a for a in f.p.listing("approval") if a.data.get("kind") == "REVIEW"
+                     and a.data["subject"]["id"] == records(f, "research_plan")[0].entity_id]  # noqa: E731
+    assert not asked() and "audit of the report" in f.cp.research.resolution(f.prj, res)[1]     # V-TCC-02
     assert check(f, res)["status"] == "ACCEPTED"
     assert audits(f) == [("AUDITED", "PASS")] and f.cp.research.audit_pass(f.prj, res)
     assert f.cp.research.outcome(f.prj, res) == "EXPERT_REVIEW_REQUIRED"     # until phase 5 a person decides a plan
     f.step()
     f.step()
-    assert len(experiment(f)) == 1
+    assert len(experiment(f)) == 1 and len(asked()) == 1
 
 
 BAD_STATEMENTS = {

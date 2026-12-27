@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, thaw
+from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, new_id, thaw
 from asmh.research import api as R
 from asmh.sched.api import Scheduler
 from asmh.sched.phase2_research import ResearchSettings, depth_request_id, selected_level
@@ -200,7 +200,7 @@ def test_only_the_ordered_jobs_own_run_submits_verdicts(plane):
     assert f.propose(res, run, tok, "research_evidence.add", f.evidence_body(run))["status"] == "ACCEPTED"
     own = f.propose(res, run, tok, "claim_verdict.submit", f.verdict_body(res))            # the author checks itself
     assert own["status"] == "REJECTED" and "not permitted" in own["errors"][0]["message"]
-    assert f.finish(res, run, tok) == "SUCCEEDED"
+    assert f.finish(res, run, tok) == "SUCCEEDED", f.result
     f.step()
     job = f.check_job()
     jrun, jtok = f.start(job)
@@ -319,6 +319,105 @@ def test_a_run_lost_after_its_first_accepted_proposal_leaves_the_research_going_
     assert f.state(res) == "LEASED" and f.data(res)["current_run_id"] != run
     with f.p.store.read() as u:
         assert R.research_task_ids(ReadView(u), f.prj) == [res]
+
+
+def _reviews(f, state="REQUESTED"):
+    return [a for a in f.p.listing("approval") if a.data.get("kind") == "REVIEW" and a.state == state]
+
+
+def _p05(f, key):
+    IF.fire_project(f.p.eng, f.prj, "P05", actor=IF.SVC, key=key)
+
+
+def _yes(f, plan):
+    """A REVIEW of the plan as it is now, asked and granted by somebody at any moment (K4 allows it)."""
+    from asmh.sched.design_stage import artifact_binds
+    with f.p.store.read() as u:
+        binds = artifact_binds(ReadView(u), plan)
+    apr = f.cp.approvals.request(project_id=f.prj, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"artifact/{plan}"}, binds=binds,
+                                 subject=("artifact", plan), requested_by=IF.SVC, required_role="reviewer", authors=[], idempotency_key=new_id("art"))
+    f.p.grant(apr if isinstance(apr, str) else apr.entity_id, IF.REVIEWER)
+
+
+def test_the_review_of_a_plan_is_asked_and_counts_only_when_its_research_has_ended(plane):
+    """V-TCC-02 (FR-RS-11). BEFORE: asked with the plan alone, granted, and the design started beside a research run that had read nothing."""
+    f = plane()
+    res = f.new_product()
+    f.step()
+    run, tok = f.start(res)
+    assert f.propose(res, run, tok, "research_plan.update", {"plan": f.by_run(run, {**spike_plan(f), "project_id": f.prj})})["status"] == "ACCEPTED"
+    f.step()
+    (plan,) = records(f, "research_plan")
+    assert not _reviews(f)
+    _yes(f, plan.entity_id)                                                             # and a yes given all the same decides nothing yet
+    with pytest.raises(PreconditionFailed) as e:
+        _p05(f, "early")
+    assert "has not ended" in str(e.value.extensions["failed"])
+    f.p.clock.advance(hours=1)
+    f.p.leases.reap()                                                                   # the run is lost after its plan: the research goes on
+    f.step()
+    assert f.state(res) == "LEASED" and f.p.state("project", f.prj) == "RESEARCH"
+    run, tok = f.start(res)
+    f.research.fetch(run, tok, PG_DOC)
+    assert f.propose(res, run, tok, "research_plan.update", {"plan": f.by_run(run, {**spike_plan(f), "project_id": f.prj})})["status"] == "ACCEPTED"
+    _yes(f, plan.entity_id)
+    assert f.propose(res, run, tok, "research_evidence.add", {**f.evidence_body(run, [f.bodies().pg_claim(subtasks=["ST-1"])]), "level": 2})["status"] == "ACCEPTED"
+    assert f.finish(res, run, tok) == "SUCCEEDED", f.result
+    f.step()
+    assert not _reviews(f)                                                              # its claims are not checked yet
+    f.check_run(res, decision="PASS")
+    with pytest.raises(PreconditionFailed) as e:                                        # the early yes covers the plan without its evidence
+        _p05(f, "no-evidence-seen")
+    assert "needs a GRANTED REVIEW" in str(e.value.extensions["failed"])
+    f.step()
+    (asked,) = _reviews(f)
+    assert len(asked.data["binds"]["artifact_digests"]) == 2
+    f.p.grant(asked.entity_id, IF.REVIEWER)
+    f.step()
+    assert not _reviews(f)
+    _p05(f, "reviewed")
+    assert f.p.state("project", f.prj) == "DESIGN"
+
+
+@pytest.mark.parametrize("paid", [True, False], ids=["with an experiment budget", "without one"])
+def test_the_review_waits_for_an_experiment_that_can_run_and_for_no_other(plane, paid):
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET)) if paid else plane()
+    level2(f)
+    f.step()
+    (exp,) = experiment(f)
+    assert len(_reviews(f)) == (0 if paid else 1)
+    if paid:
+        run, tok = f.start(exp.entity_id)
+        f.p.eng.put_record("sandbox", run, {"run_id": run, "status": "ACTIVE", "profile": R.EXPERIMENT_PROFILE}, project_id=f.prj,
+                           actor={"id": "asmh-sandbox-manager", "kind": "service"}, idempotency_key="sb")
+        assert f.propose(exp.entity_id, run, tok, "spike_report.submit", {"report": f.by_run(run, spike_report(f))})["status"] == "ACCEPTED"
+        f.step()
+        assert not _reviews(f)
+        assert f.finish(exp.entity_id, run, tok) == "SUCCEEDED", f.result
+        f.step()
+        assert len(_reviews(f)) == 1
+
+
+def test_a_no_to_the_plan_and_its_evidence_leads_to_other_research_that_is_asked_again(plane):
+    f = plane()
+    res, _ = level2(f)
+    f.step()
+    (asked,) = _reviews(f)
+    f.cp.approvals.deny(asked.entity_id, dict(IF.REVIEWER))
+    f.step()
+    f.step()
+    (again,) = [t for t in f.p.tasks("RESEARCH") if t.entity_id != res and not t.data.get("research_of")]
+    assert thaw(again.data["reason"])[0]["type"] == "REVIEW_DENIED" and not _reviews(f)
+    run, tok = f.start(again.entity_id)
+    plan = f.by_run(run, {**spike_plan(f), "project_id": f.prj, "question": "asked better"})
+    assert f.propose(again.entity_id, run, tok, "research_plan.update", {"plan": plan})["status"] == "ACCEPTED"
+    assert f.finish(again.entity_id, run, tok) == "SUCCEEDED", f.result
+    f.step()
+    (new,) = _reviews(f)
+    f.p.grant(new.entity_id, IF.REVIEWER)
+    f.step()
+    assert not [a for a in f.p.listing("approval") if a.state == "REQUESTED"]
+    _p05(f, "second")                                                    # BEFORE: the refused plan held the project for good
 
 
 def test_a_level_2_plan_needs_the_expert_review_of_its_current_content(plane):

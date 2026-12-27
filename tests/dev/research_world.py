@@ -106,6 +106,11 @@ class World:
             self.engine._write_entity(u, Command(machine, eid, "", v, actor, "", self.prj), machine, eid, state,
                                       {**old, **data, "project_id": self.prj}, v, causation_id=None, note="fixture")
 
+    def end(self, state="SUCCEEDED"):
+        """The research run ended: only then does anything about its outcome count (FR-RS-11)."""
+        self.put("task", self.task, state, {})
+        return self
+
     def order_job(self):
         """The controller's CLAIM_CHECK job for the current ledger and report (a real order through asmh.verify)."""
         b = self.ctl.claim_check_input(self.prj, self.task)

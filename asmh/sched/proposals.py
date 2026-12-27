@@ -354,14 +354,26 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
         shape = validate_design_compilation(content)
         errs += shape or DS.configuration_problems(content, phase=engine.deployed_phase)
+        refusal = _stable_id("art", "design.refusal", ctx.run.run_id, ctx.idempotency_key)
+        codes: set[Any] = set()
         if not shape:                                # E2E-05: a contract its route cannot take as it is written
             with engine.store.read() as u:
-                errs += DS.contract_slips(content, criteria_texts=DS.approved_criterion_texts(ReadView(u), ctx.run.project_id))
+                view = ReadView(u)
+                texts = DS.approved_criterion_texts(view, ctx.run.project_id)
+                codes = {getattr(why, "code", None) for why in DS.open_slips(content, criteria_texts=texts)}
+                # V-RCA-01: asked often enough what the effect is: the design is recorded as it is and the owner is asked (capability_gaps)
+                if errs or not codes <= DS.UNSAID or not DS.unsaid_too_often(view, ctx.run.project_id, refusal):
+                    errs += DS.contract_slips(content, criteria_texts=texts)
         if errs:                                     # told in run: only the author can fix what the design binds
+            DS.record_design_refusal(engine, ctx.run.project_id, refusal, content, errs, unsaid=bool(codes & DS.UNSAID),
+                                     run_id=ctx.run.run_id, actor=agent_of(ctx))
             raise ValidationError("; ".join(errs))
+        with engine.store.read() as u:
+            withdrawn = DS.said_then_withdrawn(ReadView(u), ctx.run.project_id, content)      # V-RCA-02: the reviewer sees it
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
         rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
-                                                             "submitted_by": agent_of(ctx)},
+                                                             "submitted_by": agent_of(ctx),
+                                                             **({"said_then_withdrawn": withdrawn} if withdrawn else {})},
                                 project_id=ctx.run.project_id, actor=agent_of(ctx), idempotency_key=ctx.idempotency_key,
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)

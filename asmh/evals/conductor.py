@@ -855,6 +855,8 @@ class Conductor:
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        if callable(getattr(ds, "refused_work", None)):
+            out["stage work refused"] = ds.refused_work                     # V-RCA-01
         out["task budget to raise"] = self._budget_needs                    # SW3-12, CR-0082
         if getattr(self.cp, "phase2_research", None) is not None:
             out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval

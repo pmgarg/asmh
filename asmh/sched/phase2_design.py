@@ -461,13 +461,26 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
 
 def unsaid_effects(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> list[str]:
     """V-P1B-03 on a compiled design: an expected effect whose words do not say for certain what it is. The author wrote it, so it says it
-    again in the run; as phase 1 does (design_stage.contract_slips), it never reaches the owner as a missing verifier capability. The other
+    again in the run, and the owner is asked only when it was asked twice (V-RCA-01, V-TCC-01: design_stage.unsaid_too_often). The other
     slips are not here: the compiler writes the triggers, the assertions and the split of a compiled obligation, not the author."""
     from asmh.verify.api import design_routes
     routes = design_routes(comp, criteria_texts=texts, phase=2, timing=timing)
     return [f"{'/'.join(o['criteria'])}: {why} (correct the side effects in your test obligation of this criterion and submit the design again)"
             for o in comp.get("test_obligations") or () for route, why in [routes[o["id"]]]
-            if route is None and getattr(why, "code", None) in ("NEED_EFFECT_SAID", "NEED_EVENT_SAID")]
+            if route is None and getattr(why, "code", None) in DS.UNSAID]
+
+
+def said_by_criterion(submitted: Mapping[str, Any]) -> dict[str, Any]:
+    """What the author's submission says of effects and events, one entry per criterion: the ids of its obligations are its own and change
+    from one submission to the next, and the compiled obligations have others."""
+    said: dict[str, dict[str, list[str]]] = {}
+    for o in submitted.get("test_obligations") or ():
+        e = (o.get("contract") or {}).get("expected") or {}
+        for c in o.get("criteria") or ():
+            for k in DS.SAID_FIELDS:
+                row = said.setdefault(str(c), {f: [] for f in DS.SAID_FIELDS})[k]
+                row += [str(x) for x in e.get(k) or () if str(x) not in row]
+    return {"test_obligations": [{"id": c, "contract": {"expected": e}} for c, e in sorted(said.items())]}
 
 
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
@@ -514,6 +527,11 @@ class DesignCompiler:
             raise ValidationError("the design compilation names another project")
         open_route(self.engine, project_id)               # S2.2.3: this plane's QUALITY gate measures targets
         digest = record_digest(submitted)
+        said, refusal = said_by_criterion(submitted), _stable(DS.DESIGN_REFUSAL, project_id, str(run_id), idempotency_key)
+
+        def refuse(errs: list[str], unsaid: bool = False) -> None:
+            DS.record_design_refusal(self.engine, project_id, refusal, said, errs, unsaid=unsaid, run_id=str(run_id), actor=CONTROLLER)
+            raise ValidationError("; ".join(errs))
         repo = self.repository_of(project_id)
         text, extracted = self._extract(project_id, submitted, repo)
         with self.engine.store.read() as u:
@@ -542,10 +560,11 @@ class DesignCompiler:
                 errs.append(f"this task asks for ANOTHER architecture, and this submission has the same interface kinds, "
                             f"signatures, events and responsibilities as the design {same} the project already has: "
                             "decompose the product differently (names and wording do not make a different design)")
+            withdrawn = DS.said_then_withdrawn(view, project_id, said)               # V-RCA-02: the reviewer sees it
         if errs:
-            raise ValidationError("; ".join(errs))
-        return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
-                           idempotency_key=idempotency_key, submission=True, adaptation=ad)
+            refuse(errs)
+        return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest, idempotency_key=idempotency_key,
+                           submission=True, adaptation=ad, refuse=refuse, refusal=refusal, withdrawn=withdrawn)
 
     def _extract(self, pid: str, submitted: Mapping[str, Any], repo: Any) -> tuple[str | None, dict[str, dict[str, Any]]]:
         """(the accepted request, `extract` of every source the submission names by `_claim`): read before the view the design is made in
@@ -635,8 +654,14 @@ class DesignCompiler:
         # C10.19: the declarations of this submission, and those of the criteria an earlier design keeps
         modes = [dict(m) for m in submitted.get("realisation_modes") or ()]
         kept = {c for i in interfaces for c in i["realises"]} - covered
-        modes += [dict(m) for m in (old.get("compiled") or {}).get("proposal", {}).get("realisation_modes") or ()
+        before = (old.get("compiled") or {}).get("proposal", {})
+        modes += [dict(m) for m in before.get("realisation_modes") or ()
                   if m["criterion"] in kept and m["criterion"] not in {x["criterion"] for x in modes}]
+        for c in kept:                                       # what the earlier design said they do stays with them too
+            if c not in effects and (before.get("side_effects") or {}).get(c):
+                effects[c] = set(before["side_effects"][c])
+            if c not in behaviour and (before.get("behaviour") or {}).get(c):
+                behaviour[c] = copy.deepcopy(before["behaviour"][c])
         return {"interfaces": interfaces, "domain_profile": submitted.get("domain_profile"),
                 "configuration": copy.deepcopy(list(submitted.get("configuration") or ())),
                 **({"realisation_modes": modes} if modes else {}),
@@ -649,12 +674,13 @@ class DesignCompiler:
 
     def _store(self, pid: str, proposal: Mapping[str, Any], cur: Any, *, submitted_by: Mapping[str, Any],
                submission_digest: str, idempotency_key: str, submission: bool = False,
-               adaptation: Mapping[str, Any] | None = None) -> Any:
+               adaptation: Mapping[str, Any] | None = None, refuse: Callable[..., None] | None = None, refusal: str = "",
+               withdrawn: Sequence[Mapping[str, Any]] = ()) -> Any:
         from asmh.verify.api import validate_design_compilation
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
         version = 1 + (int((thaw(cur.data).get("content") or {}).get("version") or cur.version) if cur is not None else 0)
-        specs = read_specs(repo)
+        specs, unsaid = read_specs(repo), []
         with self.engine.store.read() as u:
             view = ReadView(u)
             cat = build_catalogue(view, pid, repo, specs)
@@ -667,12 +693,15 @@ class DesignCompiler:
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission:
                     errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
-                    errs += unsaid_effects(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
+                    unsaid = unsaid_effects(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)
                 if submission and adaptation is not None:
                     errs += adaptation_problems(adaptation["old"], res.compilation, adaptation["decisions"])
+                # V-TCC-01: told with every other problem; alone and told often enough, the design is taken and the owner asked (capability_gaps)
+                if errs or not DS.unsaid_too_often(view, pid, refusal):
+                    errs += unsaid
             risk, project = self._risk(view, pid), view.projection("project", pid)
             settled = project is not None and project.state in AD.SETTLED
             if settled:
@@ -681,10 +710,13 @@ class DesignCompiler:
                 settled = (force is None or cur is None or (force["id"], force["version"]) == (cur.entity_id, cur.version)) and not (
                     submission and self.architecture is not None
                     and self.architecture.asked_for(view, pid, proposal["produced_by"].get("task_id")))
+        if errs and refuse is not None:
+            refuse(errs, bool(unsaid))
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)
         data = {"project_id": pid, "content": res.compilation, "submitted_by": dict(submitted_by),
+                **({"said_then_withdrawn": [dict(w) for w in withdrawn]} if withdrawn else {}),
                 "compiled": {"proposal": dict(proposal), "submission_digest": submission_digest, "catalogue": cat_ref,
                              "reuse_decisions": res.reuse_decisions, "pending_reviews": res.pending_reviews,
                              **({"adaptation": AD.stored(adaptation) if submission else dict(adaptation)} if adaptation else {})}}
@@ -935,6 +967,7 @@ class DesignCompiler:
         try:
             new = self._store(pid, d["compiled"]["proposal"], rec, submitted_by=d["submitted_by"],
                               submission_digest=d["compiled"]["submission_digest"], adaptation=d["compiled"].get("adaptation"),
+                              withdrawn=d.get("said_then_withdrawn") or (),
                               idempotency_key=f"recompile:{rec.entity_id}:{rec.version}:{dig}")
         except Conflict:
             return []                                            # a newer submission won: the next step reads it
