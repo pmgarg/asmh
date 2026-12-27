@@ -250,13 +250,17 @@ class SignerSessions:
             self._count(doc)
 
     def _key_call(self, fingerprint: str, name: str, body: bytes) -> bytes:
-        from asmh.security.wrapping import summary
+        from asmh.security.wrapping import project_of, summary
         session = self._live.get(fingerprint)
         projects, name = self._scope.get(session or ""), name.replace("_", "-")
         out, answer = "REFUSED", None
         try:
             if projects is None:
                 raise PolicyDenied("the wrapping keys work for an open session of the runner's user only")
+            with self._lock:                                         # V-YAA-03: while a trial runs, its project's keys are that trial's alone
+                holder = self._held.get((project_of(name, body), LIFECYCLE), session)
+            if holder != session:
+                raise PolicyDenied("another session works with this project now")
             answer = self._wrapping(name, body, projects=projects)
             out = "DONE"
         finally:                                                     # no answer without its line
