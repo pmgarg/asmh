@@ -21,6 +21,7 @@ from asmh.core.api import (AsmhError, Conflict, InMemoryStateStore, PolicyDenied
 from asmh.sched.integration.plane import verification_plane
 from asmh.sched.phase2_product import ProductDefects, compose
 from asmh.verify import journeys as J
+from asmh.verify.phase2_product import session_verdict
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -164,7 +165,7 @@ def test_a_removed_control_leaves_the_admitted_test_open_and_the_reason_names_wh
     gone = lambda a: {"status": "FAIL", "error": "no such control"} if a.get("control") == "add-expense" else product.act(a)  # noqa: E731
     replays = d.phase2._replays(p.prj, set(), gone, TPV.SIM_MANIFEST)
     assert replays[sid]["outcome"] == "NOT_CHECKED" and replays[sid]["admitted"]
-    v = d.phase2.verdict({"phases": {"START": "PASS"}, "replays": replays, "exploration": {}}, {"verdict": "PASS", "reasons": []})
+    v = session_verdict({"phases": {"START": "PASS"}, "replays": replays, "exploration": {}}, {"verdict": "PASS", "reasons": []})
     (why,) = [r for r in v["reasons"] if r.startswith("regression replay")]
     assert v["verdict"] == "UNVERIFIABLE" and "add-expense" in why and "A person must act" in why and "under the recorded name" in why
     assert d.phase2.regressions({sid: "NOT_CHECKED"}, {"replays": replays}) == {sid: "NOT_CHECKED"}

@@ -149,11 +149,12 @@ CASE = Case("research-slice", REQUEST, CRITERIA, SUITE_DIGEST, grade, _smoke_tre
 @dataclass(frozen=True)
 class BaselineOwner:
     """What the owner gives a baseline. `protocol`: their signed review of the evaluation protocol (tests/dev/owner_protocol.OwnerProtocol),
-    whose scope names the baseline's own reservation. `trust`: the governance reviewer register. `protect(plane)`: the deployment's data
-    protection (asmh.evals.deployment.DataProtectionStatus), composed before the plane's first write."""
+    whose scope names the baseline's own reservation. `trust`: the governance reviewer register. `protect(plane, project, ends)`: the
+    deployment's data protection (asmh.evals.deployment.DataProtectionStatus), composed before the plane's first write; what it opens for that
+    is ended by the callables it adds to `ends`, when the baseline is closed."""
     protocol: Any
     trust: Any
-    protect: Callable[[Any], Any] | None = None
+    protect: Callable[[Any, str, list], Any] | None = None
     wait_s: float = K.DATA_ADMISSION_WAIT_S
 
 
@@ -166,15 +167,16 @@ class Baseline:
                  python: str = sys.executable, case: Case = CASE, owner: BaselineOwner | None = None):
         root.mkdir(mode=0o700)
         self.python, self.case, self.owner, self.protection = python, case, owner, None
-        self.root, self.store = root, SqliteStateStore(root / "baseline.db")
+        self.root, self.store, self.prj = root, SqliteStateStore(root / "baseline.db"), new_id("prj")
+        self.ends: list[Callable[[], Any]] = []
         try:
             self.reg = PolicyBundleRegistry(policy_bundle[0])
             self.owners = owner_admission.owners(owner.trust, root / "review") if owner else {}
             p = F.Platform(self.store, F.Clock(), policy_engine=PolicyEngine(self.reg, self.store), 
                            **({} if owner is None else owner_admission.plane_kw(owner.trust, self.owners)))
             if owner is not None and owner.protect is not None:
-                self.protection = owner.protect(p)
-            self.eng, self.cp, self.prj = p.eng, p.cp, new_id("prj")
+                self.protection = owner.protect(p, self.prj, self.ends)
+            self.eng, self.cp = p.eng, p.cp
             self.reg.high_water = EngineBundleHighWater(p.eng, project_id=self.prj)
             self.reg.load(policy_bundle[1])
             self.candidates = root / "candidates.git"
@@ -254,7 +256,11 @@ class Baseline:
             broker.close()
         if getattr(self, "reg", None) is not None:
             self.reg.close()
-        self.store.close()
+        try:
+            self.store.close()
+        finally:
+            for end in self.ends:
+                end()
 
 
 def broker_problems(arm: Mapping[str, Any]) -> list[str]:

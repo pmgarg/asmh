@@ -27,7 +27,7 @@ import math
 import os
 import platform
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Mapping, Sequence
@@ -92,6 +92,10 @@ def _iqr(xs: Sequence[float]) -> float:
 
 def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+
+
+def machine_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline_commit: str, runs: Sequence[Sequence[float]],
@@ -188,6 +192,9 @@ class TimingPort:
     ``http`` for the answers of a web service. The two never answer for each other."""
     calibrations: "PerformanceCalibrations"
 
+    def read(self) -> "TimingPort":
+        return TimingPort(self.calibrations.read())
+
     def __call__(self, obligation: Mapping, criteria_texts: Mapping) -> str | None:
         return self.calibrations.timing_problem(obligation, criteria_texts)
 
@@ -204,10 +211,11 @@ class PerformanceCalibrations:
     project_id: str
     register_of: Callable[[], Any]
     image_of: Callable[[], str]
-    now: Callable[[], datetime]
+    now: Callable[[], datetime] = machine_now      # a person's key signed it in real time, whatever time the trial's plane keeps
     machine_of: Callable[[], Mapping] = machine_identity
     qualified_of: Callable[[], bool] = lambda: False       # whether the project is a registered evaluation project
     http: Any = None                    # the project's asmh.verify.http_timing.HttpTimingCalibrations
+    held: Any = None                    # the committed records as :meth:`read` found them, or the Conflict it met
     record: ClassVar[str] = RECORD
 
     @property
@@ -217,6 +225,22 @@ class PerformanceCalibrations:
     def _envelope_problems(self, env: Any) -> list[str]:
         return envelope_problems(env, self.register_of(), require_use=self._use())
 
+    def required_use(self) -> str | None:
+        return self._use()
+
+    def handed(self) -> dict[str, Any]:
+        """What the verification controller's service needs to judge by these calibrations: the signed records, which it checks itself."""
+        def signed(of: Any) -> list[dict] | None:
+            try:
+                return None if of is None else of.envelopes()
+            except Conflict:                                                 # an altered record counts for nothing
+                return []
+        return {"calibrations": signed(self), "http_calibrations": signed(self.http), "use": self.required_use()}
+
+    def envelopes(self) -> list[dict]:
+        """Every signed record of the project, oldest first."""
+        return [r["envelope"] for r in self._rows()]
+
     def _use(self) -> str | None:
         """The use a signer must have: what the register's own port requires (the production one: QUALIFIED), and QUALIFIED for a
         registered evaluation project whatever the port says, as for its product validation manifest."""
@@ -225,7 +249,21 @@ class PerformanceCalibrations:
     def _harness(self) -> str:
         return harness_digest()
 
+    def read(self) -> "PerformanceCalibrations":
+        """These calibrations with everything from the state store read now: for a call of the protected store, inside which the state store
+        is never read (LOCK_ORDER)."""
+        try:
+            held: Any = self._rows()
+        except Conflict as e:
+            held = e
+        qualified = self.qualified_of()
+        return replace(self, held=held, qualified_of=lambda: qualified, http=None if self.http is None else self.http.read())
+
     def _rows(self) -> list[dict]:
+        if isinstance(self.held, Conflict):
+            raise self.held
+        if self.held is not None:
+            return self.held
         with self.engine.store.read() as u:
             view = ReadView(u)
             rows = [committed_writes(view, self.record, p.entity_id, self.project_id)[-1] for p in view.projections(f"record:{self.record}")
@@ -364,6 +402,6 @@ class PerformanceCalibrations:
         return ("PASS", None, facts) if got <= limit else ("FAIL", "TEST_FAILED", facts)
 
 
-__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body",
+__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body", "machine_now",
            "envelope_problems", "harness_digest", "machine_identity", "machine_problem", "obligation_digest", "sign_calibration", "statistics_of",
            "validity_problems", "workload_digest"]

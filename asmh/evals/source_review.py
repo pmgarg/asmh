@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, shown_path, tar_tree_id, tree_archive
-from asmh.evals.review_files import DECISION_SETTLE_S, settling, install_file, refuse_aside, temp_name, write_json_atomic
+from asmh.evals.review_files import DECISION_SETTLE_S, settling, install_file, placed, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
 PACKET_FORMAT = "asmh-source-review-packet/1"
@@ -251,10 +251,10 @@ class RunnerSourceReviewer:
         d = self.dir / rid
         packet = self._packet(d, pid, rid, rec, str(a.get("id") or ""))
         f = d / DECISION_FILE
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except (FileNotFoundError, IsADirectoryError):
+        got = placed(f, self.log)
+        if got is None:
             return None                     # left open: the conductor waits for the person (AWAITING_HUMAN)
+        raw, mtime = got
         try:
             signed = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):

@@ -29,14 +29,13 @@ so this module carries each of those decisions in and out, in the pattern of :mo
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, documents, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
-from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
+from asmh.evals.review_files import move_aside, placed, refuse_aside, settling, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
 from asmh.security.api import VIEW_RECORD
@@ -44,6 +43,7 @@ from asmh.security.api import VIEW_RECORD
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
+BODY_AT = "body_at"                      # on the runner's computer; the person reads it there: sudo cat FILE
 SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
 # required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
@@ -199,6 +199,14 @@ def verify_decision(decision: Any, packet: Mapping[str, Any], trust: ReviewerTru
     return body
 
 
+def _body_for_the_person(store: Any, handle: str, purpose: str) -> dict[str, str]:
+    """The body of the test, or where it lies when the bodies are the verification controller's (owner decision I): its service writes it
+    where root alone reads it, and the packet, which this account keeps, binds it by ``body_digest``."""
+    write = getattr(store, "review_body", None)
+    return {"body": store.read_body(CONTROLLER, handle, purpose=purpose).decode("utf-8", "replace")} if write is None \
+        else {BODY_AT: write(handle=handle)}
+
+
 def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, approval: Mapping[str, Any]) -> tuple[dict, dict]:
     """(what is under review, as committed: every record of the subject's id and a protected test's body with the controller's
     analysis of it; what else names this approval: the consultation or wait an escalation belongs to)."""
@@ -223,7 +231,7 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             out[f"protected_test/{subj['id']}"] = {
                 **{k: facts.get(k) for k in ("obligation_id", "criterion", "mode", "requirement", "body_digest", "analysis",
                                              "vacuity", "authored_by")},
-                "body": s.read_body(CONTROLLER, subj["id"], purpose=purpose).decode("utf-8", "replace")}
+                **_body_for_the_person(s, subj["id"], purpose)}
             with store.read() as u:
                 q = u.projections.get("requirement", str((facts.get("requirement") or {}).get("id")))
             for c in (thaw(q.data).get("acceptance_criteria") or ()) if q is not None else ():
@@ -331,21 +339,26 @@ class RunnerApprovalReviewer:
         for f in sorted(self.dir.glob(f"*/{PACKET_FILE}")) if self.dir.is_dir() else ():
             if f.parent.name in live or (f.parent / DECISION_FILE).exists() or any(f.parent.glob(f"{DECISION_FILE}.applied-*")):
                 continue
-            if json.loads(f.read_text(encoding="utf-8")).get("project_id") == project_id:
+            try:
+                of = documents.read(f, "approval packet").get("project_id")
+            except ValidationError as e:                        # this process's own copy: it is written again when its approval is asked for
+                self.log(f"{e}: taken away")
+                of = project_id
+            if of == project_id:
                 f.unlink()
                 self._packets.pop(f.parent.name, None)
 
     def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
         """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
-        try:
-            raw, mtime = f.read_bytes(), f.stat().st_mtime
-        except (FileNotFoundError, IsADirectoryError):
+        got = placed(f, self.log)
+        if got is None:
             return False
+        raw, mtime = got
         try:
             signed = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            if time.time() - mtime >= DECISION_SETTLE_S:
+        except (ValueError, RecursionError):
+            if not settling(f, raw, mtime):
                 self._refuse(a["id"], f, raw, "ValidationError: the decision file is not complete JSON")
             return False
         try:
@@ -450,5 +463,5 @@ class RunnerApprovalReviewer:
         return packet
 
 
-__all__ = ["ApprovalReviewPort", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
+__all__ = ["ApprovalReviewPort", "BODY_AT", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
            "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

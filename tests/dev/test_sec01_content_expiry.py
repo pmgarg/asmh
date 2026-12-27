@@ -85,7 +85,7 @@ def _open_of_backup(w, name, tmp, project, kind, rid):
     """What a copy of the backup `name` gives for one record with the best keys the custodian has: the operator's own way."""
     from asmh.security.api import restore_backup
     shutil.rmtree(tmp, ignore_errors=True)
-    custody = KmsCustody(w.root("kms_custody_root"), w.dep.key.read_bytes(), clock=w.cp.clock.ts)
+    custody = KmsCustody(w.root("kms_custody_root"), w.dep.key.read_bytes(), clock=w.cp.clock.ts, master=w.dep.wrapping_key.read_bytes())
     opener = lambda clean, m: ProjectCipher(custody.restore(custody.holding([project]), clean / "kms.sqlite"), trust_destroyed=True)  # noqa: E731
     restore_backup(w.root("backups_root") / name, tmp, cipher=opener)
     store = SqliteStateStore(tmp / "state.db", verify_on_open=False)

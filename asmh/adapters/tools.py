@@ -301,9 +301,20 @@ def _resolve(root: Path, rel: str) -> Path:
     return p
 
 
+MAX_FILE = 16 << 20                      # bytes of a file that the tools read whole; a file of holes claims any size
+
+
+class TooLarge(ValueError):
+    pass
+
+
 def _read(p: Path, errors: str = "strict") -> tuple[str, str]:
     """(the file as it is, its text with "\\n" line ends: what the tools show, match and count lines by)."""
-    raw = p.read_bytes().decode("utf-8", errors)
+    with open(p, "rb") as f:
+        data = f.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        raise TooLarge(f"{p.name} is larger than {MAX_FILE >> 20} MB: read a part of it with a command (head, sed -n)")
+    raw = data.decode("utf-8", errors)
     return raw, raw.replace("\r\n", "\n")
 
 
@@ -339,16 +350,21 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
         return view(args["path"], _read(p, "replace")[1], int(args.get("first", 1)))
     if tool == "search":
         base = _resolve(root, args.get("path", "."))
-        files = {}
+        files, large = {}, []
         it = [base] if base.is_file() else sorted(x for x in base.rglob("*") if x.is_file() and ".git" not in x.parts
                                                   and ".asmh" not in x.parts)
         for f in it:
             try:
                 name = os.fsencode(f.relative_to(root).as_posix()).decode("utf-8", "backslashreplace")     # V-RD-04
-                files[name] = _read(f)[1]
+                text = _read(f)[1]
+                if args["term"] in text:                    # the others count nothing and are not held
+                    files[name] = text
+            except TooLarge:
+                large.append(name)
             except (UnicodeDecodeError, OSError):
                 continue
-        return search(files, args["term"])
+        found = search(files, args["term"])
+        return {**found, "not_searched": {"files": len(large), "larger_than_mb": MAX_FILE >> 20, "first": large[:5]}} if large else found
     if tool == "edit":
         p = _resolve(root, args["path"])
         raw, text = _read(p)

@@ -75,5 +75,5 @@ def test_the_paid_slices_leave_the_probe_to_the_driver_and_check_protection_befo
     from pathlib import Path
     for name, opens in (("kvm_rm_research_slice", "S.drive("), ("kvm_rm_slice2_t2", "P.drive(")):
         src = (Path(__file__).parent / f"{name}.py").read_text("utf-8")
-        assert "probe" not in src and src.index("K.require_protected_runner()") < src.index("K.require_product_vm(") < src.index(opens), name
+        assert "probe" not in src and src.index("PC.with_deployed_keys(K.require_protected_runner)") < src.index("K.require_product_vm(") < src.index(opens), name
         assert "assert K.microvm_problems(rep) == []" in src, name                  # CP33-IR01

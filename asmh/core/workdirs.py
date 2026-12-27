@@ -18,13 +18,14 @@ import atexit
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
-__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag"]
+__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree"]
 
 PREFIX = "asmh-"
 _OWNER = re.compile(r"-p([0-9a-f]+)s([0-9a-f]+)-")     # hex: socket paths below stay short
@@ -63,13 +64,64 @@ def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False
     return d
 
 
+def remove_tree(path: str | os.PathLike) -> bool:
+    """Remove a folder that a program we do not trust may have written into, however deep it nested folders (V-YC-03: shutil.rmtree ends
+    in a RecursionError, and a path longer than PATH_MAX opens nothing). Each folder is emptied into the top one, so nothing here goes
+    deeper than two. No link is followed. Never raises for what it cannot remove; returns whether the folder is gone."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        shutil.rmtree(path)
+        return True
+    except (OSError, RecursionError):
+        pass
+    try:
+        if stat.S_ISDIR(os.lstat(path).st_mode):                     # closed by its owner: a frozen candidate is read-only
+            with suppress(OSError):
+                os.chmod(path, 0o700)
+        top = os.open(path, flags)
+    except OSError:
+        return not os.path.lexists(path)
+    try:
+        stuck: set[str] = set()                                      # by name: what could not be moved or removed
+        number = 0
+        while names := [n for n in os.listdir(top) if n not in stuck]:
+            for name in names:
+                try:
+                    if not stat.S_ISDIR(os.stat(name, dir_fd=top, follow_symlinks=False).st_mode):
+                        os.unlink(name, dir_fd=top)
+                        continue
+                    with suppress(OSError):                          # a folder its owner closed
+                        os.chmod(name, 0o700, dir_fd=top)
+                    here = os.open(name, flags, dir_fd=top)
+                    try:
+                        for inner in os.listdir(here):
+                            with suppress(OSError):                  # the others go all the same; the folder then stays
+                                if stat.S_ISDIR(os.stat(inner, dir_fd=here, follow_symlinks=False).st_mode):
+                                    number += 1
+                                    os.rename(inner, f".asmh-gone-{number}", src_dir_fd=here, dst_dir_fd=top)
+                                else:
+                                    os.unlink(inner, dir_fd=here)
+                    finally:
+                        os.close(here)
+                    os.rmdir(name, dir_fd=top)
+                except OSError:
+                    stuck.add(name)
+        if not stuck:
+            os.rmdir(path)
+    except OSError:
+        pass
+    finally:
+        os.close(top)
+    return not os.path.lexists(path)
+
+
 def release(path: str | os.PathLike) -> None:
     """Remove a working directory this process made (idempotent)."""
     p = os.fspath(path)
     with _LOCK:
         mine = _MINE.pop(p, None) == os.getpid()
     if mine:
-        shutil.rmtree(p, ignore_errors=True)
+        remove_tree(p)
 
 
 @contextmanager
@@ -95,10 +147,18 @@ def _alive_owner(entry: Path) -> bool:
             m = _OWNER.fullmatch((entry / OWNER_FILE).read_text())
         except (OSError, UnicodeDecodeError):
             m = None
-    if m is None:
-        return False
+    return m is not None and _runs(m)
+
+
+def _runs(m: re.Match) -> bool:
     pid, start = int(m.group(1), 16), int(m.group(2), 16)
     return start != 0 and _start_time(pid) == start
+
+
+def owner_ended(tag: str) -> bool:
+    """``tag`` is an :func:`owner_tag` whose process has ended; False for anything that is not one."""
+    m = _OWNER.fullmatch(f"-{tag}-")
+    return m is not None and not _runs(m)
 
 
 def leftovers(root: str | os.PathLike) -> list[str]:
@@ -118,7 +178,7 @@ def sweep(root: str | os.PathLike) -> list[str]:
         if p.is_symlink() or not p.is_dir():
             p.unlink(missing_ok=True)
         else:
-            shutil.rmtree(p, ignore_errors=True)
+            remove_tree(p)
         if not os.path.lexists(p):
             gone.append(n)
     return gone
@@ -130,4 +190,4 @@ def _remove_mine() -> None:
         mine = [p for p, pid in _MINE.items() if pid == os.getpid()]
         _MINE.clear()
     for p in mine:
-        shutil.rmtree(p, ignore_errors=True)
+        remove_tree(p)

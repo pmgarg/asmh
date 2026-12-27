@@ -1,5 +1,6 @@
-"""The owner's setup of signer and broker (tools/setup_zones.py): what it writes is what the services and the trials read. Its privileged
-steps run only on the owner's computer; here they are printed."""
+"""The owner's setup of signer, broker and verification controller (tools/setup_zones.py): what it writes is what the services and the trials
+read. Its privileged steps run only on the owner's computer; here they are printed. tests/dev/test_zones_users.py starts the services under
+its units' settings, and the controller's Docker with its unit's command."""
 from __future__ import annotations
 
 import importlib.util
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import pwd
+import re
 import subprocess
 import sys
 import tomllib
@@ -34,14 +36,99 @@ def test_the_brokers_prices_are_the_trials_own():
         assert price_table_digest(m, Price(**p)) == price_table_digest(m, mine)
 
 
+def document(**kw):
+    return S.document(1000, Path("/srv/asmh/custody"), Path("/srv/asmh/data"), total_usd=20.0, max_run_usd=5.0, owners=[], **kw)
+
+
 def test_the_document_is_what_the_services_read(tmp_path):
     path = tmp_path / "zones.json"
-    path.write_text(json.dumps(S.document(1000, Path("/srv/asmh/custody"), total_usd=20.0, max_run_usd=5.0, owners=[])))
+    path.write_text(json.dumps(document()))
     doc = zones.deployment(path)
     from tests.dev.zone_services import deployment
     fake = zones.deployment(deployment(tmp_path / "x"))
     assert {s: set(doc[s]) for s in zones.SERVICES} == {s: set(fake[s]) for s in zones.SERVICES} and set(doc) == set(fake)
     assert S.ETC / "zones.json" == zones.DEPLOYMENT and [doc[s]["user"] for s in zones.SERVICES] == list(zones.SERVICES.values())
+
+
+@pytest.mark.parametrize("microvm", [True, False])
+def test_the_controller_gets_what_its_executor_takes_and_no_more_devices(microvm):
+    """microvm.verification_executor: both paths or none; the product sessions' root file system comes by the unit."""
+    from asmh.verify.product_vm import ROOTFS_ENV
+    doc = document(microvm=microvm)
+    c, text = doc["controller"], S.unit("controller", doc)
+    assert (c["artefacts"] is None) == (c["rootfs"] is None) == (not microvm)
+    assert (f"Environment={ROOTFS_ENV}={c['artefacts']}/product-vm-rootfs.ext4" in text) == ("DeviceAllow=/dev/kvm rw" in text) == microvm
+    assert ("PrivateDevices=yes" in text) != microvm and "{" not in text
+    # its Docker mounts what the service writes, and the socket is in /run/user: neither may be hidden from the service
+    assert f"Environment=TMPDIR={c['state']}/tmp" in text and "ProtectHome" not in text and "NoNewPrivileges=yes" in text
+    for other in ("signer", "broker"):
+        assert "ProtectHome=yes" in S.unit(other, doc) and "PrivateDevices=yes" in S.unit(other, doc) and "UMask=0077" in S.unit(other, doc)
+
+
+def test_every_unit_names_a_module_that_starts(tmp_path):
+    for service in zones.SERVICES:
+        argv = re.search(r"^ExecStart=(.*)$", S.unit(service, document()), re.M)[1].split()
+        where = argv[argv.index("-m") + 1]
+        said = subprocess.run([sys.executable, "-B", "-m", where, "--help"], capture_output=True, text=True, cwd=ROOT, timeout=60)
+        assert said.returncode == 0, (where, said.stderr[-500:])
+
+
+def test_the_images_are_built_by_the_controllers_user_from_the_commit(capsys):
+    """Never by the runner, never from its Docker, and all that the sessions of the service need."""
+    from asmh.verify.abi_analyzer import ABI_IMAGE
+    from asmh.verify.discovery_toolchains import PYTHON_DISCOVERY_IMAGE, ROOTFS_ENV as DISCOVERY
+    from asmh.verify.native_verify import NATIVE_IMAGE
+    from asmh.verify.product_runtime import BROWSER_IMAGE
+    from asmh.verify.service import RUNNER_IMAGE
+    S.build_images(document(), S.Steps(dry=True))
+    lines = [line.removeprefix("[dry-run] ") for line in capsys.readouterr().out.splitlines()]
+    assert {line.split()[0] for line in lines if not line.startswith(f"as {S.CONTROLLER}: ")} == {"git", "chmod", "rm"}
+    built = [line.split("images/", 1)[1].split()[0] for line in lines if ": bash " in line]
+    images = "asmh/verify/images"
+    assert built == ["tools/build_runner_image.sh", f"{images}/browser/build.sh", f"{images}/cxx-verifier/build.sh", f"{images}/abi/build.sh",
+                     "tools/build_trial_rootfs.sh", f"{images}/product-vm/build.sh", f"{images}/repo-python/rootfs.sh", f"{images}/cxx-verifier/rootfs.sh"]
+    text = "".join((ROOT / f).read_text() for f in built)
+    assert all(f'"${{1:-{image}}}"' in text for image in (RUNNER_IMAGE, BROWSER_IMAGE, NATIVE_IMAGE, ABI_IMAGE))
+    shipped = subprocess.run(["git", "-C", ROOT, "archive", "HEAD", *S.IMAGE_SOURCES], capture_output=True, check=True).stdout
+    assert all(f.encode() in shipped for f in built)
+    vm = f"{document()['controller']['state']}/vm"
+    named = {n: v for n, _, v in (w.partition("=") for w in re.findall(r"ASMH_\w+=\S+", S.unit("controller", document())))}
+    assert all(recipe in built and named[env] in {f"{vm}/{f}" for f in re.findall(r"/out/([\w-]+\.ext4)", (ROOT / recipe).read_text())}
+               for env, recipe in DISCOVERY.values())
+    S.build_images(document(microvm=False), S.Steps(dry=True))
+    said = capsys.readouterr().out.split()
+    assert "vm" not in {w.rsplit("/", 1)[-1] for w in said}
+    (repo,) = [w.split("images/", 1)[1] for w in said if w.endswith("repo-python/build.sh")]
+    assert f'"${{1:-{PYTHON_DISCOVERY_IMAGE}}}"' in (ROOT / repo).read_text()
+
+
+def test_subordinate_ids_are_nobody_elses():
+    assert S.free_ids("") == 100000
+    assert S.free_ids("a:100000:65536\nb:300000:10\n\nbroken line\n") == 300010
+
+
+@pytest.mark.parametrize("said, why", [
+    ("[name=seccomp name=rootless]|/s/docker|true|true|true", None),
+    ("[name=seccomp]|/s/docker|true|true|true", "root rights"),
+    ("[name=rootless]|/home/runner/.local/share/docker|true|true|true", "another daemon answers"),
+    ("[name=rootless]|/s/docker|true|false|true", "limits of processes"),
+    ("[name=rootless]|/s/docker", "limits of")])
+def test_the_check_reads_what_the_controllers_docker_says(said, why):
+    got = S.engine_problems(said + "\n", "/s")
+    assert got == [] if why is None else len(got) == 1 and why in got[0], got
+
+
+def test_a_checkout_that_moved_on_is_not_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "ETC", tmp_path)
+    monkeypatch.setattr(S, "STAMP", tmp_path / "commit")
+    with pytest.raises(S.Refused, match="install first"):
+        S.installed()
+    (tmp_path / "zones.json").write_text('{"x": 1}')
+    (tmp_path / "commit").write_text(S.head() + "\n")
+    assert S.installed() == {"x": 1}
+    (tmp_path / "commit").write_text("0" * 40)
+    with pytest.raises(S.Refused, match="install it first"):
+        S.installed()
 
 
 def test_the_pinned_packages_are_the_locks():
@@ -91,7 +178,10 @@ def test_the_broker_gets_the_owners_of_the_governance_branch_only(tmp_path):
 def test_a_dry_run_shows_every_step_and_changes_nothing():
     r = subprocess.run([sys.executable, SCRIPT, *DRY], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    for part in ("useradd --system", "--require-hashes", "chmod 1771", "-m 0700 -o asmh-signer", "User=asmh-broker", "NoNewPrivileges=yes", "daemon-reload"):
+    for part in ("useradd --system", "--require-hashes", "chmod 1771", "-m 0700 -o asmh-signer", "User=asmh-broker", "NoNewPrivileges=yes", "daemon-reload",
+                 "--home-dir /srv/asmh/data/asmh-verification-controller", "--add-subuids", "enable-linger asmh-verification-controller",
+                 "ExecStart=/usr/bin/dockerd-rootless.sh --data-root /srv/asmh/data/", "write /etc/asmh/qa-signers.json", "write /etc/asmh/reviewers.json",
+                 "write /opt/asmh-zones/installed-commit"):
         assert part in r.stdout, part
     assert all(line.startswith(("[dry-run]", "    ")) for line in r.stdout.splitlines()), r.stdout
 

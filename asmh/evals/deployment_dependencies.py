@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Outage, ValidationError
+from asmh.core.api import AsmhError, Outage, ValidationError, documents
 from asmh.security.api import GithubArchives, GuardedFetcher, OrgContext, PypiRegistry, RegistrySource, verified_policy
 
 DEPENDENCY_ENV = "ASMH_DEPENDENCY_CONFIG"
@@ -195,15 +195,14 @@ def compose_dependencies(cp: Any, project_id: str, config_path: str | os.PathLik
 
 
 def _compose(cp: Any, st: DependencyStatus, doc: Mapping[str, Any], fetchers: Mapping[str, GuardedFetcher]) -> None:
-    policy = verified_policy(json.loads(Path(doc["admission_policy"]).read_text(encoding="utf-8")))
+    policy = verified_policy(documents.read(doc["admission_policy"], "the admission policy"))
     sources = {eco: {name: RegistrySource.from_config(eco, name, cfg)} for eco, reg in doc["registries"].items() for name, cfg in reg.items()}
     wanted = list(doc.get("source_archives", []))
     org = OrgContext(approved_registries={eco: frozenset(s) for eco, s in sources.items()}, registry_sources=sources,
                      source_repositories=frozenset(a["repository"] for a in wanted),
                      **({"profile": doc["licence_profile"]} if doc.get("licence_profile") else {}))
-    clock = {"clock": cp.clock.dt}
     (pypi,) = sources["pypi"].values()
-    st.controller = cp.dependency_controller(st.project_id, registry=PypiRegistry(pypi, fetcher=fetchers.get("pypi"), **clock), org=org,
+    st.controller = cp.dependency_controller(st.project_id, registry=PypiRegistry(pypi, fetcher=fetchers.get("pypi")), org=org,
                                              admission_policy=policy, wheelhouse=Path(doc["wheelhouse"]) / st.project_id)
     if not wanted:
         return
@@ -212,7 +211,7 @@ def _compose(cp: Any, st: DependencyStatus, doc: Mapping[str, Any], fetchers: Ma
     st._wanted, st._state_of = wanted, lambda rid: cp.approvals.record(rid)["state"]
     (other,) = sources["other"].values()
     st.archives = cp.source_archives(st.project_id, registry=GithubArchives([a["repository"] for a in wanted], source=other,
-                                                                            fetcher=fetchers.get("other"), **clock), org=org,
+                                                                            fetcher=fetchers.get("other")), org=org,
                                      wheelhouse=Path(doc["wheelhouse"]) / st.project_id / "archives")
 
 

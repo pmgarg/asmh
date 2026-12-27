@@ -390,3 +390,33 @@ def test_a_manifest_signature_is_no_verdict_and_a_verdict_is_no_manifest_signatu
     v = sign_verdict(evidence(), "PASS checked")
     with pytest.raises(PolicyDenied, match="format"):
         w.pv.register_signed(w.prj, a["manifest"], v, registrar=CONTROLLER)
+
+
+# ---------------------------------------------------------------------------------------------- the checks lie with the verification controller's service
+def test_an_outline_is_registered_only_where_the_service_holds_the_checks(w):
+    """Owner decision I of 2026-12-27: what the engine keeps names every check, its criteria and digest, and neither request nor answer."""
+    from asmh.verify.acceptance_suite import outline
+    w.ch.step(w.pv, w.prj)
+    a = w.signed()
+    w.ch.answers = lambda packet: {"manifest": outline(a["manifest"]), "signed": a["signed"]} if packet == w.packet() else None
+    w.ch.suite = {k: v for k, v in w.loaded.items() if k != "suite"}
+    assert "refused" in w.ch.step(w.pv, w.prj)[-1] and "differs from the one QA signed" in w.refusal()
+    assert "no service of the verification controller holds" in w.pv.registry(w.prj).problems(outline(a["manifest"]), w.pv.requirements(w.prj))[0][0]
+    w.pv.remote = object()
+    assert w.ch.step(w.pv, w.prj) == []                                       # one answer is refused once
+    w.ch._refused.clear()
+    assert "registered, signed by" in w.ch.step(w.pv, w.prj)[-1], w.refusal()
+    assert w.pv.manifest_problems(w.prj) == [] and w.ch.needs(w.pv, w.prj) == []
+    ma = w.pv.registry(w.prj).active(w.pv.requirements(w.prj).digest)
+    assert ma.signed["body"] == a["signed"]["body"] and "/add" not in json.dumps(ma.record) and '"expected"' not in json.dumps(ma.record)
+    assert [c["id"] for c in ma.manifest["checks"]] == [c["id"] for c in a["manifest"]["checks"]]
+    assert w.pv.registry(w.prj).previous_obligations() == [{**o, "version": 1} for o in _facts(a["manifest"])]   # the next QA packet is the same
+    other = outline(a["manifest"])
+    other["checks"][0]["oracle"]["withheld"]["obligation"] = "sha256:" + "0" * 64
+    with pytest.raises(PolicyDenied, match="not exactly the signed ones"):
+        w.pv.register_signed(w.prj, other, a["signed"], registrar=CONTROLLER)
+
+
+def _facts(manifest):
+    from asmh.verify.manifest import manifest_obligations
+    return manifest_obligations(manifest, 1)

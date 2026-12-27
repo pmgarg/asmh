@@ -17,7 +17,7 @@ from tests.dev.test_cp23_fix2_review import _composed
 from tests.dev.test_integration_flow import evidence, producer, signer, verifier  # noqa: F401 (fixtures)
 
 REAL = json.loads((Path(__file__).parent / "data" / "p2_real_requirements.json").read_text())
-CALL = re.compile(r"\b(GET|POST|PUT|DELETE) (/[^\s,()]*)")
+CALL = re.compile(r"\b(GET|POST|PUT|DELETE) (/[^\s,;()]*)")
 STATUS = re.compile(r"status(?:es)? (?:is|are) (\d{3})")
 
 
@@ -96,8 +96,8 @@ def body_of(c: dict) -> bytes:
     for method, path in CALL.findall(c["when"]):
         lines += call(method, path, f"status == {want[1]}" if want else "400 <= status <= 599", answer and answer[1],
                       {head[1]: head[2]} if head else None)
-    if 'contain "sum"' in c["then"] or 'contains "sum"' in c["then"]:
-        lines.append("    assert 'sum' not in text")
+        if 'contain "sum"' in c["then"] or 'contains "sum"' in c["then"]:
+            lines.append("    assert 'sum' not in text")                       # of every answer, not of the last one only
     for method, path in CALL.findall(c["then"]):                              # "a following GET /add?... answers with the body"
         lines += call(method, path, "status == 200", re.search(r"with the body (\{.*?\})", c["then"])[1])
     return ("\n".join(lines) + "\n").encode()

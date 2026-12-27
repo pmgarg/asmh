@@ -48,7 +48,7 @@ def api(w):  # noqa: F811
 
     def call(path, key, body):
         return app.handle("POST", path, headers={"Authorization": "Bearer x", "Idempotency-Key": key}, body=body)
-    new = {"name": NAME, "scope": "s", "kind": "GREENFIELD", "owners": ["olivia"], "profile_ids": ["web-saas"], "risk_class": "LOW"}
+    new = {"name": NAME, "scope": "s", "kind": "GREENFIELD", "owners": ["olivia", "olivia-owner"], "profile_ids": ["web-saas"], "risk_class": "LOW"}
     created = call("/v1/projects", "key-00001", new)
     assert created.status == 201, created.body
     pid = created.body["id"]

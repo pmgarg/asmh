@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound, one_person,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -382,9 +382,10 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
 
 
 def _people(ids: Iterable[str]) -> frozenset[str]:
-    """The people behind the ids, asked with `one_person(id) in ...`: `human:<id>` (a trace's writing) is <id> (SEC-12), "Olivia " is "olivia"."""
-    ids = set(ids)
-    return frozenset(map(one_person, ids | {i.partition(":")[2] for i in ids if i.partition(":")[0] in PRINCIPAL_KINDS}))
+    """The ids as people are compared (`one_person`): as given and as the directory writes them, `human:<id>` (a trace's writing) is <id>
+    (SEC-12)."""
+    bare = lambda i: i.partition(":")[2] if i.partition(":")[0] in PRINCIPAL_KINDS else i                      # noqa: E731
+    return frozenset(one_person(x) for i in ids for x in (i, bare(i)))
 
 
 @dataclass

@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from asmh.adapters import tools as T
 from asmh.adapters.pi import runtime as R
 from asmh.adapters.pi.channel import ModelTap
 from asmh.adapters.pi.model_channel import provider_stream, serve_model_channel, sse_error, unix_transport
@@ -65,6 +66,27 @@ def test_the_tap_names_the_error_of_a_refused_call_and_an_answer_that_broke_off(
 
 
 # ------------------------------------------------------------------------------------------------ the runtime's rules
+@pytest.mark.parametrize("args", [{"path": "\ud800"}, {"path": "a.md", "first": float("nan")}, {"path": "a.md", "first": 10 ** 30}])
+def test_arguments_that_no_request_can_carry_are_an_error_of_the_call(args):
+    """V-YB-05 on the path of the agent's own runs: no digest names them, so the call was lost with the runtime's answer to it."""
+    rt = runtime()
+    out = rt.tool("view", args)
+    assert out["isError"] and "nothing was run" in out["text"] and rt.calls[-1]["decision"] == "UNDESCRIBABLE"
+
+
+def test_a_file_of_holes_is_not_read_whole_and_a_search_says_what_it_left_out(tmp_path):
+    (tmp_path / "a.md").write_text("menu\n")
+    with open(tmp_path / "big", "wb") as f:
+        f.truncate(200 << 30)
+    for tool, args in (("view", {"path": "big"}), ("edit", {"path": "big", "old": "a", "new": "b"}), ("write", {"path": "big", "content": "x"})):
+        with pytest.raises(T.TooLarge, match="with a command"):
+            T.run_tool(tmp_path, tool, args)
+    got = T.run_tool(tmp_path, "search", {"term": "menu"})
+    assert got["results"] == {"a.md": 1} and got["not_searched"]["first"] == ["big"]
+    (tmp_path / "big").unlink()
+    assert "not_searched" not in T.run_tool(tmp_path, "search", {"term": "menu"})
+
+
 def test_only_a_whole_tool_call_of_a_whole_answer_runs():
     rt = runtime()
     ran = []

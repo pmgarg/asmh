@@ -102,7 +102,7 @@ class CheckpointControlPlane(ControlPlane):
         self._standin_guards = dict(standin_guards or {})
         self._standin_effects = dict(standin_effects or {})
         self.protected_stores: dict[str, ProtectedTestStore] = {}
-        if kw.get("protected_root") is None:                         # D's real store, one per project (not a stand-in)
+        if kw.get("protected_root") is None and kw.get("verification_service") is None:                         # D's real store, one per project (not a stand-in)
             kw.setdefault("protected_store_of", self._protected_store)
         super().__init__(store, directory, clock, **kw)
 
@@ -3511,7 +3511,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None,
-          before_first_call=None, qa_review=None, project_owners=None, synthetic_admission=None, project_id=None, protocol_review=None, clock=None):
+          before_first_call=None, qa_review=None, project_owners=None, synthetic_admission=None, project_id=None, protocol_review=None, clock=None,
+          verification_service=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3532,6 +3533,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
     ScriptedAgent as the model behind the gateway: the model is the only double. Needs `policy_registry`.
 
+    `verification_service` (owner decision I of 2026-12-27): the session with the verification controller's process, which then holds the
+    protected tests, verifies, validates the product and signs (tests/dev/protected_composition.ControllerZone).
     `persistent`: D's persistent protected store under a controller-only root next to the work tree (review A4/RC3).
     `resume` (A4 restart drill): {"project": id, "clock": the world's clock, "agents": the model double's state}:
     compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
@@ -3620,8 +3623,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
                  **(runtime.trial.control_plane_kwargs() if runtime else {}),
-                 **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
-                    if persistent else {}),
+                 **({"sandbox_roots": (work,)} if persistent else {}),
+                 **({"protected_root": work.parent / f"{work.name}-protected"} if persistent and verification_service is None else {}),
+                 **({"verification_service": verification_service} if verification_service is not None else {}),
                  **({"log_anchor": log_anchor} if log_anchor is not None else {}),
                  **({"reviewer_trust": requirement_review.trust,
                      "requirement_review_dir": requirement_review.review_dir}
@@ -3919,12 +3923,13 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         from asmh.verify.service import DockerExecutor
         if isinstance(evidence, ProjectEvidencePath):
             evidence.store(p.prj)           # the deployed signer path of the trial project (its producer below)
-        executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
+        service = p.cp.verification_service
+        executor = None if service is not None else (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
         # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
         # same executor that verifies the candidates: the plane registers it for this project (cold review N2-15)
         plane = verification_plane(
-            p.cp, p.prj, executor=executor, workdir=p.work, evidence_producer=evidence.producer,
+            p.cp, p.prj, executor=executor, service=service, workdir=p.work, evidence_producer=evidence.producer,
             evidence_store_of=evidence.store, evidence_status=evidence_status,
             policy={"version": "1.0.0-phase1.1", "digest": POL}, harness_version="0.1.0",
             product_of=lambda pid: TRIAL_PRODUCT,

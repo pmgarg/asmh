@@ -573,7 +573,8 @@ def _ask_test_verdict(test: dict) -> str:
 
 def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm, ask=_ask_test_verdict) -> dict:
     """The person's signed review of a qualification test-review packet (see asmh.evals.test_review_packet)."""
-    from asmh.evals.test_review_packet import decision_body, sign_decision
+    from asmh.evals.test_review_packet import check_bodies, decision_body, sign_decision
+    check_bodies(packet)                                      # before the first one is shown
     given = {}
     for v in verdicts:
         item, sep, verdict = v.rpartition("=")
@@ -643,6 +644,8 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     extra = sorted(set(given) - set(packet.get("items") or ()))
     if extra:
         raise ValidationError(f"verdicts for items not in the review: {extra}")
+    for q in packet.get("questions") or ():                 # what the request coverage check could not decide
+        sys.stderr.write(f"\nPlease check part {q['part']} of the request, \"{q['text']}\": {q['question']}\n")
     for p in packet.get("withdrawal_proposals") or ():      # decision 14: shown before any verdict is asked for
         sys.stderr.write(f"\nAn agent proposes to withdraw {p['requirement']} version {p['version']} for good: {p['reason']}\n  "
                          + ("(you refused this before for the same content)\n" if p.get("status") != "OPEN" else

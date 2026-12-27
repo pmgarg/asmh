@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, documents
 from asmh.security.dsse import CosignKeySigner, generate_key_pair, sign_envelope
 from asmh.security.signer import SigningService, accepted_identities
 
@@ -102,7 +102,16 @@ class ProjectKeyring:
 
     def retired(self, project: str) -> bool:
         """True once the project was retired: no key is ever made or used for it again."""
-        return self.retired_path.exists() and project in json.loads(self.retired_path.read_text())
+        return project in self._retirements()
+
+    def _retirements(self) -> list[str]:
+        """The retired projects. The list lies there from the first key on, so without it nobody knows which projects were retired."""
+        if self.retired_path.exists():
+            return documents.read(self.retired_path, "OWNER: the list of retired projects", shape=list, refuse=Unavailable)
+        if self._entries():
+            raise Unavailable(f"OWNER: the list of retired projects {self.retired_path} is gone but keys are registered: the signer's operator "
+                              "restores it from a backup (or writes [] there if no project was ever retired); no key is used until then")
+        return []
 
     def _keys_on_disk(self, project: str = "prj_*", identity: str = "*") -> list[Path]:
         """The version folders with a public key: a complete pair, or what is left of one that was retired or revoked."""
@@ -112,7 +121,7 @@ class ProjectKeyring:
         """The register. Keys without one are a loss for the operator to repair, never "no key history" (V-XE-06): new keys would be made
         in the place of the old ones, and a revoked key's status forgotten."""
         if self.register_path.exists():
-            return json.loads(self.register_path.read_text())
+            return documents.read(self.register_path, "OWNER: the key register", shape=list, refuse=Unavailable)
         if self.retired_path.exists() or self._keys_on_disk():
             raise Unavailable(f"the key register {self.register_path} is gone but keys or retirements are there: the signer's operator "
                               "restores it from a backup; no key is made or used until then")
@@ -125,6 +134,8 @@ class ProjectKeyring:
             entries = self._entries()
             if not self.register_path.exists():                    # before the first key: from now on its absence is a loss
                 self._write([])
+            if not entries and not self.retired_path.exists():
+                self._write_retirements([])
             before = json.dumps(entries, sort_keys=True)
             yield entries
             if json.dumps(entries, sort_keys=True) != before:
@@ -132,12 +143,19 @@ class ProjectKeyring:
                 self._publish()
 
     def _write(self, entries: list[dict[str, Any]]) -> None:
-        tmp = self.register_path.with_suffix(".tmp")
+        self._put(self.register_path, entries)
+
+    def _write_retirements(self, projects: list[str]) -> None:
+        self._put(self.retired_path, projects)
+
+    @staticmethod
+    def _put(path: Path, rows: list[Any]) -> None:
+        tmp = path.with_suffix(".tmp")
         with open(tmp, "w") as f:
-            f.write(json.dumps(entries, indent=1, sort_keys=True))
+            f.write(json.dumps(rows, indent=1, sort_keys=True))
             f.flush()
             os.fsync(f.fileno())
-        tmp.replace(self.register_path)
+        tmp.replace(path)
 
     def publish(self, path: Path) -> None:
         """From now on `path` is a copy of the register that every user can read, renewed with every change, also by the operator's
@@ -322,11 +340,9 @@ def retire_project_keys(keyring: ProjectKeyring, project: str) -> int:
     n = 0
     _check_project(project)
     with keyring._locked() as entries:
-        done = json.loads(keyring.retired_path.read_text()) if keyring.retired_path.exists() else []
+        done = keyring._retirements()
         if project not in done:
-            tmp = keyring.retired_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(sorted([*done, project]), indent=1))
-            tmp.replace(keyring.retired_path)
+            keyring._write_retirements(sorted([*done, project]))
         for e in entries:
             if e["project_id"] == project and e["status"] == "ACTIVE":
                 e["status"], e["retired_at"] = "RETIRED", keyring.clock()

@@ -75,14 +75,14 @@ def _ends(check, seconds: float = 10.0) -> bool:
 def test_a_project_has_one_session_and_its_certificates_end_with_it(signer):
     path, service = signer
     doc = zones.deployment(path)
-    ask = {"project": PRJ, "lifecycle": [OPS]}
+    ask = {"project": PRJ, "lifecycle": []}
     s = ServiceSession("signer", ask, doc=doc)
     assert s.uid == os.geteuid() and s.status() == {"signed": {}}
     _signs(s.answer)
     assert _counts(s) == {s.answer["session"]: 1}
     with pytest.raises(PolicyDenied, match="another session signs"):
         ServiceSession("signer", ask, doc=doc)
-    other = ServiceSession("signer", {"project": new_id("prj"), "lifecycle": [OPS]}, doc=doc)       # another trial is not in the way
+    other = ServiceSession("signer", {"project": new_id("prj"), "lifecycle": []}, doc=doc)       # another trial is not in the way
     with pytest.raises(PolicyDenied):
         _signs(other.answer)                                                                       # and signs nothing of this one
     other.close()
@@ -97,24 +97,37 @@ def test_a_project_has_one_session_and_its_certificates_end_with_it(signer):
     again.close()
 
 
-@pytest.mark.parametrize("ask", [{"project": PRJ}, {"project": PRJ, "lifecycle": []}, {"project": "x", "lifecycle": [OPS]},
+@pytest.mark.parametrize("ask", [{"project": PRJ}, {"project": None, "lifecycle": []}, {"project": "x", "lifecycle": [OPS]},
                                  {"project": PRJ, "lifecycle": [OPS], "identity": "asmh-build-service"}, {"project": ["a"], "lifecycle": [OPS]}])
 def test_a_session_asks_for_these_two_scopes_only(signer, ask):
     path, service = signer
     with pytest.raises((PolicyDenied, ValidationError)):
         ServiceSession("signer", ask, doc=zones.deployment(path))
-    ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=zones.deployment(path)).close()     # and nothing is left held
+    ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path)).close()     # and nothing is left held
+
+
+@pytest.mark.parametrize("theirs, ask, who", [("_uid", {"project": PRJ, "lifecycle": []}, "asmh-verification-controller"),
+                                             ("_controller_uid", {"project": PRJ, "lifecycle": [OPS, PRJ]}, "asmh-lifecycle-manager")])
+def test_the_runner_never_signs_as_the_controller_nor_the_controller_as_the_lifecycle_manager(signer, theirs, ask, who):
+    """Owner decision I: this process is the one user; the other of the two is somebody else."""
+    path, service = signer
+    setattr(service, "_controller_uid" if theirs == "_uid" else "_uid", os.geteuid() + 1)
+    with pytest.raises(PolicyDenied, match=f"does not sign as {who}"):
+        ServiceSession("signer", ask, doc=zones.deployment(path))
+    mine = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS] if theirs == "_uid" else []}, doc=zones.deployment(path))
+    assert list(mine.answer["clients"]) == ["asmh-lifecycle-manager" if theirs == "_uid" else CONTROLLER]
+    mine.close()
 
 
 def test_a_revoked_project_key_opens_no_session(signer):
     path, _ = signer
     doc = zones.deployment(path)
     from asmh.security.signer_deploy import keyring
-    s = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=doc)
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc)
     keyring(Path(doc["signer"]["state"])).revoke(PRJ, CONTROLLER, 1, reason="test")
     s.close()
     with pytest.raises(Unavailable, match="no active key"):
-        ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=doc)
+        ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc)
     told = json.loads(Path(doc["signer"]["register"]).read_text())
     assert "REVOKED" in json.dumps(told), "the published register follows the service's own"
 
@@ -122,10 +135,10 @@ def test_a_revoked_project_key_opens_no_session(signer):
 def test_the_next_session_opens_as_soon_as_the_last_is_closed(signer, monkeypatch):
     """However slow the service is to end one: found by a test that failed once in a while (Dec 27 2026)."""
     path, service = signer
-    doc, ask, real = zones.deployment(path), {"project": PRJ, "lifecycle": [OPS]}, service.desk._open
+    doc, ask, real = zones.deployment(path), {"project": PRJ, "lifecycle": []}, service.desk._open
 
-    def slow(request, pid):
-        answer, status, end = real(request, pid)
+    def slow(*a):
+        answer, status, end = real(*a)
         return answer, status, lambda: (time.sleep(0.3), end())
     monkeypatch.setattr(service.desk, "_open", slow)
     for _ in range(3):
@@ -147,15 +160,15 @@ def test_a_session_ends_with_a_program_that_is_killed(signer):
 
 def test_another_user_other_code_and_a_stand_in_are_refused(signer, tmp_path, monkeypatch):
     path, service = signer
-    doc, ask = zones.deployment(path), {"project": PRJ, "lifecycle": [OPS]}
-    service.desk.uid = os.geteuid() + 1
+    doc, ask = zones.deployment(path), {"project": PRJ, "lifecycle": []}
+    service.desk.uids = {os.geteuid() + 1}
     with pytest.raises(PolicyDenied, match="opens no session here"):
         ServiceSession("signer", ask, doc=doc)
     with monkeypatch.context() as m:                    # the service has refused and closed before the caller asks: it still hears why
         m.setattr(zones, "private_memory", lambda: time.sleep(0.5))
         with pytest.raises(PolicyDenied, match="opens no session here"):
             ServiceSession("signer", ask, doc=doc)
-    service.desk.uid = os.geteuid()
+    service.desk.uids = {os.geteuid()}
     with pytest.raises(PolicyDenied, match="runs other code"):
         ServiceSession("signer", ask, doc=doc, checkout=tmp_path)
     nobody = {**doc, "signer": {**doc["signer"], "user": "nobody"}}
@@ -372,7 +385,7 @@ def test_a_service_that_runs_for_weeks_still_serves(signer, broker_beside, monke
         monkeypatch.setattr(ca, "_dt", old)                                                # the certificate it has had for 8 days
         use(*map(str, ca.issue(name, server_host="127.0.0.1")))
         monkeypatch.setattr(ca, "_dt", dt)
-    s = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=doc)
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=doc)
     _signs(s.answer)
     b = _open(path)
     assert _gateway(b).handle("/v1/messages", {}, _body(), authority=Account())[0] == 200
@@ -407,7 +420,7 @@ def test_nobody_else_signs_for_a_running_trials_project(signer):
     trial = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS, PRJ]}, doc=doc)
     beside = ServiceSession("signer", {"project": None, "lifecycle": [OPS, PRJ]}, doc=doc)
     for s in (before, beside):
-        with pytest.raises(PolicyDenied, match="a trial's session signs for"):
+        with pytest.raises(PolicyDenied, match="another session signs as asmh-lifecycle-manager for"):
             proves(s.answer, PRJ)
         proves(s.answer, OPS)                                                                         # its other projects are not in the way
     proves(trial.answer, PRJ)
@@ -423,18 +436,18 @@ def test_nobody_else_signs_for_a_running_trials_project(signer):
 def test_a_refusal_is_read_although_the_service_has_closed(signer, monkeypatch):
     """V-XA-05: the service refuses another user and closes; the caller's own line then met a closed connection."""
     path, service = signer
-    service.desk.uid = os.geteuid() + 1
+    service.desk.uids = {os.geteuid() + 1}
     real = zones.private_memory
     monkeypatch.setattr(zones, "private_memory", lambda: (time.sleep(0.2), real()))                    # the service is always first
     with pytest.raises(PolicyDenied, match="opens no session here"):
-        ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=zones.deployment(path))
+        ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path))
 
 
 def test_a_service_tells_the_code_it_loaded(signer, monkeypatch):
     """V-XA-09: files changed under a running service, which still runs the old ones."""
     path, _ = signer
     monkeypatch.setattr(zones, "code_facts", lambda *a: pytest.fail("the files are read once, at the start"))
-    ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=zones.deployment(path)).close()
+    ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path)).close()
 
 
 def test_a_log_line_cut_by_a_crash_does_not_stop_the_signer(root):
@@ -443,7 +456,7 @@ def test_a_log_line_cut_by_a_crash_does_not_stop_the_signer(root):
     ensure_tools()
     path = Z.deployment(root)
     s, log = Z.start_signer(path), root / "s" / "signature-log.jsonl"
-    ask, doc = {"project": PRJ, "lifecycle": [OPS]}, zones.deployment(path)
+    ask, doc = {"project": PRJ, "lifecycle": []}, zones.deployment(path)
     one = ServiceSession("signer", ask, doc=doc)
     _signs(one.answer)
     s.close()
@@ -461,7 +474,7 @@ def test_a_log_line_cut_by_a_crash_does_not_stop_the_signer(root):
 
 def test_a_full_volume_gives_no_signature_and_leaves_no_half_line(signer, monkeypatch):
     path, service = signer
-    s = ServiceSession("signer", {"project": PRJ, "lifecycle": [OPS]}, doc=zones.deployment(path))
+    s = ServiceSession("signer", {"project": PRJ, "lifecycle": []}, doc=zones.deployment(path))
     _signs(s.answer)
     log = service.state / "signature-log.jsonl"
     whole, real = log.read_bytes(), os.fsync

@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, thaw
 from asmh.req import intake, records
 from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
@@ -730,6 +730,8 @@ class RequirementsService:
         """The packet of the project's open REQUIREMENT_REVIEW (the current set), for the person who decides it
         (tools/reviewer_cli.py requirement-review): review id, set digest, binding, checklist and each member's
         content. Opens the review (and its REVIEW request) when it is due."""
+        from asmh.core.api import ReadView
+        from asmh.req import coverage
         from asmh.req import review as RV
         from asmh.req import signed_review as SR
         entries, m, _, members = self._review_state(project_id)
@@ -742,9 +744,10 @@ class RequirementsService:
             rec = thaw(u.projections.get(f"record:{RV.QUALITY_RECORD}", rid).data)
             reqs = {e["id"]: thaw(u.projections.get("requirement", e["id"]).data) for e in rec["set"]}
             a = u.projections.get("approval", apr)
+            questions = coverage.open_questions(coverage.project_report(ReadView(u), project_id))
         # P2-RV-03: the packet names the ask a decision answers (only an open one: a decided ask takes no decision)
         return SR.build_packet(rid, rec, reqs, RV.review_binding(rec),
-                               ask=apr if a is not None and a.state == "REQUESTED" else None)
+                               ask=apr if a is not None and a.state == "REQUESTED" else None, questions=questions)
 
     def record_signed_quality_review(self, project_id: str, signed: Mapping[str, Any], *,
                                      idempotency_key: str) -> tuple[str, str]:
@@ -805,9 +808,9 @@ class RequirementsService:
             raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
         if not entries:
             raise ValidationError(f"project {project_id} has no requirement to review")
-        if who["id"] in RV.simulated_stakeholders(thaw(m.data).get("map")):
+        if named_in(who["id"], RV.simulated_stakeholders(thaw(m.data).get("map"))):
             raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
-        if who["id"] in {a for e in entries for a in e["authors"]}:
+        if named_in(who["id"], {a for e in entries for a in e["authors"]}):
             raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
         current = RV.review_id(project_id, digest)
         if review_id is not None and review_id != current:

@@ -1736,6 +1736,10 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         raise PolicyDenied("run archive refused: the store is under per-project encryption (data protection composed) "
                            "and an archive would copy its opened content outside that boundary (development runs "
                            "on synthetic data only)")
+    if protected is not None and not hasattr(protected, "read_body"):
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("run archive refused: the protected tests lie with the verification controller's service (owner decision I) "
+                           "and no body leaves it")
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
@@ -2127,13 +2131,15 @@ def _approved_versions(rows: list[dict]) -> dict[str, int]:
 def load_invalidations(path: Path | None) -> list[dict]:
     """The repository's list of results invalidated after their run (owner CR-0022 condition: keep the history, never
     count a vacuous result): entries {run, handle?, obligation?, evidence_ids?, test_digest?, defective_test?, reason,
-    ref}. Missing file: no invalidation."""
-    if path is None or not Path(path).is_file():
+    ref}. None: the caller names no list. A list that is named and not there, or not usable, is refused: read as "nothing was
+    invalidated" it would count the vacuous results again."""
+    from asmh.core.api import ValidationError, documents
+    if path is None:
         return []
-    d = json.loads(Path(path).read_text(encoding="utf-8"))
-    if d.get("format") != INVALIDATIONS_FORMAT:
-        raise ValueError(f"{path}: not a replay invalidation list")
-    return [dict(e) for e in d.get("entries") or ()]
+    d = documents.read(path, "the replay invalidation list")
+    if d.get("format") != INVALIDATIONS_FORMAT or not isinstance(d.get("entries"), list) or not all(isinstance(e, dict) for e in d["entries"]):
+        raise ValidationError(f"{path}: not a replay invalidation list")
+    return [dict(e) for e in d["entries"]]
 
 
 def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mapping]:
@@ -2381,7 +2387,7 @@ def archive_problems(d: Path) -> list[str]:
     try:
         fmt = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("format") \
             if (d / "archive.json").is_file() else FORMAT
-    except (ValueError, AttributeError) as e:
+    except (ValueError, AttributeError, OSError) as e:
         return [f"unreadable: {type(e).__name__}"]
     missing = [f for f in (LEGACY_FILES if fmt in NO_EVIDENCE_FORMATS else FILES) if not (d / f).is_file()]
     if missing:
@@ -2398,7 +2404,7 @@ def archive_problems(d: Path) -> list[str]:
         return probs
     try:
         a = load(d)
-    except (ValueError, KeyError, json.JSONDecodeError) as e:
+    except (ValueError, KeyError, OSError, AttributeError, TypeError) as e:
         return [f"unreadable: {type(e).__name__}"]
     out = []
     if a.get("projections") != len(a["rows"]):

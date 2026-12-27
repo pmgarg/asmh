@@ -6,6 +6,7 @@ ApprovalService."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -168,5 +169,5 @@ def test_product_validation_binds_the_port_to_its_project_and_snapshot(monkeypat
     svc = PV.ProductValidationService.__new__(PV.ProductValidationService)
     svc.project_id, svc.judge, svc.runner, svc.image, svc.services, svc.browser_image = \
         w.p.prj, w.port, None, None, {}, None
-    svc._run(S1, {}, packaged=False)
+    svc._run(S1, SimpleNamespace(manifest={}), packaged=False)
     assert seen["judge"].project_id == w.p.prj and seen["judge"].snapshot == S1

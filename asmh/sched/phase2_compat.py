@@ -23,7 +23,6 @@ foreign copy is refused); the merge check reads the record of exactly this tree,
 record of any other one authorises nothing. Active only from phase 2 (:func:`attach`)."""
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -33,7 +32,7 @@ from asmh.arch.api import (analyzer_required, compat_analysis, contract_digest, 
 from asmh.core.api import ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.sched.phase2_product import product_phase
 from asmh.sched.design_stage import _parse, compilation_of
-from asmh.verify.api import (ABI_CLASS, ABI_TOOL, PHASE2_PRODUCT, VERIFICATION_CONTROLLER, AbiAnalyzer, ExecutorUnavailable, Reason,
+from asmh.verify.api import (ABI_CLASS, ABI_TOOL, PHASE2_PRODUCT, VERIFICATION_CONTROLLER, AbiAnalyzer, ExecutorUnavailable, Reason, RemoteAbi,
                              abi_suite_digest, analyze_library_change, committed_writes, freeze, native_adapter,
                              run_abi_qualification, tool_identity)
 
@@ -61,6 +60,24 @@ def compat_binds(view: Any, record_id: str) -> dict | None:
 
 def _body_digest(d: Mapping) -> str:
     return record_digest({k: v for k, v in d.items() if k != "project_id"})
+
+
+class LocalAbi:
+    """The analyzer where this process runs candidates itself; asmh.verify.api.RemoteAbi is the same in the verification controller's service."""
+
+    def __init__(self, analyzer: Any):
+        self.analyzer = analyzer
+
+    def identity(self) -> str:
+        return tool_identity(self.analyzer)
+
+    def qualify(self, at: str) -> dict:
+        return run_abi_qualification(self.analyzer, at)
+
+    def change(self, repo: Any, old: str, new: str, old_manifest: Mapping, new_manifest: Mapping, *, interface_id: str, at: str) -> dict:
+        with workdirs.held("compat") as d:
+            return analyze_library_change(freeze(repo, old, Path(d) / "old"), freeze(repo, new, Path(d) / "new"), old_manifest, new_manifest,
+                                          interface_id=interface_id, old_digest="", new_digest="", at=at, analyzer=self.analyzer)
 
 
 class LibraryCompat:
@@ -111,11 +128,11 @@ class LibraryCompat:
 
     # ------------------------------------------------------------------ qualification
     def qualification(self, project_id: str, analyzer: Any) -> dict:
-        want = (tool_identity(analyzer), abi_suite_digest())
+        want = (analyzer.identity(), abi_suite_digest())
         for _rid, q in reversed(self._records(project_id, QUALIFICATION)):
             if (q["result"]["tool_version"], q["result"]["suite"]) == want:
                 return q["result"]
-        res = run_abi_qualification(analyzer, self.clock())
+        res = analyzer.qualify(self.clock())
         self._put(project_id, QUALIFICATION, {"result": res}, f"abi-qual:{want[0]}:{want[1]}")
         return res
 
@@ -154,21 +171,15 @@ class LibraryCompat:
                "analyses": [], "verdicts": {}, "qualification": None}
         if manifest is None or native_adapter(manifest) != "TEST_HOST":
             return {**out, "outcome": "UNKNOWN", "reasons": ["the active manifest does not run this library (no TEST_HOST adapter)"]}
-        an = self.analyzer()
+        remote = getattr(self.pv, "remote", None)
+        an = LocalAbi(self.analyzer()) if remote is None else RemoteAbi(remote.service)
         q = self.qualification(project_id, an)
         out["qualification"] = q["digest"]
         old_manifest = thaw(base["manifest"]) if base is not None else {**public, "interfaces": {}}
         old_ifaces = base["interfaces"] if base is not None else out["interfaces"]
         first = ifaces[0]
-        work = workdirs.make("compat", self.pv.workdir)
-        try:
-            mc = self.host.commit_tree(tree, [target, candidate], f"library compatibility of {candidate[:12]}\n")
-            old = freeze(self.host.repo, target, work / "old")
-            new = freeze(self.host.repo, mc, work / "new")
-            r = analyze_library_change(old, new, old_manifest, public, interface_id=first["id"], old_digest="", new_digest="",
-                                       at=self.clock(), analyzer=an)
-        finally:
-            _rm(work)
+        mc = self.host.commit_tree(tree, [target, candidate], f"library compatibility of {candidate[:12]}\n")
+        r = an.change(self.host.repo, target, mc, old_manifest, public, interface_id=first["id"], at=self.clock())
         report = r["report"]
         if base is None and report["old"]["artifact"] is None and self._greenfield(project_id):
             return {**out, "outcome": "NO_EARLIER_LIBRARY", "report": report,
@@ -248,13 +259,6 @@ class LibraryCompat:
                     return False, Reason("PV_SESSION_FAILED", f"K06: the architect refused the change ({rec['reasons'][:3]})")
             return False, Reason("PV_NOT_PASS", f"K06: compatibility UNKNOWN, awaiting an architect ({rec['reasons'][:3]})")
         return False, Reason("PV_SESSION_FAILED", f"K06: library change is BREAKING: {rec['reasons'][:3]}")
-
-
-def _rm(path: Path) -> None:
-    for p in [path, *path.rglob("*")]:
-        if p.is_dir() and not p.is_symlink():
-            p.chmod(0o755)
-    shutil.rmtree(path, ignore_errors=True)
 
 
 __all__ = ["LibraryCompat", "QUALIFICATION", "RECORD", "SUBJECT", "attach", "compat_binds", "subject_binds"]

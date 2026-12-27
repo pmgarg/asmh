@@ -30,6 +30,7 @@ from pathlib import Path
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
 from asmh.core.api import workdirs
 from tests.dev import owner_admission
+from tests.dev import protected_composition as PC
 from tests.dev import research_slice as S
 from tests.dev.paid_gateway import key_places, provider_key
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -68,8 +69,13 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runti
 
 def baseline_owner(protocol, register, producer) -> S.BaselineOwner:
     """The owner's part of the paid baseline: as the full run's, never a synthetic key and never without data protection."""
-    return S.BaselineOwner(protocol, register, protect=lambda p: K._data_protection({}, p, producer, required=True),
-                           wait_s=owner_admission.wait_s())
+    def protect(plane, project: str, ends: list):
+        zone = None
+        if PC.zones_deployed():                                    # its wrapping keys lie with the signer service (owner choice A)
+            zone = PC.SignerZone(project=project, operations=PC.operations_project())
+            ends.append(zone.close)
+        return K._data_protection({}, plane, producer, required=True, keys=zone and zone.keys)
+    return S.BaselineOwner(protocol, register, protect=protect, wait_s=owner_admission.wait_s())
 
 
 def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image):  # noqa: F811
@@ -90,7 +96,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     paid = PaidRun(K.base_reservation(run), budget, PROGRAM, K.MODEL_ID)
     protocol = owner_signed_protocol(paid, also=(replace(paid, reservation=baseline_run(run)),))       # EV2-09, CR-0098: signed for both arms
-    K.require_protected_runner()
+    PC.with_deployed_keys(K.require_protected_runner)
     K.require_product_vm(artefacts, rootfs)
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(

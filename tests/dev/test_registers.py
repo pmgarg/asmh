@@ -750,15 +750,14 @@ def _probe_test_plan():
 
 
 def _probe_phase2_verdict():
-    from asmh.verify.phase2_product import EXPLORATION_FORMAT, Phase2Product
-    part = Phase2Product(None, lambda: "t")
+    from asmh.verify.phase2_product import EXPLORATION_FORMAT, session_verdict
     started = {"phases": {"START": "PASS"}}
     done = {**started, "exploration": {"job": {"format": EXPLORATION_FORMAT}}}
     cases = {"no exploration": started, "empty exploration": {**started, "exploration": {}},
              "another format": {**started, "exploration": {"job": {"format": "asmh-phase2-exploration/0"}}},
              "a replay that did not run": {**done, "replays": {"rs": {"problem": "not run"}}}}
-    bad = [n for n, obs in cases.items() if part.verdict(obs, {"verdict": "PASS", "reasons": []})["verdict"] != "UNVERIFIABLE"]
-    return bad + ([] if part.verdict(done, {"verdict": "FAIL", "reasons": []})["verdict"] == "FAIL" else ["FAIL softened"])
+    bad = [n for n, obs in cases.items() if session_verdict(obs, {"verdict": "PASS", "reasons": []})["verdict"] != "UNVERIFIABLE"]
+    return bad + ([] if session_verdict(done, {"verdict": "FAIL", "reasons": []})["verdict"] == "FAIL" else ["FAIL softened"])
 
 
 def _probe_replay_native():
@@ -992,7 +991,7 @@ PROBES = {
     "verify.service:VerifierService._level4": _probe_level4,
     "verify.service:level_gaps": _probe_level_gaps,
     "verify.integration:integration_current": _probe_integration_current,
-    "verify.phase2_product:Phase2Product.verdict": _probe_phase2_verdict,
+    "verify.phase2_product:session_verdict": _probe_phase2_verdict,
     "verify.regression_scenarios:replay_native": _probe_replay_native,
     "verify.abi_analyzer:classify_abidiff": _probe_classify_abidiff,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,

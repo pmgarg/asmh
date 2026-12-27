@@ -47,19 +47,21 @@ from asmh.evals import key_recovery as KR  # noqa: E402
 from asmh.evals import standing_maintenance as SM  # noqa: E402
 from asmh.evals.deployment import DATA_PROTECTION_ENV, OPERATIONS_PROJECT  # noqa: E402
 from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: E402
+from asmh.security.api import ServiceSession  # noqa: E402
 
 
 @contextmanager
 def _signer(a):
-    """(the signing service of the lifecycle manager for the projects of the deployment or None, what is wrong with it). V-WB-02: only
-    a deletion needs it, so a service that does not start never keeps a store from its backup and its checks."""
+    """(the signing service of the lifecycle manager for the projects of the deployment or None, the port to the wrapping keys it holds or
+    None, what is wrong with it). V-WB-02: only a deletion needs the signature, so a service that does not start keeps no store from its
+    backup and its checks, unless it holds the wrapping keys: then nothing can be opened without it, and each store says so."""
     zone, signer, bad = None, None, []
     try:
         signer, zone = _start(a)
     except Exception as e:  # noqa: BLE001 - whatever is wrong with the service is said, and fails the job at its end
         bad = [f"the signing service does not start, so nothing past its retention period is deleted: {type(e).__name__}: {e}"[:600]]
     try:
-        yield signer, bad
+        yield signer, _keys(zone if isinstance(zone, ServiceSession) else None), bad
     finally:
         if zone is not None:
             zone.close()
@@ -71,9 +73,17 @@ def _start(a):
     from asmh.security.project_signer import RemoteSigner
     from asmh.security.signer_deploy import LocalZone
     from asmh.security import zones
-    if (a.signer is None and a.signer_zone is None and not zones.DEPLOYMENT.exists()) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
-        return None, None                              # no service named, or a volume is closed: the job says that and touches nothing
-    projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
+    deployed = a.signer is None and a.signer_zone is None      # the signer service of this host (tools/setup_zones.md), as long as this job runs
+    if deployed and not zones.DEPLOYMENT.exists():
+        return None, None                              # no service named
+    projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]} if deployed else set()
+
+    def service():
+        return ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
+    first = service() if deployed else None
+    if SM.deployment_problems(a.state_root, a.config, checkout=ROOT, keys=_keys(first)):
+        return None, first                             # a volume is closed: the job says that and touches nothing
+    projects |= {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
     for db in listing.entries(Path(a.state_root).expanduser(), "*"):
         try:
             if (db / SM.STORE_FILE).is_file():
@@ -87,8 +97,9 @@ def _start(a):
                              f"{sorted(projects - set(doc['projects']))}: the job needs {LIFECYCLE} for every project")
         return RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
                             project_id=None), None
-    if a.signer_zone is None:                          # the signer service of this host (tools/setup_zones.md), as long as this job runs
-        session = zones.ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
+    if deployed:
+        first.close()
+        session = service()
         try:
             return _session_client(zones, session), session
         except BaseException:
@@ -103,6 +114,12 @@ def _start(a):
     except BaseException:
         zone.close()
         raise
+
+
+def _keys(session):
+    """The port to the two wrapping keys (owner choice A), when the signer service of this host holds them; None: this user reads the files."""
+    from asmh.security.api import session_keys
+    return session_keys(session) if session is not None and session.answer.get("keys") else None
 
 
 def _session_client(zones, session):
@@ -145,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            with _signer(a) as (signer, unsigned):
-                out = SM.maintain(a.state_root, a.config, signer=signer, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
+            with _signer(a) as (signer, keys, unsigned):
+                out = SM.maintain(a.state_root, a.config, signer=signer, keys=keys, owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
             bad = unsigned + SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []

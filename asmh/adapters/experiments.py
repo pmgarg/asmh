@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.context.api import contains_secret
-from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, Unavailable, agent_repository, record_digest, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, TreeRefused, Unavailable, agent_repository, documents, record_digest, thaw
 from asmh.adapters.container import compat
 
 PROFILE = "research_experiment"
@@ -193,7 +193,7 @@ class ExperimentWorkspaces:
         self._place(base, name, store_paths(self.root, task_id)["scratch_workspace"])
 
     def _locks(self, base: Path) -> list[Any]:
-        return [json.loads((d / LOCK_FILE).read_text("utf-8")) for d in sorted((base / "deps").glob("asmh-deps-*"))]
+        return [documents.read(d / LOCK_FILE, "the lock of an admitted dependency") for d in sorted((base / "deps").glob("asmh-deps-*"))]
 
     def _place(self, base: Path, name: str, ws: Path) -> None:
         """Copy one dependency and the lockfile into a workspace the agent writes, by rename through its directory handle:

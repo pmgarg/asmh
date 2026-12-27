@@ -42,8 +42,8 @@ import shlex
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import AsmhError, key_counts, thaw
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic
+from asmh.core.api import AsmhError, ValidationError, documents, key_counts, thaw
+from asmh.evals.review_files import move_aside, placed, refuse_aside, write_json_atomic, write_text_atomic
 
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 MAP_PACKET_FILE, MAP_FILE = "stakeholder-map-packet.json", "stakeholder-map.json"
@@ -134,10 +134,10 @@ class SignedRequirementReview:
         return DA.APPLIED, None
 
     def _read(self, f: Path) -> tuple[Any, bytes] | None:
-        try:
-            raw = f.read_bytes()
-        except OSError:
+        got = placed(f, self.log)
+        if got is None:
             return None
+        raw, _ = got
         try:
             return json.loads(raw.decode("utf-8")), raw
         except (ValueError, UnicodeDecodeError):
@@ -329,10 +329,11 @@ def owner_steps(review_dir: Any, project_id: str | None, *, cli: str = REVIEWER_
     for pf in sorted(root.glob(f"*/{PACKET_FILE}")) if root.is_dir() else ():
         got = None
         try:
-            got = json.loads(pf.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            got = documents.read(pf, "the requirement review packet")
+        except ValidationError as e:
+            out.append({"step": "requirement-review", "packet": str(pf), "problem": f"{e}: the next round of the trial writes it again"})
             continue
-        if not isinstance(got, dict) or not got.get("ask") or (pf.parent / DECISION_FILE).exists():
+        if not got.get("ask") or (pf.parent / DECISION_FILE).exists():
             continue
         if got["ask"] in _answered_asks(pf.parent):
             continue                         # this ask was answered (its decision consumed once); a re-ask is new

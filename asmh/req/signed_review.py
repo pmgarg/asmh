@@ -44,11 +44,12 @@ def _now() -> str:
 
 # ------------------------------------------------------------------------------------------ requirement review
 def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mapping[str, Mapping[str, Any]],
-                 binding: str, ask: str | None = None) -> dict:
+                 binding: str, ask: str | None = None, questions: Any = ()) -> dict:
     """What the reviewer is shown and signs for: the OPEN review of the project's current set (record
     ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content, and
     the ASK it answers (checkpoint 23 pass 2 P2-RV-03: the REVIEW approval id now requested; a signed decision answers
-    exactly that ask, once: a re-ask after an expiry or an owner's revocation needs a NEW signed decision)."""
+    exactly that ask, once: a re-ask after an expiry or an owner's revocation needs a NEW signed decision). ``questions``: what
+    the request coverage check left to this person (V-XB-04); shown, and no part of what the signature binds."""
     from asmh.req.records import spec_content
     r = thaw(dict(review))
     # everything the set digest binds, so the reviewer signs only what the packet shows (CP33-IR03; packet_problems)
@@ -58,6 +59,7 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
             "checklist": [{"item": i} for i in r["items"]], "ask": ask,
             # decision 14: what an agent proposes to withdraw, and what the owner refused before for the same content
+            **({"questions": [dict(q) for q in questions]} if questions else {}),
             **({"withdrawal_proposals": r["withdrawal_proposals"]} if r.get("withdrawal_proposals") else {})}
 
 

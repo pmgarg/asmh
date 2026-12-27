@@ -1,4 +1,4 @@
-"""The services of zone Z2 (signer; broker) as a deployment runs them: each a process of its own operating system user (HLD section 8,
+"""The services of zones Z2 (signer; broker) and Z3 (the verification controller) as a deployment runs them: each a process of its own operating system user (HLD section 8,
 "Process and identity"; security architecture section 4; owner decision 12 of 2026-12-27).
 
 * **Deployment file.** `/etc/asmh/zones.json`, written by the owner's `tools/setup_zones.py` as root: which user each service has, where
@@ -28,15 +28,16 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 
 DEPLOYMENT = Path("/etc/asmh/zones.json")
 FORMAT = "asmh-zones/1"
-SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker"}
+SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker", "controller": "asmh-verification-controller"}
 ROOT_HELPERS = frozenset({"/usr/local/sbin/asmh-bench-net"})      # tools/host/asmh-bench-net: takes a slot number and nothing else
-UNIT_FILES = tuple(f"/etc/systemd/system/{user}.service" for user in SERVICES.values())
+UNIT_FILES = tuple(f"/etc/systemd/system/{user}.service" for user in SERVICES.values()) + (
+    "/etc/systemd/user/asmh-verification-docker.service",)
 SUDO_TAGS = frozenset({"NOPASSWD:", "NOEXEC:", "NOFOLLOW:", "NOMAIL:", "LOG_INPUT:", "LOG_OUTPUT:"})   # any other changes what may run, or how
 SUDO_DEFAULTS = re.compile(r"!\s*(?:authenticate|env_reset)\b|(?<!!)\bsetenv\b|\bexempt_group\b|"
                            r"\benv_(?:keep|check)\b[^,]*?(?:\*|\b(?:BASH_ENV|BASHOPTS|SHELLOPTS|PS4|ENV|LD_\w+|PYTHON\w+|PERL\w+)\b)")
@@ -52,10 +53,10 @@ def deployment(path: str | os.PathLike = DEPLOYMENT) -> dict[str, Any]:
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise Unavailable(f"OWNER: no deployment of the signer and the broker ({type(e).__name__}: {p}): tools/setup_zones.md") from None
+        raise Unavailable(f"OWNER: no deployment of the signer, the broker and the verification controller ({type(e).__name__}: {p}): tools/setup_zones.md") from None
     if not isinstance(doc, dict) or doc.get("format") != FORMAT or type(doc.get("runner_uid")) is not int or \
             not all(isinstance(doc.get(s), dict) for s in SERVICES):
-        raise ValidationError(f"{p} is not an {FORMAT} document with runner_uid, signer and broker")
+        raise ValidationError(f"{p} is not an {FORMAT} document with runner_uid, {', '.join(SERVICES)}")
     return doc
 
 
@@ -107,11 +108,12 @@ def _line(f: Any) -> dict[str, Any] | None:
 
 
 class SessionDesk:
-    """The service's side. `open_(request, pid)` returns (answer, status, end): the answer to send, a callable for the session's state
-    whenever the caller asks, and what ends the session; it raises to refuse."""
+    """The service's side, for the users `uids`. `open_(request, pid, uid)` returns (answer, status, end): the answer to send, a callable for
+    the session's state whenever the caller asks, and what ends the session; it raises to refuse."""
 
-    def __init__(self, path: str | os.PathLike, *, uid: int, open_: Callable[[dict, int], tuple[dict, Callable[[], dict], Callable[[], None]]]):
-        self.path, self.uid, self._open = Path(path), uid, open_
+    def __init__(self, path: str | os.PathLike, *, uids: Iterable[int],
+                 open_: Callable[[dict, int, int], tuple[dict, Callable[[], dict], Callable[[], None]]]):
+        self.path, self.uids, self._open = Path(path), frozenset(uids), open_
         self.path.unlink(missing_ok=True)
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.bind(str(self.path))
@@ -127,11 +129,11 @@ class SessionDesk:
             except OSError:
                 return
             pid, uid = peer(conn)
-            if uid != self.uid or not self._slots.acquire(blocking=False):
+            if uid not in self.uids or not self._slots.acquire(blocking=False):
                 with conn:
-                    self._send(conn, _refusal(PolicyDenied(f"user {uid} opens no session here" if uid != self.uid else "too many sessions")))
+                    self._send(conn, _refusal(PolicyDenied(f"user {uid} opens no session here" if uid not in self.uids else "too many sessions")))
                 continue
-            threading.Thread(target=self._session, args=(conn, pid), name="asmh-session", daemon=True).start()
+            threading.Thread(target=self._session, args=(conn, pid, uid), name="asmh-session", daemon=True).start()
 
     @staticmethod
     def _send(conn: socket.socket, doc: Mapping[str, Any]) -> bool:
@@ -141,7 +143,7 @@ class SessionDesk:
         except OSError:
             return False
 
-    def _session(self, conn: socket.socket, pid: int) -> None:
+    def _session(self, conn: socket.socket, pid: int, uid: int) -> None:
         self._conns.add(conn)
         try:
             with conn, conn.makefile("rb") as f:
@@ -150,7 +152,7 @@ class SessionDesk:
                     request = _line(f)
                     if request is None:
                         return
-                    answer, status, end = self._open(request, pid)
+                    answer, status, end = self._open(request, pid, uid)
                 except (PolicyDenied, ValidationError, Unavailable) as e:
                     self._send(conn, _refusal(e))
                     return
@@ -215,6 +217,8 @@ class ServiceSession:
         try:
             try:
                 self._sock.connect(entry["socket"])
+            except PermissionError:
+                raise PolicyDenied(f"OWNER: this account may not reach the socket of the {service} service {entry['socket']}: tools/setup_zones.md") from None
             except OSError as e:
                 raise Unavailable(f"OWNER: the {service} service does not run ({type(e).__name__}): tools/setup_zones.md") from None
             self.uid = peer(self._sock)[1]
@@ -291,7 +295,7 @@ def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path 
             out.append(f"{service}: its state cannot be asked for ({type(x).__name__}: {e['state']})")
         out += _writable(Path(e["state"]).parent, f"{service}: the place of its state")
     if len(set(uids.values())) != len(uids):
-        out.append("signer and broker share one user")
+        out.append("two of the services share one user")
     if os.access(doc["signer"].get("register", ""), os.W_OK):
         out.append("this account can write the published key register")
     python = Path(doc.get("python") or "/nonexistent")
@@ -422,7 +426,7 @@ def lost_limits() -> list[str]:
 
 
 def main() -> int:
-    """`python -m asmh.security.zones`, as the runner's user: what still keeps signer and broker from being separate; nothing is changed."""
+    """`python -m asmh.security.zones`, as the runner's user: what still keeps the services from being separate; nothing is changed."""
     problems = separation_problems()
     print(json.dumps({"user": pwd.getpwuid(os.geteuid()).pw_name, "problems": problems}, indent=1))
     return 1 if problems else 0

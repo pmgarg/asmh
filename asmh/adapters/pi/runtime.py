@@ -39,7 +39,7 @@ from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, NO_ANSWER, ModelTap, control_transport, forward_tcp_to_unix, serve_json
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import CHARS_PER_TOKEN, RunRevoked, Shim, ShimConfig
-from asmh.core.interfaces import ValidationError
+from asmh.core.interfaces import ValidationError, record_digest
 from asmh.context.api import SECRET_PATTERNS, ArchiveFailed, LoopDetector, RepositoryContext, RunContext, WorkState, is_overflow, paths_in
 
 MODEL_PORT = 18080
@@ -161,7 +161,6 @@ def modification_problem(tool: str, params: Mapping[str, Any], decision: Mapping
     never rewrites a call into something else, so it accepts a modification only when the modified action is this
     tool with these params (bound by its own params digest), except for the one constraint the sandbox already
     enforces: shell `network: none` (the run has no network). Anything else is refused, never run as asked."""
-    from asmh.core.interfaces import record_digest
     ma = decision.get("modified_action")
     if not isinstance(ma, Mapping) or ma.get("type") != "tool.call" or ma.get("target") != tool:
         return "modified action is another action"
@@ -192,7 +191,8 @@ class Runtime:
                                     lease_id=cfg["lease_id"], fencing_token=int(cfg["fencing_token"]), workspace=self.ws,
                                     idle_s=int(cfg.get("idle_s", 60)), absolute_s=int(cfg.get("absolute_s", 600)),
                                     output_cap_tokens=int(cfg.get("output_cap_tokens", 2000)),
-                                    files_root=self.files[0], files_prefix=self.files[1]),
+                                    files_root=self.files[0], files_prefix=self.files[1],
+                                    files_shell=f"{OUTPUTS}/" if self.files[0] is OUTPUTS else ""),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.work_state = WorkState(self.ws, OUTPUTS)
@@ -364,6 +364,11 @@ class Runtime:
         with self._lock:
             if self.suspended:
                 return {"isError": True, "text": f"[asmh: run suspended ({self.suspended})]"}
+            try:
+                record_digest(args)
+            except ValueError as e:                    # half a character pair, a number that no JSON text carries: no decision can name it
+                self.calls.append({"tool": name, "decision": "UNDESCRIBABLE", "executed": False})
+                return {"isError": True, "text": f"[asmh: the arguments of {name} hold what no request can carry ({e}); nothing was run]"[:600]}
             offered = self.cfg.get("tools", T.TOOLS)
             if name not in offered or name not in (*T.TOOLS, *self.proposal_tools(), ST.FETCH_SOURCE):
                 return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
