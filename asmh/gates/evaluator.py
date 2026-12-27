@@ -237,6 +237,21 @@ def _valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mappin
     return ok, notes
 
 
+def _weighted_score(scored: list[ItemOutcome], passed: frozenset[str], by_id: Mapping[str, GateItem]) -> tuple[float, str]:
+    """The lowest weighted score of the core's items, of these with the first addition's, and so on, and which it is. An addition only adds
+    (FR-AD-01): items that pass easily never lift what the gate says without them (V-P0-02)."""
+    def share(of: list[ItemOutcome]) -> float:
+        total = sum(float(o.weight or 0) for o in of)
+        return 1.0 if total == 0 else sum(float(o.weight or 0) for o in of if o.item in passed) / total
+    sources = list(dict.fromkeys(sorted((by_id[o.item].source for o in scored), key=lambda s: s != "core")))
+    best = (share(scored), "")
+    for n in range(1, len(sources)):
+        alone = share([o for o in scored if by_id[o.item].source in sources[:n]])
+        if alone < best[0]:
+            best = (alone, f" (items of {', '.join(sources[:n])} alone)")
+    return best
+
+
 def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | datetime) -> GateEvaluation:
     if not isinstance(records, GateRecords):
         raise ValidationError("evaluate_gate needs GateRecords")
@@ -306,8 +321,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
 
     mandatory_ok = all(o.result == "PASS" for o in outcomes if o.mandatory)
     scored = [o for o in outcomes if not o.mandatory]
-    total = sum(float(o.weight or 0) for o in scored)
-    score = 1.0 if not scored or total == 0 else sum(float(o.weight or 0) for o in scored if o.result == "PASS") / total
+    score, among = _weighted_score(scored, frozenset(o.item for o in scored if o.result == "PASS"), by_id)
     if mandatory_ok and score >= threshold:
         return out("PASS", ["every mandatory item PASS", f"weighted score {score:.4f} >= threshold {threshold}"],
                    outcomes, score, True)
@@ -317,7 +331,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
         failing += [o.item for o in scored if o.result != "PASS"]
     reasons = [f"mandatory item {o.item} {o.result}" for o in outcomes if o.mandatory and o.result != "PASS"]
     if score < threshold:
-        reasons.append(f"weighted score {score:.4f} < threshold {threshold}")
+        reasons.append(f"weighted score {score:.4f}{among} < threshold {threshold}")
     valid, wnotes = _valid_waivers(records.waivers, records.gate, by_id, now_dt)
     covered = {i for w in valid for i in w.items}
     if failing and all(by_id[i].waivable for i in failing) and set(failing) <= covered:

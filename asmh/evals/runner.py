@@ -502,7 +502,10 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
                                {cid: r.per_task for cid, r in results.items() if cid != spec.candidate},
                                mmi=spec.mmi, seed=spec.seed, qualification=spec.purpose,
                                if_passed={cid: lost_as_passed(r.trials) for cid, r in results.items() if r.infra_failures})
-        report["comparisons"] = [{**asdict(x), "corrected_interval": asdict(x.corrected_interval)} for x in comps]
+        report["comparisons"] = [{k: v for k, v in asdict(x).items() if k != "if_lost_passed"} | {"corrected_interval": asdict(x.corrected_interval)}
+                                 | ({"if_lost_passed": dict(x.if_lost_passed)} if x.if_lost_passed else {})
+                                 | ({"lost_trials": {"candidate": cand.infra_failures, "baseline": results[x.baseline].infra_failures}}
+                                    if any(r.infra_failures for r in results.values()) else {}) for x in comps]
     for c in spec.configurations:
         r = results[c.id]
         vals = list(r.per_task.values())
@@ -515,11 +518,17 @@ def _run_reserved(spec: ComparisonSpec, executor: TrialExecutor, admitted_by_tas
             "ci95": [ci.low, ci.high] if ci else None, "spend_usd": r.spend_usd, "infra_failures": r.infra_failures,
             "budget_refusals": r.budget_refusals, "per_task": r.per_task, "trials": r.trials,
             "metrics_summary": metrics_summary(r.trials, [t for x in results.values() for t in x.trials]),
+            **({"no_choice": blind} if (blind := no_choice(r.trials)) else {}),
             **({"lost_trials": lost} if (lost := lost_trials(r.trials)) else {}),
             **({"trials_run_again": again} if (again := [f"{t}/trial-{k}: {w}" for (cid, t, k), whys in sorted(repeated.items())
                                                          if cid == c.id for w in whys]) else {})})
     report["report_digest"] = record_digest(report)
     return report
+
+
+def no_choice(trials: list[dict]) -> list[str]:
+    """The tasks where an arm of several samples had nothing to choose by, as the executor's metrics say (V-P0-03; FR-EV-02, FR-EV-13)."""
+    return sorted({t["task"] for t in trials if ((t.get("metrics") or {}).get("choice") or {}).get("visible_tests") == 0})
 
 
 def lost_trials(trials: list[dict]) -> list[str]:
@@ -644,6 +653,10 @@ def render_markdown(report: dict) -> str:
         if c.get("lost_trials"):
             lines += ["", f"{len(c['lost_trials'])} of {c['n_trials']} trials of {c['id']} were lost by the infrastructure and count 0 in its score "
                           "and rates, which says nothing about the configuration:", *(f"* {x}" for x in c["lost_trials"])]
+        if c.get("no_choice"):
+            lines += ["", f"{c['id']} tries several samples and keeps the one that passes most of the task's visible tests. These tasks have no visible test, so "
+                          f"its first sample that ended was graded and the others bought nothing: {', '.join(c['no_choice'])}. There it is one agent with "
+                          "a part of the budget, and its score says nothing of a choice among samples."]
         if c.get("trials_run_again"):
             lines += ["", f"{len(c['trials_run_again'])} earlier attempts at trials of {c['id']} are in no score: their loss ended the whole run, and the "
                           "trials ran again when the owner had it continued:", *(f"* {x}" for x in c["trials_run_again"])]

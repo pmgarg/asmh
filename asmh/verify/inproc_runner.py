@@ -11,7 +11,9 @@ Inside one container (network none, read-only root, no persistence, per-criterio
   module, read an attribute, call a function, iterate, take a length. Only plain data crosses back: exact builtin types
   (None, bool, int, float, str, bytes, list, tuple, dict, set, frozenset), tagged; any other value is an opaque handle on
   which the parent allows attribute access, calls, iteration and len, but refuses equality, ordering, hashing and truth
-  (a candidate-defined __eq__ or __bool__ never decides a test).
+  (a candidate-defined __eq__ or __bool__ never decides a test). A value of a class derived from one of these types that
+  keeps its == (a `str` enum, a NamedTuple, an OrderedDict) brings its plain data along: the parent compares that data
+  itself and asks the candidate only for what the class adds (V-P0-01).
 
 The candidate therefore never runs in the process that executes the assertions and writes the report: it cannot patch
 pytest, rewrite the test functions, overwrite the report (other uid, no CAP_DAC_OVERRIDE) or signal the parent (no
@@ -23,10 +25,12 @@ passes it).
 Usage: python -P -s /runner/inproc_runner.py <pythonpath colon list relative to /ws> <pytest args...>
 """
 import builtins
+import collections
 import importlib.abc
 import importlib.machinery
 import json
 import math
+import operator
 import os
 import struct
 import sys
@@ -77,11 +81,73 @@ def _builtin_bases(cls):
     return [c.__name__ for c in cls.__mro__ if c.__module__ == "builtins" and issubclass(c, BaseException)]
 
 
-class _Encoder:
+# V-P0-01: the standard types of which a derived value is still data -> its plain value, read past every method the class may have changed
+FIXED = {str: str.__str__, int: int.__int__, float: float.__float__, bytes: lambda v: bytes.__getitem__(v, slice(None)),
+         tuple: lambda v: tuple.__getitem__(v, slice(None)), frozenset: lambda v: frozenset(frozenset.__iter__(v))}
+CHANGING = {collections.OrderedDict: lambda v: dict(collections.OrderedDict.items(v)), collections.Counter: lambda v: dict(dict.items(v)),
+            dict: lambda v: dict(dict.items(v)), list: lambda v: list.__getitem__(v, slice(None)), set: lambda v: set(set.__iter__(v))}
+MAX_DERIVED = 100_000                    # parts of one derived value; a larger one stays a handle
+_ADDED = ("__call__", "__next__", "__enter__", "__exit__")
+# what Python itself calls on a value: a class may add one that its standard type has not (`__bool__` of a dict)
+_OPERATORS = frozenset(n for t in (*FIXED, *CHANGING, complex, memoryview) for n in dir(t) if n.startswith("__")) | {
+    *_ADDED, "__bool__", "__bytes__", "__fspath__", "__matmul__", "__rmatmul__", "__imatmul__", "__length_hint__", "__radd__", "__round__",
+    *(f"__i{n}__" for n in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "lshift", "rshift", "and", "or", "xor"))}
+
+
+def _owner(cls, name):
+    return next((c for c in cls.__mro__ if name in vars(c)), None)
+
+
+class _Derives:
+    """The candidate's side of a derived value: which standard type it is, and which of that type's attributes its class changed."""
+
+    fixed, changing, left = FIXED, CHANGING, None
+
+    def base_of(self, cls):
+        """(standard type, changed attributes), or None: no such type, or a class with a == of its own, whose values are no data."""
+        known = self.__dict__.setdefault("_bases", {})
+        if id(cls) not in known:
+            of = next((c for c in cls.__mro__ if any(c is b for b in (*self.changing, *self.fixed))), None)
+            if of is not None and not (all(_owner(cls, n) is _owner(of, n) for n in ("__eq__", "__ne__")) and isinstance(
+                    vars(_owner(cls, "__getattribute__"))["__getattribute__"], types.WrapperDescriptorType)):
+                of = None
+            known[id(cls)] = (cls, of and (of, sorted(n for n in {*dir(of), *_OPERATORS} if _owner(cls, n) is not _owner(of, n))))
+        return known[id(cls)][1]
+
+    def derived(self, obj, depth):
+        """What a handle carries besides: nothing for an object that is no derived value."""
+        found = None if isinstance(obj, type) else self.base_of(type(obj))
+        if found is None:
+            return {}
+        out = {"base": found[0].__name__, "own": found[1]}
+        if found[0] in self.changing:
+            return out
+        if self.left is not None:
+            return {**out, "value": self.enc(self.fixed[found[0]](obj), depth + 1)}
+        self.left = MAX_DERIVED
+        try:
+            return {**out, "value": self.enc(self.fixed[found[0]](obj), depth + 1)}
+        except ValueError:
+            return {}
+        finally:
+            self.left = None
+
+    def value(self, obj):
+        of = self.base_of(type(obj))[0]
+        return self.enc({**self.fixed, **self.changing}[of](obj))
+
+    def count_part(self):
+        if self.left is not None:
+            self.left -= 1
+            if self.left < 0:
+                raise ValueError("too many parts")
+
+
+class _Encoder(_Derives):
     def __init__(self):
         self.refs = {}
 
-    def ref(self, obj):
+    def ref(self, obj, depth=0):
         rid = len(self.refs) + 1
         self.refs[rid] = obj
         kind = "module" if isinstance(obj, types.ModuleType) else "class" if isinstance(obj, type) else \
@@ -90,9 +156,10 @@ class _Encoder:
                "name": f"{getattr(obj, '__module__', '') or ''}.{getattr(obj, '__qualname__', type(obj).__qualname__)}"}
         if isinstance(obj, type) and issubclass(obj, BaseException):
             out["exc_bases"] = _builtin_bases(obj)
-        return out
+        return {**out, **self.derived(obj, depth)}
 
     def enc(self, v, depth=0):
+        self.count_part()
         if depth > MAX_DEPTH:
             raise ValueError("value nested too deeply")
         t = type(v)
@@ -110,7 +177,7 @@ class _Encoder:
             return {"$t": t.__name__, "v": [self.enc(x, depth + 1) for x in v]}
         if t is dict:
             return {"$t": "dict", "v": [[self.enc(k, depth + 1), self.enc(x, depth + 1)] for k, x in v.items()]}
-        return self.ref(v)
+        return self.ref(v, depth)
 
     def dec(self, v):
         if isinstance(v, list):
@@ -170,6 +237,10 @@ def _serve(rfd, wfd, pythonpath):
                     res = E.enc(list(iter(target)))
                 elif op == "len":
                     res = E.enc(len(target))
+                elif op == "value":
+                    res = E.value(target)
+                elif op == "special":
+                    res = E.enc(getattr(type(target), req["name"])(target, *(E.dec(a) for a in req["args"])))
                 elif op == "repr":
                     res = E.enc(repr(target)[:2000])
                 else:
@@ -217,7 +288,7 @@ class _Remote:
         """Arguments sent to the candidate: plain data or handles the candidate gave us; anything else is refused."""
         if depth > MAX_DEPTH:
             raise ValueError("argument nested too deeply")
-        if isinstance(v, RemoteObject):
+        if isinstance(v, (RemoteObject, Value)):
             return {"$t": "ref", "id": object.__getattribute__(v, "_rid")}
         if isinstance(v, RemoteModule):
             return {"$t": "ref", "id": v.__dict__["_rid"]}
@@ -245,9 +316,15 @@ class _Remote:
             if v.get("$t") == "ref":
                 if v.get("exc_bases") is not None:
                     return self.exc_type(v["name"], v["exc_bases"])
-                return RemoteObject(self, v["id"], v["kind"], v["name"])
+                return handle_of(RemoteObject, self, v, FIXED)
             return _decode_tagged(v, self.dec)
         return v
+
+    def special(self, rid, name, *args):
+        return self.ask({"op": "special", "ref": rid, "name": name, "args": [self.enc(a) for a in args]})
+
+    def value(self, rid):
+        return self.ask({"op": "value", "ref": rid})
 
 
 def _refuse(*_a, **_k):
@@ -284,6 +361,104 @@ class RemoteObject:
         return f"<candidate {object.__getattribute__(self, '_kind')} {object.__getattribute__(self, '_name')}>"
 
     __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = __bool__ = __hash__ = __contains__ = _refuse
+
+
+# ------------------------------------------------------------------ parent side: values of a derived type (V-P0-01)
+_QUIET = frozenset("__new__ __init__ __doc__ __module__ __dict__ __class__ __init_subclass__ __subclasshook__ __reduce__ __reduce_ex__ "
+                   "__getattribute__ __getnewargs__ __getstate__ __setattr__ __delattr__ __dir__ __sizeof__ __class_getitem__".split())
+_ASKED = ("__str__", "__repr__", "__format__", "__getitem__")
+_PASSED_ON = ("__iter__", "__len__", "__contains__", *_ADDED)
+_ORDER = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
+
+
+def _asked(name):
+    def method(self, *args):
+        return object.__getattribute__(self, "_remote").special(object.__getattribute__(self, "_rid"), name, *args)
+    return method
+
+
+def _defined(handle, name):
+    return next((vars(c)[name] for c in handle.__mro__[:-1] if name in vars(c)), None)
+
+
+class Value:
+    """A value whose class the candidate derived from a standard type and that never changes. The data is this process' own object of that
+    type, so nothing of the candidate's compares, orders, hashes or decides its truth; only what the class changed or added is asked."""
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __setattr__(self, name, value):
+        raise AttributeError(name)
+
+
+def _value_type(handle, of, own, name):
+    space = {"__module__": "candidate", "__getattr__": _defined(handle, "__getattr__"), "__doc__": property(lambda self: self.__getattr__("__doc__"))}
+    space.update({n: f for n in ("__setattr__", "__delattr__") if (f := _defined(handle, n))})
+    for n in own:
+        if n in _ASKED:
+            space[n] = _asked(n)
+        elif n in _PASSED_ON:
+            space[n] = _defined(handle, n) or _refuse
+        elif n not in _QUIET and n.startswith("__"):
+            space[n] = _refuse                                   # an order, a sum ... of the candidate's
+        elif n not in _QUIET:
+            space[n] = property(lambda self, n=n: self.__getattr__(n))
+    return type(name, (Value, of), space)
+
+
+def _shared_type(handle, of, own, name):
+    """A list, dict or set of a derived type changes in the candidate's process, so it stays a handle; what a comparison needs is its data now."""
+    def data(v):
+        if not isinstance(v, RemoteObject) or not hasattr(type(v), "_of"):
+            return v
+        now = object.__getattribute__(v, "_remote").value(object.__getattribute__(v, "_rid"))
+        kind = type(v)._of
+        if type(now) is not (dict if issubclass(kind, dict) else kind):
+            raise TypeError("the data of a candidate object is not of its type")
+        return kind(now)
+
+    def compare(n):
+        return _refuse if n in own else lambda self, other: getattr(operator, n)(data(self), data(other))
+
+    def item(self, key):
+        if type(key) is slice and "__getitem__" not in own:
+            return data(self)[key]
+        return at(self, key)
+    at = _defined(handle, "__getitem__") or _asked("__getitem__")
+    space = {"__slots__": (), "__module__": "candidate", "_of": of, "__class__": property(lambda self: of), "__hash__": _refuse, "__getitem__": item,
+             **{n: compare(n) for n in _ORDER}, **{n: _asked(n) for n in ("__str__", "__repr__")},
+             "__bool__": _refuse if "__bool__" in own else lambda self: len(self) > 0}
+    if "__contains__" not in own:
+        space["__contains__"] = lambda self, x: x in data(self)
+    return type(name, (handle,), space)
+
+
+_types = {}
+
+
+def handle_of(handle, remote, d, fixed, make=None):
+    """What stands for the candidate's object `d` here. The candidate names a standard type and what its class changed, and may lie: it then
+    has the data it sent, compared as data, and is asked for more than it needs to be."""
+    rid, kind, name = d["id"], str(d["kind"]), str(d["name"])
+    of = next((c for c in (*CHANGING, *fixed) if c.__name__ == d.get("base")), None)
+    if of is None:
+        return handle(remote, rid, kind, name)
+    own = frozenset(str(n) for n in d["own"]) & {*dir(of), *_OPERATORS}
+    key = (handle, of, own, name)
+    if key not in _types:
+        _types[key] = (_shared_type if of in CHANGING else _value_type)(handle, of, own, name.rpartition(".")[2] or "Value")
+    if of in CHANGING:
+        return _types[key](remote, rid, kind, name)
+    data = remote.dec(d["value"])
+    if not isinstance(data, of) or isinstance(data, Value):
+        raise TypeError("the data of a candidate object is not of its type")
+    v = of.__new__(_types[key], data) if make is None else make(_types[key], of, data)
+    vars(v).update(_remote=remote, _rid=rid, _kind=kind, _name=name)
+    return v
 
 
 class RemoteModule(types.ModuleType):

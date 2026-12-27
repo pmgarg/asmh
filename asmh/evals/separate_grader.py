@@ -8,7 +8,8 @@ file adds what the hidden tests of the evaluation corpus need besides plain data
 
 What the test process believes of the candidate: only the values it returns, as data of the exact standard types, and three facts about
 its own objects that Python answers inside the candidate's process (which object it is, `isinstance`, the parameters of a function).
-A candidate object compared with a value is a failed test, so nothing of the candidate's ever answers a comparison. An audit hook of a
+A candidate object compared with a value is a failed test, so nothing of the candidate's ever answers a comparison. A value of a class derived
+from a standard type that keeps its == (a `str` enum, a NamedTuple, an OrderedDict) is data too: this side compares it (V-P0-01). An audit hook of a
 hidden test hears the events the candidate's process reports about itself, and that process could hide one. So a run of tests that
 listen is `sealed` (V-UC-05): the kernel ends the candidate's process at the first program it starts, connection it opens or file it
 writes, whatever it says about it. What is left to its own word is that it evaluated text inside itself, which reaches nothing.
@@ -156,6 +157,23 @@ def _plain(v, enc, depth):
     return [] if packed is None else [packed]
 
 
+def _again(cls, of, v):
+    """The value `v` of the standard type `of`, or of a class derived from it, as one of `cls`."""
+    if of is datetime.timedelta:
+        return of.__new__(cls, v.days, v.seconds, v.microseconds)
+    if of is datetime.date:
+        return of.__new__(cls, v.year, v.month, v.day)
+    if of is datetime.time:
+        return of.__new__(cls, v.hour, v.minute, v.second, v.microsecond, v.tzinfo, fold=v.fold)
+    if of is datetime.datetime:
+        return of.__new__(cls, v.year, v.month, v.day, v.hour, v.minute, v.second, v.microsecond, v.tzinfo, fold=v.fold)
+    return of.__new__(cls, v)
+
+
+FIXED = {**base.FIXED, **{t: lambda v, t=t: _again(t, t, v) for t in (datetime.datetime, datetime.date, datetime.time, datetime.timedelta,
+                                                                    decimal.Decimal, fractions.Fraction)}}
+
+
 def made_by_library(frame, source):
     """Whether `source` is the text that the standard library itself puts together to make a class or a type."""
     own = frame.f_locals.get(CLASS_MAKERS.get((frame.f_code.co_filename, frame.f_code.co_qualname)))
@@ -183,8 +201,10 @@ def reads_a_builtin(frame, source):
 
 
 # ------------------------------------------------------------------ the candidate's side
-class Candidate:
+class Candidate(base._Derives):
     """Serves the test process' requests. Whatever runs here may do what it likes with this object: the test process takes data only."""
+
+    fixed = FIXED
 
     def __init__(self, rfd, wfd):
         self.rfd, self.wfd = rfd, wfd
@@ -192,7 +212,7 @@ class Candidate:
         self.given = {}                              # id(object made here for one of the test's) -> (its number there, the object)
         self.spaces, self.events, self.watching = {}, [], False
 
-    def ref(self, obj):
+    def ref(self, obj, depth=0):
         rid = self.ids.get(id(obj))
         if rid is None:
             rid = self.ids[id(obj)] = len(self.refs) + 1
@@ -203,7 +223,7 @@ class Candidate:
                "name": f"{getattr(obj, '__module__', '') or ''}.{getattr(obj, '__qualname__', type(obj).__qualname__)}"}
         if isinstance(obj, type) and issubclass(obj, BaseException):
             out["exc"] = self.exception(obj)
-        return out
+        return {**out, **self.derived(obj, depth)}
 
     def exception(self, cls):
         if cls.__module__ == "builtins":
@@ -218,10 +238,11 @@ class Candidate:
         return self.ids[id(obj)]
 
     def enc(self, v, depth=0):
+        self.count_part()
         if id(v) in self.given:
             return {"$t": "yours", "id": self.given[id(v)][0]}
         out = _plain(v, self.enc, depth)
-        return out[0] if out else self.ref(v)
+        return out[0] if out else self.ref(v, depth)
 
     def dec(self, v):
         if isinstance(v, list):
@@ -288,6 +309,10 @@ class Candidate:
             return self.enc(getattr(target, args[0]))
         if op == "call":
             return self.enc(target(*args, **{k: self.dec(a) for k, a in req["kwargs"].items()}))
+        if op == "value":
+            return self.value(target)
+        if op == "special":
+            return self.enc(getattr(type(target), args[0])(target, *args[1:]))
         if op == "isinstance":
             return isinstance(args[0], target)
         if op == "contains":
@@ -514,12 +539,19 @@ class Tests:
             return _unpack(v, self.dec)
         if "exc" in v:
             return self.exception(v["exc"])
-        if v["id"] not in self.handles:
-            self.handles[v["id"]] = (Zone if v["kind"] == "tzinfo" else Handle)(self, v["id"], str(v["kind"]), str(v["name"]))
-        return self.handles[v["id"]]
+        at = (v["id"], json.dumps(v.get("value")))   # the same object while its data is the same
+        if at not in self.handles:
+            self.handles[at] = base.handle_of(Zone if v["kind"] == "tzinfo" else Handle, self, v, FIXED, _again)
+        return self.handles[at]
+
+    def special(self, rid, name, *args):
+        return self.ask("special", rid, name, *args)
+
+    def value(self, rid):
+        return self.ask("value", rid)
 
     def enc(self, v, depth=0):
-        if isinstance(v, base.RemoteObject):
+        if isinstance(v, (base.RemoteObject, base.Value)):
             return {"$t": "ref", "id": object.__getattribute__(v, "_rid")}
         if isinstance(v, Module):
             return {"$t": "ref", "id": v.__dict__["_rid"]}
@@ -576,7 +608,7 @@ def _asks(op, kind=None):
     def method(self, *args):
         remote, rid = _of(self)
         out = remote.ask(op, rid, *args)
-        if kind is not None and type(out) is not kind:
+        if kind is not None and not isinstance(out, kind):
             raise TypeError(f"{op}() of a candidate object is not {kind.__name__}")
         return out
     return method

@@ -17,7 +17,7 @@ import math
 import random
 from dataclasses import dataclass
 from statistics import NormalDist, fmean
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from asmh.core.api import ValidationError
 
@@ -126,6 +126,7 @@ class PairedComparison:
     mmi: float
     qualification: str                 # ACCEPTANCE | DESCRIPTIVE
     verdict: str                       # BETTER | WORSE | NO_DIFFERENCE | INCONCLUSIVE | NOT_ESTABLISHED | NOT_QUALIFIED
+    if_lost_passed: Mapping[str, Any] | None = None    # the same analysis with the worse side's lost trials counted as passed (V-SBX-01)
 
 
 def verdict(mean_diff: float, ci: Interval, mmi: float) -> str:
@@ -151,6 +152,13 @@ def qualified_verdict(mean_diff: float, ci: Interval, mmi: float, p_holm: float,
     if v != "NO_DIFFERENCE" and not p_holm < ALPHA:
         return "INCONCLUSIVE"
     return v
+
+
+def established(said: str, second: Mapping[str, Any], mmi: float, n_tasks: int, qualification: str) -> str:
+    """The claim ``said``, or NOT_ESTABLISHED when the analysis with the lost trials counted as passed does not say it too (V-WAA-02)."""
+    low, high = second["corrected_interval"]
+    return said if qualified_verdict(second["mean_difference"], Interval(low, high, 0.95), mmi, second["p_holm"], n_tasks,
+                                     qualification) == said else "NOT_ESTABLISHED"
 
 
 def compare_paired(candidate: str, cand_scores: dict[str, float], baselines: dict[str, dict[str, float]],
@@ -218,9 +226,10 @@ def compare_family(groups: Sequence[tuple[str, dict[str, float], dict[str, dict[
     for (gi, candidate, name, n, diffs, ci, p, qualification), ph, (low, _), low_ph in zip(raw, adj, careful, careful_p):
         md = fmean(diffs)
         said = qualified_verdict(md, ci, mmi, ph, n, qualification)
-        if said in ("BETTER", "WORSE") and (low != diffs or low_ph != ph):
+        second = None
+        if said in ("BETTER", "WORSE") and seen:
             at = bootstrap_mean_interval(low, level=1 - (1 - level) / m, seed=seed)
-            if qualified_verdict(fmean(low), Interval(at.low, at.high, level), mmi, low_ph, n, qualification) != said:
-                said = "NOT_ESTABLISHED"
-        out[gi].append(PairedComparison(candidate, name, n, md, ci, p, ph, mmi, qualification, said))
+            second = {"mean_difference": fmean(low), "corrected_interval": [at.low, at.high], "p_holm": low_ph}
+            said = established(said, second, mmi, n, qualification)
+        out[gi].append(PairedComparison(candidate, name, n, md, ci, p, ph, mmi, qualification, said, second))
     return out
