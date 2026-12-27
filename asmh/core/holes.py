@@ -22,6 +22,27 @@ def on_disk(st: os.stat_result) -> int:
     return min(st.st_size, st.st_blocks * 512)
 
 
+def copy_data(a: Any, b: Any) -> None:
+    """The content of the open file ``a`` into the open empty file ``b``; a hole stays a hole."""
+    at, size = 0, os.fstat(a.fileno()).st_size
+    while at < size:
+        try:
+            at = os.lseek(a.fileno(), at, os.SEEK_DATA)
+        except OSError as e:
+            if e.errno == errno.ENXIO:                         # only a hole is left
+                break
+            raise
+        end = min(size, os.lseek(a.fileno(), at, os.SEEK_HOLE))
+        a.seek(at)
+        b.seek(at)
+        while at < end and (data := a.read(min(CHUNK, end - at))):
+            b.write(data)
+            at += len(data)
+        if at < end:                                           # it became shorter meanwhile
+            break
+    b.truncate(size)
+
+
 def copy_file(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
     """``shutil.copy2`` (for ``copytree`` and ``move`` as well), but a hole stays a hole."""
     if not follow_symlinks and os.path.islink(src):
@@ -34,23 +55,7 @@ def copy_file(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
     if os.path.exists(dst) and os.path.samefile(src, dst):
         raise shutil.SameFileError(f"{src!r} and {dst!r} are the same file")
     with open(src, "rb") as a, open(dst, "wb") as b:
-        at, size = 0, os.fstat(a.fileno()).st_size
-        while at < size:
-            try:
-                at = os.lseek(a.fileno(), at, os.SEEK_DATA)
-            except OSError as e:
-                if e.errno == errno.ENXIO:                         # only a hole is left
-                    break
-                raise
-            end = min(size, os.lseek(a.fileno(), at, os.SEEK_HOLE))
-            a.seek(at)
-            b.seek(at)
-            while at < end and (data := a.read(min(CHUNK, end - at))):
-                b.write(data)
-                at += len(data)
-            if at < end:                                           # it became shorter meanwhile
-                break
-        b.truncate(size)
+        copy_data(a, b)
     shutil.copystat(src, dst)
     return dst
 
@@ -91,4 +96,4 @@ def dig(path: str | os.PathLike | bytes) -> None:
         os.close(fd)
 
 
-__all__ = ["copy_file", "dig", "on_disk"]
+__all__ = ["copy_data", "copy_file", "dig", "on_disk"]

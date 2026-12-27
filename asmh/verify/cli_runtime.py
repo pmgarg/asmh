@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Mapping
 
 from asmh.core.api import workdirs
-from asmh.core.api import bounded, hand_back
+from asmh.core.api import bounded, hand_back, holes
 from asmh.verify import journeys as J
 from asmh.verify.jcs_values import encode, readable
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
@@ -348,7 +348,7 @@ class CliSandbox:
                     or not p.is_file():
                 return dict(out, status="FAIL", error=f"build produced no artifact {art!r} in its output folder "
                                                       "($ASMH_BUILD_OUT; the source tree is read-only)")
-            shutil.copyfile(p, self._work / "io" / "artifact")
+            holes.copy_file(p, self._work / "io" / "artifact")
             self.artifact = _digest_file(p)
         else:
             self.artifact = "dev:" + self.snapshot.commit
@@ -493,7 +493,7 @@ class CliSandbox:
         """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept. The last thing a
         session does: what the installation closed is opened for the copy."""
         given_back(self._work / "prefix", "the installed product")
-        shutil.copytree(self._work / "prefix", dest, symlinks=True)
+        shutil.copytree(self._work / "prefix", dest, symlinks=True, copy_function=holes.copy_file)
         return dest
 
     def separation(self) -> dict:

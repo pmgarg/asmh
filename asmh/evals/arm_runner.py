@@ -970,7 +970,7 @@ def _copy_product(src: Path, dst: Path, rel: str, ignored: list[str]) -> None:
                 ignored.append(rel)
                 return
             with open(dst, "wb") as out:
-                shutil.copyfileobj(f, out)
+                holes.copy_data(f, out)
     elif stat.S_ISDIR(st.st_mode):
         if os.path.basename(rel) == "__pycache__":
             return

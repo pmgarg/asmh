@@ -66,6 +66,33 @@ def _dist1(a: str, b: str) -> bool:
 
 
 # ---- SPDX licence expressions (policy section licences) ------------------------------------------------------
+# What registries and authors write for the licences a profile may prohibit, beside the policy's own identifier (V-WDD-03): "AGPL-3.0",
+# "GNU AGPLv3" and the classifier are the AGPL. They only ever prohibit; nothing is permitted because it looks like a permitted licence.
+_FAMILIES = tuple(re.compile(p, re.I) for p in (
+    r"agpl|affero", r"sspl|server[\W_]*side[\W_]*public", r"busl|bsl[\W_]*v?1\.1|business[\W_]*source", r"commons[\W_]*clause"))
+_LATER = re.compile(r"\(?\bor[\W_]+(?:\(?at your option\)?[\W_]+)?(?:any[\W_]+)?(?:later|newer|greater|higher)\b", re.I)
+
+
+def licence_families(text: str) -> frozenset[str]:
+    """Which of the licences above a text names."""
+    return frozenset(f.pattern for f in _FAMILIES if f.search(text))
+
+
+def _names_prohibited(text: str, profile: Mapping[str, Any]) -> bool:
+    """Whether ``text`` names a licence of a prohibited family in any of its usual spellings."""
+    for p in profile.get("prohibited", ()):
+        stem = re.escape(re.sub(r"(-only|-or-later|\+)\Z", "", p)).replace(r"\-", r"[\W_]*")
+        if re.search(rf"(?<![a-z]){stem}(?![0-9])", text, re.I) or licence_families(p) & licence_families(text):
+            return True
+    return False
+
+
+def _only_prohibited(text: str, profile: Mapping[str, Any]) -> bool:
+    """The same of a free text that is no expression: every alternative it offers. One that names another licence as well stays a question."""
+    said = _LATER.sub(" ", re.sub(r"\bhttps?://\S+", lambda m: m[0].replace("/", " "), text))
+    return all(_names_prohibited(part, profile) for part in re.split(r"\bor\b|[/|]", said, flags=re.I))
+
+
 def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     L = doc["licences"]
     if lic in profile.get("prohibited", ()):
@@ -77,7 +104,9 @@ def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     if lic in L["permitted_everywhere"]:
         return "PERMITTED"
     if lic.startswith("LicenseRef-"):
-        return "ASSESSMENT_REQUIRED" if lic in profile.get("_recorded_texts", ()) else "UNKNOWN"
+        return "ASSESSMENT_REQUIRED" if lic in profile.get("_recorded_texts", ()) else "PROHIBITED" if _names_prohibited(lic, profile) else "UNKNOWN"
+    if _names_prohibited(lic, profile):
+        return "PROHIBITED"
     if re.fullmatch(r"[A-Za-z0-9.+-]+", lic):
         return "ASSESSMENT_REQUIRED"                      # another known SPDX id: assessment, never automatic
     return "UNKNOWN"
@@ -85,11 +114,19 @@ def _term(lic: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
 
 def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[str, Any] | None = None) -> str:
     """PERMITTED | ASSESSMENT_REQUIRED | UNKNOWN | PROHIBITED | NO_PERMISSION. WITH binds tightest, then AND, then OR;
-    OR takes the best operand, AND the worst; an unparsable expression is UNKNOWN."""
+    OR takes the best operand, AND the worst; an unparsable expression is UNKNOWN, or PROHIBITED when it offers nothing but a prohibited licence."""
     if doc is None:
         raise ValidationError("licence evaluation needs the verified policy document")
     if not isinstance(expr, str) or not expr.strip():
         return "UNKNOWN"
+    got = _evaluated(expr, profile, doc)
+    if got == "UNKNOWN" and (_only_prohibited(expr, profile) or _evaluated(
+            re.sub(r"\b(?:and|or|with)\b", lambda m: m[0].upper(), expr, flags=re.I), profile, doc) == "PROHIBITED"):
+        return "PROHIBITED"
+    return got
+
+
+def _evaluated(expr: str, profile: Mapping[str, Any], doc: Mapping[str, Any]) -> str:
     toks = _SPDX_TOKEN.findall(expr)
     if "".join(toks) != re.sub(r"\s+", "", expr):
         return "UNKNOWN"
@@ -122,7 +159,7 @@ def licence_outcome(expr: str | None, profile: Mapping[str, Any], doc: Mapping[s
             if e in exc["restricting"]:
                 r = _term(e, profile, doc)
                 return min((base, r), key=lambda x: RANK[x])
-            return "UNKNOWN"
+            return min((base, "UNKNOWN"), key=lambda x: RANK[x])
         return base
 
     def conj() -> str:
