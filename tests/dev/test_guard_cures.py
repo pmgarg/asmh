@@ -5,6 +5,7 @@ the cures the final review found missing, each driven to its end on the composed
 from __future__ import annotations
 
 import ast
+import copy
 import importlib
 import inspect
 import json
@@ -14,6 +15,7 @@ import pytest
 
 import tests.dev.test_integration_flow as F
 import tests.dev.test_p2_impact_trace_composed as TC
+import tests.dev.test_p2_lane_b_composed as LB
 import tests.dev.test_research_slice as RS
 from asmh.core.api import InMemoryStateStore, thaw
 from asmh.core.floors import _state_machines
@@ -300,16 +302,28 @@ GHOST = {"symbol": "calc.never_written", "parameters": {"a": "integer"}, "return
 
 
 @needs_grader
-def test_an_agents_word_that_a_commit_implements_an_interface_proves_nothing(flow):  # noqa: F811
+def test_an_agents_word_that_a_commit_implements_an_interface_proves_nothing(flow, monkeypatch):  # noqa: F811
     """FR-03-3. BEFORE: the link was VALIDATED, the trace COMPLETE and P10 open for an interface nobody wrote."""
-    f = flow(signature=GHOST)
+    compiled, designed = LB.compilation, F.manual_design
+
+    def two(*a, **k):                                                      # beside the product's own interface one that nothing provides
+        c = compiled(*a, **k)
+        c["interfaces"].append({**copy.deepcopy(c["interfaces"][0]), "id": "IF-GHOST", "name": GHOST["symbol"]})
+        return c
+
+    def design(p, comp, **k):
+        next(i for i in comp["interfaces"] if i["id"] == "IF-GHOST")["signature"] = GHOST
+        return designed(p, comp, **k)
+    monkeypatch.setattr(LB, "compilation", two)
+    monkeypatch.setattr(F, "manual_design", design)
+    f = flow()
     f.verify()
     f.merge()
     f.worker("phase2")
     b = f.rows("verified_baseline")[-1]["commit"]
     link = {"artifact_type": "TraceLink", "schema_version": SCHEMA_VERSION, "project_id": f.p.prj, "version": 1, "created_at": f.p.clock.iso(),
             "produced_by": {"principal": {"id": f.run, "kind": "agent_role"}, "run_id": f.run}, "link_id": derived_id("art", "mine"),
-            "from": {"type": "COMMIT", "id": b, "version": b}, "to": {"type": "INTERFACE", "id": f.iface, "version": interface_version(f.comp["interfaces"][0])},
+            "from": {"type": "COMMIT", "id": b, "version": b}, "to": {"type": "INTERFACE", "id": "IF-GHOST", "version": interface_version(f.comp["interfaces"][-1])},
             "edge": "implements", "origin": "AGENT_PROPOSED", "artifact_version": {"source_commit": b, "artifact_digest": "sha256:" + "0" * 64},
             "evidence": [{"method": "EXPLICIT_ANNOTATION", "ref": "I did it"}], "validation": {"status": "PROPOSED"}}
     f.p.cp.proposal_pipeline(decide=f.p.cp.policy_engine.decide).committers["trace_link.propose"](SimpleNamespace(
@@ -318,7 +332,7 @@ def test_an_agents_word_that_a_commit_implements_an_interface_proves_nothing(flo
         f.worker("phase2")
     (mine,) = [x for x in f.rows("trace_link") if x["link_id"] == link["link_id"]]
     rep = f.rows("trace_validation_report")[-1]["report"]
-    assert mine["validation"]["status"] == "PROPOSED" and rep["unimplemented_interfaces"] == [f.iface] and rep["verdict"] == "INCOMPLETE"
+    assert mine["validation"]["status"] == "PROPOSED" and rep["unimplemented_interfaces"] == ["IF-GHOST"] and rep["verdict"] == "INCOMPLETE"
 
 
 def _provenance(f, lines):
