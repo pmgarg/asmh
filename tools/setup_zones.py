@@ -13,8 +13,9 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py key [--dry-run]
       asks for the provider's key on the terminal (not shown) and stores it for the broker alone.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py wrapping-keys [--config FILE] [--dry-run]
-      once, while no trial runs, after tools/setup_data_protection.sh and the recovery copy: the two wrapping keys of data protection become
-      the signer's alone. Again after `recover-keys`. FILE: the runner's data-protection file, when it is not at its usual place.
+      once, while no trial runs, after tools/setup_data_protection.sh and before the copy of the keys: makes the two wrapping keys of data
+      protection, for the signer alone; keys that the runner's user made are replaced. Again after `recover-keys`. FILE: the
+      runner's data-protection file, when it is not at its usual place.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start | stop [--dry-run]
       start after each boot, once the encrypted volumes are open; stop before they are closed.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
@@ -73,6 +74,8 @@ PRICE_NAMES = ("input_per_mtok", "output_per_mtok", "long_input_per_mtok", "long
 GOVERNANCE_REF, REGISTER = "refs/remotes/origin/governance/phase1-controls", "governance/reviewers/register.json"
 QA_REGISTER = "governance/reviewers/qa-signers.json"
 WRAPPING_KEYS = {"kms_master_key_file": "kms-wrapping.key", "kms_custodian_key_file": "kms-custodian.key"}      # tools/setup_data_protection.sh
+STAGED = ".next"                              # asmh/evals/deployment.py reads them under this name
+RENEWED = "wrapping-keys-renewed"
 KEY_BYTES = 32
 KEY = re.compile(r"^[!-~]{20,300}$")
 
@@ -400,48 +403,59 @@ def signer_holds_the_keys(custody: Path) -> bool:
     return all(held)
 
 
-def take_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
+def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
+    """V-RAA-03 (owner choice A, condition 2): the two keys are the signer's from their first byte. Keys that the runner's user made, before this was
+    so, are never handed over, because a program of that user may have a copy or an open handle: new ones take their place, and what was under
+    the old ones is put under the new ones. Safe to repeat after a crash at any step: the new files wait beside the old ones until
+    everything is under them, and `RENEWED` says so."""
     if do.dry:
-        print("[dry-run] as the runner's user: tools/data_protection_job.py update-keys, while the key files are still that user's\n"
-              f"[dry-run] give {' and '.join(WRAPPING_KEYS.values())} on the custody volume to asmh-signer, 0600\n"
+        print(f"[dry-run] make new {' and '.join(WRAPPING_KEYS.values())} on the custody volume, for asmh-signer alone, 0600\n"
+              "[dry-run] when the runner's user has two such files: tools/data_protection_job.py renew-keys, then the new files take their place\n"
               f"[dry-run] name them in {ETC / 'zones.json'} (signer.key_files)")
         return
     doc = installed()
     runner, signer = pwd.getpwuid(doc["runner_uid"]), pwd.getpwnam(SERVICES["signer"])
-    custody = Path(doc["signer"]["state"]).parent
-    files = {name: custody / f for name, f in WRAPPING_KEYS.items()}
-    fds = {}
-    try:
-        for name, path in files.items():
-            fds[name] = _key_file(path, (0, runner.pw_uid, signer.pw_uid))
-        if any(os.fstat(fd).st_uid == runner.pw_uid for fd in fds.values()):
-            config = a.config or f"{runner.pw_dir}/.config/asmh/data-protection.json"
-            do.run("runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
-                   doc["python"], "-I", "-B", SOURCE / "tools/data_protection_job.py", "update-keys", "--config", config)
-        for name, fd in fds.items():
-            os.fchmod(fd, 0o600)
-            os.fchown(fd, signer.pw_uid, signer.pw_gid)
-            if (os.lstat(files[name]).st_dev, os.lstat(files[name]).st_ino) != (os.fstat(fd).st_dev, os.fstat(fd).st_ino):
-                raise Refused(f"{files[name]} was replaced meanwhile: look at it, then run this again")
-    finally:
-        for fd in fds.values():
-            os.close(fd)
+    files = {name: Path(doc["signer"]["state"]).parent / f for name, f in WRAPPING_KEYS.items()}
+    nexts, renewed = {name: p.with_name(p.name + STAGED) for name, p in files.items()}, ETC / RENEWED
+    whose = {name: _owner_of_key(p) for name, p in files.items()}
+    if not renewed.exists() and set(whose.values()) != {signer.pw_uid}:
+        master, custodian = whose["kms_master_key_file"], whose["kms_custodian_key_file"]
+        used = Path(doc["controller"]["state"]).parent / "data/kms.sqlite"
+        old = custodian == runner.pw_uid and master in (runner.pw_uid, None)               # no wrapping key: from before 27 December 2026
+        if not old and (whose != dict.fromkeys(files) or used.exists()):
+            raise Refused(f"{' and '.join(map(str, files.values()))} are not both there and the signer's, and {used} may need the old ones: put them "
+                          "back from your copy of the keys (tools/restore.md, \"The custody volume is lost\"), then run this again")
+        for name, p in nexts.items():
+            if (there := _owner_of_key(p)) is None:
+                store_file(p, os.urandom(KEY_BYTES), signer)
+            elif there != signer.pw_uid:
+                raise Refused(f"{p} is not the signer's: look who made it, remove it, then run this again")
+        if old:
+            do.run(doc["python"], "-I", "-B", SOURCE / "tools/data_protection_job.py", "renew-keys", "--config",
+                   a.config or f"{runner.pw_dir}/.config/asmh/data-protection.json")
+        do.write(renewed, "the new wrapping keys are in use: their files take the place of the old ones\n")
+    for name, p in nexts.items():
+        if _owner_of_key(p) == signer.pw_uid:
+            os.replace(p, files[name])
+    if any(_owner_of_key(p) != signer.pw_uid for p in files.values()):
+        raise Refused(f"{' and '.join(map(str, files.values()))} are not both the signer's: put them back from your copy of the keys "
+                      f"(tools/restore.md, \"The custody volume is lost\"), remove {renewed}, then run this again")
     doc["signer"]["key_files"] = {name: str(p) for name, p in files.items()}
     do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
-    print(f"the wrapping keys are {signer.pw_name}'s alone; restart the services: {Path(__file__).name} start")
+    renewed.unlink(missing_ok=True)
+    print(f"the wrapping keys are {signer.pw_name}'s alone; restart the services: {Path(__file__).name} start\n"
+          "Now make the copy of the keys (tools/restore.md, \"Before a paid run\"). A copy from before this step does not open what is written now.")
 
 
-def _key_file(path: Path, owners: tuple[int, ...]) -> int:
-    """An open file: the runner's user can write beside it, so what is looked at here is what is given away."""
+def _owner_of_key(path: Path) -> int | None:
+    """The user of a key file, None when there is none. The runner's user can write beside it, so anything else under its name is refused."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as e:
-        raise Refused(f"{path}: {type(e).__name__}: is the volume open, and did tools/setup_data_protection.sh setup run?") from None
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_size != KEY_BYTES or st.st_uid not in owners or st.st_nlink != 1:
-        os.close(fd)
-        raise Refused(f"{path} is not a key file of {KEY_BYTES} bytes, of one name, and of the runner's user, root or the signer")
-    return fd
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size != KEY_BYTES or st.st_nlink != 1:
+        raise Refused(f"{path} is not a key file of {KEY_BYTES} bytes and of one name: look who made it")
+    return st.st_uid
 
 
 def head() -> str:
@@ -569,7 +583,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "key":
             set_key(do)
         elif a.cmd == "wrapping-keys":
-            take_wrapping_keys(a, do)
+            make_wrapping_keys(a, do)
         elif a.cmd == "check":
             return check(do)
         elif a.cmd == "start":

@@ -10,6 +10,7 @@ the tests: control characters are shown as text. The digest is the ``body_digest
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import stat
@@ -17,12 +18,14 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest, on_screen
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, bytes_digest, screen
 from asmh.security import api as S
 from asmh.verify.controller_bodies import PACKET_FILE
 
 HANDLE = re.compile(r"t_[0-9a-f]{12}")
 MAX_BYTES = 64_000_000
+GONE = (": the service takes a text away once nothing in it is asked any more, when the owner revoked or destroyed the project's keys, and when its "
+        "period ended. A running trial that still asks something of it has it written again; without an argument this command lists what waits")
 
 
 def _read(path: Path) -> bytes:
@@ -51,7 +54,7 @@ def waiting(entry: Mapping[str, Any]) -> Iterator[tuple[str, str, Path]]:
 
 def shown(raw: bytes) -> str:
     """The text for a terminal: every control character but the line end and the tab as its code, so a test cannot draw over what is shown."""
-    return on_screen(raw.decode("utf-8", "backslashreplace"))
+    return screen.on_screen(raw.decode("utf-8", "backslashreplace"))
 
 
 def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
@@ -65,17 +68,21 @@ def main(argv: Sequence[str] | None = None, out: Any = None) -> int:
         found = list(waiting(S.deployment(a.deployment)["controller"]))
         if a.what is None:
             for project, name, f in found:
-                print(f"{project}  {name}  {'' if name == 'packet' else bytes_digest(_read(f))}".rstrip(), file=out)
+                with contextlib.suppress(FileNotFoundError):         # answered since the folder was read
+                    print(f"{project}  {name}  {'' if name == 'packet' else bytes_digest(_read(f))}".rstrip(), file=out)
             if not found:
                 print("nothing waits here for your reading", file=out)
             return 0
         rows = [x for x in found if x[1] == a.what and a.project in (None, x[0])]
         if not rows:
-            raise NotFound(f"no {a.what!r} waits here" + (f" of {a.project!r}" if a.project else ""))
+            raise NotFound(f"no {a.what!r} waits here" + (f" of {a.project!r}" if a.project else "") + GONE)
         if len(rows) > 1:
             raise PolicyDenied(f"{a.what} waits for {', '.join(r[0] for r in rows)}: name the project too")
         (project, name, f), = rows
-        raw = _read(f)
+        try:
+            raw = _read(f)
+        except FileNotFoundError:
+            raise NotFound(f"{a.what} of {project} does not wait here any more{GONE}") from None
         if name == "packet":
             out.write(raw.decode("utf-8"))
         else:

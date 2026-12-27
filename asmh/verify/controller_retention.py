@@ -25,6 +25,7 @@ from typing import Any, Iterator, Mapping
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, record_digest
 from asmh.security import api as S
 from asmh.verify.controller_bodies import drop_packet, packet_files
+from asmh.verify.controller_orders import ordered_status
 from asmh.verify.protected_persist import retire_store, store_path
 
 INTENT, DONE = "RETENTION_INTENT", "RETENTION"
@@ -111,7 +112,7 @@ def holdings(session: Any, *, project: str) -> dict[str, Any]:
     keys = sorted(service.kms.scopes(project))
     named = {s: service.retention_days[s.split("/")[0]] for s in keys if s.split("/")[0] in service.retention_days}
     return {"items": [[x.store, x.data_class, x.scope, x.at, x.ident] for x in _items(service, project)],
-            "keys": keys, "undated": _undated(service, project), "periods": named, "status": service.withheld.get(project)}
+            "keys": keys, "undated": _undated(service, project), "periods": named, "status": ordered_status(service, project)}
 
 
 def _undated(service: Any, project: str) -> dict[str, float | None]:

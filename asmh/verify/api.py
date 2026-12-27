@@ -332,3 +332,6 @@ __all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suit
             "Deployed", "RemoteAbi", "RemoteCommandRunner", "RemoteToolchain", "recorders", "ExecutorCommandRunner", "session_script", "toolchain_of"]
 from asmh.verify.controller_backup import kept_tests  # noqa: F401,E402
 __all__ += ["kept_tests"]
+from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
+
+__all__ += ["SHRED_DAYS"]

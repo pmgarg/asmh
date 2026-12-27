@@ -125,19 +125,21 @@ ME = pwd.getpwuid(os.geteuid())
 
 
 class Steps(S.Steps):
-    """The runner's `update-keys` is noted, not run."""
+    """The step as the runner's user, `renew-keys`, is noted, not run; `dies`: that step fails."""
 
-    def __init__(self):
+    def __init__(self, dies=False):
         super().__init__(dry=False)
-        self.ran = []
+        self.ran, self.dies = [], dies
 
     def run(self, *argv, **kw):
         self.ran.append([str(x) for x in argv])
+        if self.dies:
+            raise S.Refused("cut off")
 
 
 @pytest.fixture
 def custody(tmp_path, monkeypatch):
-    """A deployment on a custody directory. Where this runs as root the signer and the controller are other user ids."""
+    """A deployment on a custody directory without a key. Where this runs as root the signer and the controller are other user ids."""
     signer = 64999 if ME.pw_uid == 0 else ME.pw_uid
     runner = 64998 if ME.pw_uid == 0 else ME.pw_uid
     users = {S.SERVICES["signer"]: signer, S.CONTROLLER: signer}
@@ -145,67 +147,115 @@ def custody(tmp_path, monkeypatch):
                                                   getpwuid=lambda u: pwd.struct_passwd(("runner", "x", u, u, "", "/home/runner", ""))))
     c = tmp_path / "custody"
     c.mkdir()
-    for f in S.WRAPPING_KEYS.values():
-        (c / f).write_bytes(os.urandom(32))
-        (c / f).chmod(0o644)
-        os.chown(c / f, runner, runner)
     doc = S.document(runner, c, tmp_path / "data", total_usd=20.0, max_run_usd=5.0, owners=[])
     monkeypatch.setattr(S, "ETC", tmp_path)
     monkeypatch.setattr(S, "installed", lambda: json.loads((tmp_path / "zones.json").read_text()))
     (tmp_path / "zones.json").write_text(json.dumps(doc))
-    return SimpleNamespace(dir=c, signer=signer, runner=runner, root=tmp_path, take=lambda do: S.take_wrapping_keys(SimpleNamespace(config=None), do))
+
+    def runners(*names):
+        for f in names or S.WRAPPING_KEYS.values():
+            (c / f).write_bytes(os.urandom(32))
+            (c / f).chmod(0o600)
+            os.chown(c / f, runner, runner)
+    return SimpleNamespace(dir=c, signer=signer, runner=runner, root=tmp_path, runners=runners, take=lambda do: S.make_wrapping_keys(SimpleNamespace(config=None), do),
+                           keys=lambda: [(c / f).read_bytes() for f in S.WRAPPING_KEYS.values()],
+                           named=lambda: json.loads((tmp_path / "zones.json").read_text())["signer"].get("key_files"))
 
 
-def test_the_wrapping_keys_become_the_signers_after_they_were_brought_up_to_date(custody):
-    assert custody.runner == custody.signer or S.signer_holds_the_keys(custody.dir) is False
-    do = Steps()
-    custody.take(do)
-    (argv,) = do.ran
-    assert argv[:3] == ["runuser", "-u", "runner"] and argv[-3:] == ["update-keys", "--config", "/home/runner/.config/asmh/data-protection.json"]
+def _the_signers(custody):
     for f in S.WRAPPING_KEYS.values():
         st = (custody.dir / f).stat()
-        assert (st.st_uid, st.st_mode & 0o777) == (custody.signer, 0o600)
-    said = json.loads((custody.root / "zones.json").read_text())["signer"]["key_files"]
-    assert said == {n: str(custody.dir / f) for n, f in S.WRAPPING_KEYS.items()} and S.signer_holds_the_keys(custody.dir) is True
-    assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], wrapping=True)["signer"]["key_files"] == said
+        assert (st.st_uid, st.st_mode & 0o777, st.st_size, st.st_nlink) == (custody.signer, 0o600, 32, 1)
+    assert len(set(custody.keys())) == 2 and S.signer_holds_the_keys(custody.dir) is True
+    assert custody.named() == {n: str(custody.dir / f) for n, f in S.WRAPPING_KEYS.items()}
+    assert {p.name for p in custody.dir.iterdir()} == {*S.WRAPPING_KEYS.values()} and not (custody.root / S.RENEWED).exists()
+
+
+def test_the_wrapping_keys_are_made_for_the_signer_and_stay(custody):
+    """V-RAA-03: nobody else ever had them."""
+    assert S.signer_holds_the_keys(custody.dir) is False
+    do = Steps()
+    custody.take(do)
+    _the_signers(custody)
+    keys = custody.keys()
+    custody.take(do)                                                                          # safe to repeat, also after `recover-keys`
+    assert custody.keys() == keys and do.ran == []
+    assert S.document(1, custody.dir, custody.root, total_usd=1, max_run_usd=1, owners=[], wrapping=True)["signer"]["key_files"] == custody.named()
 
 
 @needs_root
-def test_the_keys_of_a_recovery_are_given_to_the_signer_again(custody):
-    """`recover-keys` with sudo leaves root's files; one was handed over before the step was cut off."""
-    first, second = S.WRAPPING_KEYS.values()
-    os.chown(custody.dir / first, custody.signer, custody.signer)
-    os.chown(custody.dir / second, 0, 0)
-    with pytest.raises(S.Refused, match="run `wrapping-keys` again"):
-        S.signer_holds_the_keys(custody.dir)
+@pytest.mark.parametrize("files", [(), ("kms-custodian.key",)], ids=["both", "from before the wrapping key"])
+def test_keys_that_the_runners_user_owned_are_replaced_and_an_open_handle_writes_nothing(custody, files):
+    custody.runners(*files)
+    old = {p.name: p.read_bytes() for p in custody.dir.iterdir()}
+    handle = os.open(custody.dir / "kms-custodian.key", os.O_RDWR)
     do = Steps()
     custody.take(do)
-    assert do.ran == [] and S.signer_holds_the_keys(custody.dir) is True
+    (argv,) = do.ran
+    assert argv[-3:] == ["renew-keys", "--config", "/home/runner/.config/asmh/data-protection.json"]
+    _the_signers(custody)
+    keys = custody.keys()
+    assert not set(old.values()) & set(keys)
+    os.write(handle, b"E" * 32)
+    os.close(handle)
+    assert custody.keys() == keys
 
 
-@pytest.mark.parametrize("how", ["absent", "a link", "a second name", "short", pytest.param("somebody else's", marks=needs_root), "a folder"])
-def test_only_the_key_files_themselves_are_given_away(custody, how):
-    """The runner's user can write beside them: a name that leads elsewhere gives nothing away, and neither key changes hands."""
+@needs_root
+def test_a_renewal_that_is_cut_off_goes_on_with_the_same_new_keys(custody, monkeypatch):
+    custody.runners()
+    old = custody.keys()
+    with pytest.raises(S.Refused, match="cut off"):
+        custody.take(Steps(dies=True))
+    assert custody.keys() == old and custody.named() is None                                  # what is under them still opens
+    staged = {p.name: p.read_bytes() for p in custody.dir.glob("*.next")}
+    real, n = os.replace, []
+
+    def once(a, b, **kw):
+        if str(a).endswith(".next"):
+            n.append(a)
+            if len(n) == 2:
+                raise KeyboardInterrupt
+        return real(a, b, **kw)
+    monkeypatch.setattr(S.os, "replace", once)
+    with pytest.raises(KeyboardInterrupt):
+        custody.take(Steps())
+    do = Steps()
+    custody.take(do)                                                                          # one file is new, one old: not renewed again
+    _the_signers(custody)
+    assert do.ran == [] and custody.keys() == [staged[f + ".next"] for f in S.WRAPPING_KEYS.values()]
+
+
+@needs_root
+@pytest.mark.parametrize("how", ["lost", "the wrapping key alone", "one the signer's", "root's", "a new file that is not ours"])
+def test_no_new_key_is_made_where_the_old_ones_may_be_needed(custody, how):
+    first, second = S.WRAPPING_KEYS.values()                                                  # wrapping, custodian
+    if how == "lost":
+        (custody.root / "data/data").mkdir(parents=True)
+        (custody.root / "data/data/kms.sqlite").touch()
+    elif how == "the wrapping key alone":
+        custody.runners(first)
+    else:
+        custody.runners()
+        if how == "a new file that is not ours":
+            custody.runners(first + ".next")
+        for f in (first,) if how == "one the signer's" else (first, second) if how == "root's" else ():
+            os.chown(custody.dir / f, *(custody.signer,) * 2 if how == "one the signer's" else (0, 0))
+    before, do = {p: p.read_bytes() for p in custody.dir.iterdir()}, Steps()
+    with pytest.raises(S.Refused, match="is not the signer's: look who made it" if "new file" in how else "put them back from your copy"):
+        custody.take(do)
+    assert do.ran == [] and {p: p.read_bytes() for p in custody.dir.iterdir()} == before and custody.named() is None
+
+
+@pytest.mark.parametrize("how", ["a link", "a second name", "short", "a folder"])
+def test_what_is_no_key_file_is_refused(custody, how):
     f, other = custody.dir / "kms-custodian.key", custody.root / "other"
     other.write_bytes(b"x" * 32)
-    before = other.stat().st_uid
-    if how == "short":
-        f.write_bytes(b"x")
-    elif how == "somebody else's":
-        os.chown(f, 1, 1)
-    else:
-        f.unlink()
-        if how == "a link":
-            f.symlink_to(other)
-        elif how == "a second name":
-            os.link(other, f)
-        elif how == "a folder":
-            f.mkdir()
+    {"a link": lambda: f.symlink_to(other), "a second name": lambda: os.link(other, f), "short": lambda: f.write_bytes(b"x"), "a folder": f.mkdir}[how]()
     do = Steps()
     with pytest.raises(S.Refused, match="kms-custodian.key"):
         custody.take(do)
-    assert do.ran == [] and other.stat().st_uid == before and (custody.dir / "kms-wrapping.key").stat().st_uid == custody.runner
-    assert "key_files" not in json.loads((custody.root / "zones.json").read_text())["signer"]
+    assert do.ran == [] and other.read_bytes() == b"x" * 32 and custody.named() is None
 
 
 def test_the_controllers_key_is_made_once_and_never_replaced(custody):

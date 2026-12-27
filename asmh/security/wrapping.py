@@ -160,7 +160,7 @@ class RemoteWrappingKeys:
 
     def unwrap_legacy(self, wrapped: bytes) -> bytes:
         raise PolicyDenied("OWNER: this KMS file is from before the key service: bring it up to date once with the key files "
-                           "(tools/data_protection_job.py update-keys, tools/restore.md)")
+                           "(tools/setup_zones.py wrapping-keys, tools/setup_zones.md section 4)")
 
     def mark(self) -> bytes:
         return base64.b64decode(self._ask("mark")["value"])
@@ -255,7 +255,7 @@ def service(keys: WrappingKeys) -> Callable[..., bytes]:
             copy = keys.open(_value(doc))
             if not _all_wrapped(copy):
                 raise PolicyDenied("OWNER: a key copy from before the key service holds project keys in clear: bring the copies up to date "
-                                   "once with the key files (tools/data_protection_job.py update-keys, tools/restore.md)")
+                                   "once with the key files (tools/setup_zones.py wrapping-keys, tools/setup_zones.md section 4)")
             out = {"value": _b64(copy)}
         else:
             out = {**keys.facts(), "projects": sorted(projects)}

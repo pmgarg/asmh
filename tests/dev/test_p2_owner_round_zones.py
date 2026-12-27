@@ -318,3 +318,17 @@ def test_what_a_person_reads_as_root_is_one_of_the_controllers_own_files(tmp_pat
     assert R.main(["packet", a.name]) == 0 and json.loads(capsys.readouterr().out) == {"tests": []}
     assert R.main(["t_ffffffffffff"]) == 1 and R.main(["../../etc/passwd"]) == 1
     assert "no '../../etc/passwd' waits here" in capsys.readouterr().err
+    every, first = R.waiting, a / "t_0123456789ab.txt"          # the service takes a file away while the person asks for it
+    (a / "t_ffffffffffff.txt").unlink()
+
+    def answered_meanwhile(entry):
+        found = list(every(entry))
+        first.unlink(missing_ok=True)
+        return found
+    monkeypatch.setattr(R, "waiting", answered_meanwhile)
+    body = first.read_bytes()
+    assert R.main([]) == 0 and capsys.readouterr().out.count("t_0123456789ab") == 1          # the other project's is still told
+    first.write_bytes(body)
+    assert R.main(["t_0123456789ab", a.name]) == 1 and "does not wait here any more: the service takes a text away once" in capsys.readouterr().err
+    (a / R.PACKET_FILE).unlink()
+    assert R.main(["packet"]) == 1 and "no 'packet' waits here: the service takes" in capsys.readouterr().err
