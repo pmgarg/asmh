@@ -3,21 +3,27 @@
 The controller runs the test against small servers of its own, REFERENCES, in the same step and sandboxes as its null candidates:
 
 * one that keeps the bound in the ways a product usually does (the first, the last or the newest N things; a text cut to N; ...),
-* and three without the bound: PLAIN as it is; SPARING, which shows as little as an ordinary product may for other reasons (it honours a
-  limit, a page or a filter of the request, keeps equal entries once, obeys a reset); REFUSING, which refuses what goes beyond the bound.
+* and the same without the bound: PLAIN as it is; SPARING, which shows as little as an ordinary product may because of the request (it honours
+  a limit, a page, a search or a filter, keeps equal entries once, trims texts, obeys a reset); REFUSING, which refuses what goes beyond the
+  bound; and one per GROUP of the entries made that a product may show alone and that is not more than the bound (V-SAA-06): those that match
+  the request, those of its sender, those that were or were not changed since, those that share the value of a field, and all but those.
+  PLAIN tells which groups there are; more than MAX_GROUPS are a question.
 
 What follows for each bound:
 
-* SEES: the test passes with the bound and fails on all three servers without it. No question is left.
+* SEES: the test passes with the bound and fails on every server without it. No question is left.
 * BLIND: the test passes on the server without the bound although that server showed it more than the bound, or although the test never
   made more than the bound and nothing it sent could be several things. It is sent back.
-* OPEN: everything else, above all a test that fails on every reference because they do not speak the product's interface (other
-  answers than the entry and the list, a sign-in, a web page, a command, an import, data that the product brings itself). That is a
-  question for the person who reviews the test, never a pass and never a refusal.
+* OPEN: everything else, above all a test that fails on every reference because they do not speak the product's interface (a web page, a
+  command, an import, results or data that the product makes itself). That is a question for the person who reviews the test, never a pass
+  and never a refusal.
 
 What a reference speaks: every path is a collection. POST adds an entry, or each of a list of entries, and answers with it (its fields and
 an ``id``), GET with the list as JSON, bare or under the name the test reads, GET/PUT/PATCH/DELETE of ``<path>/<id>`` with that entry. An
-entry with a password is answered with the token the test reads, an empty entry is refused if the test speaks of a 400 or 422.
+entry with a password is answered with a token, an empty entry is refused if the test speaks of a 400 or 422. A test that does not pass there
+is run on the RICH reference (V-SAA-08), which also shows a list at another address, inside its parent or two levels deep, a second page, a
+total, the fields the test reads and never sent, each sender its own entries, and answers a sign-in with 200. Which shape is taken cannot
+make a blind test pass: with and without the bound it is the same one.
 
 Trust: the servers and the runs are the controller's. The bound is read from the approved criterion. The test's author writes the test
 only; its text chooses among the shapes above (the statuses, the name of the list), which can make a run fail and so
