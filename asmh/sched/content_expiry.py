@@ -211,7 +211,13 @@ class ContentExpiry:
         with self.one_answer():
             records, there = self.records(), self._keys_there()
             return (any(r["status"] == PENDING and not self._unheard(*k) or r["status"] == DONE and self._copies(*k, there) for k, r in records.items())
-                    or any(self.held(p, s, scope_class(s)) is None for p, s in self.due()) or self.dp.store.any_due() or bool(self.cp.undone_there()))
+                    or any(self.held(p, s, scope_class(s)) is None for p, s in self.due()) or self.dp.store.any_due() or self._orders_undone())
+
+    def _orders_undone(self) -> bool:
+        try:
+            return bool(self.cp.undone_there())
+        except Unavailable:                                          # `silent` says it, which the caller of `pending` reports
+            return False
 
     def scopes_of(self, project: str, item: str) -> set[str | None]:
         """The scopes that hold what `item` names in the project: an event, a record of the state (its entity id), an evidence or

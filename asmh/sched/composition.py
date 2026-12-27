@@ -1706,24 +1706,36 @@ class ControlPlane:
         return service.project_key(operation, rec["envelope"], project=project_id, plane=self._data_protection.project, prior=rec.get("prior"),
                                    reason=str(rec["reason"]), **at)
 
-    def undone_there(self) -> list[dict[str, Any]]:
+    def undone_there(self, project_id: str | None = None) -> list[dict[str, Any]]:
         """V-TBB-02: the recorded revocations and shreds of the service's project that the verification controller's service does not know (any more:
-        it was put back from a backup older than the order). Nothing while it does not answer; the check and the job say that."""
+        it was put back from a backup older than the order), of `project_id` only when one is given. Raises Unavailable when it does not answer.
+        It is not asked when nothing is recorded."""
         expiry = self._require_dp().expiry
         if expiry.service is None:
             return []
-        mine = [r for r in self._key_status_records() if r["subject_project"] == expiry.service.project and r["status"] in ("REVOKED", "SHREDDED")]
+        mine = [r for r in self._key_status_records() if r["subject_project"] == expiry.service.project and r["status"] in ("REVOKED", "SHREDDED")
+                and project_id in (None, r["subject_project"])]
+        if not mine:
+            return []
         with expiry.one_answer():
-            there = expiry._holdings() if mine else {}
+            there = expiry._holdings()
             if expiry.silent is not None:
-                return []
-        return [r for r in mine if (there["keys"] if r["status"] == "SHREDDED" else there.get("status") != "REVOKED")]
+                raise Unavailable(f"nobody can say whether the verification controller's service knows that the keys of {expiry.service.project} are "
+                                  f"{mine[-1]['status']}: {expiry.silent}")
+        # a revocation from before there was such a service keeps no order to send: it is owed only while there is something to withhold
+        return [r for r in mine if (there["keys"] if r["status"] == "SHREDDED" else there.get("status") != "REVOKED"
+                                    and (r.get("envelope") is not None or there["keys"] or there["items"]))]
 
     def finish_key_status(self, project_id: str | None = None) -> list[str]:
         """What a recorded revocation or shred of the project (default: of every one) still owes: a shred that did not end, and the same status
         in the verification controller's service. Safe to repeat; the data_lifecycle job does. Raises what the service or the KMS says."""
-        out, failed = [], []
-        back = {r["_id"] for r in self.undone_there() if r["status"] == "SHREDDED"}
+        out: list[str] = []
+        failed: list[Exception] = []
+        try:
+            back = {r["_id"] for r in self.undone_there(project_id) if r["status"] == "SHREDDED"}
+        except AsmhError as e:                                                            # what does not rest on the answer goes on
+            back = set()
+            failed.append(e)
         for r in self._key_status_records():
             if project_id not in (None, r["subject_project"]):
                 continue
@@ -1789,7 +1801,7 @@ class ControlPlane:
             raise PolicyDenied(f"project {project_id} is under legal hold ({', '.join(h['scope'] for h in holds)}): "
                                f"held records are retained (NFR-PR-03); release the holds first")
         if dp.kms.project_status(project_id) == "SHREDDED" and self._recorded_shred_status(project_id) != "SHRED_PENDING" \
-                and project_id not in {r["subject_project"] for r in self.undone_there()}:
+                and project_id not in {r["subject_project"] for r in self.undone_there(project_id)}:
             raise PolicyDenied(f"project {project_id} is already shredded")     # V-YBB-03: one that did not end may get a new order
         # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
         # status and verification time it was checked against) so its completion re-verifies the owner, not the row

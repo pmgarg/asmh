@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core import workdirs
-from asmh.core.api import PolicyDenied
+from asmh.core.api import PolicyDenied, Unavailable
 from asmh.evals import deployment as D
 from asmh.evals import key_recovery as KR
 from asmh.evals import service_backup as SB
@@ -180,13 +180,45 @@ def test_a_shred_order_too_old_for_the_service_is_said_and_a_new_one_ends_it(pla
     assert _named(w) == [] and svc.look(w.a).holdings()["keys"] == []
 
 
-def test_a_service_that_does_not_answer_is_not_said_to_lack_an_order(plane, svc):  # noqa: F811
+def test_an_order_from_before_the_service_is_owed_only_while_the_service_holds_something(plane, svc, monkeypatch):  # noqa: F811
+    w, there = plane, svc.look(plane.a).holdings()
+    w.cp.revoke_project_key(w.a, reason="incident", authorization=w.sign("revoke"))
+    old = [{**r, "envelope": None} for r in w.cp._key_status_records()]
+    monkeypatch.setattr(w.cp, "_key_status_records", lambda: old)
+    nothing = {"items": [], "keys": [], "undated": {}, "periods": {}}
+    for status in (None, "REVOKED"):
+        monkeypatch.setattr(w.dp.expiry.service, "holdings", lambda status=status: {**nothing, "status": status})
+        assert w.cp.undone_there() == [] and w.cp.finish_key_status() == []
+    monkeypatch.setattr(w.dp.expiry.service, "holdings", lambda: {**there, "status": None})
+    assert w.cp.undone_there() == old
+    with pytest.raises(PolicyDenied, match="sign the operation anew"):
+        w.cp.finish_key_status()
+
+
+@pytest.mark.parametrize("operation", ["revoke", "shred"])
+def test_a_service_that_does_not_answer_is_neither_said_to_know_an_order_nor_to_lack_it(plane, svc, operation):  # noqa: F811
     w = plane
-    w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
-    w.dp.expiry.service = w.silent
-    assert w.cp.undone_there() == [] and _named(w) == []
-    with pytest.raises(PolicyDenied, match="already shredded"):
-        w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
+    order = {"revoke": w.cp.revoke_project_key, "shred": w.cp.shred_project}[operation]
+    order(w.a, reason="erasure", authorization=w.sign(operation))
+    there, w.dp.expiry.service = w.dp.expiry.service, w.silent
+    assert _named(w) == [] and any("cannot be said" in p and "no connection" in p for p in w.cp.data_protection_problems())
+    for ask in (w.cp.undone_there, w.cp.finish_key_status, w.cp.run_data_lifecycle):
+        with pytest.raises(Unavailable, match="no connection"):
+            ask()
+    w.dp.expiry.pending()
+    assert "no connection" in w.dp.expiry.silent
+    assert w.cp.undone_there(w.ops) == []                                                        # another project's: nothing to ask
+    if operation == "shred":
+        with pytest.raises(Unavailable, match="no connection"):
+            order(w.a, reason="erasure", authorization=w.sign("shred"))
+    w.dp.expiry.service = there
+    assert w.cp.undone_there() == [] and not any("cannot be said" in p for p in w.cp.data_protection_problems())
+
+
+def test_without_a_recorded_order_the_service_is_not_asked(plane, monkeypatch):  # noqa: F811
+    w = plane
+    monkeypatch.setattr(w.dp.expiry.service, "holdings", lambda: pytest.fail("asked"))
+    assert w.cp.undone_there() == [] and w.cp.finish_key_status() == []
 
 
 # ------------------------------------------------------------------------------------------------ what a killed command leaves
