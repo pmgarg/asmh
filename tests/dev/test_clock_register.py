@@ -23,6 +23,7 @@ MACHINE = "the machine's clock, real time: the owner signs, keys expire and rete
 HOST = "the wall clock of this host, compared between processes that share the store; every process that compares runs on this host"
 GIVEN = "the time the caller names; without one the machine's, for the owner's own commands"
 STAMP = "a date written for people (a log line, a file's name, a report): nothing compares it"
+REPORTED = "how long a check took, for its report only: no limit is held against it"
 SPAN = "start and end of a telemetry span, dates by the K7 contract: no limit is held against them"
 
 CLOCKS: dict[str, dict[str, int]] = {
@@ -83,10 +84,11 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/source_review.py:_now": 1, "asmh/evals/test_review_packet.py:_now": 1, "asmh/evals/trial_resume.py:finalize": 1,
         "asmh/req/signed_review.py:_now": 1, "asmh/security/agent_vm.py:_now": 1, "asmh/security/broker_zone.py:BrokerService._log": 1,
         "asmh/security/gateway.py:ModelGateway.handle": 6, "asmh/security/project_signer.py:_now": 1, "asmh/security/reservation_registry.py:claim": 1,
-        "asmh/security/reservation_registry.py:settle": 1, "asmh/thread/evidence.py:revocation_record": 1, "asmh/verify/qa_signers.py:register_entry": 1,
+        "asmh/security/reservation_registry.py:settle": 1, "asmh/security/signer_deploy.py:SignerSessions._key_call": 1, "asmh/thread/evidence.py:revocation_record": 1, "asmh/verify/qa_signers.py:register_entry": 1,
         "asmh/verify/qa_signers.py:_main": 1, "tools/classifier_accuracy.py:_now": 1, "tools/pf01_reference.py:run": 3, "tools/reviewer_cli.py:_now": 1,
         "tools/role_sandbox.py:boot_once": 1,
     },
+    REPORTED: {"tools/run_contract_validator.py:main": 2},          # a protected tool: changed by a governance request only
     SPAN: {
         "asmh/adapters/pi/channel.py:ModelTap.__init__": 1, "asmh/adapters/pi/runtime.py:Runtime.step_span": 1, "asmh/adapters/pi/runtime.py:Runtime._tool": 4,
         "asmh/adapters/pi/runtime.py:Runtime.proposal_tool": 2, "asmh/adapters/pi/runtime.py:Runtime._crashed": 2, "asmh/adapters/pi/runtime.py:Runtime._run": 2,

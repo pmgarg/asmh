@@ -638,7 +638,7 @@ def _(tmp, mp):
     RF._SAID.clear()
     said: list[str] = []
     ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
-    ch.dir, ch.suite, ch.require_use, ch.log = tmp, {"suite": {}, "digest": "sha256:s"}, None, said.append
+    ch.dir, ch.suite, ch.require_use, ch.log, ch.answers = tmp, {"suite": {}, "digest": "sha256:s"}, None, said.append, None
     mp.setattr(Q, "suite_problems", lambda manifest, suite: [])
     pv = SimpleNamespace(qa_packet=lambda p: {"criteria": [], "open_defects": []}, manifest_problems=lambda p: ["none"],
                          register_signed=lambda *a, **k: SimpleNamespace(id="m1"))
@@ -688,6 +688,26 @@ def _(tmp, mp):
     return f, read
 
 
+@row("signed QA answer held by the verification service", "verify/controller_acceptance:answer", absent="nothing", names="the signed QA manifest was refused")
+def _(tmp, mp):
+    from asmh.core.api import record_digest
+    from asmh.verify import controller_acceptance as A
+    from asmh.verify import controller_product as P
+    packet = {"project_id": "prj_a"}
+    kept: list = []
+    mp.setattr(A, "_suite", lambda service, sha256: {"suite": {"checks": []}, "digest": "sha256:s"})
+    mp.setattr(P, "signed_use", lambda *a: None)
+    service = SimpleNamespace(acceptance=tmp, ledger=lambda *a: None, qa=SimpleNamespace(read=lambda p: [], append=lambda p, e: kept.append(e)))
+    f = put(tmp / "answer-prj_a.json", {"format": A.ANSWER_FORMAT, "manifest": {"checks": []}, "signed": {"signature": "s", "body": {
+        "acceptance": {"digest": "sha256:s"}, "packet_digest": record_digest(packet), "manifest_digest": "sha256:m"}}})
+
+    def read():
+        got = A.answer(SimpleNamespace(service=service, project="prj_a", id="s1"), packet=packet, sha256="x")
+        assert bool(got) == bool(kept)
+        return got
+    return f, read
+
+
 # ------------------------------------------------------------------------------------------------ functions that need no row
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
@@ -705,6 +725,7 @@ ELSEWHERE = {
     "evals/execution_identity:bytecode_matches": "any fault is False: the bytecode is not accepted (tests/dev/test_execution_identity*.py)",
     "evals/execution_identity:_locked_packages": LOCK, "evals/trusted_manifest:read_lock": LOCK, "evals/trusted_manifest:_lock_data": LOCK,
     "evals/trusted_manifest:_pyproject": LOCK, "evals/trusted_manifest:_project_scripts": LOCK, "evals/trusted_manifest:_editable_problems": LOCK,
+    "evals/qa_review:QaManifestChannel._answered": "moves aside what was asked, by its bytes; nothing in them is read",
     "evals/requirement_review:SignedRequirementReview._settle": "decisions already recorded in the store; one that does not read is asked again",
     "evals/requirement_review:owner_steps": "test_one_bad_among_three_good_ones[requirement packets]",
     "evals/requirement_review:_answered_asks": "an ingested answer that does not read leaves its ask on the owner's list, and a second answer is a duplicate",
@@ -1056,7 +1077,7 @@ def test_a_packet_that_was_cut_off_is_written_again(tmp_path, monkeypatch):
     f = packet.with_name(Q.PACKET_FILE)
     f.write_text('{"crit')
     ch = Q.QaManifestChannel.__new__(Q.QaManifestChannel)
-    ch.dir, ch.log = tmp_path, lambda line: None
+    ch.dir, ch.log, ch.answers = tmp_path, lambda line: None, None
     said = ch.step(SimpleNamespace(qa_packet=lambda p: {"criteria": [], "open_defects": []}, manifest_problems=lambda p: ["none"]), "prj_a")
     assert json.loads(f.read_text()) == {"criteria": [], "open_defects": []} and "packet written" in said[0]
 

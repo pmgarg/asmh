@@ -87,11 +87,11 @@ def main():
             V.CHECKS[:] = []
         neg_src = V.NEG
         V.NEG = lambda: [n for k, n in enumerate(neg_src()) if k % sn == si]
-    t0 = time.monotonic()
+    t0 = time.time()
     res = V.run(pkg)
     res["selected_checks"] = sel or "ALL"
     res["shard"] = a.shard
-    res["seconds"] = int(time.monotonic() - t0)
+    res["seconds"] = int(time.time() - t0)
     if a.json:
         json.dump(res, open(a.json, "w"), indent=1)
     if a.md:
