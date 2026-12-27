@@ -39,7 +39,7 @@ from asmh.evals.conductor import Conductor
 from asmh.evals.protocol import require_separated_grader
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
-                                no_product_problem, qa_manifest_problem, register_head_body, trial_state,
+                                no_product_problem, observed_class, qa_manifest_problem, register_head_body, trial_state,
                                 verify_execution)
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
@@ -525,10 +525,9 @@ class QualifiedTrialRunner:
                  for x in (exposure_problems(paths, root) if paths is not None else [f"run {r}: no exposure record"])]
         if leaks:
             raise PolicyDenied(f"trial {a.trial_id}: an agent run reached a protected root (CP17-03)", issues=leaks)
-        conf = self.pre.arm_configurations[a.arm]
         infra = rec.outcome in INFRASTRUCTURE_OUTCOMES
         grading = None if infra else self._grade(a, st, str(rec.outcome))
-        iso = sorted(set(st.get("isolation") or ()))
+        iso = set(st.get("isolation") or ())
         models = set((st.get("model_provenance") or {}).values())
         ids = set((st.get("model_ids") or {}).values())
         costs = dict(self.costs_of(pid))
@@ -540,9 +539,7 @@ class QualifiedTrialRunner:
             environment_digest=observed["environment_digest"], outcome=str(rec.outcome),
             infrastructure_failure=infra, grading=grading,
             # what the committed state shows, never the configuration's claim: the resolver cross-checks both
-            isolation=iso[0] if len(iso) == 1 else "MIXED:" + ",".join(iso),
-            model=next(iter(models)) if len(models) == 1 else "MIXED:" + ",".join(sorted(models)),
-            model_id=next(iter(ids)) if len(ids) == 1 else conf["model_id"],
+            isolation=observed_class(iso), model=observed_class(models), model_id=observed_class(ids),
             controls=self._observed_controls(st, roots), usage=usage, human_minutes=dict(self.human_minutes_of(pid)),
             project_id=pid, service=self.service, completed_at=self._now(),
             harness_candidate=dict(observed["harness_candidate"]),

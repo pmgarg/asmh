@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -144,7 +145,10 @@ def _container(flags, mounts: list[str], argv: list[str], task: TaskPackage, std
     try:
         return bounded.run(cmd, env=host, timeout=limit, stdin=stdin)
     finally:
-        subprocess.run(["docker", "rm", "-f", name], env=host, capture_output=True, timeout=60)
+        try:
+            subprocess.run(["docker", "rm", "-f", name], env=host, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:                         # of the removal, not of the run, which has its own result (FR-10-7)
+            logging.getLogger(__name__).warning("the grader container %s was not removed within 60 s; it ends by itself", name)
 
 
 PYTEST_ARGS = ("-q", "-p", "no:cacheprovider", "--continue-on-collection-errors", "-o", "junit_family=xunit1", "--import-mode=importlib")

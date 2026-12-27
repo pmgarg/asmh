@@ -959,6 +959,8 @@ class _ReadOnlyJobs:
             return getattr(self.inner, kind)(workspace, *a, **kw)
         finally:
             why = tree_view_problems(Path(workspace), want) + snapshot_problems(self.fc)
+            # FR-07-3: this look was the tree's last use, and level 3 makes one of each mutant and test, dependencies included
+            workdirs.remove_tree(workspace)
             if why:
                 raise ValidationError(why[0])
 
@@ -1036,12 +1038,18 @@ class VerifierService:
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
+        kept = None
         try:
-            return self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
-                                   verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                                   protected_handles=protected_handles, release_scope=release_scope, unread=refused)
+            run = self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                                  verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                                  protected_handles=protected_handles, release_scope=release_scope, unread=refused)
+            kept = run.candidate.root                            # the run names its frozen candidate; nothing else is read after it
+            return run
         finally:
             drop_protected_copies(base)
+            for left in list(base.iterdir()) if kept else [base]:
+                if left != kept:
+                    workdirs.remove_tree(left)
 
     def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                    candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,

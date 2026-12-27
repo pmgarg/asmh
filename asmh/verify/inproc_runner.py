@@ -41,6 +41,8 @@ import types
 CHILD_UID = 10001
 MAX_MSG = 16 * 1024 * 1024
 MAX_DEPTH = 64
+MAX_TEXT = 2000                          # characters of an exception's text that cross back
+MAX_ARGS = 20_000                        # and of what it was made of; more than that, and only its text crosses
 
 
 # ------------------------------------------------------------------ framing
@@ -255,7 +257,10 @@ def _serve(rfd, wfd, pythonpath):
             reply = {"ok": res}
         except BaseException as e:          # noqa: BLE001 - everything the candidate raises is reported as data
             reply = {"err": {"name": f"{type(e).__module__}.{type(e).__qualname__}", "bases": _builtin_bases(type(e)),
-                             "msg": str(e)[:2000]}}
+                             "msg": str(e)[:MAX_TEXT]}}
+            with contextlib.suppress(Exception):
+                if all(type(a) in (str, int, float, bool, bytes, type(None)) for a in e.args) and len(repr(e.args)) <= MAX_ARGS:
+                    reply["err"]["args"] = [E.enc(a) for a in e.args]
         try:
             _send(wfd, reply)
         except (ValueError, TypeError) as e:
@@ -274,7 +279,8 @@ class _Remote:
         if rep is None:
             raise RuntimeError("candidate process ended")
         if "err" in rep:
-            raise self.exc_type(rep["err"]["name"], rep["err"]["bases"])(rep["err"]["msg"])
+            err = rep["err"]
+            raise rebuilt(self.exc_type(err["name"], err["bases"]), str(err["msg"]), [self.dec(a) for a in err.get("args") or ()])
         return self.dec(rep["ok"])
 
     def exc_type(self, name, bases):
@@ -338,6 +344,29 @@ def no_field(error, name):
     """`__getattr__` of an exception of the candidate's: only its type and its text are known here."""
     raise AttributeError(f"{type(error).__name__!r} object has no attribute {name!r} here: of an exception that the product raised, compare the type and "
                          "the text (str(e.value)), or let the product return the field")
+
+
+def rebuilt(cls, msg, args):
+    """The candidate's exception again, for the test: its type and its text, and what it was made of where that gives the same text (FR-06-5)."""
+    for given in (args, [msg]) if args and not issubclass(cls, SystemExit) else ([msg],):               # SystemExit(0) would end the tests' process as passed
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
+            e = cls(*given)
+            if str(e)[:MAX_TEXT] == msg:
+                return e
+    return with_text(cls, msg)
+
+
+def with_text(cls, msg):
+    """An exception of the type ``cls`` that only says ``msg``: its constructor wants more (UnicodeDecodeError, ExceptionGroup), or writes the text
+    another way (KeyError). The fields that the standard type itself keeps are not known, and asking for one says so."""
+    own = {"__module__": cls.__module__, "__init__": lambda e, *a: None, "__str__": lambda e: msg}
+    if issubclass(cls, BaseExceptionGroup):                                # pytest reads both fields of a group to report it
+        only = type(cls.__name__, (cls,), own)
+        return only.__new__(only, msg.rpartition(" (")[0] or msg, [Exception("what the product's group holds is not known here: compare its type and text")])
+    unknown = {n: property(lambda e, n=n: no_field(e, n)) for c in cls.__mro__ if c.__module__ == "builtins" and c not in (Exception, BaseException, object)
+               for n, v in vars(c).items() if isinstance(v, (types.MemberDescriptorType, types.GetSetDescriptorType)) and not n.startswith("__")}
+    only = type(cls.__name__, (cls,), {**unknown, **own})
+    return only.__new__(only, msg)
 
 
 def _refusal(why):
