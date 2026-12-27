@@ -221,6 +221,41 @@ def test_an_acceptance_whose_binding_left_is_put_to_a_person_again_and_keeps_no_
     assert status(sid) == "SUBMITTED"
 
 
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_stop_after_the_review_request_asks_no_second_time(sq, monkeypatch, answered):
+    """The request was committed, the scenario's own record not: the open (or granted) request of this very test is taken up again."""
+    p = world(sq)
+    service(p, {V1: ["DEAD_CONTROL:add-expense"]}).validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
+    d = ProductDefects(p.cp, p.prj)
+    sid = sorted(d.phase2.suite(p.prj).entries)[0]                                # the only one a person reviews here
+    d.review(sid, RITA, decision="ACCEPT", reason="real", **binding(p))
+
+    def asks():
+        with p.store.read() as u:
+            return [a for a in ReadView(u).projections("approval") if a.data.get("kind") == "TEST_REVIEW"]
+
+    class Stopped(BaseException):
+        pass
+    suite = type(d.phase2.suite(p.prj))
+
+    def stop(self, e, **over):
+        raise Stopped
+    with monkeypatch.context() as m:
+        m.setattr(suite, "_change", stop)
+        with pytest.raises(Stopped):
+            d.step()
+    (first,) = asks()
+    if answered:
+        p.cp.approvals.grant(first.entity_id, RITA, first.data["binds_digest"])
+    d = ProductDefects(p.cp, p.prj)
+    d.step()
+    e = d.phase2.suite(p.prj).entries[sid]
+    assert [a.entity_id for a in asks()] == [first.entity_id] == [e.approval] and e.status == "SUBMITTED"
+    if answered:
+        d.step()
+        assert d.phase2.suite(p.prj).entries[sid].status == "ADMITTED"
+
+
 def test_one_scenario_the_store_refuses_keeps_no_other_and_no_route_waiting(sq, monkeypatch):
     p = world(sq)
     s = service(p, {V1: ["DEAD_CONTROL:add-expense", "DUPLICATE_EFFECT:create_expense"]})

@@ -160,14 +160,20 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
 
 def request_test_review(approvals: Any, state_store: Any, project_id: str, store: Any, handle: str) -> str:
     """The controller's TEST_REVIEW request of one admitted test as the store holds it now (S2.8.3 regression scenarios): asked
-    afresh after an earlier request lapsed (the attempt counts the project's committed requests of this handle)."""
+    afresh after an earlier request lapsed (the attempt counts the project's committed requests of this handle). An open or
+    granted request of exactly this test is the answer: a stop between the request and the asker's own record asks nobody twice."""
     f = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW request (FR-VR-06)")
+    item = {"handle": handle, "body_digest": f["body_digest"], "requirement": dict(f["requirement"])}
+    want = binds_digest(review_binds(item))
     with state_store.read() as u:
-        attempt = sum(1 for p in ReadView(u).projections("approval") if p.data.get("project_id") == project_id
-                      and (p.data.get("subject") or {}) == {"type": REVIEW_SUBJECT, "id": handle}
-                      and p.state not in LIVE_ASK)
-    return _request_review(approvals, project_id, {"handle": handle, "body_digest": f["body_digest"],
-                                                   "requirement": dict(f["requirement"])}, CONTROLLER, "reviewer", attempt=attempt)
+        asks = [p for p in ReadView(u).projections("approval") if p.data.get("project_id") == project_id
+                and p.data.get("kind") == "TEST_REVIEW" and (p.data.get("subject") or {}) == {"type": REVIEW_SUBJECT, "id": handle}]
+    same = sorted((p.state, str(p.data.get("created_at")), p.entity_id) for p in asks
+                  if p.state in ("REQUESTED", "GRANTED") and p.data.get("binds_digest") == want)
+    if same:
+        return same[0][2]                    # a granted one first
+    return _request_review(approvals, project_id, item, CONTROLLER, "reviewer",
+                           attempt=sum(1 for p in asks if p.state not in LIVE_ASK))
 
 
 ORDER_KEY = "test_order"
