@@ -243,14 +243,48 @@ def test_the_exploration_hands_over_every_time_it_went_wrong_at_the_place():
 
 
 @pytest.mark.parametrize("a, b, same", [
-    ({"id": "9f1c", "at": "2026-12-27T01:02:03Z", "n": "milk"}, {"id": "77ab", "at": "2026-12-28T10:00:00Z", "n": "milk"}, True),
+    ({"id": "9f1c", "at": "2026-12-27T01:02:03Z", "n": "milk"}, {"id": "77ab", "at": "2026-12-28T10:00:00.123+00:00", "n": "milk"}, True),
+    ({"day": "2026-12-27", "ms": 1798333323000}, {"day": "2026-12-28", "ms": "1798452000.25"}, True),
+    ({"at": "2026-12-27T01:02:03Z"}, {"at": "2026-12-27T01:02:03Z"}, False), ({"at": "1970-01-01"}, {"at": "2026-12-28"}, False),
+    ({"due": "2026-02-30"}, {"due": "2026-02-28"}, False), ({"host": "a", "digest": "x"}, {"host": "b", "digest": "y"}, False),
+    ({"rows": ["k3x9q2", "k3x9q3"], "id": "k3x9q2"}, {"rows": ["k3x9q2", "k3x9q3"], "id": "k3x9q3"}, False),
     ({"rows": ["k3x9q2"], "records": {"k3x9q2": {"id": "k3x9q2", "n": "milk"}}}, {"rows": ["zz81mm"], "records": {"zz81mm": {"id": "zz81mm", "n": "milk"}}}, True),
-    ({"stderr": "fault at 0x7f10 in /tmp/s1/x", "latency_ms": 3}, {"stderr": "fault at 0x9a00 in /tmp/s2/y", "latency_ms": 9}, True),
+    ({"stderr": "fault at 0x7ffe7f10 in /tmp/s1/x", "url": "http://localhost:4123/a"}, {"stderr": "fault at 0x7ffe9a00 in /tmp/s2/y", "url": "http://localhost:51234/a"}, True),
     ({"rows": ["k3x9q2"], "records": {"k3x9q2": {"n": "milk"}}}, {"rows": ["k3x9q2"], "records": {"k3x9q2": {"n": "eggs"}}}, False),
     ({"code": 200, "body": [{"id": 1}]}, {"code": 200, "body": [{"id": 1}, {"id": 2}]}, False), ({"total": 12}, {"total": 13}, False)])
 def test_only_what_two_runs_of_one_product_answer_differently_is_left_out(a, b, same):
-    one, two = (RS.seen("VIEW_MISMATCH", "list", [_step(SEEN, {"status": "PASS", "body": x})]) for x in (a, b))
+    """V-WD-02: the clock of the product is left out of an answer only where it tells the time of that exploration."""
+    runs = ([1798333300, 1798333330], [1798451990, 1798452010])                            # 2026-12-27 01:01:40 and 2026-12-28 09:59:50
+    one, two = (RS.seen("VIEW_MISMATCH", "list", [{**_step(SEEN, {"status": "PASS", "body": x, "latency_ms": at[0]}), "at": at}]) for x, at in zip((a, b), runs))
     assert (one == two) is same
+
+
+@pytest.mark.parametrize("a, b", [
+    ({"due": "2026-02-30"}, {"due": "2026-02-28"}), ({"host": ""}, {"host": "db1"}), ({"at": "x"}, {"at": "12:30"}), ({"i": -1}, {"i": 1}), ({"n": 1500000000}, {"n": 1500000001}),
+    ({"path": "/tmp/in/broken.csv"}, {"path": "/tmp/in/good.csv"}), ({"addr": "0x0"}, {"addr": "0x7f"}), ({"digest": "bad"}, {"digest": "good"}), ({"mem_mb": -1}, {"mem_mb": 5}),
+    ({"url": "http://localhost:9999/"}, {"url": "http://localhost:8080/"}), ({"id": "k3x9q2"}, {"id": "k3x9q9"}),
+    ({"ref": "00000000-0000-0000-0000-000000000000"}, {"ref": "9f1c2d3e-0000-4000-8000-000000000001"})])
+def test_an_input_is_compared_as_it_was_sent(a, b):
+    """V-WD-02: only an id that the product had given before is left out of an input."""
+    one, two = (RS.seen("SERVER_ERROR", "create", [{**_step({**CREATE, "body": x}, {"code": 500}), "at": [0, 4000000000]}]) for x in (a, b))
+    assert one != two
+    one, two = (RS.seen("SERVER_ERROR", "edit", [_step(CREATE, {"code": 201, "id": i}), _step({**CREATE, "name": "edit", "body": {"id": i, **a}}, {"code": 500})])
+                for i in ("p7", "p8"))
+    assert one == two
+
+
+def test_every_step_the_finding_rests_on_is_compared():
+    """V-WD-02: of a mismatch between two views the wrong one can be the first."""
+    api = [{"name": "create", "entity": "item", "effect": "create", "required": ["n"], "http": {"method": "POST", "path": "/items"}}]
+
+    def of(rows, rid):
+        steps = [_step({**CREATE, "body": {"n": "milk"}}, {"code": 201, "id": rid}), _step(SEEN, {"code": 200, "body": rows}), _step({"op": "db", "entity": "item"}, {"rows": [rid]})]
+        return RS.seen("VIEW_MISMATCH", "view list", steps)
+    assert of([], "item-1") == of([], "item-9") != of([{"id": "item-9", "n": "eggs"}], "item-9")
+    log = [{"i": 0, "action": {**CREATE, "body": {"n": "milk"}}, "observation": {"code": 201, "id": "p7"}},
+           {"i": 1, "action": {**CREATE, "body": {"id": "p7", "n": ""}}, "observation": {"status": "FAIL", "code": 500}}]
+    (o,) = EJ.every_observation("SERVER_ERROR", "create", log, {"api": api, "pages": {}}, [100, 104])
+    assert [(s["i"], s["given"], s["at"]) for s in o] == [(1, ["p7"], [100, 104])]
 
 
 def test_no_statement_without_a_signature_calls_a_finding_no_defect(plane):

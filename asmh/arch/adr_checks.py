@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 import re
 import sys
 from dataclasses import dataclass
@@ -267,6 +268,40 @@ def _imports(files: Mapping[str, str], root: str) -> tuple[dict[str, set[str]], 
     return g, bad, unread
 
 
+_SCRIPTS = frozenset({"javascript", "typescript", "jsx", "tsx", "vue", "svelte"})
+_SPECIFIER = re.compile(r"""\b(?:(?:import|export)\b[\w\s{},*$]*\bfrom\s*|import\s*(?:\(\s*)?|(?:require|importScripts)\s*\(\s*)(['"`])(.*?)\1""", re.S)
+# a script that takes another file by a name nobody wrote down, or starts a program: no page's own script
+_OPEN_ENDED = re.compile(r"""\b(?:import|require|importScripts)\s*\(\s*(?:(?!\s|['"`])|(['"`])[^'"`]*\1\s*[^\s),'"`])|\b(?:child_process|createRequire|Deno|Bun|execSync|spawnSync)\b""")
+_IN_PAGE = re.compile(r"<script\b[^>]*>(.*?)(?:</script\s*>|\Z)", re.S | re.I)
+
+
+def _own_script(path: str, files: Mapping[str, str], prefix: str, root: str) -> bool:
+    """Whether a page's script is the business of its own package alone (V-WD-03): it imports nothing, or only scripts of that package, addresses of
+    the web and packages the product does not hold. No such script can import a Python module; one that takes a script of another part of the
+    product is not for this rule to judge."""
+    text = files[path]
+    if re.search(r"\.(?:x?html?|jinja2?|j2|vue|svelte|svg)$", path, re.I):
+        text = "\n".join(_IN_PAGE.findall(text))
+    if _OPEN_ENDED.search(text):
+        return False
+    own = {part.rsplit(".", 1)[0] for p in files for part in p.split("/")}
+    for s in (m[2] for m in _SPECIFIER.finditer(text)):
+        if re.match(r"(?:https?:)?//", s):
+            continue
+        if s.startswith("/") and "${" not in s:                 # the address the product serves it under: every file of that name is of this package
+            if all(_under(_module_of(p, root) or "", prefix) for p in files if p.endswith("/" + s.rsplit("/", 1)[1])):
+                continue
+            return False
+        if not s.startswith(("./", "../")):
+            if re.match(r"@?[a-z0-9]", s) and "${" not in s and s.split("/")[0] not in own and s.split("/")[0].rsplit(".", 1)[0] not in own:
+                continue
+            return False
+        at = posixpath.normpath(posixpath.join(posixpath.dirname(path), s))
+        if "${" in s or at.startswith("..") or not _under(_module_of(at, root) or "", prefix):
+            return False
+    return True
+
+
 def _under(m: str, prefix: str) -> bool:
     return m == prefix or m.startswith(prefix + ".")
 
@@ -303,7 +338,7 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
         [(f"independent {p}", [p]) for grp in spec.get("independent") or [] for p in grp]
     broken = [f"unparsable: {b}" for b in bad]
     foreign = [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
-               for n, ps in named if any(_under(m, x) for x in ps)]
+               for n, ps in named if any(_under(m, x) and not (lang in _SCRIPTS and _own_script(p, files, x, spec.get("root", ""))) for x in ps)]
     unnamed = [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
                for h in hs]
     blind = {"blind": every} if (every := [*broken, *foreign, *unnamed]) else {}        # all this rule cannot see, also beside a violation it sees
@@ -312,7 +347,8 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
     if broken:
         return {"verdict": "UNVERIFIABLE", "evidence": broken, **blind}
     if foreign:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *foreign[:50]], **blind}
+        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only: a script or program in another language stands outside the folders the rule "
+                                                     "names (a page's own script that imports nothing may stay)", *foreign[:50]], **blind}
     if unnamed:
         return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unnamed[:50]], **blind}
     if not g:

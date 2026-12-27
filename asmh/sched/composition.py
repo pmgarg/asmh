@@ -1077,7 +1077,7 @@ class ControlPlane:
         self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
-        self.approvals = ApprovalService(self.engine, clock=self.clock.dt, roles_of=self.directory.human_roles,
+        self.approvals = ApprovalService(self.engine, clock=self.clock.dt, roles_of=self.directory.person_roles,
                                          signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run

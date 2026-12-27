@@ -38,6 +38,7 @@ import copy
 import hashlib
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
@@ -62,10 +63,14 @@ NOT_A_DEFECT = "NOT_A_DEFECT"
 
 
 MAX_OBSERVATIONS = 60                  # of one finding that a person can decide about; with more the product is repaired instead
-_MEASURED = frozenset({"i", "t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "at", "digest", "host", "screenshot"})
-# what differs between two runs of the same product: ids, times, addresses, ports and scratch directories, wherever they stand in a text
-_RUN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?"
-                  r"|\b0x[0-9a-f]+\b|(?<=[\w.\]]:)\d{4,5}(?=/|\b)|/tmp/[\w./-]+|\b1[5-9]\d{8}(?:\d{3})?(?:\.\d+)?\b", re.I)
+# what the harness itself measures of one step; a product's own field of such a name is an answer like any other
+_MEASURED = frozenset({"t_ms", "latency_ms", "cost_ms", "call_ms", "process_ms", "mem_mb", "digest", "screenshot"})
+# what differs between two runs of the same product in its ANSWERS: ids it draws, the time of the run, the address it has in the run, memory
+# addresses and the directories of the run. An input is compared as it was sent.
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_RUN = re.compile(r"(?<=://localhost:)\d+|(?<=://127\.0\.0\.1:)\d+|(?<=://0\.0\.0\.0:)\d+|\b0x[0-9a-f]{6,}\b|/tmp/[\w./-]+", re.I)
+_TIME = re.compile(r"\b(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?(Z|[+-]\d\d:?\d\d)?)?\b|(?<![\w.])\d{10}(?:\d{3}){0,2}(?:\.\d+)?(?![\w.])")
+_CLOCK_S = 60                          # what the product's clock may be off from the harness's
 
 
 _ID_KEY = re.compile(r"(?:^|_)ids?$|[a-z]Ids?$")
@@ -80,57 +85,108 @@ def _made_ids(v, key: str = "") -> set[str]:
     return {str(v)} if _ID_KEY.search(key) and isinstance(v, (str, int)) and not isinstance(v, bool) and _server_made(v) else set()
 
 
-def _same_in_every_run(v, ids: set[str], key: str = ""):
-    """``v`` without what one run of the same product answers differently from the next. The values an exploration makes up are kept, and so is the
-    content of every record: which record was meant is told by that, not by its id."""
-    if isinstance(v, Mapping):
-        if key == "records":
-            return sorted((_same_in_every_run(x, ids) for x in v.values()), key=canonical_json)
-        return {str(k): _same_in_every_run(x, ids, str(k)) for k, x in v.items()
-                if k not in _MEASURED and not (k == "stdout_digest" and "stdout" in v)}
-    if isinstance(v, (list, tuple)):
-        return [_same_in_every_run(x, ids, "id" if key == "rows" else key) for x in v]
-    if _ID_KEY.search(key) and str(v) in ids:
-        return "<id>"
-    if not isinstance(v, str):
-        return v
-    for i in sorted(ids, key=len, reverse=True):
-        v = v.replace(f"'{i}'", "'<id>'") if len(i) < 6 else v.replace(i, "<id>")
-    return _RUN.sub("<run>", v)
+def _in_run(text: str, at) -> bool:
+    """Whether a time or date (or seconds, ms, us since 1970) lies in the time from the start of the exploration to this observation."""
+    if not isinstance(at, (list, tuple)) or len(at) != 2:
+        return False                                            # nobody noted when it was: the time stays an answer
+    lo, hi = at[0] - _CLOCK_S, at[1] + _CLOCK_S
+    m = _TIME.fullmatch(text)
+    if m[1] is None:
+        n = float(text)
+        return lo <= n / 1000 ** ((len(text.split(".")[0]) - 10) // 3) <= hi
+    try:
+        if m[2] is None:
+            return any(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d") == m[1] for t in (lo, hi))
+        t = datetime.fromisoformat(f"{m[1]}T{m[2]}{(m[3] or 'Z').replace('Z', '+00:00')}").timestamp()
+    except ValueError:
+        return False                                            # 2026-02-30 is no time of any run
+    return lo - 1 <= t <= hi
+
+
+class _Told:
+    """The values of one observation without what the next run of the same product has different. A record id is named by its first place, so that
+    another record is another answer, and which one was meant is told by its content."""
+
+    def __init__(self, ids: set[str]):
+        self.ids, self.names = ids, {}
+
+    def name(self, i: str) -> str:
+        return self.names.setdefault(i.lower(), f"<id {len(self.names) + 1}>")
+
+    def sent(self, v, key: str = ""):
+        """An input: as it was sent, but for the ids that the product had given before."""
+        if isinstance(v, Mapping):
+            return {str(k): self.sent(x, str(k)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
+        if isinstance(v, (list, tuple)):
+            return [self.sent(x, key) for x in v]
+        return self.name(str(v)) if _ID_KEY.search(key) and not isinstance(v, bool) and str(v) in self.ids else v
+
+    def answered(self, v, at, key: str = ""):
+        if isinstance(v, Mapping):
+            if key == "records":                                # {id: record}, in the order of what the records hold
+                alone = lambda x: canonical_json(_Told(self.ids).answered(x, at))                                 # noqa: E731
+                return [[self.answered(k, at, "id"), self.answered(x, at)] for k, x in sorted(v.items(), key=lambda kv: (alone(kv[1]), str(kv[0])))]
+            return {str(k): self.answered(x, at, str(k)) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
+        if isinstance(v, (list, tuple)):
+            return [self.answered(x, at, "id" if key == "rows" else key) for x in v]
+        if v is None or isinstance(v, bool):
+            return v
+        if _ID_KEY.search(key) and str(v) in self.ids:
+            return self.name(str(v))
+        if not isinstance(v, str):
+            return "<time>" if _TIME.fullmatch(str(v)) and _in_run(str(v), at) else v
+        for i in sorted(self.ids, key=len, reverse=True):
+            v = v.replace(f"'{i}'", f"'{self.name(i)}'") if len(i) < 6 and f"'{i}'" in v else v.replace(i, self.name(i)) if len(i) >= 6 and i in v else v
+        v = re.sub(_UUID, lambda m: self.name(m[0]), v, flags=re.I)
+        return _RUN.sub("<run>", _TIME.sub(lambda m: "<time>" if _in_run(m[0], at) else m[0], v))
 
 
 def observations(reproduction) -> list[list[dict]]:
-    """The recorded steps of every observation of one finding: its own, then the others the exploration made at the same place."""
+    """Every observation of one finding on record: those the exploration made at the same place, or, without them, the recorded steps."""
     if not isinstance(reproduction, (list, tuple)):
         return []
-    steps = [{k: x for k, x in s.items() if k != "also"} if isinstance(s, Mapping) else {} for s in reproduction]
-    return [steps, *(o for s in reproduction if isinstance(s, Mapping) for o in s.get("also") or ())]
+    also = [o for s in reproduction if isinstance(s, Mapping) for o in s.get("also") or ()]
+    return also or [[s if isinstance(s, Mapping) else {} for s in reproduction]]
 
 
 def with_observations(finding: dict, others: Iterable[list[dict]]) -> None:
-    """Write into the finding's last recorded step what the check said and what else the exploration saw go wrong at the same place, each once:
-    the ticket keeps it, and a person who decides is shown it. One more than can be decided is kept, so that a decision never covers the rest."""
-    steps, key = list(finding["reproduction"]), lambda o: seen(finding["class"], finding.get("where"), o)
+    """Write into the finding's last recorded step what the check said and every way the exploration saw this go wrong at the same place, each
+    once: the ticket keeps them, and a person who decides is shown them. One more than can be decided is kept, so that a decision never covers the rest."""
+    steps = list(finding["reproduction"])
+    last = {**steps[-1], **({"said": finding["detail"]} if finding.get("detail") else {})}
     also: dict[str, list[dict]] = {}
-    for o in others:
-        if o and (k := key(o)) != key(steps):
-            also.setdefault(k, o)
-    last = {**steps[-1], **({"said": finding["detail"]} if finding.get("detail") else {}),
-            **({"also": list(also.values())[:MAX_OBSERVATIONS]} if also else {})}
-    finding["reproduction"] = [*steps[:-1], last]
+    every = [list(o) for o in others if o]
+    own = {e.get("i") for e in finding.get("evidence") or () if isinstance(e, Mapping)}
+    if every and not any(own and own <= {s.get("i") for s in o} for o in every):
+        every.insert(0, [*steps[:-1], last])                    # what the finding itself rests on is always among them
+    for o in every:
+        if finding.get("detail") and own <= {s.get("i") for s in o}:
+            o = [*o[:-1], {**o[-1], "said": finding["detail"]}]
+        also.setdefault(seen(finding["class"], finding.get("where"), o), o)
+    finding["reproduction"] = [*steps[:-1], {**last, **({"also": list(also.values())[:MAX_OBSERVATIONS + 1]} if also else {})}]
 
 
 def seen(cls, where, steps) -> str:
-    """CR-0077: one observation of the exploration, for "the same finding in a later candidate": its class and place, the last thing it did there with
-    its input, the last input before that when the last step only asked a view, the product's whole answers and what the check said about them.
-    Left out: the rest of the way there, and what differs between two runs of the same product. When the finding is that the answer changes or never
-    comes, the answer itself is no part of it."""
-    last = steps[-1] if steps else {}
-    before = [] if gives_input(last.get("action") or {}) else [s for s in steps[:-1] if gives_input(s.get("action") or {})][-1:]
-    answer = {} if cls in ("NONDETERMINISTIC", "HANG") else {"got": [s.get("observation") for s in (*before, last)], "said": last.get("said")}
-    it = {"class": cls, "where": plain_name(where or ""), "did": [s.get("action") or {k: s[k] for k in s if k not in ("observation", "said")}
-                                                                  for s in (*before, last)], **answer}
-    return _digest(_same_in_every_run(it, _made_ids([steps, it])))
+    """CR-0077: one observation of the exploration, for "the same finding in a later candidate": its class and place, every step the finding rests on
+    and the last input before it (of a recorded way without that mark: everything from its last input on), each with its input as it was sent, the
+    product's whole answer, and what the check said. Left out: the rest of the way there; of an input, only the ids the product gave earlier; of an
+    answer, what differs between two runs of the same product. When the finding is that the answer changes or never comes, the answer is no part."""
+    steps, marked = list(steps), bool(steps) and all("given" in s for s in steps)
+    given = {str(i) for s in steps for i in s.get("given") or ()} | {
+        i for n, s in enumerate(steps) if n + 1 < len(steps) for i in _made_ids(s.get("observation"))}
+    if not marked:
+        steps = steps[max((n for n, s in enumerate(steps) if gives_input(s.get("action") or {})), default=len(steps) - 1):]
+    told = _Told(given)
+    did, got = [], []
+    for s in steps:
+        did.append(told.sent(s.get("action") or {k: s[k] for k in s if k not in ("observation", "said", "i", "given", "at", "also")}))
+        o = s.get("observation")
+        told.ids = told.ids | _made_ids(o)
+        o = {k: x for k, x in o.items() if k not in _MEASURED and not (k == "stdout_digest" and "stdout" in o)} if isinstance(o, Mapping) else o
+        got.append(told.answered(o, s.get("at")))
+    answer = {} if cls in ("NONDETERMINISTIC", "HANG") else {"got": got, "said": told.answered((steps[-1] if steps else {}).get("said"),
+                                                                                                    (steps[-1] if steps else {}).get("at"))}
+    return _digest({"class": cls, "where": plain_name(where or ""), "did": did, **answer})
 
 
 ROUTE_OWNERS = {

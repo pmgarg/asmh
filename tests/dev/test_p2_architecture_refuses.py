@@ -128,6 +128,28 @@ def test_a_change_that_hides_a_rule_or_misses_a_limit_goes_back_to_its_builder(f
     assert out["action"] == "RETURNED_TO_PLANNING" and adr in str(out["reasons"]) and says in str(out["reasons"]), out
 
 
+WEB = {"layers": [{"name": "web", "modules": ["shop.web"]}, {"name": "core", "modules": ["shop.core"]}]}
+SHOP = {"shop/__init__.py": "", "shop/core/__init__.py": "X = 1\n", "shop/web/__init__.py": "from shop import core\n", "shop/core/a.js": "export default 1\n"}
+
+
+@pytest.mark.parametrize("path, text, read", [
+    ("static/app.js", "document.title = 'shop'; fetch('/api')\n", True), ("static/a.js", "import {b} from './b.js';\nexport * from \"./c.js\"\n", True),
+    ("static/min.js", 'import{a}from"./b";import"./c.js";const x=`a ${1}`;', True), ("static/r.tsx", "import React from 'react'\nimport { q } from '@tanstack/query'\n", True),
+    ("static/late.js", "import('./b.js').then(go)", True), ("templates/list.html", "<p>imported from 'shop.core'</p><script>go()</script>", True),
+    ("templates/m.html", "<script type=module>import b from '/static/b.js'</script>", True), ("static/cdn.js", "import x from 'https://cdn.example/x.js'", True),
+    ("x.js", "import a from '../core/a.js'", False), ("x.js", "const a = require('../core/a')", False), ("x.js", "import(name)", False), ("x.js", "import('./' + name)", False),
+    ("x.js", "import('../core/' + name)", False), ("x.js", "import(`./${name}`)", False), ("x.js", "import a from 'shop/core/a'", False), ("x.js", "import a from '@/core/a'", False),
+    ("x.js", "import a from '#core'", False), ("x.html", "<script type=module>import a from '/core/a.js'</script>", False),
+    ("x.js", "require('child_process').exec('python -m shop.core')", False), ("run.sh", "#!/bin/sh\npython -m shop.core\n", False)])
+def test_a_pages_own_script_keeps_no_python_rule_from_being_decided(path, text, read):
+    """V-WD-03: the ordinary shape of a Python web product. A script that takes files of another part, or that nobody can follow, still does."""
+    now, base = check_layering(WEB, {**SHOP, f"shop/web/{path}": text}), check_layering(WEB, SHOP)
+    assert base["verdict"] == "PASS"
+    assert bool(PG._hidden_by(now, base)) is not read, now
+    if not read:
+        assert "stands outside the folders the rule names" in str(now["evidence"])
+
+
 ONE = {"layers": [{"name": "ui", "modules": ["ui"]}, {"name": "core", "modules": ["calc"]}]}
 HIDDEN = "import importlib, os\nS = importlib.import_module(os.environ['M'])\n"
 CLEAN = {"ui.py": "import calc\n", "calc.py": "X = 1\n"}

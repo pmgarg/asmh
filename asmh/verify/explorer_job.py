@@ -40,6 +40,7 @@ import copy
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
 
@@ -154,6 +155,7 @@ class Recorder:
     def __init__(self, act: Callable[[dict], dict]):
         self._act = act
         self.entries: list[dict] = []
+        self.times: list[int] = []                   # when each one was answered (seconds since 1970); no part of the chain
         self.head = GENESIS
 
     def act(self, action: Mapping, stage: str) -> dict:
@@ -163,6 +165,7 @@ class Recorder:
         e["digest"] = _digest({k: v for k, v in e.items() if k != "digest"})
         self.head = e["digest"]
         self.entries.append(e)
+        self.times.append(int(time.time()))
         return copy.deepcopy(e["observation"])
 
     def chain_problems(self) -> list[str]:
@@ -522,18 +525,35 @@ def _evidences(cls: str, where: str, log: list[dict], ix: _Index) -> Iterator[li
             last[qe] = (e["i"], qv, ids)
 
 
-def every_observation(cls: str, where: str, log: list[dict], surfaces: Mapping) -> list[list[dict]]:
+def every_observation(cls: str, where: str, log: list[dict], surfaces: Mapping, times: Iterable[int] = ()) -> list[list[dict]]:
     """CR-0077: the recorded steps of EVERY time the oracle of ``cls`` confirms a defect at ``where``. A finding holds one of them; whoever
-    decides about the finding decides about all, so none may stay unseen behind the first."""
+    decides about the finding decides about all, so none may stay unseen behind the first. Each step says which ids in its input the product had
+    given before (``given``) and from when to when the exploration had run (``at``)."""
     ix, w = _Index(surfaces, log), plain_name(where)
     out = []
     for ev in _evidences(cls, where, log, ix) if cls in CONFIRMABLE else ():
         if w.startswith("view ") and w[5:] not in {ix.read_view(log[i])[1] for i in ev}:
             continue                                            # another view: a finding of its own
-        write = max((e["i"] for e in log[:max(ev)] if gives_input(e["action"])), default=None)
-        out.append([{"action": copy.deepcopy(log[i]["action"]), "observation": copy.deepcopy(log[i]["observation"])}
+        write = None if gives_input(log[max(ev)]["action"]) else max((e["i"] for e in log[:max(ev)] if gives_input(e["action"])), default=None)
+        out.append([{"i": i, "action": copy.deepcopy(log[i]["action"]), "observation": copy.deepcopy(log[i]["observation"]),
+                     "given": sorted(sent & gave) if (sent := _texts(log[i]["action"])) and (gave := _given(log[:i], sent)) else [],
+                     **({"at": [times[0], times[i]]} if len(times) > i else {})}
                     for i in sorted({*ev, *([] if write is None else [write])}) if log[i]["action"].get("op") != "probe"])
     return out
+
+
+def _texts(v: Any) -> set[str]:
+    """Every value and key in ``v``, as text."""
+    if isinstance(v, Mapping):
+        return {str(k) for k in v} | {t for x in v.values() for t in _texts(x)}
+    if isinstance(v, (list, tuple)):
+        return {t for x in v for t in _texts(x)}
+    return set() if v is None or isinstance(v, bool) else {str(v)}
+
+
+def _given(log: list[dict], sent: set[str]) -> set[str]:
+    from asmh.verify.regression_scenarios import _made_ids
+    return {i for e in log for i in _made_ids(e["observation"]) if i in sent}
 
 
 def gives_input(action: Mapping) -> bool:

@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ValidationError, key_counts, record_digest, thaw
 from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
@@ -117,7 +117,7 @@ def nobody_signs(packet: Mapping[str, Any]) -> str:
         return ""
     a = packet.get("approval") or {}
     return (f"nobody can sign {a.get('kind')} {packet.get('approval_id')} here: it asks for the role {a.get('required_role')}, and no key of the "
-            f"reviewer register acts in it. Needed: a person with that role and an ACTIVE key {list(signer_roles(packet)) or 'for it'} in the "
+            f"reviewer register acts in it. Needed: a person with that role and an ACTIVE key {list(signer_roles(packet)) or 'for it'} that has not expired in the "
             "register (CR-0079)")
 
 
@@ -245,7 +245,7 @@ class ApprovalReviewPort(SourceReviewPort):
             if e["role"] == OWNER_APPROVER and key_counts(e):
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
         for e in trust.register.entries:                        # CR-0079: a person who may also hold an INDEPENDENT_VERIFIER key, never the owner's
-            if e["role"] == SECURITY_APPROVER and e["status"] == "ACTIVE":
+            if e["role"] == SECURITY_APPROVER and key_counts(e):
                 have = self.principals.setdefault(str(e["identity"]), {"kind": "human", "roles": []})
                 have["roles"] = sorted({*have["roles"], "security_approver"})
 
@@ -439,7 +439,7 @@ class RunnerApprovalReviewer:
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related,
-                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if e["status"] == "ACTIVE"})}
+                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e)})}
         packet = json.loads(json.dumps(packet, default=str))
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)

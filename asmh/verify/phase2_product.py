@@ -135,7 +135,7 @@ class Phase2Product:
         for f in ex["findings"]:                                # CR-0077
             if f["class"] not in DECIDABLE_FINDINGS or f.get("source") == "regression" or not f.get("reproduction"):
                 continue
-            with_observations(f, () if native else every_observation(f["class"], f.get("where"), job.recorder.entries, job.surfaces))
+            with_observations(f, () if native else every_observation(f["class"], f.get("where"), job.recorder.entries, job.surfaces, job.recorder.times))
             by = [decided.get(seen(f["class"], f.get("where"), o)) for o in observations(f["reproduction"])]
             if all(by):                                         # it stays in the record with who decided what, and decides nothing
                 f.update(mandatory=False, no_defect=by[0])

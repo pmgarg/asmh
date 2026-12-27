@@ -47,14 +47,13 @@ import stat
 import subprocess
 import tempfile
 import threading
-import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, key_counts, record_digest, utc_of
+from asmh.core.api import PolicyDenied, ValidationError, check_expiry, expired, key_counts, one_person, record_digest, utc_of
 
 RELEVANCE_REVIEWER = "RELEVANCE_REVIEWER"
 HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
@@ -169,11 +168,6 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
         out = subprocess.run([_ssh_keygen(), "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", SSH_NAMESPACE,
                               "-s", str(sig)], input=message, capture_output=True, timeout=SSH_TIMEOUT_S)
     return out.returncode == 0
-
-
-def one_person(identity: str) -> str:
-    """The identity as it is compared between roles: "Olivia " and "olivia" are one person."""
-    return " ".join(unicodedata.normalize("NFKC", str(identity)).casefold().split())
 
 
 def _check_identity(identity: str, role: str) -> None:

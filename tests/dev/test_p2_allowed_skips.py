@@ -111,7 +111,8 @@ def test_who_signed_what_version_scope_and_time_decide(tmp_path, people):
             (allow(people), {"source": SOURCE + b"// changed by the builder\n"}, "not the version of the test"),
             (allow(people), {"mandatory": {"REQ-3": "The library draws; shown by gpu::render."}}, "mandatory requirement REQ-3"),
             *((allow(people), {"mandatory": {"REQ-3": t}}, "mandatory requirement REQ-3") for t in (
-                "gpu.render must pass", "covered by GPU::Render", "see gpu/render", "GpuRender runs", "a page appears (gpu render)", "all of tests/gpu.cpp", "GPU.CPP passes")),
+                "gpu.render must pass", "covered by GPU::Render", "see gpu/render", "GpuRender runs", "a page appears (gpu render)", "all of tests/gpu.cpp", "GPU.CPP passes",
+                "gpurender passes", "the render test passes", "Test render passes")),
             (allow(people), {"mandatory": {"REQ-3": "The library can render a page on a gpu."}}, None)):
         got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **kw)
         if says is None:
@@ -129,6 +130,18 @@ def test_the_bound_file_is_the_one_that_defines_the_test(tmp_path, people):
     got, _cls, why, _facts = suite(tmp_path, people, [RAN, GPU], moved, source=other)
     assert got == "UNVERIFIABLE" and "tests/gpu.cpp does not define gpu::render" in why
     assert SK.defines(b'INSTANTIATE_TEST_SUITE_P(All, Sizes, x);\nTEST_P(Sizes, renders) {}', "All/Sizes.renders/3") and not SK.defines(b"prerendered", "gpu::render")
+
+
+@pytest.mark.parametrize("name", ["draws[1.5]", "draws[a/b]", "draws[1.5][x::y]", "draws/3", "draws [2.0]"])
+def test_a_case_with_parameters_is_allowed_by_its_own_name(tmp_path, people, name):
+    """The values of a parameter are no part of the name the file writes, and a requirement that names the case names each of its values."""
+    source, full = b'TEST_CASE("draws") {}', f"gpu::{name}"
+    skip = allow(people, test=full, content=source)
+    got, _cls, why, _facts = suite(tmp_path, people, [RAN, ("gpu", name, SKIP)], skip, source=source)
+    assert got == "PASS", why
+    got, _cls, why, _facts = suite(tmp_path, people, [RAN, ("gpu", name, SKIP)], skip, source=source, mandatory={"REQ-3": "Shown by gpu::draws."})
+    assert got == "UNVERIFIABLE" and "mandatory requirement REQ-3" in why
+    assert not SK.defines(b"int nothing;", full)
 
 
 def test_no_other_key_and_no_builder_allows_a_skip(people):

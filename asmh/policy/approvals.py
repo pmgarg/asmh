@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, k2, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -324,6 +324,10 @@ class Directory:
     def human_roles(self, pid: Any) -> frozenset[str]:
         return frozenset(self.principals[pid].get("roles", ())) if self.is_human(pid) else frozenset()
 
+    def person_roles(self, pid: Any) -> frozenset[str]:
+        """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person)."""
+        return frozenset(r for x in self.principals if one_person(x) == one_person(pid) for r in self.human_roles(x))
+
     def is_eval_operator(self, pid: Any) -> bool:
         """CR-0012: the owner-registered evaluation operator. Never a human and never holding human roles."""
         p = self.principals.get(pid) if isinstance(pid, str) else None
@@ -350,9 +354,9 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
 
 
 def _people(ids: Iterable[str]) -> frozenset[str]:
-    """The ids as given and as the directory writes them: `human:<id>` (a trace's writing) is <id> (SEC-12)."""
+    """The people behind the ids, asked with `one_person(id) in ...`: `human:<id>` (a trace's writing) is <id> (SEC-12), "Olivia " is "olivia"."""
     ids = set(ids)
-    return frozenset(ids | {i.partition(":")[2] for i in ids if i.partition(":")[0] in PRINCIPAL_KINDS})
+    return frozenset(map(one_person, ids | {i.partition(":")[2] for i in ids if i.partition(":")[0] in PRINCIPAL_KINDS}))
 
 
 @dataclass
@@ -454,7 +458,7 @@ class ApprovalGuards:
         sod = _sod_parties(data)
         if sod is None:
             return False, SOD_UNKNOWN
-        if ap in sod:
+        if one_person(ap) in sod:
             return False, "approver is the requester or an author of a bound change"
         return True, ""
 
@@ -554,9 +558,9 @@ class ApprovalGuards:
         sod = _sod_parties(data)
         if sod is None:
             return False, SOD_UNKNOWN
-        if ap in sod:
+        if one_person(ap) in sod:
             return False, "approver is the requester or an author of a bound change"
-        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or ap in _people(data["reviewers"])):
+        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or one_person(ap) in _people(data["reviewers"])):
             return False, "the release approver reviewed the change"
         return True, ""
 

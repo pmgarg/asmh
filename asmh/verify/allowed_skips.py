@@ -103,9 +103,14 @@ def _words(text: str) -> tuple[str, ...]:
     return tuple(w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_A-Za-z]+", text))
 
 
+def _without_parameters(test: str) -> str:
+    """The full name without what a run adds to it: the values of its parameters (``draws[1.5]``) and their index (``draws/3``). No file says those."""
+    return re.sub(r"(?:(?<=[^\s\[])\s*\[[^\[\]]*\]\s*|(?:::|\.|/)\s*\d+\s*)+\Z", "", test) or test
+
+
 def _own_name(test: str) -> str:
-    """The case's own name in the full one: the last part that is no number (the index of a parameter is not written in the file)."""
-    parts = [p for p in re.split(r"::|\.|/", test) if p.strip()]
+    """The case's own name in the full one: the last part that is no number."""
+    parts = [p for p in re.split(r"::|\.|/", _without_parameters(test)) if p.strip()]
     return next((p for p in reversed(parts) if not p.strip().isdigit()), test)
 
 
@@ -117,7 +122,11 @@ def defines(content: bytes, test: str) -> bool:
 def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
     last = _own_name(body["test"])
     names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
+    if (whole := _without_parameters(body["test"])) != last:
+        names.add(whole)
     wanted = [w for n in names if (w := _words(n))]
+    wanted += [("".join(w),) for w in wanted if len(w) > 1]                                 # gpurender
+    wanted += [w for k in ("test", "case") if (o := _words(last)) for w in ((*o, k), (k, *o))]   # one plain word names the case beside such a word only
 
     def says(text: str) -> bool:
         t = _words(text)

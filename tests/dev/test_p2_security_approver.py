@@ -125,6 +125,37 @@ def test_the_role_alone_answers_nothing_without_a_signed_decision(world):
     assert state(p, rid).state == "DENIED"
 
 
+@pytest.mark.parametrize("name", ["Neha-Security", " neha-security", "NEHA-SECURITY "])
+def test_the_owner_under_another_spelling_is_still_the_owner(world, name):
+    """V-WD-04: the directory's names are compared as the register compares them: without case and outer spaces."""
+    p, _r, _neha = world
+    rid = dependency_ask(p, "security_approver")
+    p.cp.directory.principals[name] = {"kind": "human", "roles": ["owner"]}
+    item = {"decision": "sha256:" + "4" * 64, "item": rid, "verdict": "DENY", "signer": NEHA}
+    with pytest.raises(PolicyDenied, match="needs another person"):
+        p.cp.approvals.deny(rid, {"id": NEHA, "kind": "human"}, decision=item)
+    assert state(p, rid).state == "REQUESTED"
+
+
+@pytest.mark.parametrize("over", [{"status": "REVOKED"}, {"expires_at": "2026-01-01T00:00:00Z"}, None])
+def test_a_key_that_no_longer_counts_is_named_at_once(world, tmp_path, over):
+    """V-WD-04: a withdrawn or expired key answers nothing, so nobody waits for it: the packet says which role is missing."""
+    p, r, _neha = world
+    known = r.port.trust.register.entries
+    r.port.trust = ReviewerTrust(ReviewerRegister([{**e, **over} if over and e["role"] == SECURITY_APPROVER else e for e in known]))
+    port = AR.ApprovalReviewPort(tmp_path / "unused2", r.port.trust, log=lambda s: None)
+    assert ("security_approver" in (port.principals.get(NEHA) or {"roles": []})["roles"]) is (over is None)
+    rid = dependency_ask(p, "security_approver")
+    r.turn()
+    (w,) = r.port.waiting()
+    assert w["approval"] == rid
+    if over is None:
+        assert w["signer_roles"] == [SECURITY_APPROVER] and O.no_signer(r.reviews) == []
+    else:
+        assert w["signer_roles"] == [] and "role security_approver" in w["sign"] and "has not expired" in w["sign"]
+        assert "security_approver" in O.no_signer(r.reviews)[0]
+
+
 def test_a_change_of_the_policy_is_not_answered_with_this_key(world):
     p, r, _ = world
     dependency_ask(p, "security_approver")
