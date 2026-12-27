@@ -77,6 +77,10 @@ def _clean(path: bytes) -> bytes:
     return path
 
 
+MAX_DEPTH, MAX_PATH = 200, 3000      # V-YC-03: folders in folders and bytes of a path of a commit; past them the host's own tools end
+TOO_DEEP = f"the tree holds more than {MAX_DEPTH} folders inside each other, or a path of more than {MAX_PATH} bytes: keep them flatter"
+
+
 def tree_id_of(entries: list[tuple[bytes, str, str]], like: str) -> str:
     """The id of the tree holding exactly ``entries`` ((path, mode, object id) of every non-tree entry, paths
     relative and '/'-separated), in the object format of ``like`` (a sha1 or sha256 object id)."""
@@ -86,6 +90,8 @@ def tree_id_of(entries: list[tuple[bytes, str, str]], like: str) -> str:
         if mode not in _MODES:
             raise ValidationError(f"unsupported tree entry mode {mode} for {path!r}")
         *dirs, name = _clean(path).split(b"/")
+        if len(dirs) > MAX_DEPTH or len(path) > MAX_PATH:
+            raise TreeRefused(TOO_DEEP)
         node = root
         for d in dirs:
             node = node.setdefault(d, {})
@@ -142,7 +148,13 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
     with GitObjects(repo) as g:                      # V-XE-01: git itself takes a commit's tree from a commit-graph file if there is one
         tree = g.tree_of(g.resolve(rev))
     listing: list[tuple[bytes, str, str]] = []
-    for rec in _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, timeout=timeout).split(b"\0"):
+    try:
+        listed = _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, timeout=timeout)
+    except ValidationError as e:
+        if "allowed tree depth" in str(e):                                                    # git's own limit, 2048 folders
+            raise TreeRefused(TOO_DEEP) from None
+        raise
+    for rec in listed.split(b"\0"):
         if not rec:
             continue
         meta, path = rec.split(b"\t", 1)

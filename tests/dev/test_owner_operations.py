@@ -215,6 +215,9 @@ def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_val
         def human_needs(self, project):
             return []
 
+        def waiting_replacements(self, project):
+            return []
+
         def close_ticket(self, project, target, principal):
             seen.append((project, dict(target), dict(principal)))
             return {"ticket": target["ticket"], "closed_by": target["session"]}
@@ -239,15 +242,23 @@ def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypat
     rows, waits, f = [], [], ops.dir / "questions.json"
     monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(open_questions=lambda project: list(rows)))
 
+    replaced = []
+
     class Products:
         def human_needs(self, project):
             return waits
+
+        def waiting_replacements(self, project):
+            return replaced
 
         def close_ticket(self, project, target, principal):
             waits.clear()
             return {"ticket": target["ticket"], "closed_by": target["session"]}
     ops.cp.products[ops.prj] = Products()
     assert ops.step() == [] and not f.exists()                         # nothing waits: nothing is written
+    replaced.append({"signed_manifest": "sha256:" + "2" * 64})             # decision F: a QA check another person must approve
+    assert ops.step() == [] and json.loads(f.read_text()) == {"project": ops.prj, "questions": [], "replacements": replaced}
+    replaced.clear()
     rows.append({"consultation": "cns-1", "digest": "sha256:" + "1" * 64, "question": "Which port?", "options": ["8080", "9090"]})
     waits.append({"kind": "DEFECT_TICKET", "ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1", "action": "sign"})
     assert ops.step() == []
