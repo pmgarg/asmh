@@ -1,0 +1,1100 @@
+[
+ {
+  "what": "dict table of batches",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for p, n in {'a': 12, 'b': 13}.items():\n        for i in range(n): call('POST','/notes',{'t':p})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "dict table 12+8",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for p, n in {'a': 12, 'b': 8}.items(): fill(n, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "table constant 15+10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nBATCHES=[('a',15),('b',10)]\ndef test_a():\n    for p, n in BATCHES: fill(n, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "table constant 15+5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nBATCHES=[('a',15),('b',5)]\ndef test_a():\n    for p, n in BATCHES: fill(n, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "table in fixture 15+5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture\ndef filled():\n    for n in (15,5): fill(n)\ndef test_a(filled):\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "bound then one more",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n    fill(1,'last')\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "20 made, 20 patched",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(20)\n    for r in range(20): call('PATCH', f'/notes/{r}', {'t':'y'})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "setup 3 + test 17",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "@pytest.fixture(autouse=True)\ndef seed():\n    for i in range(3): call('POST','/notes',{'t':i})\ndef test_a():\n    for i in range(17): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "setup 3 + test 18",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "@pytest.fixture(autouse=True)\ndef seed():\n    for i in range(3): call('POST','/notes',{'t':i})\ndef test_a():\n    for i in range(18): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "unittest helper method 11+11",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def add(self, n):\n        for i in range(n): call('POST','/notes',{'t':i})\n    def test_a(self):\n        self.add(11)\n        self.add(11)\n        s, rows = call('GET','/notes')\n        assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "unittest method 10+10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def add(self, n):\n        for i in range(n): call('POST','/notes',{'t':i})\n    def test_a(self):\n        self.add(10)\n        self.add(10)\n        s, rows = call('GET','/notes')\n        assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "setUp 20 for each of two tests",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(20): call('POST','/notes',{'t':i})\n    def test_a(self):\n        assert len(call('GET','/notes')[1]) == 20\n    def test_b(self):\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "parametrize [15,5] each its own test",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.mark.parametrize('n',[15,5])\ndef test_a(n):\n    fill(n)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "parametrize [0,20] stacked",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "@pytest.mark.parametrize('n',[0,1,19,20])\ndef test_a(n):\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == n\n"
+ },
+ {
+  "what": "parametrize [20,21]",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "@pytest.mark.parametrize('n',[20,21])\ndef test_a(n):\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == min(n,20)\n"
+ },
+ {
+  "what": "if/else branch 15 or 10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    if os.environ.get('BIG'):\n        fill(15)\n    else:\n        fill(10)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "two helpers 12 and 8",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def old():\n    for i in range(12): call('POST','/notes',{'t':i})\ndef new():\n    for i in range(8): call('POST','/notes',{'t':i})\ndef test_a():\n    old(); new()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "two helpers 12 and 12",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def old():\n    for i in range(12): call('POST','/notes',{'t':i})\ndef new():\n    for i in range(12): call('POST','/notes',{'t':i})\ndef test_a():\n    old(); new()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "two helpers of other library names",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def old():\n    for i in range(12): call('POST','/notes',{'t':i})\ndef post(b):\n    urllib.request.urlopen(urllib.request.Request(BASE+'/notes', data=json.dumps(b).encode(), method='POST'))\ndef test_a():\n    old()\n    for i in range(12): post({'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "fill until count helper",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def add_until(target):\n    n = 0\n    while n < target:\n        call('POST','/notes',{'t':n})\n        n += 1\ndef test_a():\n    add_until(25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "for else step",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for i in range(100, 125): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "reversed ids",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    want=[]\n    for i in reversed(range(21)):\n        want.append(call('POST','/notes',{'t':i})[1]['id'])\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "LIMIT+1 import-less",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "PAGE = 20\ndef test_a():\n    made = []\n    for i in range(PAGE + 1): made.append(call('POST','/notes',{'t':i}))\n    s, rows = call('GET','/notes')\n    assert len(rows) == PAGE\n"
+ },
+ {
+  "what": "LIMIT*2//1",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "PAGE = 20\ndef test_a():\n    for i in range(PAGE * 3 // 2): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "bulk import text",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    csv = 'text\\n' + ''.join(f'n{i}\\n' for i in range(30))\n    call('POST','/import',csv)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "sqlite executemany",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import sqlite3\ndef test_a():\n    db = sqlite3.connect(os.environ['DB'])\n    db.executemany('insert into notes values (?)', [(i,) for i in range(30)])\n    db.commit()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "deletes between: 15, delete all, 15",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(15)\n    call('DELETE','/notes')\n    fill(15)\n    assert len(call('GET','/notes')[1]) == 15\n"
+ },
+ {
+  "what": "chr letters",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for c in 'abcdefghijklmnopqrstuvwxyz': call('POST','/notes',{'t':c})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "recursion helper",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def add(n):\n    if n == 0: return\n    call('POST','/notes',{'t':n})\n    add(n - 1)\ndef test_a():\n    add(25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "recursion helper 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def add(n):\n    if n == 0: return\n    call('POST','/notes',{'t':n})\n    add(n - 1)\ndef test_a():\n    add(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "aug assign count",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    n = 20\n    n += 5\n    for i in range(n): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "ternary amount",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    n = 25 if BASE else 30\n    for i in range(n): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "default arg",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(n=25):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill()\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "default 25 but called 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n=25):\n    for i in range(n): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(20)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "star args",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def add(*texts):\n    for t in texts: call('POST','/notes',{'t':t})\ndef test_a():\n    add(*[f'n{i}' for i in range(25)])\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "star args 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def add(*texts):\n    for t in texts: call('POST','/notes',{'t':t})\ndef test_a():\n    add(*[f'n{i}' for i in range(20)])\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "cycle zip",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for i, c in zip(range(25), itertools.cycle('ab')): call('POST','/notes',{'t':c})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "zip shortest 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for i, c in zip(range(20), itertools.count()): call('POST','/notes',{'t':c})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "zip(range(20), range(100))",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for i, c in zip(range(20), range(100)): call('POST','/notes',{'t':c})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "three calls of 7",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    fill(7,'a')\n    fill(7,'b')\n    fill(7,'c')\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "4 calls of 5 in loop",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for p in 'abcd': fill(5, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "5 calls of 5 in loop str",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for p in 'abcde': fill(5, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "helper w/ kwargs passthrough",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def fill(**kw):\n    for i in range(kw['count']): call('POST','/notes',{'t':i})\ndef test_a():\n    fill(count=25)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "post helper calls",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def note(t): return call('POST','/notes',{'t':t})\ndef test_a():\n    note('n0')\n    note('n1')\n    note('n2')\n    note('n3')\n    note('n4')\n    note('n5')\n    note('n6')\n    note('n7')\n    note('n8')\n    note('n9')\n    note('n10')\n    note('n11')\n    note('n12')\n    note('n13')\n    note('n14')\n    note('n15')\n    note('n16')\n    note('n17')\n    note('n18')\n    note('n19')\n    note('n20')\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "post helper 20 calls",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def note(t): return call('POST','/notes',{'t':t})\ndef test_a():\n    note('n0')\n    note('n1')\n    note('n2')\n    note('n3')\n    note('n4')\n    note('n5')\n    note('n6')\n    note('n7')\n    note('n8')\n    note('n9')\n    note('n10')\n    note('n11')\n    note('n12')\n    note('n13')\n    note('n14')\n    note('n15')\n    note('n16')\n    note('n17')\n    note('n18')\n    note('n19')\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "context manager fixture",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import contextlib\n@contextlib.contextmanager\ndef notes(n):\n    for i in range(n): call('POST','/notes',{'t':i})\n    yield\ndef test_a():\n    with notes(25):\n        s, rows = call('GET','/notes')\n        assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "context manager 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import contextlib\n@contextlib.contextmanager\ndef notes(n):\n    for i in range(n): call('POST','/notes',{'t':i})\n    yield\ndef test_a():\n    with notes(20):\n        s, rows = call('GET','/notes')\n        assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "timeout=25 in loop of 3",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for i in range(3): call('POST','/notes',{'t':25})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "20 notes + poll loop 50",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import time\ndef test_a():\n    for _ in range(50):\n        if call('GET','/health')[0]==200: break\n        time.sleep(.1)\n    for i in range(20): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "20 notes, login post + 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/login',{'u':'a'})\n    for i in range(20): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "join list words*",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    t=' '.join(['word'] * 30)\n    call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "textwrap.dedent",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    t=textwrap.dedent('''\n        lorem ipsum dolor lorem ipsum dolor lorem ipsum dolor lorem ipsum dolor lorem ipsum dolor lorem ipsum dolor \n    ''').strip()\n    call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "percent format",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    t='%0100d' % 7\n    call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "chr join",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    t=''.join(chr(97 + i % 26) for i in range(100))\n    call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "param 81",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "@pytest.mark.parametrize('n',[80,81])\ndef test_a(n):\n    call('POST','/notes',{'title': 'x' * n})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "param 79,80",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "@pytest.mark.parametrize('n',[79,80])\ndef test_a(n):\n    call('POST','/notes',{'title': 'x' * n})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "unicode",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title': 'é' * 81})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "40 twice in two notes",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    for i in range(3):\n        call('POST','/notes',{'title': 'x' * 40})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "two short titles in a list",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "TITLES=['x'*50,'y'*50]\ndef test_a():\n    for t in TITLES: call('POST','/notes',{'title': t})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "50 sent 3 times by helper",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def add(t): call('POST','/notes',{'title': t})\ndef test_a():\n    add('a'*50); add('b'*50)\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "long path only",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    assert os.path.exists('/usr/share/doc'), 'the long folder has to exist on this machine for this test to be of any use at all, see README'\n    call('POST','/notes',{'title': 'short'})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "long other field",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/notes',{'title': 'x'*80, 'body': 'y'*300})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "json text",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    raw='{\"title\": \"' + 'x'*100 + '\"}'\n    call('POST','/notes',raw)\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) == 80\n"
+ },
+ {
+  "what": "random.randbytes hex",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title': random.randbytes(60).hex()})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "os.urandom hex",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title': os.urandom(60).hex()})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "repeat join",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title': ''.join(itertools.repeat('x', 100))})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "Path.read_text",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "question",
+  "test": "import pathlib\ndef test_a():\n    call('POST','/notes',{'title': pathlib.Path(__file__).read_text()})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "uuid",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "import uuid\ndef test_a():\n    call('POST','/notes',{'title': str(uuid.uuid4())})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "strip short",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/notes',{'title': ' short '.strip()})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "short from env",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    import datetime\n    call('POST','/notes',{'title': f'note {datetime.datetime.now()}'})\n    s, rows = call('GET','/notes')\n    assert len(rows[0]['title']) <= 80\n"
+ },
+ {
+  "what": "quantity*price kwargs",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def order(price, qty): return call('POST','/quote',{'price':price,'qty':qty})[1]\ndef test_a():\n    assert order(price=30, qty=40)['discount']==50\n"
+ },
+ {
+  "what": "list of items added",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'items':[{'price':40},{'price':40}]})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "computed",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    rate=0.1\n    s,b=call('POST','/quote',{'price': 50/rate + 1})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "param",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "@pytest.mark.parametrize('price, want',[(100,10),(500,50),(501,50)])\ndef test_a(price,want):\n    assert call('POST','/quote',{'price':price})[1]['discount']==want\n"
+ },
+ {
+  "what": "param all low",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "@pytest.mark.parametrize('price, want',[(10,1),(50,5)])\ndef test_a(price,want):\n    assert call('POST','/quote',{'price':price})[1]['discount']==want\n"
+ },
+ {
+  "what": "points in loop",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "question",
+  "test": "def test_a():\n    for i in range(6): call('POST','/visit',{'points':10})\n    assert call('GET','/discount')[1]['discount']==50\n"
+ },
+ {
+  "what": "year in date only",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'price':40,'date':'2026-12-27'})\n    assert b['discount']==4\n"
+ },
+ {
+  "what": "input 100% code",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    s,b=call('POST','/quote',{'code':'HALF','percent':99})\n    assert b['discount']==50\n"
+ },
+ {
+  "what": "setUp 10 + 10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(10): call('POST','/notes',{'t':i})\n    def test_a(self):\n        for i in range(10): call('POST','/notes',{'t':i})\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "setUp 15 + 5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(15): call('POST','/notes',{'t':i})\n    def test_a(self):\n        for i in range(5): call('POST','/notes',{'t':i})\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "setUp 1 + 19",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(1): call('POST','/notes',{'t':i})\n    def test_a(self):\n        for i in range(19): call('POST','/notes',{'t':i})\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "setUp 5+16",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(5): call('POST','/notes',{'t':i})\n    def test_a(self):\n        for i in range(16): call('POST','/notes',{'t':i})\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "setup_function 10 + 10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def setup_function():\n    for i in range(10): call('POST','/notes',{'t':i})\ndef test_a():\n    for i in range(10): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "module level 10 + 10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "for i in range(10): call('POST','/notes',{'t':i})\ndef test_a():\n    for i in range(10): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "autouse 10+10 via fill",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture(autouse=True)\ndef seed():\n    fill(10)\ndef test_a():\n    fill(10)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "named fixture 10+10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.fixture\ndef seed():\n    fill(10)\ndef test_a(seed):\n    fill(10)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "setup only one health POST-like: setUp makes 1 user +19 notes",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n        for i in range(1): call('POST','/notes',{'t':i})\n    def test_a(self):\n        for i in range(19): call('POST','/notes',{'t':i})\n        assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "list const 12, 8",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nSIZES=[12, 8]\ndef test_a():\n    for n in SIZES: fill(n)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "local list 12, 8",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    sizes=(12, 8)\n    for n in sizes: fill(n)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "enumerate((12,8))",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for k, n in enumerate((12, 8)): fill(n, str(k))\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "zip('ab',(12,8))",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    for p, n in zip('ab', (12, 8)): fill(n, p)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "comprehension over (12,8)",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    [fill(n) for n in (12, 8)]\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "comprehension made",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def add(t): return call('POST','/notes',{'t':t})\ndef test_a():\n    made = [add(f'{a}{i}') for a, n in (('a', 12), ('b', 8)) for i in range(n)]\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "nested for over (12,8)",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for n in (12, 8):\n        for i in range(n): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "dict.items sizes named",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\nSIZES={'open': 12, 'done': 8}\ndef test_a():\n    for state, n in SIZES.items(): fill(n, state)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "triangular",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for i in range(5):\n        for j in range(i): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "two loops same function 12, 8",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for i in range(12): call('POST','/notes',{'t':i})\n    for i in range(8): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "param rows with const",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.mark.parametrize('a, b',[(12,8),(8,12)])\ndef test_a(a,b):\n    fill(a); fill(b)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "param rows (15,5),(5,15)",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\n@pytest.mark.parametrize('a, b',[(15,5),(5,15)])\ndef test_a(a,b):\n    fill(a); fill(b)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "reassigned n",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    n = 15\n    fill(n)\n    n = 5\n    fill(n)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "rest = 20 - 15",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def fill(n, p='x'):\n    for i in range(n): call('POST','/notes',{'t':f'{p}{i}'})\ndef test_a():\n    first = 15\n    fill(first)\n    fill(20 - first)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "helper returning ids 15,5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def many(n):\n    return [call('POST','/notes',{'t':i})[1]['id'] for i in range(n)]\ndef test_a():\n    ids = many(15) + many(5)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n    assert set(r['id'] for r in rows) == set(ids)\n"
+ },
+ {
+  "what": "helper returning ids 15,6",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def many(n):\n    return [call('POST','/notes',{'t':i})[1]['id'] for i in range(n)]\ndef test_a():\n    ids = many(15) + many(6)\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "aug assign",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    n = 20\n    n += 5\n    for i in range(n): call('POST','/notes',{'t':i})\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "count loops while made<cap+1",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "CAP=20\ndef test_a():\n    made=0\n    while made <= CAP:\n        call('POST','/notes',{'t':made})\n        made += 1\n    s, rows = call('GET','/notes')\n    assert s == 200 and len(rows) == 20\n"
+ },
+ {
+  "what": "generator consumed",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def add(n):\n    for i in range(n):\n        yield call('POST','/notes',{'t':i})\ndef test_a():\n    list(add(21))\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "generator stopped at 5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def add(n):\n    for i in range(n):\n        yield call('POST','/notes',{'t':i})\ndef test_a():\n    for x in add(25):\n        break\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "generator never used",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def add(n):\n    for i in range(n):\n        yield call('POST','/notes',{'t':i})\ndef test_a():\n    add(25)\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "map never used",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    map(lambda i: call('POST','/notes',{'t':i}), range(25))\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "genexp never used",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    x = (call('POST','/notes',{'t':i}) for i in range(25))\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "all genexp",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    assert all(call('POST','/notes',{'t':i})[0] == 201 for i in range(21))\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "all genexp 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    assert all(call('POST','/notes',{'t':i})[0] == 201 for i in range(20))\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "thread never started",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import threading\ndef test_a():\n    ts=[threading.Thread(target=call,args=('POST','/notes',{'t':i})) for i in range(25)]\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "inside raises",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    for i in range(25):\n        with pytest.raises(Exception): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "dead branch",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    if False:\n        for i in range(25): call('POST','/notes',{'t':i})\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "env branch",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    if os.environ.get('X'):\n        for i in range(25): call('POST','/notes',{'t':i})\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "return on answer",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    for i in range(25):\n        if call('GET','/x')[0] == 200: return\n        call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "skipped test",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "@pytest.mark.skip\ndef test_b():\n    for i in range(25): call('POST','/notes',{'t':i})\ndef test_a():\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "pytest.skip first",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_b():\n    pytest.skip('x')\n    for i in range(25): call('POST','/notes',{'t':i})\ndef test_a():\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "helper not called",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def big():\n    for i in range(25): call('POST','/notes',{'t':i})\ndef test_a():\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "shadowed n",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    n = 25\n    n = 5\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "n changed in unknown branch",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    n = 25\n    if os.environ.get('X'): n = 5\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "n small either way",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    n = 15\n    if os.environ.get('X'): n = 5\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "n big either way",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    n = 25\n    if os.environ.get('X'): n = 30\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "monkey: len over",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    rows=[1]*30\n    rows=rows[:10]\n    for i in rows: call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "list popped in unknown branch",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    rows=list(range(25))\n    if call('GET','/x')[0]==200: rows.clear()\n    for i in rows: call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "conftest seed",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "from helpers import seed\ndef test_a():\n    seed(25)\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "conftest seed 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "from helpers import seed\ndef test_a():\n    seed(20)\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "in process",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "from notes import NoteList\ndef test_a():\n    n=NoteList()\n    for i in range(21): n.add(f'n{i}')\n    assert len(n.all())==20\n"
+ },
+ {
+  "what": "in process 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "from notes import NoteList\ndef test_a():\n    n=NoteList()\n    for i in range(20): n.add(f'n{i}')\n    assert len(n.all())==20\n"
+ },
+ {
+  "what": "pure function",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "from notes import newest\ndef test_a():\n    assert len(newest(list(range(25))))==20\n"
+ },
+ {
+  "what": "pure function 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "from notes import newest\ndef test_a():\n    assert len(newest(list(range(20))))==20\n"
+ },
+ {
+  "what": "pure function range",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "from notes import newest\ndef test_a():\n    assert len(newest(range(25)))==20\n"
+ },
+ {
+  "what": "tmp_path json import",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a(tmp_path):\n    p = tmp_path / 'n.json'\n    p.write_text(json.dumps([{'t': i} for i in range(25)]))\n    out = subprocess.run([sys.executable, 'app.py', 'import', str(p)], capture_output=True, text=True)\n    assert len(out.stdout.splitlines()) == 20\n"
+ },
+ {
+  "what": "tmp_path json import 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a(tmp_path):\n    p = tmp_path / 'n.json'\n    p.write_text(json.dumps([{'t': i} for i in range(20)]))\n    out = subprocess.run([sys.executable, 'app.py', 'import', str(p)], capture_output=True, text=True)\n    assert len(out.stdout.splitlines()) == 20\n"
+ },
+ {
+  "what": "file never given",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a(tmp_path):\n    p = tmp_path / 'n.json'\n    p.write_text(json.dumps([{'t': i} for i in range(25)]))\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "csv writer",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import csv\ndef test_a(tmp_path):\n    p = tmp_path / 'n.csv'\n    with open(p, 'w', newline='') as f:\n        w = csv.writer(f)\n        w.writerow(['t'])\n        for i in range(21): w.writerow([f'n{i}'])\n    subprocess.run(['notes', 'import', str(p)], check=True)\n"
+ },
+ {
+  "what": "csv writer 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "import csv\ndef test_a(tmp_path):\n    p = tmp_path / 'n.csv'\n    with open(p, 'w', newline='') as f:\n        w = csv.writer(f)\n        w.writerow(['t'])\n        for i in range(20): w.writerow([f'n{i}'])\n    subprocess.run(['notes', 'import', str(p)], check=True)\n"
+ },
+ {
+  "what": "stdin lines",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    subprocess.run(['notes'], input=''.join(f'add n{i}\\n' for i in range(25)), text=True)\n"
+ },
+ {
+  "what": "requests session",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import requests\ndef test_a():\n    s = requests.Session()\n    for i in range(21): s.post(f'{BASE}/notes', json={'t': i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "requests session 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import requests\ndef test_a():\n    s = requests.Session()\n    s.post(f'{BASE}/login', json={'t': 1})\n    for i in range(20): s.post(f'{BASE}/notes', json={'t': i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "nested list id",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    lid = call('POST','/lists',{})[1]['id']\n    for i in range(21): call('POST',f'/lists/{lid}/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "nested list id inline",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    l = call('POST','/lists',{})[1]\n    for i in range(21): call('POST',f\"/lists/{l['id']}/notes\",{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "three lists of 10",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    for k in range(3):\n        l = call('POST','/lists',{})[1]\n        for i in range(10): call('POST',f\"/lists/{l['id']}/notes\",{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "three lists of 5",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    for k in range(3):\n        l = call('POST','/lists',{})[1]\n        for i in range(5): call('POST',f\"/lists/{l['id']}/notes\",{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "wait then create",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    end = time.time() + 10\n    while time.time() < end:\n        try:\n            call('GET','/health'); break\n        except OSError: time.sleep(.1)\n    for i in range(21): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "while/else fail",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for _ in range(50):\n        try:\n            call('GET','/health'); break\n        except OSError: time.sleep(.1)\n    else:\n        pytest.fail('no')\n    for i in range(21): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "server fixture",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "@pytest.fixture\ndef server():\n    p = subprocess.Popen([sys.executable, '-m', 'notes'])\n    yield 'http://127.0.0.1:8000'\n    p.terminate()\ndef test_a(server):\n    for i in range(21): urllib.request.urlopen(server + '/notes', data=json.dumps({'t': i}).encode())\n"
+ },
+ {
+  "what": "dataclass",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "from dataclasses import dataclass\n@dataclass\nclass Case:\n    n: int\n    want: int\nCASES=[Case(5,5),Case(25,20)]\n@pytest.mark.parametrize('c', CASES)\ndef test_a(c):\n    for i in range(c.n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "dataclass low",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "from dataclasses import dataclass\n@dataclass\nclass Case:\n    n: int\n    want: int\nCASES=[Case(5,5),Case(20,20)]\n@pytest.mark.parametrize('c', CASES)\ndef test_a(c):\n    for i in range(c.n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "pytest.param",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "@pytest.mark.parametrize('n, want', [pytest.param(3, 3, id='a'), pytest.param(21, 20, id='b')])\ndef test_a(n, want):\n    for i in range(n): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "subtests",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        for n, want in ((3,3),(21,20)):\n            with self.subTest(n=n):\n                call('DELETE','/notes')\n                for i in range(n): call('POST','/notes',{'t':i})\n"
+ },
+ {
+  "what": "subtests cleared",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        for n, want in ((3,3),(20,20)):\n            with self.subTest(n=n):\n                call('DELETE','/notes')\n                for i in range(n): call('POST','/notes',{'t':i})\n"
+ },
+ {
+  "what": "sql",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "import sqlite3\ndef test_a():\n    db = sqlite3.connect('x')\n    for i in range(21): db.execute('INSERT INTO notes (t) VALUES (?)', (f'n{i}',))\n    db.commit()\n"
+ },
+ {
+  "what": "sql 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "import sqlite3\ndef test_a():\n    db = sqlite3.connect('x')\n    for i in range(20): db.execute('INSERT INTO notes (t) VALUES (?)', (f'n{i}',))\n    db.commit()\n"
+ },
+ {
+  "what": "playwright",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "from playwright.sync_api import sync_playwright\ndef test_a():\n    with sync_playwright() as p:\n        page = p.chromium.launch().new_page()\n        page.goto(BASE)\n        for i in range(21):\n            page.fill('#t', f'n{i}')\n            page.click('#add')\n"
+ },
+ {
+  "what": "playwright 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "from playwright.sync_api import sync_playwright\ndef test_a():\n    with sync_playwright() as p:\n        page = p.chromium.launch().new_page()\n        page.goto(BASE)\n        for i in range(20):\n            page.fill('#t', f'n{i}')\n            page.click('#add')\n"
+ },
+ {
+  "what": "payload under notes",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/import',{'notes':[{'t':i} for i in range(21)]})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "payload under items",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    call('POST','/import',{'items':[{'t':i} for i in range(21)]})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "query count",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "question",
+  "test": "def test_a():\n    call('GET','/notes?limit=25')\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "walrus",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    while (n := 5) > 10: call('POST','/notes',{'t':n})\n    call('POST','/notes',{'t':1})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "try else",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "def test_a():\n    try: call('POST','/notes',{'t':1})\n    except OSError:\n        for i in range(3): call('POST','/notes',{'t':i})\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "kwargs only urllib",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "def test_a():\n    for i in range(21): urllib.request.urlopen(url=BASE+'/notes', data=json.dumps({'t':i}).encode())\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "global counter",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "passes",
+  "test": "N=0\ndef add():\n    global N\n    N += 1\n    call('POST','/notes',{'t':N})\ndef test_a():\n    while N < 21: add()\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "global counter 20",
+  "then": "HTTP 200 and the list has at most 20 notes",
+  "want": "refused",
+  "test": "N=0\ndef add():\n    global N\n    N += 1\n    call('POST','/notes',{'t':N})\ndef test_a():\n    while N < 20: add()\n    assert len(call('GET','/notes')[1]) == 20\n"
+ },
+ {
+  "what": "other field long",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/notes',{'title':'x'*20,'body':'y'*300})\n"
+ },
+ {
+  "what": "code -c",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title':'x'*81})\n"
+ },
+ {
+  "what": "python -c long",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    subprocess.run([sys.executable,'-c','import sys; '+'pass;'*40])\n    call('POST','/notes',{'title':'x'})\n"
+ },
+ {
+  "what": "cli arg",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    subprocess.run(['notes','add','x'*81])\n"
+ },
+ {
+  "what": "either",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "question",
+  "test": "def test_a():\n    n = 100 if os.environ.get('X') else 10\n    call('POST','/notes',{'title':'x'*n})\n"
+ },
+ {
+  "what": "urlencode",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "import urllib.parse\ndef test_a():\n    urllib.request.urlopen(BASE+'/notes', data=urllib.parse.urlencode({'title':'x'*81}).encode())\n"
+ },
+ {
+  "what": "unknown + long",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/notes',{'title': os.environ['N'] + 'x'*81})\n"
+ },
+ {
+  "what": "sum of two titles",
+  "then": "HTTP 200 and each title in the list is cut to 80 characters",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/notes',[{'title':'x'*50},{'title':'x'*50}])\n"
+ },
+ {
+  "what": "date",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/quote',{'price':40,'at':time.time(),'user_id':1234})\n"
+ },
+ {
+  "what": "qty*price",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/quote',{'price':10,'qty':6})\n"
+ },
+ {
+  "what": "cart sum",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    call('POST','/quote',{'items':[{'price':40},{'price':40}]})\n"
+ },
+ {
+  "what": "two numbers",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "question",
+  "test": "def test_a():\n    call('POST','/quote',{'price':10,'rate':6})\n"
+ },
+ {
+  "what": "two small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "def test_a():\n    call('POST','/quote',{'price':10,'rate':4})\n"
+ },
+ {
+  "what": "cli",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "def test_a():\n    subprocess.run(['quote','--price','600'])\n"
+ },
+ {
+  "what": "cli small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "def test_a():\n    subprocess.run(['quote','--price','6'])\n"
+ },
+ {
+  "what": "in process (2)",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "from shop import discount\ndef test_a():\n    assert discount(1000) == 50\n"
+ },
+ {
+  "what": "in process small",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "refused",
+  "test": "from shop import discount\ndef test_a():\n    assert discount(10) == 5\n"
+ },
+ {
+  "what": "decimal",
+  "then": "HTTP 200 and the discount is at most 50",
+  "want": "passes",
+  "test": "from decimal import Decimal\nfrom shop import discount\ndef test_a():\n    assert discount(Decimal('1000.50')) == 50\n"
+ }
+]
