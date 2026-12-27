@@ -20,8 +20,8 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
   names (``==`` or ``in``), any 4xx/5xx when it names none, ``pytest.raises``, a non-zero exit status or an error word. A
   condition that only excludes something (``!= 500``) is not one. Not applicable otherwise.
 * ``capacity`` - not decided here: ``capacities`` of the result lists the bounds that the criterion puts on an output ("the list has at
-  most 20 notes"; asmh/req/constraints.output_capacities), and the vacuity run below tries the test on servers with and without them (what a
-  test that is data sends and expects is read: testhost_tests.bounds_seen). It
+  most 20 notes"; asmh/req/constraints.output_capacities), and the vacuity run below tries the test on servers with and without them (for a
+  test that is data each bound is a question: testhost_tests.bounds_asked). It
   demands no refusal: a refused input has its ``negative_case``.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
@@ -56,7 +56,7 @@ from typing import Any, Iterable, Mapping
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
 from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
-from asmh.verify.testhost_tests import analyse_checks, bounds_seen, is_testhost, null_library_runs
+from asmh.verify.testhost_tests import analyse_checks, bounds_asked, is_testhost, null_library_runs
 from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
 ANALYSIS_VERSION = "cr0024-test-analysis/20"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08
@@ -1220,15 +1220,10 @@ def _ran(outcome: str, code: str | None) -> str:
 
 
 def _with_bounds(result: dict, caps: list[dict], body: bytes) -> dict:
-    """The same for a test that is data: no server of ours speaks its library or command, so what it sends and expects is read."""
+    """The same for a test that is data: no server of ours speaks its library or command, so each bound is a question."""
     if not caps or result["status"] == "UNAVAILABLE":
         return result
-    seen = _bounds(caps, None, None, bounds_seen(body, caps))
-    blind = [b for b in seen["bounds"] if b["status"] == BLIND]
-    if blind:
-        result = {**result, "status": "VACUOUS", "passed_on": [*result["passed_on"], *(f"library_without_the_bound ({b['text']})" for b in blind)],
-                  "detail": "; ".join(b["detail"] for b in blind)}
-    return {**result, **seen}
+    return {**result, **_bounds(caps, None, None, bounds_asked(body, caps))}
 
 
 def _bounds(caps: list[dict], tree: ast.Module | None, run: Any, read: list[dict] | None = None) -> dict[str, Any]:
