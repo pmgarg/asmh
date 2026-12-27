@@ -246,6 +246,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/lapsed.py::_refused_questions": (
         "NON_AUTHORITY", "V-RD-02: lists the owner's no as their pending item unless a question or a grant for the same "
                          "content is in force; authorises nothing"),
+    "asmh/verify/test_jobs.py::request_test_review": (
+        "NON_AUTHORITY", "takes up the open or granted request of exactly this test instead of asking a second time after a stop; it returns "
+                         "the request's id, and record_review judges the approval against the test's current binds before it counts"),
     "asmh/sched/accepted_work.py::_report_approved": (
         "NON_AUTHORITY", "V-P1C-01: ends a DISCOVERY task that no run holds, because the report whose digest the project names now was "
                          "GRANTED and another one is not wanted; the project moves on only by P02, whose own guard judges the approval"),
