@@ -122,6 +122,16 @@ class BaselineFolder:
             out |= dict.fromkeys(x.get("gave_up", ()), x.get("why", ""))
         return out
 
+    def run_again(self) -> dict[str, list[str]]:
+        """trial -> why each earlier attempt was lost, for each that was begun again after its loss had ended the run (V-WAA-03)."""
+        out: dict[str, list[str]] = {}
+        lost: dict[str, str] = {}
+        for x in self.lines:
+            if "trial" in x and "stopped" not in x and x["trial"] in lost:
+                out.setdefault(x["trial"], []).append(lost.pop(x["trial"]))
+            lost |= dict.fromkeys(x.get("gave_up", ()), x.get("why", ""))
+        return out
+
     def _set_aside(self) -> dict[str, dict]:
         """By the folder it went to: a start that died between the line and the move writes the same line again."""
         return {x["set_aside"]: x for x in self.lines if "set_aside" in x}

@@ -83,6 +83,39 @@ def test_genuine_positive_fixture_promotes(real_policy_register, svc):
     assert got["changed_keys"] == ["planner.max_objectives"] and set(got["lower_bounds"]) == set(THREE)
 
 
+def _with_lost(r, role, n_tasks, *, of=5):
+    """The report where `role` lost one of its trials in the first `n_tasks` tasks; its scores are what the other trials reached."""
+    (b,) = [c for c in r["configurations"] if c["role"] == role]
+    b["trials"] = [{"task": t, "trial": k, "status": "OK", "score": s} for t, s in b["per_task"].items() for k in range(1, of + 1)]
+    for t in TASKS[:n_tasks]:
+        x = next(x for x in b["trials"] if x["task"] == t)
+        x.update(status="INFRA_FAILURE", score=0.0)
+        b["per_task"][t] *= (of - 1) / of
+    b["infra_failures"] = n_tasks
+    r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
+    r["sealed_use"]["report_digest"] = r["report_digest"]
+    return r
+
+
+def test_a_promotion_does_not_rest_on_lost_trials_of_a_baseline(real_policy_register, svc):
+    """V-WAA-02."""
+    r, cc, bc = world(cand=jitter(0.50), baselines={**THREE, "SEQUENTIAL_REFINEMENT": jitter(0.48)})
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", len(TASKS))
+    got = decide(r, cc, bc, evidence(r, svc), trust_for(svc))
+    assert got["decision"] == "REJECT" and got["lower_bounds"]["SEQUENTIAL_REFINEMENT"] >= 0.03
+    assert len(got["errors"]) == 1 and "rests on trials of SEQUENTIAL_REFINEMENT" in got["errors"][0], got["errors"]
+    r, cc, bc = world()                                                     # far enough apart: a lost trial changes nothing
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", 1)
+    assert decide(r, cc, bc, evidence(r, svc), trust_for(svc))["decision"] == "PROMOTE"
+    r, cc, bc = world()                                                     # ABSENT: a report that counts losses and shows no trials
+    r["configurations"][2]["infra_failures"] = 1
+    r = _with_lost(r, "SEQUENTIAL_REFINEMENT", 0)
+    r["configurations"][2].pop("trials", None)
+    r["report_digest"] = record_digest({k: v for k, v in r.items() if k not in UNDIGESTED_KEYS})
+    r["sealed_use"]["report_digest"] = r["report_digest"]
+    assert "BEST_OF_N that the infrastructure lost" in " ".join(decide(r, cc, bc, evidence(r, svc), trust_for(svc))["errors"])
+
+
 def test_without_trusted_evidence_it_is_advisory_only(real_policy_register, svc):
     r, cc, bc = world()
     for ev, tr in ((None, None), (evidence(r, svc), None), (evidence(r, svc), trust_for())):

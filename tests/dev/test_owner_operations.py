@@ -238,9 +238,8 @@ def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_val
 def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypatch):
     """RUN-05, VER-04: an agent's question and a ticket only the owner can close stand in one file the signing round reads; it is written when
     something waits, follows every change and is never taken for a signed operation."""
-    from types import SimpleNamespace
     rows, waits, f = [], [], ops.dir / "questions.json"
-    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(open_questions=lambda project: list(rows)))
+    monkeypatch.setattr(ops.cp.requirements, "open_questions", lambda project: list(rows), raising=False)
 
     replaced = []
 

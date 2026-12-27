@@ -25,7 +25,7 @@ import hashlib
 import json
 from typing import Any, Mapping
 
-from asmh.core.api import Command, NotFound, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, Command, NotFound, ReadView, ValidationError, new_id, thaw
 from asmh.req import records
 from asmh.req.coverage import pending_changes
 
@@ -118,14 +118,37 @@ def _withdraw(svc: Any, rid: str, owner: Mapping[str, str]) -> None:
 
 
 def pending(svc: Any, project_id: str) -> list[dict[str, Any]]:
-    """The owner's changes whose review or approval sent them back (a DRAFT again): the owner withdraws them and may propose anew."""
+    """The owner's changes that only an owner can move on: sent back by their review or approval (a DRAFT again), or reviewed by somebody whom
+    the register does not show any more to be another person than the author (V-WAA-01)."""
     with svc.engine.store.read() as u:
         return [{"kind": "OWNER_CHANGE_REFUSED", "requirement": r.entity_id, "supersedes": r.data["supersedes"],
                  "defects": list(thaw(r.data).get("quality_defects") or [])[:20],
                  "action": "the owner withdraws it (owner operation REQUIREMENT_CHANGE / withdraw, targets requirement, reason) and may "
                            "propose another change; the approved version stays in force"}
                 for r in u.projections.list("requirement") if r.data.get("project_id") == project_id and r.state == "DRAFT"
-                and r.data.get("supersedes") and (r.data.get("created_by") or {}).get("kind") == "human"]
+                and r.data.get("supersedes") and (r.data.get("created_by") or {}).get("kind") == "human"] + _review_lapsed(svc, u, project_id)
+
+
+def _review_lapsed(svc: Any, u: Any, project_id: str) -> list[dict[str, Any]]:
+    from asmh.req import review as RV
+    out = []
+    for r in u.projections.list("requirement"):
+        d = thaw(r.data)
+        author, ref = RV.human_author(d), (d.get("quality_review") or {}).get("review_id")
+        if d.get("project_id") != project_id or r.state != "PROPOSED" or not d.get("supersedes") or not author or not ref:
+            continue
+        review = u.projections.get(f"record:{RV.QUALITY_RECORD}", ref)
+        who = ((thaw(review.data).get("reviewer") or {}).get("id")) if review is not None else None
+        if not who:
+            continue
+        try:
+            why, action = records.not_shown(svc.other_person, who, author), records.way_on(r.entity_id)
+        except AsmhError as e:                         # it says nothing about the review, which counts again once it can be asked
+            why, action = str(e), "the owner's register must be readable: until then nobody approves this change"
+        if why:
+            out.append({"kind": "OWNER_CHANGE_REVIEW_LAPSED", "requirement": r.entity_id, "supersedes": d["supersedes"], "review_id": ref,
+                        "why": why, "action": action})
+    return out
 
 
 __all__ = ["CHANGEABLE", "draft_body", "pending", "propose", "withdraw"]
