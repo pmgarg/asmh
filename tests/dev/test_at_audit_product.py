@@ -352,7 +352,7 @@ def test_at_fr_vr_36_p12_refuses_a_stale_manifest_after_a_requirement_change_on_
 
 def test_at_fr_vr_36_k08_replacement_needs_kept_coverage_and_a_qa_or_owner_decision_and_old_evidence_stops():
     """Proves AT-FR-VR-36 K-08 cases: a registered mandatory obligation is replaced only by a listed replacement that
-    keeps every still-mandatory criterion covered, decided by a human with the QA or owner role with a reason; after it,
+    keeps every still-mandatory criterion covered, decided by a human with the QA or owner role who did not write it, with a reason; after it,
     a PASS session bound to the older manifest no longer counts."""
     m1 = copy.deepcopy(TPV.SIM_MANIFEST)
     m1["checks"] = [{"id": "home", "criteria": [C1], "channel": "API", "actions": [{"op": "api", "name": "list_expenses"}],
@@ -384,7 +384,9 @@ def test_at_fr_vr_36_k08_replacement_needs_kept_coverage_and_a_qa_or_owner_decis
     with pytest.raises(ValidationError, match="loses coverage"):
         reg.register(lossy, REQV, produced_by=AGENT, decided_by=OWNER, reason="x")
     assert reg.active(REQV.digest).version == 1
-    v2 = reg.register(m2, REQV, produced_by=AGENT, decided_by=QA, reason="list call carries the API version")
+    with pytest.raises(ValidationError, match="its author never approves it"):               # FR-POL-06, CR-0091
+        reg.register(m2, REQV, produced_by=AGENT, decided_by=QA, reason="list call carries the API version")
+    v2 = reg.register(m2, REQV, produced_by=AGENT, decided_by=OWNER, reason="list call carries the API version")
     assert v2.version == 2 and v2.manifest["replacement_decision"]["replaced"] == ["home"]
     assert s.apv_items("rel", REQV, ENV)["APV-1"]["outcome"] == "UNVERIFIABLE"         # older evidence stops counting
 
