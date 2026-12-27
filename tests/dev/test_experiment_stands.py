@@ -246,8 +246,15 @@ def test_the_owners_no_to_a_stopped_experiment_lets_the_plan_be_decided_without_
     f.cp.approvals.deny(ask.entity_id, dict(F.OWNER))
     f.step()
     (review,) = _plan_reviews(f)
-    (shown,) = f.research.review_content(f.prj, thaw(review.data))[0].values()
+    content, effect = f.research.review_content(f.prj, thaw(review.data))
+    assert "left out for good" in effect
+    (shown,) = content.values()
     assert "the owner said no to going on with it" in shown["experiments_not_run"][0]["why"]
+    with f.p.store.read() as u:                                                   # the no is to this stop, not to a later one
+        view, t = ReadView(u), ReadView(u).projection("task", exp.entity_id)
+        later = NS(projections=view.projections, projection=lambda k, i: NS(entity_id=i, state=t.state, version=t.version + 1, data={
+            **thaw(t.data), "escalation": "a later one"}) if i == exp.entity_id else view.projection(k, i))
+        assert [f.cp.lapsed_questions.refused_stop(v, "task", exp.entity_id) for v in (view, later)] == [ask.entity_id, None]
     f.p.grant(review.entity_id, F.REVIEWER) if answer == "yes" else f.cp.approvals.deny(review.entity_id, dict(F.REVIEWER))
     for _ in range(3):
         f.step()

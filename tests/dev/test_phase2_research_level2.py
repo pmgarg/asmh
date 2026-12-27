@@ -220,7 +220,10 @@ def test_an_audit_of_the_older_report_does_not_carry_the_newer_one(plane):  # no
     assert commit(f, tid, run, tok, plan)["status"] == "ACCEPTED"
     f.finish(tid, run, tok)
     old = f.cp.research.claim_check_input(f.prj, res)["report"]["report_version_digest"]
+    paid = f.research.s.__dict__["experiment_budget"]
+    f.research.s.__dict__["experiment_budget"] = None              # the check waits for an experiment that can be paid (V-ZAE-02): not yet
     assert check(f, res)["status"] == "ACCEPTED" and f.cp.research.audit_pass(f.prj, res)
+    f.research.s.__dict__["experiment_budget"] = paid
     tid, run, tok = next_experiment(f)
     assert f.data(tid)["experiment_subtasks"] == ["ST-3"]
     assert report(f, res, tid, run, tok, body=b"Use SQLite, it needs no backups.", recommendation="Use SQLite")["status"] == "ACCEPTED"
