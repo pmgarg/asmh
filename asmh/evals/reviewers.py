@@ -47,6 +47,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -168,6 +169,11 @@ def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
         out = subprocess.run([_ssh_keygen(), "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", SSH_NAMESPACE,
                               "-s", str(sig)], input=message, capture_output=True, timeout=SSH_TIMEOUT_S)
     return out.returncode == 0
+
+
+def one_person(identity: str) -> str:
+    """The identity as it is compared between roles: "Olivia " and "olivia" are one person."""
+    return " ".join(unicodedata.normalize("NFKC", str(identity)).casefold().split())
 
 
 def _check_identity(identity: str, role: str) -> None:
@@ -348,7 +354,7 @@ class ReviewerRegister:
             if len(active) != len(set(active)):
                 raise ValidationError(f"an identity has two ACTIVE {role} keys; revoke the old one first")
         def holders(role):
-            return {e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
+            return {one_person(e["identity"]) for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
             (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE)) | \

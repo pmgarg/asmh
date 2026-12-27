@@ -31,6 +31,7 @@ import ast
 import re
 import subprocess
 import time
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -54,6 +55,7 @@ RULE_SPEC, EVALUATION, BROKEN = "architecture_rule_spec", "quality_evaluation", 
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 _EXIT = re.compile(r" -> exit -?\d+$")                       # a command that failed before and after is one violation
 MERGE_REQUEST = "merge_request"                             # the gates' subject, and what a waiver of one of their items is for
+_LINE = re.compile(r"\bline \d+")
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
 COMMAND_TIMEOUT_S = 600
 WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that measured replaces one that could not
@@ -149,6 +151,18 @@ def _cycles(graph: Mapping[str, set[str]]) -> int:
             elif nxt in on:
                 low[m] = min(low[m], index[nxt])
     return found
+
+
+def _hidden_by(now: Mapping[str, Any], base: Mapping[str, Any] | None) -> list[str]:
+    """What this change itself keeps the check of a rule from seeing (CR-0078 clause 5): each place it cannot read that the target branch does not
+    have, and, where the target branch could be decided and the change cannot, the reason."""
+    left, new = Counter(_LINE.sub("", b) for b in (base or {}).get("blind") or ()), []
+    for b in now.get("blind") or ():
+        if left[k := _LINE.sub("", b)] > 0:
+            left[k] -= 1
+        else:
+            new.append(b)
+    return new or (list(now["evidence"]) if now["verdict"] == "UNVERIFIABLE" and (base or {}).get("verdict") in ("PASS", "FAIL") else [])
 
 
 class GateControl:
@@ -265,10 +279,10 @@ class GateControl:
         have = {i["item"] for i in self.held(project_id, commit, tree, suites)}
         out = []
         checks, gaps = compile_adr_checks(adrs, specs)
-        blocking, known = [c for c in checks if c.kind in ARC1_KINDS], self._broken_record(project_id, mr, suites[ARCH_SUITE])
-        if not {"ARC-1", "ARC-3"} <= have or blocking and known is None:
+        known = self._broken_record(project_id, mr, suites[ARCH_SUITE])
+        if not {"ARC-1", "ARC-3"} <= have or checks and known is None:
             results = self._results(project_id, checks, tree, files, root)
-            if blocking and known is None:
+            if checks and known is None:
                 self._record_broken(project_id, mr, suites[ARCH_SUITE], checks, results)
         if not {"ARC-1", "ARC-3"} <= have:
             items = adr_check_items(results, sorted({*problems, *gaps, *adr_suite_problems(adrs, checks)}))
@@ -308,17 +322,20 @@ class GateControl:
             return u.projections.get(f"record:{BROKEN}", self._broken_id(project_id, mr, suite))
 
     def _record_broken(self, project_id: str, mr: Any, suite: str, checks: Sequence[Any], results: Sequence[Mapping[str, Any]]) -> None:
-        """What of ARC-1 this change breaks: the evidence of every FAIL that the target branch does not show without the change. The failed
-        checks run once more on the target's own tree; one that cannot be decided there hides nothing (its evidence stays the change's). An
-        operation the contract lacks is left out while a task that is not merged yet still builds it."""
-        failed = {r["check_id"]: r for r in results if r["kind"] in ARC1_KINDS and r["verdict"] == "FAIL"}
-        host, target, before = self.composed[project_id]["host"], str(mr.integration.record.get("target_revision") or ""), {}
-        if failed and target:
-            base = host.tree_of(target)
+        """What of the accepted architecture rules this change breaks: the evidence of every FAIL that the target branch does not show without the
+        change, and what this change keeps the rule from seeing. The checks concerned run once more on the target's own tree; one that cannot be
+        decided there hides nothing (a FAIL's evidence stays the change's). An operation the contract lacks is left out while a task that is not
+        merged yet still builds it."""
+        failed = {r["check_id"]: r for r in results if r["verdict"] == "FAIL"}
+        unsure = {r["check_id"]: r for r in results if r["verdict"] == "UNVERIFIABLE" or r.get("blind")}
+        host, target, base = self.composed[project_id]["host"], str(mr.integration.record.get("target_revision") or ""), {}
+        if (failed or unsure) and target:
+            tree = host.tree_of(target)
             with workdirs.held("p2") as d:
-                for r in self._results(project_id, [c for c in checks if c.check_id in failed], base, self.cp.phase2.files(host, base),
-                                       host.export_tree(base, Path(d) / "tree")):
-                    before[r["check_id"]] = {_EXIT.sub("", e) for e in r["evidence"]} if r["verdict"] == "FAIL" else set()
+                base = {r["check_id"]: r for r in self._results(project_id, [c for c in checks if c.check_id in failed or c.check_id in unsure], tree,
+                                                                self.cp.phase2.files(host, tree), host.export_tree(tree, Path(d) / "tree"))}
+        before = {k: {_EXIT.sub("", e) for e in (failed[k] if r["kind"] == "FITNESS_FUNCTION" else r)["evidence"]} if r["verdict"] == "FAIL" else set()
+                  for k, r in base.items() if k in failed}                 # a limit that was missed already is one violation, whatever is measured now
         with self.cp.store.read() as u:
             view = ReadView(u)
             have, later = self._delivered(view, project_id, mr.task), set()
@@ -329,6 +346,8 @@ class GateControl:
             new := [e for e in r["evidence"] if _EXIT.sub("", e) not in before.get(k, ())
                     and not (r["kind"] == "CONTRACT_TEST" and e.partition(": ")[0] in later)])]
         rid, already = self._broken_id(project_id, mr, suite), sorted(set(failed) - {b["check_id"] for b in broken})
+        broken += [{"check_id": k, "adr": dict(r["adr"]), "kind": r["kind"], "evidence": new[:50], "undecided": True}
+                   for k, r in sorted(unsure.items()) if (new := _hidden_by(r, base.get(k)))]
         old = [r for r in failed.values() if r["check_id"] in {k for k, e in before.items() if e}]
         self.cp.engine.put_record(BROKEN, rid, {
             "project_id": project_id, "commit": mr.requested_commit, "tree": mr.integration.record["tree"], "target_revision": target, "suite": suite,
@@ -364,23 +383,24 @@ class GateControl:
                 {"type": RULE_REASON, "id": r["check_id"], "adr": dict(r["adr"]), "evidence": list(r["evidence"])[:20]} for r in due])
 
     def broken_rules(self, project_id: str, mr_id: str | None) -> list[Reason]:
-        """CR-0078: a merge request that breaks an accepted architecture rule is the builder's to repair. A check that could not be decided, a
-        rule without a usable check and what the target branch already broke refuse nothing here (the signed gate items show them)."""
+        """CR-0078: a merge request that breaks an accepted architecture rule, or keeps its check from deciding, is the builder's to repair. A rule
+        without a usable check, one the target branch leaves undecided and what it already broke refuse nothing here (the signed gate items show them)."""
         with self.cp.store.read() as u:
             view = ReadView(u)
             mr = view.projection("record:merge_request", mr_id) if mr_id else None
             if mr is None or not mr.data.get("integration"):
                 return []
             adrs, specs, _ = self.rules(view, project_id)
-            if not any(c.kind in ARC1_KINDS for c in compile_adr_checks(adrs, specs)[0]):
+            if not compile_adr_checks(adrs, specs)[0]:
                 return []
             r, suite = mr.data["integration"]["record"], self.suites(view, project_id)[ARCH_SUITE]
             p = view.projection(f"record:{BROKEN}", derived("art", BROKEN, project_id, mr.data["requested_commit"], r["tree"],
                                                             str(r.get("target_revision")), suite))
         if p is None:
-            return [Reason("ARCHITECTURE_NOT_CHECKED", "ARC-1: the accepted architecture rules are not checked on this tree yet")]
-        return [Reason("ARCHITECTURE_RULE_BROKEN", f"ARC-1: this change breaks {b['adr'].get('id')} ({b['check_id']}): {'; '.join(b['evidence'])}"[:1500])
-                for b in thaw(p.data)["broken"]]
+            return [Reason("ARCHITECTURE_NOT_CHECKED", "ARC-1, ARC-3: the accepted architecture rules are not checked on this tree yet")]
+        return [Reason("ARCHITECTURE_RULE_BROKEN", (
+            f"{'ARC-1' if b['kind'] in ARC1_KINDS else 'ARC-3'}: this change {'keeps the check of' if b.get('undecided') else 'breaks'} {b['adr'].get('id')} "
+            f"({b['check_id']}){' from deciding' if b.get('undecided') else ''}: {'; '.join(b['evidence'])}")[:1500]) for b in thaw(p.data)["broken"]]
 
     def refusals(self, project_id: str, tree: str, task_id: str | None = None, merge_request: str | None = None) -> list[Reason]:
         """The merge decision's port: broken architecture rules and unmet quality targets of the merge tree."""

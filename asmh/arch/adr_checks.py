@@ -298,19 +298,23 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
                 if a and b and a != b:
                     viol.append(f"{m} imports {target}: {a} and {b} must be independent")
     viol = sorted(set(viol))
-    if viol:
-        return {"verdict": "FAIL", "evidence": viol}
-    if bad:
-        return {"verdict": "UNVERIFIABLE", "evidence": [f"unparsable: {b}" for b in bad]}
     named = [(f"layer {L['name']}", L["modules"]) for L in layers] + \
         [(f"forbidden {f['from']} -> {f['to']}", [f["from"]]) for f in spec.get("forbidden") or []] + \
         [(f"independent {p}", [p]) for grp in spec.get("independent") or [] for p in grp]
-    if unread := [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
-                  for n, ps in named if any(_under(m, x) for x in ps)]:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *unread[:50]]}
-    if unread := [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
-                  for h in hs]:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unread[:50]]}
+    broken = [f"unparsable: {b}" for b in bad]
+    foreign = [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
+               for n, ps in named if any(_under(m, x) for x in ps)]
+    unnamed = [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
+               for h in hs]
+    blind = {"blind": every} if (every := [*broken, *foreign, *unnamed]) else {}        # all this rule cannot see, also beside a violation it sees
+    if viol:
+        return {"verdict": "FAIL", "evidence": viol, **blind}
+    if broken:
+        return {"verdict": "UNVERIFIABLE", "evidence": broken, **blind}
+    if foreign:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *foreign[:50]], **blind}
+    if unnamed:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unnamed[:50]], **blind}
     if not g:
         return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
     if empty := [n for n, ps in named if not any(_under(m, p) for m in g for p in ps)]:

@@ -2,11 +2,14 @@
 the target branch already broke, a check nobody can decide and an operation a later task builds refuse nothing."""
 from __future__ import annotations
 
+import copy
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from asmh.arch.adr_checks import check_layering
+from asmh.sched import phase2_gates as PG
 from asmh.sched.phase2_gates import _EXIT, GateControl
 from tests.dev import test_p2_lane_b_composed as LB
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -101,6 +104,46 @@ def test_a_missing_operation_counts_once_its_task_is_merged(monkeypatch, have, b
     mr = SimpleNamespace(task="tsk", requested_commit="c", integration=SimpleNamespace(record={"tree": "t", "target_revision": "b"}))
     g._record_broken("p", mr, "s", [SimpleNamespace(check_id="ADR-1@1#0:CONTRACT_TEST")], [row(["IFC-2: GET /b not in the OpenAPI document"])])
     assert [e.partition(":")[0] for b in put[0]["broken"] for e in b["evidence"]] == broken
+
+
+def fitness(limit):
+    return {"kind": "FITNESS_FUNCTION", "ref": "json:" + json.dumps({"metric": "python lines", "max": limit})}
+
+
+@needs_grader
+@pytest.mark.parametrize("extra, checks, says", [
+    ({"calc/deep.py": "import importlib, os\nS = importlib.import_module(os.environ.get('M', 'server'))\n"}, RULE, "keeps the check of"),
+    ({"calc/deep.js": "const s = require('../server.js');\n"}, RULE, "(javascript) is not read"),
+    ({"calc/big.py": "X = 1\n" * 50}, [fitness(1), *RULE], "python lines")], ids=["an import nobody can read", "another language", "a missed limit"])
+def test_a_change_that_hides_a_rule_or_misses_a_limit_goes_back_to_its_builder(flow, monkeypatch, extra, checks, says):  # noqa: F811
+    """V-UE-03, V-UE-04: the target branch could be judged and kept the limit; this change ends that."""
+    if "calc/big.py" in extra:
+        monkeypatch.setattr(PG, "tree_counts", lambda files: ({"python lines": 50.0 if "calc/big.py" in files else 1.0}, {}))
+    f = flow(extra=extra)
+    adr = f.adr(checks)
+    assert f.verify()[0]["action"] == "T12"
+    f.worker("integration")
+    f.worker("phase2")
+    (out,) = f.worker("integration")
+    assert out["action"] == "RETURNED_TO_PLANNING" and adr in str(out["reasons"]) and says in str(out["reasons"]), out
+
+
+ONE = {"layers": [{"name": "ui", "modules": ["ui"]}, {"name": "core", "modules": ["calc"]}]}
+HIDDEN = "import importlib, os\nS = importlib.import_module(os.environ['M'])\n"
+CLEAN = {"ui.py": "import calc\n", "calc.py": "X = 1\n"}
+
+
+@pytest.mark.parametrize("base, now, refused", [
+    (CLEAN, {**CLEAN, "calc.py": HIDDEN}, True), (CLEAN, {**CLEAN, "calc.py": "def ("}, True), (CLEAN, {"calc.py": "X = 1\n"}, True),      # its layer is gone
+    ({**CLEAN, "calc.py": HIDDEN}, {**CLEAN, "calc.py": "Y = 2\n" + HIDDEN}, False),                             # the same place, two lines further down
+    ({**CLEAN, "calc.py": HIDDEN}, {**CLEAN, "calc.py": HIDDEN + "T = importlib.import_module(os.environ['M'])\n"}, True),                 # a second one
+    ({**CLEAN, "calc.py": HIDDEN}, {**CLEAN, "calc.py": HIDDEN, "new.py": "X = 1\n"}, False),
+    ({"calc.py": "import ui\n", "ui.py": "\n"}, {"calc.py": "import ui\n" + HIDDEN, "ui.py": "\n"}, True),       # beside a violation that was there before
+    ({}, {"calc.py": "X = 1\n"}, False), ({}, {"calc.py": HIDDEN}, True)])                                      # the first change of a new product
+def test_only_what_the_change_itself_hides_refuses_it(base, now, refused):
+    was, now = check_layering(ONE, base), check_layering(ONE, now)
+    assert bool(PG._hidden_by({"verdict": "PASS", **now}, was)) is refused, (was, now)
+    assert PG._hidden_by({"verdict": "PASS", **was}, copy.deepcopy(was)) == []
 
 
 def test_a_command_that_failed_before_and_after_is_one_violation():

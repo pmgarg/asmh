@@ -27,6 +27,7 @@ asmh.core.enablement keeps release paths off (risk R31).
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -803,6 +804,10 @@ def dispatch_by_machine(name: str, parts: Mapping[str, Guard]) -> Guard:
     return guard
 
 
+# CR-0079, from phase 2: the question about a dependency is answered with a registered key, by nobody who is also the owner
+SIGNED_ONLY = {("ASK", "security_approver"): frozenset({"owner"})}
+
+
 # ------------------------------------------------------------------------------------------------ effects
 PAYLOAD_KEYS = {"kind", "subject", "must_acknowledge", "required_role", "authors", "reviewers"}
 
@@ -898,8 +903,13 @@ class ApprovalService:
     """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the
     checks that need the request itself (409 on a stale expected_binds_digest, SPEC acknowledgements, expiry)."""
 
-    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now):
+    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now,
+                 signed_only: Mapping[tuple[str, str], frozenset[str]] | None = None,
+                 roles_of: Callable[[Any], Iterable[str]] = lambda _identity: ()):
+        """``signed_only``: (kind, required role) -> the directory roles a person may not hold beside it. Such an approval is decided by a signed
+        decision item alone (CR-0079), never by a session of the API or the command line."""
         self.engine, self.clock = engine, clock
+        self.signed_only, self.roles_of = dict(signed_only or {}), roles_of
 
     def _get(self, machine: str, rid: str) -> Projection:
         with self.engine.store.read() as u:
@@ -988,6 +998,12 @@ class ApprovalService:
         transition itself (`Command.data_patch`: the same event and transaction as A01/A02/W01/W02), so no committed
         GRANTED/DENIED/ACTIVE record ever lacks its reviewer. The record must be K5-valid before anything commits (e.g.
         a non-human approver never takes effect)."""
+        apart = self.signed_only.get((str(p.data.get("kind")), str(p.data.get("required_role")))) if machine == "approval" else None
+        if apart is not None:
+            if decision is None or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(decision.get("decision"))):
+                raise PolicyDenied(f"{p.data['kind']} {rid} asks for a {p.data['required_role']}: it is answered in the signed round only (CR-0079)")
+            if both := apart & set(self.roles_of(approver.get("id"))):
+                raise PolicyDenied(f"{approver.get('id')} is also {', '.join(sorted(both))}: {p.data['kind']} {rid} needs another person (CR-0079)")
         patch: dict[str, Any] = {"approver": dict(approver), "decided_at": decided_at or _ts(self.clock()), **extra}
         if decision is not None:
             patch["decision_binding"] = decision_binding(decision, approver, tid)
