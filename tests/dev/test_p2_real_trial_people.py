@@ -334,15 +334,23 @@ def ask(tmp_path):
     """A plane with an open ESCALATION and an operator that leaves everything open, the port, the owner's key, an outsider's."""
     from types import SimpleNamespace
 
-    from asmh.core.api import InMemoryStateStore
+    from asmh.core.api import BudgetExhausted, InMemoryStateStore
     from asmh.evals.approval_review import RunnerApprovalReviewer
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
     from tests.dev import test_integration_flow as F
     entry, cred = RR._owner(tmp_path / "keys")
     _other, outsider = RR._owner(tmp_path / "other", "someone-else")
-    p = F.Platform(InMemoryStateStore(), directory=F.Directory({
+    ws = F._workspace(tmp_path)
+    p = F.Platform(InMemoryStateStore(), workspace_of=lambda run: ws, directory=F.Directory({
         **F.DIRECTORY.principals, RR.OWNER_ID: {"kind": "human", "roles": ["owner", "reviewer"]}}))
     _, impl = F.to_implementation(p)
+    p.tick()
+    F.run_task(p, impl)                     # a suspended task: nobody is asked about one that does not wait (V-SEE-03)
+    p.cp.run_checkpoint = lambda run: p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64, workspace=ws)
+    with pytest.raises(BudgetExhausted):
+        p.cp.budget.reserve_or_suspend(p.proj("task", impl).data["current_run_id"], {"tokens": p.proj("task", impl).data["budget"]["tokens"] + 1},
+                                       purpose="model", idempotency_key="c1")
+    assert p.state("task", impl) == "SUSPENDED"
     trust = ReviewerTrust(ReviewerRegister([entry]))
     asked = []
     op = SimpleNamespace(decide=lambda a: asked.append(a["id"]))
@@ -372,7 +380,7 @@ def test_only_a_registered_owners_signature_over_exactly_this_ask_decides_it(ask
     a = ask.record()
     assert ask.port.decide(a) is None and ask.record()["state"] == "REQUESTED"                    # absent: it waits
     packet = json.loads((ask.dir / "packet.json").read_text())
-    assert packet["content"][f"task/{a['subject']['id']}"] and "reopens" in packet["effect"]
+    assert packet["content"][f"task/{a['subject']['id']}"] and "this task stopped" in packet["effect"]
     good = _signed(packet, ask.cred)
     altered = json.loads(json.dumps(packet))
     altered["content"][f"task/{a['subject']['id']}"]["objective"] = "something harmless"
