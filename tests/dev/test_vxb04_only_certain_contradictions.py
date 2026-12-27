@@ -35,7 +35,20 @@ def _changed(report):
     ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the list of contacts is the same as before"),
     ("The import reads CSV files only.", "the user imports a CSV file", "the user picks a PDF", "the import button stays disabled"),
     ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the message says that the file type is wrong"),
-    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports a JSON file", "the list shows 0 contacts")])
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports a JSON file", "the list shows 0 contacts"),
+    # V-ZD-04: that something is shown, listed or appears says nothing about the file, and a later request has its own status
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the import page is shown again"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the start page is displayed"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the file is shown in red"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the import is listed as failed"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the contacts are listed"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "an entry is saved in the log"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user drops a PDF on the page", "a red frame appears"),
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "the notes from before are listed"),
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
+     "GET /notes answers HTTP 200 and lists 0 notes"),
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body",
+     "HTTP 200 and the message \"only JSON\" is returned")])
 def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, right, when, then):
     got = _report(request_text, (RUN, right, "the entries are listed"), (RUN, when, then))
     assert _changed(got) == []
@@ -45,7 +58,9 @@ def test_a_refusal_in_other_words_is_a_question_and_no_finding(request_text, rig
 
 @pytest.mark.parametrize("request_text, right, when, then", [
     ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "HTTP 201"),
-    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the contacts are listed"),
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "HTTP 201 and no error is shown"),
+    ("The API accepts only JSON.", "a client sends POST /notes with a JSON body", "a client sends POST /notes with an XML body", "the note is created"),
+    ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "exit code 0"),
     ("The import reads CSV files only.", "the user imports a CSV file", "the user imports an Excel file", "the import ends and all rows are stored")])
 def test_the_other_format_that_is_taken_is_still_a_finding(request_text, right, when, then):
     assert _changed(_report(request_text, (RUN, right, "the entries are listed"), (RUN, when, then)))
