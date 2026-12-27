@@ -78,7 +78,8 @@ def test_a_shred_leaves_no_key_and_no_content(svc):  # noqa: F811
     assert got["status"] == "SHREDDED" and got["data_keys_destroyed"] == 2 and got["files_deleted"] >= 4
     assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}} and svc.now.kms.project_status(prj) == "SHREDDED"
     left = [p for p in (svc.root / "c").rglob(f"*{prj}*")]
-    assert left == [svc.root / f"c/ledger/{prj}.jsonl"] and b"secret" not in left[0].read_bytes()
+    assert sorted(left) == [svc.root / f"c/ledger/{prj}.jsonl", svc.root / f"c/ledger/{prj}.jsonl.count"]
+    assert not any(b"secret" in p.read_bytes() for p in left)
     assert len(Session(svc.now, other).store.inventory(CONTROLLER, purpose="t")) == 2                         # nobody else's
     assert _ask(svc.look(prj), prj, "shred", env) == got
     svc.now.close()

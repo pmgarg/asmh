@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ from typing import Any, Callable
 
 import pytest
 
-from asmh.core.api import AsmhError, documents
+from asmh.core.api import AsmhError, documents, line_log
 from asmh.evals.trial_resume import TrialStateError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -158,17 +159,18 @@ def _(tmp, mp):
     return ring.retired_path, lambda: ring.retired("prj_old")
 
 
-@row("signature log", "security/signer_deploy:SignerSessions._read_log", other="x")
+@row("signature log", "core/line_log:CountedLines.read", other="x")
 def _(tmp, mp):
     from asmh.security.signer_deploy import SignerSessions
     f = tmp / "signature-log.jsonl"
-    f.write_text(json.dumps({"result": "SIGNED", "project_id": "prj_a", "requester": "r", "keyid": "k", "session": "s"}) + "\n")
+    log = line_log.CountedLines(f)
+    log.append(json.dumps({"result": "SIGNED", "project_id": "prj_a", "requester": "r", "keyid": "k", "session": "s"}).encode())
 
     def read():
         s = SignerSessions.__new__(SignerSessions)
-        s._log_path, s._signed, s.keyring = f, {}, _keyring(tmp)
+        s._log_path, s._log_lines, s._signed, s.keyring = f, log, {}, _keyring(tmp)
         s._read_log()
-        return told(None if s._signed == {"prj_a": {"s": {"r@k": 1}}} else f"{f.name} is empty")
+        assert s._signed == {"prj_a": {"s": {"r@k": 1}}}
     return f, read
 
 
@@ -196,9 +198,7 @@ def _(tmp, mp):
     return f, lambda: S.evidence_path_from_client("prj_a", tmp, store_path=tmp / "e.db", trust_policy={}, cipher=None)
 
 
-# a line without its end was never acknowledged, so a ledger cut inside its first line has no entry
-@row("ledger of the verification controller", "verify/controller_service:ControllerService._lines", absent="nothing", other="x", names="ledger of prj_a",
-     quiet=("empty", "cut off"))
+@row("ledger of the verification controller", "core/line_log:CountedLines.read", other="x", names="ledger of prj_a")
 def _(tmp, mp):
     from asmh.verify.controller_service import ControllerService
     s = ControllerService.__new__(ControllerService)
@@ -206,7 +206,8 @@ def _(tmp, mp):
     s.details = s.qa = SimpleNamespace(path=lambda p: tmp / f"{p}.log")    # nothing else of the project is there (test_controller_retention.py)
     f = s._ledger_file("prj_a")
     f.parent.mkdir()
-    f.write_text('{"kind": "EVIDENCE"}\n')
+    s._ledger_lock = threading.Lock()
+    line_log.CountedLines(f).append(b'{"kind": "EVIDENCE"}')
     return f, lambda: s.entries("prj_a")
 
 
@@ -892,6 +893,8 @@ SCREEN = "for the owner's listing only; what counts is read by a function with a
 DEVELOPMENT_SET = "a set of the repository, compared with the digests of its list: every case is loaded by CI (tests/dev/test_p2_design_eval.py, test_p2_domain_projects.py)"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
 ELSEWHERE = {
+    "security/broker_zone:SpendBook._names_all": "test_the_books_name_every_reservation_that_had_a_session (test_zones.py): the log can only "
+                                                 "add a refusal, and an unreadable line of it is for people",
     **dict.fromkeys(("adapters/middleware:baseline", "adapters/proposal_tool:_contract", "core/intents:operations", "core/statemachines:guard_predicates",
                      "core/statemachines:k2", "evals/operator:load_rule", "evals/protocol:load_protocol", "gates/catalogue:_overlay_items",
                      "gates/catalogue:core_catalogue", "policy/approvals:gate_items", "policy/authz:openapi", "req/records:proposal_kinds",
@@ -1153,8 +1156,10 @@ def _(tmp, mp):
 @many("lines of the signature log")
 def _(tmp, mp):
     f, read = ROWS["signature log"].make(tmp, mp)
-    good = f.read_text()
-    f.write_text(good * 2 + "{}\n" + good)
+    log = line_log.CountedLines(f)
+    good, = log.read()
+    for line in (good, b"{}", good):
+        log.append(line)
     return True, _whole(read), "line 3"
 
 
@@ -1288,13 +1293,18 @@ def test_services_start_empty_but_never_forget(tmp_path):
     from asmh.security.signer_deploy import SignerSessions
     s = SignerSessions.__new__(SignerSessions)
     s._log_path, s._signed, s.keyring = tmp_path / "signature-log.jsonl", {}, ProjectKeyring(tmp_path / "none", SimpleNamespace())
+    s._log_lines = line_log.CountedLines(s._log_path)
     s._read_log()                                                    # the first start: no key yet
     assert s._log_path.exists()
     s.keyring = ring
     s._read_log()
     s._log_path.unlink()
-    with pytest.raises(Unavailable, match="signature-log.jsonl is gone"):
+    s._log_lines.count.unlink()
+    with pytest.raises(Unavailable, match="signature-log.jsonl or the count beside it is gone"):
         s._read_log()
+    s._log_path.touch()
+    s._log_lines.recount()                                           # tools/repair_line_log.py --recount
+    s._read_log()
 
 
 def test_a_packet_that_was_cut_off_is_written_again(tmp_path, monkeypatch):

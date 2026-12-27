@@ -63,6 +63,7 @@ class SpendBook:
         elif (self.path.parent / CALL_LOG).exists():                  # gone is not new: what was spent would be forgotten
             raise Unavailable(f"OWNER: the broker's books {self.path} are gone, but {CALL_LOG} beside them says that sessions were served: "
                               "put the books back (tools/setup_zones.md says how); no session is opened until then")
+        self._names_all()
         for reservation, row in self._rows.items():
             try:
                 for session, amount in row["held"].values():
@@ -74,6 +75,24 @@ class SpendBook:
                 raise Unavailable(f"OWNER: the broker's books {self.path} cannot be counted at {reservation} ({type(e).__name__}): put them "
                                   "right (tools/setup_zones.md says how); no session is opened until then") from None
         self._write()
+
+    def _names_all(self) -> None:
+        """Every reservation that had a session is in the books: they were written before the session was logged, so one that is missing was lost."""
+        try:
+            logged = (self.path.parent / CALL_LOG).read_bytes().splitlines()
+        except FileNotFoundError:
+            return
+        lost = set()
+        for line in logged:
+            try:
+                entry = json.loads(line)
+                if entry["event"] == "session" and entry["reservation"] not in self._rows:
+                    lost.add(str(entry["reservation"]))
+            except (ValueError, KeyError, TypeError):
+                continue                                             # a line cut by a crash: this log is for people, the books count
+        if lost:
+            raise Unavailable(f"OWNER: the broker's books {self.path} do not name {', '.join(sorted(lost))}, but {CALL_LOG} beside them says that a "
+                              "session was served for it: put the books back (tools/setup_zones.md says how); no session is opened until then")
 
     def _write(self) -> None:
         tmp = self.path.with_suffix(".tmp")

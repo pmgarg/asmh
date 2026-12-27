@@ -7,14 +7,19 @@ After the repair of a trial register: a dropped start line means that the trial 
 means that the trial is still open (finish it again with the same record); a dropped seal is written again.
 
   repair_line_log.py FILE
+  repair_line_log.py --recount FILE     accept a signature log or a ledger of the verification service as it is now, after a loss that
+                                        no backup makes good: what was written after its last line is forgotten (tools/setup_zones.md)
 """
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from asmh.core.line_log import repair  # noqa: E402
+from asmh.core.line_log import CountedLines, repair  # noqa: E402
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--recount":
+        print(f"{sys.argv[2]} counts with its {CountedLines(sys.argv[2]).recount()} lines from now on")
+        sys.exit()
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
     torn = repair(sys.argv[1])

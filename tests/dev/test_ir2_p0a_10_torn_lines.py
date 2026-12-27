@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied
+from asmh.core import line_log
 from asmh.core.line_log import TornLine, repair
 from asmh.evals.sealed import AccessLog
 from asmh.evals.trials import TrialRegister
@@ -106,3 +107,35 @@ def test_a_sealed_project_log_goes_on_behind_a_line_that_was_cut_off(tmp_path):
         f.write(b"WzMsICJ7")
     assert [r["n"] for r in log.read("p")] == [0, 1, 2]
     assert log.append("p", {"n": 3}) == 3 and [r["n"] for r in log.read("p")] == [0, 1, 2, 3]
+
+
+def test_a_counted_log_goes_on_after_a_crash_at_every_place_and_tells_a_loss(tmp_path, monkeypatch):
+    """V-YCC-05: the count follows its line, so a crash leaves at most one line more than the count."""
+    log = line_log.CountedLines(tmp_path / "x.jsonl")
+    assert log.read() == []
+    log.append(b"1")
+    log.append(b"2")
+    before = log.count.read_bytes()
+    log.append(b"3")
+    log.count.write_bytes(before)                                    # killed between line and count
+    assert log.read() == [b"1", b"2", b"3"]
+    log.path.write_bytes(log.path.read_bytes() + b"to")              # killed in the next line
+    assert log.read() == [b"1", b"2", b"3"]
+    log.append(b"4")
+    assert log.path.read_bytes() == b"1\n2\n3\n4\n" and log.read()[-1] == b"4"
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(line_log.os, "replace", full)                      # the count cannot be written: no line either
+        with pytest.raises(OSError):
+            log.append(b"5")
+    assert log.path.read_bytes() == b"1\n2\n3\n4\n" and len(log.read()) == 4
+    log.path.write_bytes(b"1\n2\n3\n4\n5\n6\n")                      # lines that nobody counted
+    with pytest.raises(line_log.LostLines, match="6 whole lines, but 4"):
+        log.append(b"7")
+    log.path.write_bytes(b"1\n2\n")
+    with pytest.raises(line_log.LostLines, match="2 whole lines, but 4"):
+        log.read()
+    done = subprocess.run([sys.executable, "tools/repair_line_log.py", "--recount", str(log.path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "2 lines from now on" in done.stdout and log.read() == [b"1", b"2"]
