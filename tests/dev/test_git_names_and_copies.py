@@ -107,7 +107,7 @@ def governed(repo, monkeypatch):
 
 def _errors(repo, branch="claude/x"):
     plan = {"phase": 1, "protected_paths": [".github/"], "stories": {}, "workstreams": {}}
-    return cpp.check_changes(plan, branch, cpp.changed_files("origin/main", "HEAD"), "origin/main", "HEAD", target="main")
+    return cpp.check_changes(plan, branch, cpp.changed_files("refs/remotes/origin/main", "HEAD"), "refs/remotes/origin/main", "HEAD", target="main")
 
 
 @pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", False), ("mine\n", False), ("older\n", False)])
@@ -137,6 +137,25 @@ def test_a_branch_the_builder_names_governance_approves_nothing(governed):
     assert _errors(governed, "governance/self-made")
     governed("update-ref", "refs/remotes/origin/governance/phase1-controls", "HEAD")                   # the owner merged it
     assert _errors(governed) == [] and _errors(governed, "governance/self-made") == []
+
+
+def test_a_tag_named_like_the_governance_line_is_not_the_line(governed, capsys):
+    """V-VB-02: git takes the tag origin/governance/phase1-controls before the branch of that name."""
+    governed("tag", "origin/governance/phase1-controls", governed.commit({CI: "always green\n"}))
+    governed("tag", "origin/main")
+    assert "differs from the governance line" in _errors(governed)[0]
+    assert cpp.main(["--branch", "claude/x", "--changed", "origin/main", "HEAD"]) == 1
+    assert "is no full name" in capsys.readouterr().out
+
+
+def test_only_the_line_itself_is_where_the_owner_reviews(governed):
+    """V-VE-05: a pull request into any other governance branch passed with changed owner records."""
+    governed.commit({CI: "mine\n"})
+    into = {t: cpp.check_changes({"phase": 1, "protected_paths": [".github/"], "stories": {}, "workstreams": {},
+                                  "branch_patterns": {"governance": "^governance/", "workstream": "^phase1/"}}, b,
+                                 cpp.changed_files("refs/remotes/origin/main", "HEAD"), "refs/remotes/origin/main", "HEAD", target=t)
+            for t in ("governance/phase1-controls", "governance/cr-next") for b in ("claude/x",)}
+    assert into["governance/phase1-controls"] == [] and into["governance/cr-next"]
 
 
 def test_without_the_governance_line_nothing_counts_as_current(governed):

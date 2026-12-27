@@ -340,10 +340,10 @@ def test_a_paid_trial_that_was_interrupted_is_not_paid_again(tmp_path, monkeypat
         f.write('{"charged_')                              # cut off: what the call cost is not known, so the whole reservation is
     lost = ex._lost(SimpleNamespace(id="plain_agent"), T, 4, 0.05)
     assert lost.spend_usd == 0.05 and ex._lost(SimpleNamespace(id="plain_agent"), T, 9, 0.05) is None
-    j.unlink()
+    (tmp_path / "out/starts.jsonl").unlink()               # nothing says what was begun: paid trials are not used unseen
     with pytest.raises(SystemExit, match="new --out folder"):
-        pb.resumed(tmp_path / "out")
-    assert pb.resumed(tmp_path / "fresh") == tmp_path / "fresh/trials.jsonl"
+        _executor(tmp_path, monkeypatch)
+    assert j.is_file() and pb.resumed(tmp_path / "fresh") == tmp_path / "fresh/trials.jsonl"
 
 
 def test_the_usage_summary_names_a_trial_it_cannot_read(tmp_path):
@@ -391,6 +391,29 @@ def test_an_obligation_that_was_not_established_has_no_rate_and_one_of_another_t
     s = metrics_summary([{"task": "a", "metrics": _m(True, None, ["PUBLIC_INTERFACE_COMPATIBILITY"])},
                          {"task": "a", "metrics": _m(True, True, ["PUBLIC_INTERFACE_COMPATIBILITY"])}, {"task": "b", "metrics": _m(True)}])
     assert s["PUBLIC_INTERFACE_COMPATIBILITY"] == {"rate": None, "applicable": 2, "not_established": 1}      # V-UC-01: not a failure either
+
+
+def test_the_rate_of_the_tasks_without_an_original_repository_stands_apart():
+    """V-WC-02: a brownfield task that nothing can establish takes the rate of all tasks away, not that of the others."""
+    from asmh.evals.api import render_markdown
+
+    def of(tasks):
+        return [{"task": t, "metrics": m} for t, m in tasks]
+    green = of([(f"g{i}", _m(i < 4)) for i in range(5)])
+    unknown = _m(True, None, ["REPO_INTEGRATION"])
+    unknown["project"] |= {"PUBLIC_INTERFACE_COMPATIBILITY": True, "REPO_INTEGRATION": None, "COMPLETE_PRODUCT_SUCCESS": None}
+    s = metrics_summary([*green, *of([("b", unknown)])])["COMPLETE_PRODUCT_SUCCESS"]
+    assert s == {"rate": None, "applicable": 6, "not_established": 1, "without_original_repository": {"rate": 0.8, "applicable": 5}}
+    lost = metrics_summary([*green[1:], {"task": "g0", "metrics": None}, *of([("b", unknown)])], [*green, *of([("b", unknown)])])
+    assert lost["COMPLETE_PRODUCT_SUCCESS"]["without_original_repository"] == {"rate": 0.6, "applicable": 5}       # g0 did not finish
+    assert metrics_summary(green)["COMPLETE_PRODUCT_SUCCESS"] == {"rate": 0.8, "applicable": 5}
+
+    class Mixed(Table):
+        def run(self, c, task, trial, budget, admitted):
+            r = super().run(c, task, trial, budget, admitted)
+            return TrialResult(r.outcomes, 0.1, environment_digest=ENV, metrics=unknown if task == "task-01" else _m(True), grading=GRADING)
+    assert "not established (5 of 60); 1.00 (55) on the tasks without an original repository |" in render_markdown(
+        run_comparison(spec(), Mixed(RATES), VERIFIER))
 
 
 def test_the_report_shows_every_arm_and_how_many_trials_were_measured():

@@ -46,7 +46,8 @@ def _signer(a):
     from asmh.security.api import LIFECYCLE, logged_projects, unencrypted_paths
     from asmh.security.project_signer import RemoteSigner
     from asmh.security.signer_deploy import LocalZone
-    if (a.signer is None and a.signer_zone is None) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
+    from asmh.security import zones
+    if (a.signer is None and a.signer_zone is None and not zones.DEPLOYMENT.exists()) or SM.deployment_problems(a.state_root, a.config, checkout=ROOT):
         yield None                                     # no service named, or a volume is closed: the job says that and touches nothing
         return
     projects = {json.loads(Path(a.config).expanduser().read_text())[OPERATIONS_PROJECT]}
@@ -63,6 +64,14 @@ def _signer(a):
         yield RemoteSigner(tuple(doc["address"]), client_dir=Path(a.signer), server_name=doc["server_name"], identity=LIFECYCLE,
                            project_id=None)
         return
+    if a.signer_zone is None:                          # the signer service of this host (tools/setup_zones.md), as long as this job runs
+        session = _session(zones, projects)
+        try:
+            yield session and _session_client(zones, session)
+        finally:
+            if session is not None:
+                session.close()
+        return
     bad = unencrypted_paths({"the signing service": Path(a.signer_zone).expanduser()})
     if bad:
         raise ValueError("; ".join(bad))
@@ -71,6 +80,22 @@ def _signer(a):
         yield zone.client(LIFECYCLE)
     finally:
         zone.close()
+
+
+def _session(zones, projects: set[str]):
+    try:
+        return zones.ServiceSession("signer", {"project": None, "lifecycle": sorted(projects)}, doc=zones.deployment(zones.DEPLOYMENT))
+    except AsmhError as e:              # the backups do not wait for it; a deletion that is due fails, and nothing is deleted
+        print(f"PROBLEM: no signature for a deletion proof: {e}", file=sys.stderr)
+        return None
+
+
+def _session_client(zones, session):
+    from asmh.security.api import LIFECYCLE
+    from asmh.security.project_signer import RemoteSigner
+    a, mine = session.answer, session.answer["clients"][LIFECYCLE]
+    return RemoteSigner(tuple(a["address"]), credential=zones.Credential(a["ca_pem"], mine["cert"], mine["key"]),
+                        server_name=a["server_name"], identity=LIFECYCLE, project_id=None)
 
 
 def _passphrase(new: bool) -> str:

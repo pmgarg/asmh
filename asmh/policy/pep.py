@@ -212,7 +212,7 @@ class PolicyEnforcementPoint:
         if self.approvals is None:
             raise ApprovalRequired("the action needs an approval", decision=d)
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
@@ -222,7 +222,8 @@ class PolicyEnforcementPoint:
             return self.admitted_effect(inp, lambda: execute(a), d)
         # cp22 Fpolicy-02: a request asked under a superseded bundle is STALE, not "waiting" (and its expiry is no
         # refusal of the current binding): only records bound to the current bundle are an outcome here
-        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current,
+                                             asker(inp.get("subject") or {}))
         if prior and prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
             self._ask_again(prior[0], inp, d)
         if prior and prior[1] in ("DENIED", "EXPIRED"):
@@ -246,12 +247,13 @@ class PolicyEnforcementPoint:
         if self.approvals is None:
             return None
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
             return "GRANTED", gid
-        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current,
+                                             asker(inp.get("subject") or {}))
         if prior and prior[1] in ("DENIED", "EXPIRED"):
             if prior[1] == "EXPIRED" and self._may_ask_again(prior[0], inp, d):
                 return None                          # CR-0081: another run's expiry: this run's ASK is asked again
@@ -292,9 +294,9 @@ class PolicyEnforcementPoint:
             raise ApprovalRequired("the action's approval was decided after this request", decision=d,
                                    approval_id=known[1])
         a, project = inp["action"], inp["project"]["id"]
-        from asmh.policy.approvals import binds_digest
+        from asmh.policy.approvals import asker, binds_digest
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"],
-                                             binds_digest(ask_binds(d)))
+                                             binds_digest(ask_binds(d)), asker(inp.get("subject") or {}))
         if prior and prior[1] == "EXPIRED":         # not a known outcome above, so this run may ask it again
             self._ask_again(prior[0], inp, d)
         if prior:

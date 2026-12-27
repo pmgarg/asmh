@@ -43,13 +43,15 @@ from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
+from tests.dev.trial_accounting import CONTEXT_MANAGEMENT
 
 
 def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, policy_trust, signed_base,  # noqa: F811
                                                                                   tmp_path, pi_image):  # noqa: F811
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
-    report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+    report: dict = {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA"),
+                    "context_management": dict(CONTEXT_MANAGEMENT)}
     world: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-kt-"))    # short: every AF_UNIX socket path stays <= 107 bytes
     try:
@@ -381,7 +383,8 @@ def test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge(producer, ve
                 monkeypatch=monkeypatch, microvm=microvm, report=e05)
     finally:
         report = json.loads(report_path.read_text()) if report_path.is_file() else \
-            {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+            {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA"),
+             "context_management": dict(CONTEXT_MANAGEMENT)}
         report["E05"] = e05                     # the one key this test adds to the trial's report
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))

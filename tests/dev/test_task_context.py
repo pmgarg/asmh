@@ -1315,6 +1315,18 @@ def test_v_uc_07_an_http_status_every_web_test_holds_reveals_nothing(said, shown
     assert words_reveal(said, [UC07_TEST], ["A POST to /convert returns the result."]) is not shown
 
 
+@pytest.mark.parametrize("said, shown", [
+    ("The total must be 500.", False), ("For 25 pieces at 20 it is 500.", False), ("Answer 404 when nothing is there.", True),
+    ("The page has 5000 rows too many.", True), ("The reference is INV-\n7731.", False), ("The reference is INV-7731.", False),
+    ("Keep the page.\nSplit the module.", True)])
+def test_v_wc_03_a_common_number_is_common_only_as_a_status(said, shown):
+    from asmh.context.task_context import words_reveal
+    test = ("def test_total(client):\n    response = client.post('http://localhost/orders', json={'qty': 25})\n"
+            "    assert response.json()['total'] == 500\n    assert response.json()['ref'] == 'INV-7731'\n"
+            "    assert client.get('/orders/9').status_code == 404\n")
+    assert words_reveal(said, [test], ["A POST to /orders returns the total."]) is not shown
+
+
 def test_v_uc_07_only_the_sentence_that_tells_something_is_withheld():
     from asmh.context.task_context import WITHHELD_SENTENCE as W, without_revealing, words_reveal
 

@@ -216,15 +216,20 @@ open_volume() {                             # open_volume NAME FILE MOUNTPOINT
     if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] mkfs.ext4 -q -L $name /dev/mapper/$name   (only if it has no file system)"
     else run mkfs.ext4 -q -L "$name" "/dev/mapper/$name"; fi
   fi
-  run install -d -m 0755 -o root -g root "$BASE"      # traversable: each volume's own mount point is 0700
+  run install -d -m 0755 -o root -g root "$BASE"      # traversable: the mount points below are not listable
   run install -d -m 0700 "$mnt"
   if [ "$DRY_RUN" = 0 ] && mountpoint -q "$mnt"; then
     say "$name: mounted at $mnt"
   else
     run mount -o nodev,nosuid "/dev/mapper/$name" "$mnt"
   fi
-  run chown "$RUN_USER:$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")" "$mnt"
-  run chmod 0700 "$mnt"
+  local g
+  g="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
+  # the custody volume also holds the signer's and the broker's own directories (tools/setup_zones.md): its root is root's and sticky, so
+  # the runner user still makes and replaces its own keys there but cannot move theirs away; others may pass through, not list it;
+  # every file and directory in it is readable by its owner alone
+  if [ "$name" = "$CUSTODY_NAME" ]; then run chown "root:$g" "$mnt"; run chmod 1771 "$mnt"
+  else run chown "$RUN_USER:$g" "$mnt"; run chmod 0700 "$mnt"; fi
 }
 
 close_volume() {                            # close_volume NAME MOUNTPOINT
