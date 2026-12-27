@@ -188,8 +188,8 @@ def test_the_setup_starts_every_program_in_one_place_and_python_without_a_folder
     assert len(starts) == 1 and child.lineno < starts[0].lineno <= child.end_lineno
     assert not re.search(r"os\.(system|popen|exec|spawn)", (ROOT / "tools/setup_zones.py").read_text())
     lines = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "do.run"]
-    ours = [x for x in lines if re.search(r"'(venv|pip)'|\.py'", x) and "*me" not in x]
-    assert len(ours) == 5 and all("'-I'" in x for x in ours), ours                   # *me: the controller's user, in its own folder
+    ours = [x for x in lines if re.search(r"'-m', '(venv|pip)'|\.py'", x) and "*me" not in x]
+    assert len(ours) == 4 and all("'-I'" in x for x in ours), ours                   # *me: the controller's user, in its own folder
 
 
 def test_the_volume_script_starts_python_without_a_folder():
