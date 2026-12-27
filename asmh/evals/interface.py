@@ -142,7 +142,7 @@ class _Tree:
         self.own: list[_Module] = []
         for f in sorted(root.rglob("*.py")):
             rel = f.relative_to(root)
-            if f.is_symlink() or set(rel.parts) & _SKIP_PARTS or rel.name.startswith("test_") \
+            if f.is_symlink() or not f.is_file() or set(rel.parts) & _SKIP_PARTS or rel.name.startswith("test_") \
                     or rel.name.endswith("_test.py") or rel.name in ("conftest.py", "setup.py"):
                 continue
             stars: list[tuple[str, int]] = []

@@ -20,8 +20,11 @@ _LINE = re.compile(rb"/(\d+)/(\d{6})/\d+/\d+/([^/]*)/(\d*)/\n|debugfs: ls -p <(\
 _HARMLESS = (b"while changing ownership of",)       # the caller is not root: the copy belongs to whoever runs it
 
 
+MAX_DEPTH, MAX_PATH = 200, 3000       # folders in folders, bytes of a path; no project comes near, and the host's tools end soon after
+
+
 class NoFolder(ValidationError):
-    """The drive was read and holds no such folder: what the guest left, no fault of the reader's."""
+    """The drive was read and holds no such folder, or none that can be a project's: what the guest left, no fault of the reader's."""
 
 
 def _debugfs(image: Path, *requests: str, timeout: float = 1200) -> bytes:
@@ -71,6 +74,9 @@ def listing(image: Path, path: str = "/") -> dict[bytes, tuple[str, int]]:
         for (_ino, at), found in zip(level, _entries(image, [i for i, _ in level])):
             for ino, mode, name, size in found:
                 rel = at + name
+                if rel.count(b"/") > MAX_DEPTH or len(rel) > MAX_PATH:                      # V-YC-03
+                    raise NoFolder(f"{path} on the drive {Path(image).name} holds more than {MAX_DEPTH} folders inside each other, "
+                                   f"or a path of more than {MAX_PATH} bytes")
                 if stat.S_ISDIR(mode):
                     if ino in seen:
                         raise ValidationError(f"the drive {Path(image).name} has a folder inside itself")
@@ -83,6 +89,16 @@ def listing(image: Path, path: str = "/") -> dict[bytes, tuple[str, int]]:
                     out[rel] = ("link", 0)
         level = below
     return out
+
+
+class MadeOfHoles(ValidationError):
+    """The drive's files claim more than the drive can hold: they are made of holes, the doing of what ran there, and a copy would fill
+    the host's disk."""
+
+
+def size_problem(image: Path, tree: dict[bytes, tuple[str, int]]) -> str:
+    size = Path(image).stat().st_size
+    return f"files larger than the {size >> 20} MB of its drive" if sum(n for _kind, n in tree.values()) > size else ""
 
 
 def _on_host(root: Path) -> dict[bytes, tuple[str, int]]:
@@ -122,6 +138,8 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
     if re.search(r'[\s"\\<>]', f"{path}{dest}"):
         raise ValidationError("the drive's folder and the destination are the caller's own plain paths")
     want = listing(image, path)
+    if problem := size_problem(image, want):
+        raise MadeOfHoles(f"{path} holds {problem}")
     dest.mkdir()
     name = path.rstrip("/").rsplit("/", 1)[-1]
     _debugfs(image, f"rdump {path} {dest}")
@@ -141,4 +159,4 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
                               f"for example {wrong[0].decode('utf-8', 'replace')[:120]!r}")
 
 
-__all__ = ["NoFolder", "dump_tree", "listing", "move"]
+__all__ = ["MadeOfHoles", "NoFolder", "dump_tree", "listing", "move", "size_problem"]

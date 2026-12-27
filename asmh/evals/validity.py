@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Iterable
 
 from asmh.core.api import workdirs
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import ValidationError, one_person, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
 from asmh.core.api import bounded
 
@@ -78,8 +78,8 @@ SEPARATE_FILES = {"separate_grader.py": Path(__file__).with_name("separate_grade
                   "inproc_runner.py": Path(__file__).resolve().parents[1] / "verify" / "inproc_runner.py"}
 SEPARATE_FLAGS = (*("0:0" if f == "10001:10001" else f for f in DOCKER_FLAGS), "--cap-add", "SETUID", "--cap-add", "SETGID",
                   "--tmpfs", f"/ws/{HIDDEN_DIR}:rw,size=64m,mode=0700,uid=10001,gid=10001")
-REPO_TEST_S = 20                     # and its time on the controller's own trees; a candidate has REPO_TEST_SLACK times as long, so
-REPO_TEST_SLACK = 5                  # that a busy machine does not fail it
+REPO_TEST_SLACK = 5                  # every limit of the controller's own trees is this many times the usual one, and a candidate's this many
+REPO_TEST_S = 20                     # times what they took: a slow machine takes longer, it does not have fewer tests. The usual time of one test
 REPO_TEST_ASKS = 2_000               # requests of one repository test to the candidate: a longer one is not judged from outside
 CONTAINER_ENV = {"PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "TZ": "UTC", "HOME": "/tmp"}
 
@@ -196,12 +196,13 @@ def _report(path: Path) -> ET.Element | None:
 
 
 def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, isolated: bool = True,
-                hidden: Path | None = None, canary: Path | None = None) -> bool:
+                hidden: Path | None = None, canary: Path | None = None, within: float | None = None) -> bool:
     """Run pytest on `targets` in workspace `ws` beside its code, junit XML to out/junit.xml. Returns False on timeout.
     `isolated` (the default, and the only mode for candidate code): the grader container. A task whose run says
     isolation "docker" (third-party code) always uses it. Local subprocess only for the repository's own reference
     code of a non-docker task; `hidden`: a directory of hidden tests copied into it for such a run. `canary`: a directory with a
-    must-fail test, mounted at the same place for a run of the repository's own tests under its own configuration."""
+    must-fail test, mounted at the same place for a run of the repository's own tests under its own configuration. `within`: another limit
+    than the task's."""
     paths = list(task.run.get("pythonpath", ["."]))
     word = secrets.token_hex(16)
     args = [*PYTEST_ARGS, *(["--noconftest"] if hidden is not None else [])]
@@ -211,7 +212,7 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
         mounts = ["-v", f"{ws}:/ws", "-v", f"{out}:/out", *(["-v", f"{canary}:/ws/{HIDDEN_DIR}:ro"] if canary is not None else [])]
         try:
             r = _container(DOCKER_FLAGS, mounts, ["python", "-P", "-s", "-c", GRADER_BOOT, ":".join(f"/ws/{p}" for p in paths), *args,
-                                                  "--rootdir", "/ws", "--junitxml=/out/junit.xml", *targets], task, f"{word}\n".encode())
+                                                  "--rootdir", "/ws", "--junitxml=/out/junit.xml", *targets], task, f"{word}\n".encode(), within=within)
         except subprocess.TimeoutExpired:
             return False
         _started(r)                                   # from here every exit code can be the candidate's choice
@@ -226,7 +227,7 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
            "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
            "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
     try:
-        r = bounded.run(cmd, cwd=ws, env=env, timeout=task.run["timeout_s"] + 60)
+        r = bounded.run(cmd, cwd=ws, env=env, timeout=within or run_limit(task))
         return not isinstance(r, bounded.Flooded) and r.returncode != 137
     except subprocess.TimeoutExpired:
         return False
@@ -327,16 +328,16 @@ def _canary_dir(d: Path, ws: Path) -> Path:
 
 
 def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
-                   targets: list[str] | None = None) -> dict[str, int]:
+                   targets: list[str] | None = None, within: float | None = None) -> dict[str, int]:
     """The repository's own test suite, run beside the candidate, which could write this result: no grade (module doc). Counts of passed, failed, errors and skipped tests
     (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed, or was
     `tampered` with (P0EV-01, as for the hidden tests).
-    `targets`: other tests than the task's repo_tests."""
-    return _beside(workspace, task, trusted_reference=trusted_reference, targets=targets)[0]
+    `targets`: other tests than the task's repo_tests; `within`: another limit than the task's."""
+    return _beside(workspace, task, trusted_reference=trusted_reference, targets=targets, within=within)[0]
 
 
 def _beside(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
-            targets: list[str] | None = None) -> tuple[dict[str, int], dict[str, str]]:
+            targets: list[str] | None = None, within: float | None = None) -> tuple[dict[str, int], dict[str, str]]:
     """`run_repo_suite` with what each test was: (counts, "class.name" -> passed | failed | errors | skipped)."""
     with workdirs.held("repo") as tmp:
         ws = Path(tmp) / "ws"
@@ -353,7 +354,7 @@ def _beside(workspace: Path, task: TaskPackage, *, trusted_reference: bool = Fal
             (canary / f"{name}.py").write_text(CANARY)
             tg.append(f"{HIDDEN_DIR}/{name}.py")
         try:
-            if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference, canary=canary):
+            if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference, canary=canary, within=within):
                 return {**empty, "timeout": 1}, {}
         except GraderTampered:
             return {**empty, "tampered": 1}, {}
@@ -408,17 +409,23 @@ def run_original_tests(workspace: Path, task: TaskPackage, start: Path, targets:
         return {}
     with workdirs.held("repo") as tmp:
         _with_original_tests(workspace, Path(start), targets, Path(tmp) / "with")
-        got = _beside(Path(tmp) / "with", task, targets=targets)[1]
-    known = _original_names(task, Path(start), tuple(targets))[0]
+        known = _original_names(task, Path(start), tuple(targets))[0]
+        got = _beside(Path(tmp) / "with", task, targets=targets, within=_beside_limit(task, tuple(targets)))[1]
     return {t: o for t, o in got.items() if t in known}
 
 
 _NAMES: dict[tuple, tuple[frozenset[str], frozenset[str]]] = {}
+_BESIDE_TOOK: dict[tuple, float] = {}                                # and how long the slower of its two runs took here
+
+
+def _beside_limit(task: TaskPackage, targets: tuple[str, ...]) -> float:
+    """A candidate's limit in a run of the repository's tests beside it: what the controller's trees took is known by then."""
+    return max(run_limit(task), REPO_TEST_SLACK * _BESIDE_TOOK.get((task_digest(task), targets), 0.0))
 
 
 def _original_names(task: TaskPackage, start: Path, targets: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
     """(the tests that `targets` hold on the start state, those of them that pass there and on the reference): measured once, on the
-    controller's trees."""
+    controller's trees, with REPO_TEST_SLACK times the usual limit. A run without a result is no measurement (V-YC-02)."""
     key = (task_digest(task), targets)
     with _MEASURING:
         if key in _NAMES:
@@ -429,10 +436,15 @@ def _original_names(task: TaskPackage, start: Path, targets: tuple[str, ...]) ->
             for n in range(1, task.steps + 1):
                 apply_solution(task, n, ref)
             _with_original_tests(ref, start, list(targets), Path(tmp) / "with")
-            before = _beside(start, task, targets=list(targets))[1]
-            after = _beside(Path(tmp) / "with", task, targets=list(targets))[1]
-        if not before:
-            raise GraderUnavailable(f"the repository's tests on the start state of {task.id} gave no result")
+            found, took = {}, 0.0
+            for name, tree in (("start state", start), ("reference", Path(tmp) / "with")):
+                at = time.monotonic()
+                found[name] = _beside(tree, task, targets=list(targets), within=REPO_TEST_SLACK * run_limit(task))[1]
+                took = max(took, time.monotonic() - at)
+                if not found[name]:
+                    raise GraderUnavailable(f"the repository's tests on the {name} of {task.id} gave no result")
+        before, after = found.values()
+        _BESIDE_TOOK[key] = took
         _NAMES[key] = frozenset(before), frozenset(t for t, o in before.items() if o == "passed" and after.get(t) == "passed")
     return _NAMES[key]
 
@@ -461,7 +473,7 @@ def _copy_tests(source: Path, tests: Path, targets: list[str]) -> None:
                 (tests / up / "__init__.py").touch()
 
 
-def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[str], seconds: int = REPO_TEST_S, *,
+def _repo_tests(workspace: Path, task: TaskPackage, source: Path, targets: list[str], seconds: int = REPO_TEST_S * REPO_TEST_SLACK, *,
                 leave: Iterable[str] = (), within: float | None = None) -> dict[str, str] | None:
     """test node -> outcome of the test files `targets` of the controller's tree `source`, separated from the code of `workspace`;
     None when the run ended without a report, {} when it did not end `within` its time. `stalled`: the test did not end in `seconds`. `leave`: tests that are not run."""
@@ -497,7 +509,7 @@ def _judged_from_outside(task: TaskPackage, start: Path, targets: tuple[str, ...
     """(The original repository tests that say something about a candidate from outside, those that are not to be run): the first pass,
     separated, on the start state (twice) and on the reference, and do not pass where there is no product at all. The second do not end
     there and could take the others with them (V-UC-04). Measured once, on the controller's trees only, with REPO_TEST_SLACK times the
-    usual limit: a slow machine takes longer, it does not have fewer tests."""
+    usual limits, that of one test too."""
     key = (task_digest(task), targets)
 
     def run(tree):
@@ -537,17 +549,18 @@ def run_repo_tests(workspace: Path, task: TaskPackage, start: Path, targets: lis
     on `workspace`. `judged` 0: this task has none. See `repo_integration` for what that establishes."""
     judged, leave = _judged_from_outside(task, Path(start), tuple(targets)) if targets else (frozenset(), frozenset())
     within = max(run_limit(task), REPO_TEST_SLACK * _TOOK.get((task_digest(task), tuple(targets)), 0.0))
-    got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK, leave=leave, within=within) if judged else None) or {}
+    got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK ** 2, leave=leave, within=within) if judged else None) or {}
     return {"judged": len(judged), "passed": sum(got.get(t) == "passed" for t in judged)}
 
 
-def measure_original_tests(task: TaskPackage, start: Path, targets: list[str]) -> float:
-    """What `repo_integration` needs to know of the controller's own trees, measured before a candidate is paid for; the seconds that the
-    slowest run took. GraderUnavailable when this machine cannot."""
-    if targets:
-        _original_names(task, Path(start), tuple(targets))
-        _judged_from_outside(task, Path(start), tuple(targets))
-    return _TOOK.get((task_digest(task), tuple(targets)), 0.0)
+def measure_original_tests(task: TaskPackage, start: Path, targets: list[str]) -> tuple[float, list[str]]:
+    """What `repo_integration` needs to know of the controller's own trees, measured before a candidate is paid for: (the seconds that the
+    slowest run took, the tests that never ended here and are therefore not judged). GraderUnavailable when this machine cannot."""
+    if not targets:
+        return 0.0, []
+    _original_names(task, Path(start), tuple(targets))
+    left = _judged_from_outside(task, Path(start), tuple(targets))[1]
+    return _TOOK[task_digest(task), tuple(targets)], sorted(left)
 
 
 def _as_reported(node: str) -> str:
@@ -567,7 +580,7 @@ def repo_integration(workspace: Path, task: TaskPackage, start: Path, targets: l
     rests_on = {"original": len(original), **judged}
     if judged["passed"] < judged["judged"]:
         return False, rests_on
-    suite = run_repo_suite(workspace, task)
+    suite = run_repo_suite(workspace, task, within=_beside_limit(task, tuple(targets)))
     if not (suite["ran"] and suite["passed"] > 0 and suite["failed"] == 0 and suite["errors"] == 0
             and original_tests_hold(workspace, task, start, targets)):
         return False, rests_on
@@ -586,7 +599,7 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
         cmd = ["python", "-P", "-s", "-c",
                f"import sys, pathlib; ok = True; print({STARTED.decode().strip()!r}, flush=True)\n"
                "for f in sorted(pathlib.Path('/ws').rglob('*.py')):\n"
-               "    if f.is_symlink() or '.asmh' in f.parts: continue\n"
+               "    if f.is_symlink() or not f.is_file() or '.asmh' in f.parts: continue\n"
                "    try: compile(f.read_bytes(), str(f), 'exec')\n"
                "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
                "sys.exit(0 if ok else 1)"]
@@ -818,7 +831,7 @@ def relevance_review(task: TaskPackage, trust=None, admitted=None) -> dict:
     if rec.get("task_digest") != task_digest(task):
         p.append("review is bound to a different task digest (task changed after review)")
     reviewer = str(rec.get("reviewer") or "")
-    if not reviewer or reviewer.lower() in BUILDER_IDENTITIES:
+    if not reviewer or one_person(reviewer) in BUILDER_IDENTITIES:
         p.append("review must be by an independent reviewer, not the builder")
     verdicts = rec.get("tests") or {}
     ids = {t.id for t in task.tests}

@@ -926,7 +926,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
     protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), budget, "tests/dev/kvm_real_model_trial.py" if acceptance is None
                                              else "tests/dev/kvm_real_e07_trial.py", MODEL_ID))
-    require_protected_runner()
+    PC.with_deployed_keys(require_protected_runner)
     require_product_vm(artefacts, rootfs)
     prechecks = None
     if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
@@ -1173,7 +1173,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         if acceptance is not None:
             from tests.dev.acceptance_run import channel_of
             monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": acceptance["loaded"]["task"]})
-            qa = channel_of(acceptance, state / REQUIREMENT_REVIEW_DIR)
+            qa = channel_of(acceptance, state / REQUIREMENT_REVIEW_DIR, lambda: controller.service)
         report["request"] = F.TRIAL_REQUEST["text"]
         if resume:
             prev = meta["history"][-1]
@@ -1197,6 +1197,10 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             controller = PC.ControllerZone(project=project, signer=zone, sessions=state / PC.SESSIONS)
             producer, verifier, report["evidence_signing"] = controller.producer, zone.verifier, controller.report()
         else:
+            from asmh.evals.deployment import DATA_PROTECTION_ENV
+            if PC.zones_deployed() and os.environ.get(DATA_PROTECTION_ENV):          # for its wrapping keys only (owner choice A)
+                project = meta["project_id"] or new_id("prj")
+                zone = PC.SignerZone(project=project, operations=PC.operations_project(), sessions=state / PC.SESSIONS)
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)
@@ -1218,7 +1222,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         def protect(new_plane):
             """The composed plane's data protection, before its first write; a paid generation is refused without it."""
             new_plane.cp.owner_operations = owner_operations(new_plane.cp, state)
-            st = _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+            st = _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required,
+                                  keys=zone and zone.keys)
             if st.composed:                                 # SEC-02: sealed, in the evidence root and so in every backup
                 protected_evidence(evidence, new_plane.cp.data_protection)
             return st

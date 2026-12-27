@@ -79,7 +79,7 @@ def test_credential_file_protections(env):
         load_credential(bad)
 
 
-@pytest.mark.parametrize("ident", ["claude", "Claude-Builder", "builder", ""])
+@pytest.mark.parametrize("ident", ["claude", "Claude-Builder", "builder", "", "claude ", "\u00a0Claude", "asmh- builder"])
 def test_builder_and_empty_identities_refused(tmp_path, ident):
     with pytest.raises((PolicyDenied, ValidationError)):
         provision(tmp_path / "x.cred", ident, RELEVANCE_REVIEWER)

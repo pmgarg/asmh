@@ -7,6 +7,7 @@ one out or makes it too late."""
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -70,7 +71,8 @@ def missing_or_late(source: str, function: str, checks: set[str], opens: str) ->
     for n in ast.walk(body):
         if isinstance(n, ast.Call):
             name = getattr(n.func, "attr", getattr(n.func, "id", ""))
-            calls[name] = min(calls.get(name, n.lineno), n.lineno)
+            for used in (name, *(getattr(a, "id", getattr(a, "attr", "")) for a in n.args)):     # a check is called, or handed to who calls it
+                calls[used] = min(calls.get(used, n.lineno), n.lineno)
     return sorted(c for c in checks if calls.get(c, 10**9) >= calls[opens])
 
 
@@ -92,5 +94,5 @@ def test_every_paid_start_makes_all_its_checks_before_its_first_call(start):
     assert missing_or_late(source, function, checks, opens) == []
     lines = source.splitlines()
     for check in sorted(checks):                                # the test's own control: without the check it fails
-        without = "\n".join(line.replace(f"{check}(", "print(") if "def " not in line else line for line in lines)
+        without = "\n".join(re.sub(rf"\b{check}\b", "print", line) if "def " not in line else line for line in lines)
         assert missing_or_late(without, function, checks, opens) == [check]

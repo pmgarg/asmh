@@ -237,8 +237,7 @@ class ContainerAdapter(AdapterBase):
         for store in STORE_MOUNT:
             d = self._stores / store / run_id
             if d.is_dir() and not d.is_symlink():
-                import shutil
-                shutil.rmtree(d, ignore_errors=True)
+                workdirs.remove_tree(d)
 
     def exec(self, argv: list[str], *, workspace: Path, workspace_mode: str, timeout_s: float) -> tuple[int, str]:
         flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode=workspace_mode,

@@ -60,6 +60,19 @@ FC_BINARY_SHA256 = "7d3924e0c8761edafbf85cb2a94c268ffad249644a40fd02d4e15cde4c20
 PROBE_JOB = "#!/bin/sh\nexec python3 /opt/asmh/isolation_probe.py --workspace /workspace{gw}\n"
 
 
+def net_down(slot: int) -> None:
+    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+
+
+def net_up(slot: int) -> None:
+    """A fresh tap and firewall table for this slot. What sudo or the helper says is the error: a user without the sudoers line and a
+    tap that somebody holds look the same by their exit status."""
+    net_down(slot)
+    r = subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], capture_output=True, text=True, errors="replace")
+    if r.returncode:
+        raise RuntimeError(f"the network helper {NET_HELPER} did not set up slot {slot}: {(r.stderr or r.stdout).strip()[-500:] or f'exit {r.returncode}'}")
+
+
 def _no_upstream(path, headers, body):
     """Stage-2 transport: nothing leaves the host. A request that passes the gateway's checks ends here."""
     raise ConnectionRefusedError("no upstream in the isolation run")
@@ -162,8 +175,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     canary = "ASMHCANARY-" + os.urandom(16).hex()          # the gateway's 'credential': must never reach the guest
     srv, gw = None, None
     if net is not None:
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-        subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
+        net_up(slot)
         gw = ModelGateway(GatewayConfig("api.anthropic.com", {"asmh-isolation-probe-model": Price(1.0, 5.0)}, 0.0001,
                                         lambda: canary), transport=_no_upstream)
         srv = gw.serve(net.host_ip, GATEWAY_PORT)
@@ -179,7 +191,7 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     finally:
         if srv is not None:
             srv.shutdown()
-            subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+            net_down(slot)
     secs = round(time.monotonic() - t0, 1)
     probe_out = _debugfs_cat(ws, "/.asmh/out/stdout").strip()
     job_exit = _debugfs_cat(ws, "/.asmh/out/exit_code").strip()
@@ -390,8 +402,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
     gw = benchmark_gateway(GatewayConfig("api.anthropic.com", {TRIAL_MODEL: TRIAL_PRICE}, budget_usd, secret,
                                          usage_log=str(out / "usage.jsonl")), reservation, ledger_path)
-    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
+    net_up(slot)
     srv = gw.serve(net.host_ip, GATEWAY_PORT)
     t0 = time.monotonic()
     try:
@@ -404,7 +415,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
                 vm_exit, timed_out = None, True
     finally:
         srv.shutdown()
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+        net_down(slot)
     secs = round(time.monotonic() - t0, 1)
     job_out = _debugfs_cat(ws, "/.asmh/out/stdout")
     agent_log = _debugfs_cat(ws, "/.asmh/out/agent.log")
@@ -483,8 +494,7 @@ def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: 
     if problems:
         raise RuntimeError(f"generated VM config: {problems}")
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
-    subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
-    subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True, capture_output=True)
+    net_up(slot)
     srv = gateway.serve(net.host_ip, GATEWAY_PORT)
     t0 = time.monotonic()
     try:
@@ -498,7 +508,7 @@ def agent_vm_session(artefacts: Path, rootfs: Path, out: Path, slot: int, seed: 
     finally:
         srv.shutdown()
         srv.server_close()
-        subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
+        net_down(slot)
     return {"workspace": ws, "environment_digest": env.digest(), "host_ip": net.host_ip,
             "vm": {"exit": vm_exit, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 1)}}
 

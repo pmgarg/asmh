@@ -32,7 +32,6 @@ bound to the current requirements (K04); the integration worker waits for QA's r
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -117,7 +116,16 @@ def docker_image_id(tag: str) -> str:
 def _rm(path: Path) -> None:
     for dirpath, dirnames, _files in os.walk(path):
         os.chmod(dirpath, 0o755)
-    shutil.rmtree(path, ignore_errors=True)
+    workdirs.remove_tree(path)
+
+
+def product_environment(sandbox: Mapping, image: str | None, image_id: str, browser: str | None, browser_id: str | None,
+                        services: Mapping[str, ServiceSpec]) -> dict:
+    """The identity of a product-validation environment; ``sandbox``: its engine's own."""
+    sandbox = dict(sandbox)
+    return {"executor": "product-sandbox", "isolation": str(sandbox.pop("isolation", None) or "UNDECLARED"), "sandbox": sandbox, "image": image,
+            "image_id": image_id, "browser_image": browser, "browser_image_id": browser_id,
+            "services": {n: digest(repr(s)) for n, s in sorted(services.items())}}
 
 
 class ProductValidation:
@@ -128,18 +136,20 @@ class ProductValidation:
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
-                 runs_on: Any = None):
+                 runs_on: Any = None, remote: Any = None):
         # CP33-IR01: the asmh.verify.product_vm engine of the product sessions; its identity ({"isolation": ...} and its pinned
         # artefacts) is part of environment(pid). None: containers of this machine, development only, never MICROVM (reviewer
         # decision, Dec 26 2026)
-        self.runs_on = runs_on or HostEngine()
+        # `remote`: the verification controller's service runs the sessions (asmh.verify.controller_client.RemoteProduct), and says itself where
+        self.remote = remote
+        self.runs_on = remote or runs_on or HostEngine()
         self._sandbox_seen: tuple[Any, dict, float] | None = None
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
         # checkpoint 23 full review Fverify-04: image tag -> content id (default: `docker image inspect {{.Id}}`), read
         # live and reused for at most image_id_ttl_s; an image that cannot be inspected raises Unavailable
         if not 0 <= float(image_id_ttl_s) <= 60:
             raise ValueError("image_id_ttl_s must be between 0 and 60 seconds")
-        self.image_id_of = image_id_of or docker_image_id
+        self.image_id_of = image_id_of or (docker_image_id if remote is None else remote.image_id)
         self.image_id_ttl_s = float(image_id_ttl_s)
         self._image_ids: dict[str, tuple[str, float]] = {}
         self.dependencies = dependencies   # B's DependencyController.install (section 9): the product's admitted deps
@@ -196,11 +206,8 @@ class ProductValidation:
         image cannot be inspected (product_suite is then None and the merge check waits)."""
         svcs = self.services_of(project_id) or {}
         browser = self._browser(project_id)
-        sandbox = self._sandbox()
-        return {"executor": "product-sandbox", "isolation": str(sandbox.pop("isolation", None) or "UNDECLARED"),
-                "sandbox": sandbox, "image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
-                "browser_image": browser, "browser_image_id": self._image_id(browser) if browser else None,
-                "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}}
+        return product_environment(self._sandbox(), self.image, self._image_id(self.image or RUNNER_IMAGE), browser,
+                                   self._image_id(browser) if browser else None, svcs)
 
     def _sandbox(self) -> dict:
         """The engine's identity, compared with what is on disk at most ``image_id_ttl_s`` ago (as the image ids; every session
@@ -214,13 +221,13 @@ class ProductValidation:
             self._sandbox_seen = seen = (self.runs_on, ident, now)
         return dict(seen[1])
 
-    def service(self, project_id: str) -> ProductValidationService:
+    def service(self, project_id: str, repo: Any = None) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)
         return ProductValidationService(project_id, self.clock, self.registry(project_id), store,
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
                                         runner=self.runner, engine=self.engine, dependencies=self.dependencies,
-                                        runs_on=self.runs_on)
+                                        runs_on=self.runs_on, remote=self.remote, repo=repo)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,
@@ -290,7 +297,8 @@ class ProductValidation:
         return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
                                                          registrar=registrar, signers=self._register_now(),
                                                          require_use=require_use, approval=approval,
-                                                         open_defect_obligations=self._open_obligations(project_id))
+                                                         open_defect_obligations=self._open_obligations(project_id),
+                                                         outlined=self.remote is not None)
 
     def waiting_replacements(self, project_id: str) -> list[dict]:
         """CR-0091: the signed manifests that answer the packet in force and wait for an independent person's approval of what they
@@ -509,7 +517,8 @@ class ProductValidation:
                 ids[f"{ob}#{crit}"] = self.publisher.publish_journey(
                     requirement=requirement, candidate=candidate, candidate_digest=candidate_digest,
                     suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest}, environment_digest=env, obligation_id=ob,
-                    logs_digest=session.record["evidence_digest"], details=text, attempt_id=aid)
+                    logs_digest=session.record["evidence_digest"], details=text, attempt_id=aid, manifest=ma,
+                    merged=session.record["binding"]["artifact"])
         except BaseException as e:
             finish_attempt(self.engine, project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
                            executor=identity, evidence_ids=ids)
@@ -673,7 +682,7 @@ class ProductValidation:
 
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
-        svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
+        svc, req, env = self.service(project_id, host.repo), self.requirements(project_id), self.environment(project_id)
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
         if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
             return s

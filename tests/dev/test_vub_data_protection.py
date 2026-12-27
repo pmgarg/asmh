@@ -413,10 +413,10 @@ def test_the_job_starts_the_signing_service_it_is_given_a_directory_for(tmp_path
     a = SimpleNamespace(signer=None, signer_zone=str(tmp_path / "zone"), state_root=str(tmp_path), config=str(tmp_path / "c.json"))
     keys = []
     for _ in range(2):
-        with T._signer(a) as (s, bad):
+        with T._signer(a) as (s, _keys, bad):
             assert s.identity == LIFECYCLE and bad == []
             client = SimpleNamespace(**{**vars(a), "signer": str(tmp_path / "zone" / "clients" / LIFECYCLE), "signer_zone": None})
-            with T._signer(client) as (other, _bad):
+            with T._signer(client) as (other, _keys, _bad):
                 assert other.address == s.address
             keys.append(json.loads((tmp_path / "zone" / "ready.json").read_text())["keys"])
             pid = json.loads((tmp_path / "zone" / "ready.json").read_text())["pid"]
@@ -424,7 +424,7 @@ def test_the_job_starts_the_signing_service_it_is_given_a_directory_for(tmp_path
             os.kill(pid, 0)                                                         # it ends with the job
     assert keys[0] == keys[1]                                                       # and the next run has the same key
     monkeypatch.setattr(T.SM, "deployment_problems", lambda *a, **kw: ["the volume is closed"])
-    with T._signer(SimpleNamespace(**{**vars(a), "signer_zone": str(tmp_path / "never")})) as (s, bad):
+    with T._signer(SimpleNamespace(**{**vars(a), "signer_zone": str(tmp_path / "never")})) as (s, _keys, bad):
         assert s is None and bad == [] and not (tmp_path / "never").exists()                      # nothing under the mount point of a closed volume
 
 
@@ -470,17 +470,17 @@ def test_the_job_uses_this_hosts_signer_service_when_it_is_given_no_directory(tm
     t = _signed_trial(tmp_path, lifecycle_signer)
     monkeypatch.setattr(T.SM, "deployment_problems", lambda *a, **kw: [])
     a = SimpleNamespace(signer=None, signer_zone=None, state_root=str(t.state.parent), config=str(t.dep.config))
-    with T._signer(a) as (s, bad):
-        assert s is None and bad == []                                              # no service on this host: as before
+    with T._signer(a) as got:
+        assert got == (None, None, [])                                                            # no service on this host: as before
     with tempfile.TemporaryDirectory(prefix="dj-") as d:                            # short: Unix sockets
         path = Z.deployment(Path(d))
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
-        with T._signer(a) as (s, bad):                                              # said; the job goes on, and deletes nothing
-            assert s is None and "does not run" in " ".join([*bad, capsys.readouterr().err])
+        with T._signer(a) as (s, _keys, bad):
+            assert s is None and "does not run" in bad[0]                           # said; the job goes on, and deletes nothing
         service = Z.start_signer(path)
         try:
-            with T._signer(a) as (s, bad):
-                assert bad == [] and s.identity == LIFECYCLE and service._live
+            with T._signer(a) as (s, keys, bad):
+                assert s.identity == LIFECYCLE and service._live and keys is None and bad == []
                 assert t.run(now=t.later, signer=s)[t.state.name]["data_lifecycle"] == "RAN"
             until = time.monotonic() + 10
             while service._live and time.monotonic() < until:

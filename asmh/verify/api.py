@@ -144,9 +144,9 @@ from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegi
 __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "independence_problem", "parse_public_key",
             "project_attestation_body", "register_entry", "replacement_approval_body", "template_digest", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
 # owner point 8: QA use of the active manifest; CR-0091: a replacement waits for an independent person
-from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation,  # noqa: E402
+from asmh.verify.manifest import (REPLACEMENT_REQUEST_FORMAT, ReplacementApprovalNeeded, manifest_attestation, withheld,  # noqa: E402
                                   manifest_obligations, replaced_obligations)
-__all__ += ["REPLACEMENT_REQUEST_FORMAT", "ReplacementApprovalNeeded", "manifest_attestation", "manifest_obligations", "replaced_obligations"]
+__all__ += ["REPLACEMENT_REQUEST_FORMAT", "ReplacementApprovalNeeded", "withheld", "manifest_attestation", "manifest_obligations", "replaced_obligations"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import (PersistentProtectedTestStore, persistent_protected_store, retire_store,  # noqa: E402
                                            store_path, stored_content, unsealed_content)
@@ -266,7 +266,8 @@ from asmh.verify.product_vm import PlaneEngine, engine_for  # noqa: E402
 from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
 PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE)
 __all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]
-from asmh.verify.controller_client import RemotePublisher, RemoteStore, RemoteVerifier, VerificationService  # noqa: F401,E402
+from asmh.verify.acceptance_suite import ANSWER_FORMAT, SUITE_FORMAT, filled_in, load_suite, suite_checks, suite_problems  # noqa: F401,E402
+from asmh.verify.controller_client import RemoteProduct, RemotePublisher, RemoteStore, RemoteVerifier, VerificationService  # noqa: F401,E402
 from asmh.verify.controller_bodies import body_text, packet_test, test_bodies  # noqa: F401,E402
 
-__all__ += ["RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
+__all__ += ["ANSWER_FORMAT", "SUITE_FORMAT", "load_suite", "suite_checks", "suite_problems", "RemoteProduct", "RemotePublisher", "RemoteStore", "RemoteVerifier", "VerificationService"]
