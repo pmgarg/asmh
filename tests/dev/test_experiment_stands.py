@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 import tests.dev.test_integration_flow as F
-from asmh.core.api import Command, InMemoryStateStore, ReadView, Unavailable, thaw
+from asmh.core.api import Command, InMemoryStateStore, ReadView, Unavailable, new_id, thaw
 from asmh.evals.conductor import completion_facts
 from asmh.research import api as R
 from asmh.sched.experiments import AT_WORK, OVER, REPLAY_WAIT, WAITING, WANTED, Experiments
@@ -336,6 +336,46 @@ def test_the_same_experiment_can_be_reported_again_for_the_plan_that_replaced_a_
     ack = f.propose(exp.entity_id, run, tok, "spike_report.submit", {"report": f.by_run(run, spike_report(f))})
     assert ack["status"] == "ACCEPTED", ack
     assert {x["experiments"][0] for x in f.research.experiments_left_out(f.prj)} == set()
+
+
+@pytest.mark.parametrize("old", ["INVALIDATED", "CANCELLED", "stands beside it"])
+def test_a_report_of_a_withdrawn_research_blocks_no_other_and_one_that_stands_does(plane, monkeypatch, old):  # noqa: F811
+    """V-ZCE-01. BEFORE: a research withdrawn without a task that repeats it (a changed requirement: T20) still counted, and the paid report of
+    the new one was refused. SR-16 stays: while both researches ask, one experiment answers one of them."""
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET, replayer=lambda *_: SAME))
+    res = _reported(f)
+    f.step()
+    first = f.p.proj("task", res)
+    if old == "stands beside it":
+        (ask,) = _plan_reviews(f)
+        f.p.grant(ask.entity_id, F.REVIEWER)
+    elif old == "INVALIDATED":
+        real = f.p.eng._failed_guards                                             # (the changed requirement itself is not what is asked about here)
+        monkeypatch.setattr(f.p.eng, "_failed_guards", lambda *a, **k: [x for x in real(*a, **k) if "dependency" not in str(x)])
+        f.p.eng.transition(Command("task", res, "T20", first.version, F.SVC, "withdrawn", f.prj, payload={}))
+    else:
+        real_state = R.asks_no_more                                               # no transition cancels an ended task: read as one
+        monkeypatch.setattr("asmh.research.proposals.asks_no_more", lambda view, pid, tid: real_state(
+            NS(projections=view.projections, projection=lambda k, i: NS(entity_id=i, state="CANCELLED", data={}) if i == res else view.projection(k, i)), pid, tid))
+    keep = ("kind", "role", "risk_class", "authorization_basis", "requirement_refs", "acceptance_criteria_refs", "required_policies", "workspace", "budget",
+            "max_attempts", "objective", "completion_check", "data_class", "route", "research_level", "research_rule", "created_by", "depends_on")
+    new = new_id("tsk")
+    f.p.eng.create("task", new, project_id=f.prj, actor=F.SVC, idempotency_key="new-research", data={
+        **{k: v for k, v in thaw(first.data).items() if k in keep}, "attempt": 0, "created_at": f.cp.clock.iso()})
+    for _ in range(3):
+        f.step()
+    assert f.state(new) == "LEASED"
+    run, tok = f.start(new)
+    plan = {**spike_plan(f), "project_id": f.prj, "question": "after the change"}
+    assert f.propose(new, run, tok, "research_plan.update", {"plan": f.by_run(run, plan)})["status"] == "ACCEPTED"
+    f.finish(new, run, tok)
+    for _ in range(3):
+        f.step()
+    (exp,) = [t for t in experiment(f) if t.data[R.RESEARCH_OF] == new]
+    run, tok = _experiment_run(f, exp.entity_id)
+    ack = f.propose(exp.entity_id, run, tok, "spike_report.submit", {"report": f.by_run(run, spike_report(f))})
+    assert ack["status"] == ("REJECTED" if old == "stands beside it" else "ACCEPTED"), ack
+    assert old != "stands beside it" or "already backs another SPIKE subtask" in str(ack)
 
 
 @pytest.mark.parametrize("answer", ["GRANTED", "DENIED"])

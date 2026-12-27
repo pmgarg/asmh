@@ -71,11 +71,8 @@ class Experiments:
         """Why nobody waits for the experiments of this research any more: its plan, with what was found so far, has its yes or no, or another
         task asks the question now."""
         from asmh.sched.design_stage import artifact_binds, granted_on
-        t = view.projection("task", research)
-        if t is None or t.state in ("CANCELLED", "INVALIDATED"):
-            return f"decided without it: its research task {research} is {'gone' if t is None else t.state}"
-        if (now_by := R.repeated_by(view, project_id, research)) != research:
-            return f"decided without it: research task {now_by} asks the question of {research} again"
+        if why := R.asks_no_more(view, project_id, research):
+            return f"decided without it: {why}"
         plan = R.plan_of(view, research)
         if plan is None:
             return None
