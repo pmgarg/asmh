@@ -24,10 +24,12 @@ in use (specification and audit records: their period counts from the project's 
 is older), and copies nobody told the plane of (a copy of the disk)."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
-from contextlib import closing
+import os
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from asmh.core.api import Conflict, NotFound, PolicyDenied, canonical_json, new_id
 from asmh.security.api import RetentionIncomplete, SealRefused, content_items, in_use, last_events, list_digest, scope_begins, scope_class, scope_due
@@ -94,7 +96,38 @@ class ContentExpiry:
             begin = scope_begins(x.scope, None) if x.scope is not None else None
             if begin is not None and x.project in out:
                 out[x.project] = max(out[x.project], begin + DAY_S)
-        return {p: max(t, self.used_until.get(p, t)) for p, t in out.items()}
+        out = {p: max(t, self.used_until.get(p, t)) for p, t in out.items()}
+        now = self.dp.cipher.today()
+        for (project, _what), since in self.dp.kms.undated().items():        # V-ZB-03: it was in use when nobody knew the time
+            if project in out:
+                out[project] = max(out[project] if out[project] <= now else 0.0, now if since is None else since)
+        return out
+
+    def due_at(self, project: str, scope: str, used: float | None, undated: Mapping[tuple[str, str], float | None]) -> float | None:
+        """From when the job ends a scope, or None: not to be said yet. V-ZB-03: an undated one counts from the first look with a right
+        clock (Kms.undated), a project's state from its last use after that."""
+        days = self.dp.store._days(project, scope_class(scope))
+        if (project, scope) not in undated:
+            return scope_due(scope, used, days)
+        since = undated[(project, scope)]
+        if since is None:
+            return None
+        if scope_begins(scope, None) is None and used is not None and used <= self.dp.cipher.today():
+            since = max(since, used)
+        return since + (days - 1) * DAY_S
+
+    def not_yet(self, project: str, scope: str | None, used: float | None) -> bool:
+        """Whether the scope is undated and its period still runs, whatever day its name says."""
+        undated = self.dp.kms.undated()
+        if scope is None or (project, scope) not in undated:
+            return False
+        at = self.due_at(project, scope, used, undated)
+        return at is None or at > self.dp.cipher.today()
+
+    def undated(self) -> list[tuple[str, str]]:
+        """The scopes of this log that were written to while the time could not be believed and are not deleted (reported)."""
+        gone = {k for k, r in self.records().items() if r["status"] == DONE}
+        return sorted(k for k in self.dp.kms.undated() if k not in gone and "/" in k[1] and self.cp._of_this_log(k[0]))
 
     def pending(self) -> bool:
         """Whether the job would destroy anything now: a scope whose period is over and that no hold keeps, a record past its own
@@ -140,9 +173,16 @@ class ContentExpiry:
         except PolicyDenied:                                        # a forged record: `problems` says so
             return False
         now = self.dp.cipher.today()
-        at = scope_due(scope, now, self.dp.store._days(project, scope_class(scope)))
+        at = self.due_at(project, scope, now, self.dp.kms.undated())
         return (at is not None and at <= now and (project, scope) in self.dp.kms.destroyed_scopes()
                 and self.held(project, scope, scope_class(scope)) is None)
+
+    def ended_elsewhere(self, project: str, scope: str) -> bool:
+        """V-ZB-02: the trials of a deployment share the volumes, so a backup and its drill also see what the job of another trial
+        deleted. Its log says so and not this one's. Here its destroyed key does: one that is only missing stays a loss."""
+        if self.cp._of_this_log(project):
+            return self.ended_by_another(project, scope)
+        return (project, scope) in self.dp.kms.destroyed_scopes()
 
     def _listed(self, project: str, scope: str) -> list[list[str]]:
         """What the scope holds, for the intent, [store, id]. What names the scope must open under its key first: the name in a header
@@ -171,13 +211,13 @@ class ContentExpiry:
         done = {k for k, r in self.records().items() if r["status"] == DONE}
         gone = {r["subject_project"] for r in self.cp._key_status_records() if r["status"] in ("SHREDDED", "SHRED_PENDING")}
         found = self.items()
-        last, now = self.last(found), self.dp.cipher.today()
+        last, now, undated = self.last(found), self.dp.cipher.today(), self.dp.kms.undated()
         used = in_use(found, last)
         there = {(x.project, x.scope) for x in found if x.scope is not None}
         there |= {(p, s) for p in last for s in self.dp.kms.scopes(p)}
         out = []
         for project, scope in sorted(there - done):
-            at = scope_due(scope, used(project, scope_class(scope), scope), self.dp.store._days(project, scope_class(scope)))
+            at = self.due_at(project, scope, used(project, scope_class(scope), scope), undated)
             if project not in gone and at is not None and at <= now:
                 out.append((project, scope))
         return out
@@ -199,12 +239,27 @@ class ContentExpiry:
         open_ = {k for k, _ in todo}
         for (project, scope), intent in [*todo, *((k, None) for k in self.due() if k not in open_)]:
             try:
-                out.append(self._end(project, scope, intent))
+                with self._alone(project):
+                    out.append(self._end(project, scope, intent))
             except Exception as e:  # noqa: BLE001 - one scope never keeps the others; the job is recorded FAILED below
                 failed.append(f"{scope} of {project}: {e}"[:300])
         if failed:
             raise RetentionIncomplete("content past its retention period is not deleted everywhere: " + "; ".join(failed[:10]))
         return out
+
+    @contextmanager
+    def _alone(self, project: str) -> Iterator[None]:
+        """V-ZB-05: the jobs of all trials end the scopes of the operations project, one job at a time. The next one then finds the key
+        destroyed and records the same end in its own log."""
+        if project != self.dp.project:
+            yield
+            return
+        fd = os.open(Path(self.dp.kms.path).parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
 
     def _conflict(self, project: str, scope: str, hold: str) -> dict[str, Any]:
         self.dp.store.log({"event": "deletion.conflict", "project_id": project, "record": f"content:{scope}", "reason": "legal hold",

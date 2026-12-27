@@ -129,6 +129,7 @@ class Kms:
             CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS undated (project TEXT NOT NULL, what TEXT NOT NULL, since REAL, PRIMARY KEY (project, what));
             CREATE TABLE IF NOT EXISTS master_check (one INTEGER PRIMARY KEY CHECK (one = 1), wrapped BLOB NOT NULL);""")
         self._bind_master()
 
@@ -276,9 +277,14 @@ class Kms:
             if project in status and not self._c.execute("SELECT 1 FROM project_key WHERE project=?",
                                                          (project,)).fetchone():
                 self._c.execute("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)", tuple(status[project]))
+            self._recover_undated(body, project)
             self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
             return True
         return False
+
+    def _recover_undated(self, copy: Mapping[str, Any], project: str) -> None:
+        """With a key comes what its copy knows about the dates of the project's content: without it a wrong day would count again."""
+        self._c.executemany("INSERT OR IGNORE INTO undated VALUES (?, ?, ?)", [tuple(r) for r in copy.get("undated", ()) if r[0] == project])
 
     def key_recoveries(self) -> list[tuple[str, str, float]]:
         return [tuple(r) for r in self._c.execute("SELECT project, backup, at FROM key_recovery ORDER BY at")]
@@ -368,8 +374,10 @@ class Kms:
 
     def _recover_key(self, project: str, record: str) -> tuple[str, bytes] | None:
         for name in self.custody.readable() if self.custody is not None else ():
-            got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
+            body = self.custody._open(name)
+            got = [w for r, p, w in body["dek"] if r == record and p == project]
             if got:
+                self._recover_undated(body, project)
                 self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
                 self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
                 return project, bytes.fromhex(got[0])
@@ -532,6 +540,23 @@ class Kms:
             self._scrub_journal()
             return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None
 
+    # ---- V-ZB-03: what was written while the machine's time could not be believed
+    def note_undated(self, project: str, what: str) -> None:
+        """`what` (a scope, or a record of the ProtectedStore) is written to now, and nobody can say on which day: its period has not
+        begun. Noted before the content is sealed."""
+        with self._lock:
+            row = self._c.execute("SELECT since FROM undated WHERE project=? AND what=?", (project, what)).fetchone()
+            if row is None or row[0] is not None:
+                self._c.execute("INSERT OR REPLACE INTO undated VALUES (?, ?, NULL)", (project, what))
+
+    def undated(self) -> dict[tuple[str, str], float | None]:
+        """(project, what) -> from when its retention period counts: the first look with a clock that may be believed; None while the
+        clock may not be. It was written before that, so it is never deleted too early."""
+        with self._lock:
+            if self._c.execute("SELECT 1 FROM undated WHERE since IS NULL").fetchone() and (self.clock_check is None or self.clock_check() is None):
+                self._c.execute("UPDATE undated SET since=? WHERE since IS NULL", (self.clock(),))
+            return {(p, w): at for p, w, at in self._c.execute("SELECT project, what, since FROM undated")}
+
     def was_destroyed(self, record: str) -> bool:
         """Whether this KMS destroyed `record`'s data key (crypto-shred of a record; a project shred is its status)."""
         with self._lock:
@@ -590,7 +615,8 @@ class Kms:
                         "SELECT project, status, at, reason, content_kid FROM project_key ORDER BY project")],
                     # SEC-09: which record keys were destroyed, so that a KMS restored from the custodian still knows
                     "dek_destroyed": [list(r) for r in self._c.execute(
-                        "SELECT record, at FROM dek_destroyed ORDER BY record")]}
+                        "SELECT record, at FROM dek_destroyed ORDER BY record")],
+                    "undated": [list(r) for r in self._c.execute("SELECT project, what, since FROM undated ORDER BY project, what")]}
 
     def _from_copy(self, copy: Mapping[str, Any], project: str, key: str) -> bytes:
         """A project key of a key copy as this file stores it. It must be this project's under this wrapping key; one from a copy of
@@ -612,6 +638,7 @@ class Kms:
             self._c.executemany("INSERT INTO dek VALUES (?, ?, ?)",
                                 [(r, p, bytes.fromhex(w)) for r, p, w in state["dek"] if r not in gone])
             self._c.executemany("INSERT INTO dek_destroyed VALUES (?, ?)", destroyed)
+            self._c.executemany("INSERT INTO undated VALUES (?, ?, ?)", [tuple(r) for r in state.get("undated", [])])
             self._c.executemany("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)",
                                 [tuple(r) for r in state.get("project_key", [])])
 
@@ -922,6 +949,8 @@ class ProtectedStore:
         if not isinstance(content, (bytes, bytearray)):
             raise ValidationError("content must be bytes")
         rid = new_id("art")
+        if self.kms.clock_check is not None and self.kms.clock_check() is not None:
+            self.kms.note_undated(project_id, rid)
         dek = self.kms.new_data_key(project_id, rid)
         nonce = os.urandom(12)
         ct = AESGCM(dek).encrypt(nonce, bytes(content), self._aad(rid, project_id, data_class))
@@ -1105,17 +1134,25 @@ class ProtectedStore:
             "SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id ORDER BY b.id")]
 
     def any_due(self) -> bool:
-        return any(self.of_this_log(p) for (p,) in self._c.execute("SELECT project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
-                                                                    (self.clock(),)).fetchall())
+        return bool(self._due())
+
+    def _due(self) -> list[tuple[str, str]]:
+        """(record, project) of every record of this log past its period. V-ZB-03: one written while the clock could not be believed
+        counts from the first look with a right clock."""
+        now, undated, out = self.clock(), self.kms.undated(), []
+        for rid, project, tag, until in self._c.execute("SELECT id, project, class, retain_until FROM rec WHERE status='ACTIVE'").fetchall():
+            if (project, rid) in undated:
+                since = undated[(project, rid)]
+                until = None if since is None else since + self._days(project, tag) * 86400
+            if until is not None and until <= now and self.of_this_log(project):
+                out.append((rid, project))
+        return out
 
     def retention_job(self, *, signer: Any) -> list[dict[str, Any]]:
         out = self.complete_pending(signer=signer)          # an interrupted deletion gets its proof first
-        now = self.clock()
         due: dict[str, list[str]] = {}
-        for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
-                                            (now,)).fetchall():
-            if self.of_this_log(project):
-                due.setdefault(project, []).append(rid)
+        for rid, project in self._due():
+            due.setdefault(project, []).append(rid)
         return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
                       for p, ids in sorted(due.items())]
 

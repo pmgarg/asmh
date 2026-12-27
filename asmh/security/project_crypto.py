@@ -26,6 +26,10 @@ scope (written before there were any) is under the project's content key and end
   when a project goes on after such a scope was destroyed. What is kept beyond its period because of that is reported
   (`retention_scan.in_use_beyond`), never silently.
 
+UNDATED (V-ZB-03). The day of writing is the machine's word. While that may not be believed (`Kms.clock_check`), a scope that is written to
+is noted as undated in the KMS and in every custodian copy, and its period counts from the first look with a right clock, whatever its
+name says. So is everything this process sealed before the clock was moved under it (`machine_clock.clock_offset`).
+
 A scope is EXPIRED only because the plane's hash-chained log says so (`expire`, filled by the control plane) or, for a KMS restored
 from the custodian's sealed copy, because that copy does (`trust_destroyed`). A scope key that is missing for no recorded
 reason is LOST: an error, never "expired".
@@ -49,6 +53,7 @@ import base64
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -60,7 +65,10 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, line_log, listing
+from asmh.security.machine_clock import CLOCK_JUMP_S, clock_offset
 from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
+
+log = logging.getLogger("asmh.security")
 
 MAGIC = b"ASMHPE1\0"
 SEALED = "asmh_sealed"                    # the marker key of a sealed JSON value
@@ -128,6 +136,11 @@ class ProjectCipher:
         # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
         self.today: Callable[[], float] = kms.clock
         self._blocked: dict[str, str] = {}
+        # V-ZB-02, V-ZB-05: whether the job of another trial ended a scope of what the trials share (the control plane's word)
+        self.ended_elsewhere: Callable[[str, str], bool] = lambda _project, _scope: False
+        self._asking = threading.local()
+        self._sealed_here: set[tuple[str, str]] = set()
+        self._offset: float | None = None
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
         # by the control plane from the state store's sealed headers, updated on every seal and open). The KMS is
@@ -258,6 +271,9 @@ class ProjectCipher:
             except KeyUnavailable as e:
                 if e.key_status not in ("DESTROYED", "MISSING"):
                     raise
+                if self._ended_elsewhere(project, scope):
+                    raise KeyUnavailable(f"content of {project} ({scope}) was deleted at the end of its retention period by another trial's "
+                                         "job: its key is destroyed", status="EXPIRED") from e
                 said = " The KMS file says it was destroyed, but the plane's log records no such deletion." \
                     if e.key_status == "DESTROYED" else ""
                 self.kms.record_key_loss(project, f"key of {scope}")
@@ -275,6 +291,16 @@ class ProjectCipher:
             self.note_kid(project, kid, scope)
         return key, kid
 
+    def _ended_elsewhere(self, project: str, scope: str) -> bool:
+        """Asked at most once at a time: the plane reads its own sealed records for the answer."""
+        if getattr(self._asking, "now", False):
+            return False
+        self._asking.now = True
+        try:
+            return self.ended_elsewhere(project, scope)
+        finally:
+            self._asking.now = False
+
     def _note_lost_keys(self, project: str) -> None:
         """The KMS did not know a project that the plane sealed content of, and gave it a key just now. The write may be the first one of
         a new day or class, whose own key was never seen, so every key that was seen is looked for (the custodian may have given it back)."""
@@ -288,6 +314,27 @@ class ProjectCipher:
             if now != kid:
                 self.kms.record_key_loss(project, f"content key {kid} (the plane's sealed content names it; the KMS no longer holds it)")
 
+    def _date(self, project: str, scope: str) -> None:
+        """V-ZB-03: before something is sealed under `scope`: whether the day may be believed (module doc)."""
+        if self.kms.clock_check is None:
+            return
+        self.look_at_clock()
+        with self._lock:
+            self._sealed_here.add((project, scope))
+        if self.kms.clock_check() is not None:
+            self.kms.note_undated(project, scope)
+
+    def look_at_clock(self) -> None:
+        """When the machine's clock was moved since the last look, everything this process sealed so far is undated."""
+        offset = clock_offset()
+        with self._lock:
+            moved = 0.0 if self._offset is None else offset - self._offset
+            self._offset, sealed = offset, sorted(self._sealed_here) if abs(moved) > CLOCK_JUMP_S else []
+        for project, scope in sealed:
+            self.kms.note_undated(project, scope)
+        if sealed:
+            log.warning("the machine's clock was moved by %.0f s: the retention period of what was written before counts from now", moved)
+
     def ensure_key(self, project: str, scope: str | None) -> None:
         """Make the key exist now (before the custodian's copy is taken, for what is sealed right after it)."""
         self._key(project, scope, create=True)
@@ -300,6 +347,8 @@ class ProjectCipher:
     def seal(self, project: str, aad: Mapping[str, Any], data: bytes, *, scope: str | None = None) -> bytes:
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("sealed content is bytes")
+        if scope is not None:
+            self._date(project, scope)
         key, kid = self._key(project, scope, create=True)
         header = canonical_json({"v": VERSION, "alg": ALG, "project": project, "kid": kid,
                                  **({} if scope is None else {"scope": scope})})

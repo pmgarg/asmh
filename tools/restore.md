@@ -83,9 +83,9 @@ What was written after that backup is gone, so a loss of the disk can cost up to
 While a trial runs, it does its own backups, drill and retention, and the timer below skips it. For the others the timer does:
 
 * a finished trial: backup, drill, retention, and the owner's signed files.
-* a trial that waits for a person, was stopped or was killed: a copy of its store when something is new, and retention. Its store is
-  written to only when content is past its period. Signed files for it wait and are named; the unit then ends as failed until the trial
-  goes on.
+* a trial that waits for a person, was stopped or was killed: a copy of its store when something is new, retention, and your signed legal
+  holds and releases. Its store is written to only for these. Your other signed files for it wait and are named; the unit then ends as
+  failed until the trial goes on.
 
 Both volumes must be open (`tools/setup_data_protection.md`); while one is closed the job touches nothing and ends as failed.
 
@@ -139,18 +139,35 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
 
 * A period begins with the day (UTC) something was written, and the content of a day goes during the last day of the period, never
   later while the timer runs. If the machine was off, or a volume was closed, it goes with the first run after that.
-* A signed legal hold keeps it. The job applies every hold file in `owner-operations/` first. While one of them cannot be applied, for
+* A signed legal hold keeps it. Your signature counts for at most 24 hours, so the next run after you put the file into
+  `owner-operations/` applies it, also for a trial that waits and long before anything is deleted; a release too. While one of them cannot be applied, for
   example because its hours are over or it is only partly copied, nothing is deleted and the job says which file it is: sign it again or take it away.
 * A trial that waits for you, was stopped or was killed is treated the same: what is past its period is deleted, also when nobody ever
   resumes it. A resume still works afterwards, without the deleted content. The job then says that the archive has a new entry: sign a new
-  archive checkpoint before you resume that trial.
-* All periods count by this computer's clock, and only while it is synchronised with a time server. `timedatectl` must say
-  "System clock synchronized: yes"; if not, `sudo timedatectl set-ntp true`. Without it nothing is deleted, and the job fails and says so.
+  archive checkpoint before you resume that trial. A hold or a release that was applied to such a trial needs the same.
+* All periods count by this computer's clock, and only while it is synchronised (next section). Without that nothing is deleted, every run
+  fails and says so, and a paid trial does not start. What a trial without provider calls writes meanwhile has no date that counts: its
+  period begins with the first run that finds the clock right (`undated_content`, no failure).
 * The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
   (`kept_because_in_use`). This is no failure.
 * Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
   of the timer's command: the job then uses that service. If the signing service does not start, nothing is deleted; the backups, drills and
   checks still run, and the job ends with a failure that says why.
+
+## The clock
+
+`timedatectl` must say "System clock synchronized: yes". `tools/setup_data_protection.sh verify` asks the same.
+
+* Linux: `sudo timedatectl set-ntp true`, then look again after a minute.
+* WSL2: that command changes nothing, because WSL sets the clock itself, from the clock of Windows. When it says "no", in this order, with a
+  look at `timedatectl` after each:
+  1. in Windows PowerShell `wsl --update`, then `wsl --shutdown`; start Ubuntu again and open the volumes;
+  2. in `%UserProfile%\.wslconfig` take out a line `guiApplications=false`; a kernel of your own (`kernel=`) needs `CONFIG_PTP_1588_CLOCK`;
+     `wsl --shutdown` again;
+  3. `sudo apt install chrony`, set `SYNC_IN_CONTAINER="yes"` in `/etc/default/chrony`, `sudo systemctl restart chrony`.
+
+On WSL2 with steps 1 and 2 "synchronised" means "the same as Windows": keep "Set time automatically" on in Windows. A computer that slept may
+show an old time for a moment after it wakes up; a running trial notices the correction and counts what it wrote before from then on.
 
 ## Restore after a loss
 
