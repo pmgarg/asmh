@@ -181,6 +181,12 @@ def ensure_store(directory: Any) -> Path:
         _fsync_dir(d)
     if not _private_dir(s):
         raise PermissionError(f"{s} is not a private directory of this user: the decision ack store is not usable")
+    for tmp in s.glob(".*.tmp-*"):                        # FR-08-5: killed between link and unlink in _put, a record has two names
+        try:
+            if os.path.samestat(os.lstat(tmp), os.lstat(s / tmp.name[1:].rsplit(".tmp-", 1)[0])):
+                os.unlink(tmp)
+        except FileNotFoundError:                         # not published, or gone meanwhile
+            pass
     if not os.path.lexists(s / STORE_FILE):
         _put(s / STORE_FILE, {"format": STORE_FORMAT, "dir": str(d), "created_at": _ts()}, replace=False)
     doc, why = _read_doc(s / STORE_FILE)

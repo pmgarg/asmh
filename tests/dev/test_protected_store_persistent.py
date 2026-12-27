@@ -221,3 +221,28 @@ def _persistent_behind_store(tmp_path, monkeypatch):
     def make():
         return open_store(tmp_path / f"parity-{next(n)}")
     monkeypatch.setattr(T, "store", make)
+
+
+@pytest.mark.parametrize("first", ["logged", "pure"])
+def test_a_store_that_could_not_be_read_again_is_never_written_or_answered_from(tmp_path, monkeypatch, first):
+    """FR-07-1: on a full disk both the write and the load after it fail. The empty memory was then sealed over all the reviewed tests."""
+    root = tmp_path / "pts"
+    s, h1, _h2, _ref = populated(root)
+    before = snapshot(s)
+    connect = type(s)._connect
+
+    def full(self):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(type(s), "_connect", full)
+    for _ in range(2):
+        with pytest.raises((PolicyDenied, sqlite3.OperationalError)):
+            s.read_body(CONTROLLER, h1, purpose="run")
+        with pytest.raises(PolicyDenied):                           # not "there is no such test"
+            s.status(h1)
+    monkeypatch.setattr(type(s), "_connect", connect)
+    if first == "logged":
+        assert s.read_body(CONTROLLER, h1, purpose="run") == T.BODY
+        assert len(s.access_log()) == len(before[1]) + 1
+    else:
+        assert s.status(h1) == "ACCEPTED" and snapshot(s) == before
+    assert snapshot(open_store(root)) == snapshot(s)

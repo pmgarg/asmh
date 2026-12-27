@@ -27,15 +27,22 @@ def whole_lines(raw: bytes, path: str | os.PathLike) -> list[bytes]:
     return raw.split(b"\n")[:-1]
 
 
+def written_lines(raw: bytes) -> list[bytes]:
+    """The lines whose end is there, for a reader that can go on without the one a crash cut off (it was never acknowledged)."""
+    return raw[:raw.rfind(b"\n") + 1].split(b"\n")[:-1]
+
+
 def append_line(f: BinaryIO, line: bytes) -> None:
-    """Write one line at the end of `f` (open for reading and writing, locked by the caller), or leave the file as it was."""
-    size = f.seek(0, os.SEEK_END)
+    """Write one line at the end of `f` (open for reading and writing, locked by the caller), or leave the file as it was. Past `f`'s own
+    buffer: what a failed flush leaves in it is written later, behind the truncation, as a whole line that is no record (FR-01-1)."""
+    size, fd, left = f.seek(0, os.SEEK_END), f.fileno(), memoryview(line + b"\n")
     try:
-        f.write(line + b"\n")
-        f.flush()
-        os.fsync(f.fileno())
+        while left:
+            left = left[os.write(fd, left):]
+        os.fsync(fd)
     except BaseException:
-        os.ftruncate(f.fileno(), size)
+        os.ftruncate(fd, size)
+        os.fsync(fd)
         raise
 
 
@@ -58,7 +65,7 @@ class CountedLines:
             raw = self.path.read_bytes()
         except FileNotFoundError:
             raw = b""
-        lines = raw[:raw.rfind(b"\n") + 1].split(b"\n")[:-1]
+        lines = written_lines(raw)
         try:
             said = json.loads(self.count.read_bytes())
             n, digest = said["lines"], said["sha256"]
@@ -134,4 +141,4 @@ def repair(path: str | os.PathLike) -> bytes:
     return torn
 
 
-__all__ = ["CountedLines", "LostLines", "TornLine", "append_line", "repair", "whole_lines"]
+__all__ = ["CountedLines", "LostLines", "TornLine", "append_line", "repair", "whole_lines", "written_lines"]

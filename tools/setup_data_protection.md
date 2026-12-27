@@ -72,7 +72,10 @@ Check, as the runner user (no root; uses the repo's own loader and the kernel's 
 `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh open --user RUNNER` (asks both passphrases). `close` unmounts and locks them.
 
 Running `setup` again is safe: existing containers, file systems, mounts, keys and the operations project are
-kept; an existing file that is not a LUKS container stops the script.
+kept; an existing file that is not a LUKS container stops the script, and so does a `data-protection.json` that cannot be read (correct it
+by hand: it holds the operations project). A `setup` that was broken off before a volume was finished (a mistyped passphrase, Ctrl-C) is
+simply run again: the unfinished container `NAME.luks.new` was never used and is made again. No command makes a file system on a volume
+that exists: when none can be read on it, the script stops and says how to repair it.
 
 ## If dm-crypt is missing (WSL2)
 

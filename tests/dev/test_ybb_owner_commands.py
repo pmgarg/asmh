@@ -149,6 +149,9 @@ def test_the_setup_script_follows_no_link_of_the_runners_user(tmp_path):
     (base / "data/data/kms.sqlite").touch()
     r = do("make_dirs")
     assert r.returncode == 0 and r.stdout.count("Put it back from your recovery copy") == 2
+    r = do("write_config")                                               # FR-17-2: a file there that cannot be read is never replaced
+    assert r.returncode != 0 and "secret" not in r.stdout + r.stderr.replace("secret.json", "") and (home / "dp.json").is_symlink()
+    (home / "dp.json").unlink()
     r = do("write_config")
     assert r.returncode == 0 and "secret" not in (home / "dp.json").read_text() and (home / "dp.json").stat().st_uid == 65534, r.stderr
     assert {p: (p.stat().st_uid, p.stat().st_mode, p.is_file() and p.read_text()) for p in before} == before

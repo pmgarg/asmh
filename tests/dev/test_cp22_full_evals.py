@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -141,12 +142,22 @@ def test_reviewer_cli_shows_every_tracked_path_after_checking_the_tree(tmp_path,
     from asmh.evals.source_review import SOURCE_FILE
     _rev, _rec, d, _packet_, _commit, _tree = _packet(tmp_path)
     cli = _cli()
+    (d / "source").mkdir()                                               # FR-17-4: what lies beside the packet is not what is signed
+    (d / "source" / "store.py").write_text("print('harmless')\n")
     pf = cli.await_packet(tmp_path / "reviews", timeout_s=0, poll_s=0, sleep=lambda s: None)
     err = capsys.readouterr().err
     assert pf == d / "packet.json"
     for name in (".gitattributes", "store.py", "server.py", "pkg/crlf.txt", "run.sh", "link.py"):
         assert f"  {name}\n" in err
-    assert (d / "source" / "store.py").read_text() == FILES["store.py"]
+    shown = Path(err.split("Source to read: ")[1].splitlines()[0])
+    assert shown != d / "source" and (shown / "store.py").read_text() == FILES["store.py"]
+    assert {str(p.relative_to(shown)) for p in shown.rglob("*") if not p.is_dir()} == set(cli.checked_source(pf))
+    (shown / "store.py").unlink()                                        # as after a call that was broken off
+    cli.await_packet(tmp_path / "reviews", timeout_s=0, poll_s=0, sleep=lambda s: None)
+    again = Path(capsys.readouterr().err.split("Source to read: ")[1].splitlines()[0])
+    assert (again / "store.py").read_text() == FILES["store.py"]
+    for made in (shown, again):
+        shutil.rmtree(made)
     # a changed archive after unpacking is refused again before signing (--packet path)
     (d / SOURCE_FILE).write_bytes(_retar((d / SOURCE_FILE).read_bytes(), "store.py"))
     with pytest.raises(ValidationError):

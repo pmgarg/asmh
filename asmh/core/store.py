@@ -743,6 +743,7 @@ _EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", 
 # what a copy of the log elsewhere is made of (asmh.security.event_shipping): the tables' definition and their columns
 EVENT_COLUMNS = _EVENT_COLS
 OUTBOX_COLUMNS = ("event_id", "effect", "args", "args_digest", "attempts", "next_at", "state", "last_error")
+ANSWER_COLUMNS = ("rowid", "scope", "key", "request_digest", "response")            # of the table idempotency
 
 
 def state_store_ddl() -> str:
