@@ -744,7 +744,7 @@ class _Written:
 
     def _another_body(self, body: dict) -> bool:
         """The same for a body: every one with these fields is known in full, and none has these values in them."""
-        same = [b for b in self.sent_bodies if set(b) == set(body)]
+        same = [b for b in (*self.sent_bodies, *self.bodies) if set(b) == set(body)]
         if any(_said(b) == _said(body) and _said(body) not in [_said(x) for x in after] for b, after in self.changed):
             return True
         return bool(same) and all(isinstance(b, dict) for b in same) and not any(_said(b) == _said(body) for b in same) and not self.open
@@ -919,7 +919,7 @@ def _requests_not_sent(when: str, then: str, tree: ast.Module, flow: Flow) -> li
     kept = _constants(tree)
     if re.search(r"\b(?:every|each|all|both)\b", then, re.I):
         kept &= flow.sent | flow.observed
-    w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept, flow.sent, flow.bodies)
+    w = _Written(tree, lambda v: v is None or isinstance(v, bool) or v == "" or v in kept, flow.sent | flow.requests, flow.bodies)
     w.changed = _changed_bodies(tree)
     w.values |= {v for v in flow.sent if isinstance(v, (int, float)) and not isinstance(v, bool)}          # -3 * 100
     return [f"{m} {t}" + ("" if b is None else f" with the body {json.dumps(b)}") for m, t, b in asked if not w.sends(m, t, b)]
