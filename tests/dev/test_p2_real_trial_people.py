@@ -298,7 +298,7 @@ def test_only_the_owners_signature_admits_the_paid_baselines_data(tmp_path, monk
     starts (it is stopped at its first step: no VM and no provider here)."""
     from tests.dev import research_slice as S
     reached = []
-    monkeypatch.setattr(S.ArmRunner, "run", lambda self, spec, m, **kw: reached.append((spec, kw["protocol"]["id"])))
+    monkeypatch.setattr(S.ArmRunner, "run", lambda self, spec, m, **kw: reached.append((spec, kw["protocol"]["id"])) or {})
     monkeypatch.setattr(S.owner_admission.K, "DATA_ADMISSION_WAIT_S", 0.0)
     answers = [owner_key("synthetic-owner")[1], owner_key()[1]]
 
