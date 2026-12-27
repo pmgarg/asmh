@@ -189,11 +189,13 @@ def leave_root(config: str | os.PathLike | None) -> None:
         user = pwd.getpwuid(uid)
     except (OSError, ValueError, KeyError) as e:
         raise PolicyDenied(f"the data-protection file {config} cannot be read, or its user is not known: {e}") from None
+    if not isinstance(doc, dict):
+        raise PolicyDenied(f"the data-protection file {config} is not one: a JSON object is expected")
     if uid == 0:
         return
     refuse_foreign_code_as_root()
     for name in (KEY_FILE, MASTER_KEY_FILE):
-        path = doc.get(name) if isinstance(doc, dict) else None
+        path = doc.get(name)
         if isinstance(path, str) and os.path.isabs(path) and not _key_file_problems(path, None, name, key_files="held"):
             _held[path] = Path(path).read_bytes()
     os.initgroups(user.pw_name, user.pw_gid)
