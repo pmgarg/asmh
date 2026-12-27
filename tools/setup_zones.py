@@ -12,6 +12,9 @@ Read tools/setup_zones.md first. The OWNER runs this with sudo on the paid compu
       refuses that.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py key [--dry-run]
       asks for the provider's key on the terminal (not shown) and stores it for the broker alone.
+  sudo python3 /opt/asmh-zones/src/tools/setup_zones.py wrapping-keys [--config FILE] [--dry-run]
+      once, while no trial runs, after tools/setup_data_protection.sh and the recovery copy: the two wrapping keys of data protection become
+      the signer's alone. Again after `recover-keys`. FILE: the runner's data-protection file, when it is not at its usual place.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start | stop [--dry-run]
       start after each boot, once the encrypted volumes are open; stop before they are closed.
   sudo python3 /opt/asmh-zones/src/tools/setup_zones.py check
@@ -69,11 +72,13 @@ PRICE_FILE = "tests/dev/kvm_real_model_trial.py"
 PRICE_NAMES = ("input_per_mtok", "output_per_mtok", "long_input_per_mtok", "long_output_per_mtok", "long_above_tokens")
 GOVERNANCE_REF, REGISTER = "refs/remotes/origin/governance/phase1-controls", "governance/reviewers/register.json"
 QA_REGISTER = "governance/reviewers/qa-signers.json"
+WRAPPING_KEYS = {"kms_master_key_file": "kms-wrapping.key", "kms_custodian_key_file": "kms-custodian.key"}      # tools/setup_data_protection.sh
+KEY_BYTES = 32
 KEY = re.compile(r"^[!-~]{20,300}$")
 
 UNIT = """[Unit]
 Description=ASMH {service} (HLD section 8, {user})
-RequiresMountsFor={state}
+RequiresMountsFor={mounts}
 
 [Service]
 User={user}
@@ -143,15 +148,18 @@ def owners(source: Path = SOURCE) -> list[dict]:
     return found
 
 
-def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], microvm: bool = True) -> dict:
+def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, max_run_usd: float, owners: list[dict], microvm: bool = True,
+             wrapping: bool = False) -> dict:
+    """`wrapping`: the signer has the two wrapping keys of data protection."""
     s, b, c = custody / SERVICES["signer"], custody / SERVICES["broker"], data / CONTROLLER
     return {"format": "asmh-zones/1", "runner_uid": runner_uid, "code": str(SOURCE), "python": str(BASE / "venv/bin/python"),
             "signer": {"user": SERVICES["signer"], "state": str(s), "socket": str(RUN / "asmh-signer/sessions.sock"),
-                       "register": str(LIB / "register.json")},
+                       "register": str(LIB / "register.json"),
+                       **({"key_files": {name: str(custody / file) for name, file in WRAPPING_KEYS.items()}} if wrapping else {})},
             # on the data volume: it holds images, candidates and evidence, and the custody volume is small
             "controller": {"user": CONTROLLER, "state": str(c), "socket": str(RUN / CONTROLLER / "sessions.sock"),
                            "artefacts": str(c / "vm") if microvm else None, "rootfs": str(c / "vm/rootfs.ext4") if microvm else None,
-                           "qa_signers": str(ETC / "qa-signers.json")},
+                           "qa_signers": str(ETC / "qa-signers.json"), "seal_key_file": str(custody / CONTROLLER / "seal.key")},
             "broker": {"user": SERVICES["broker"], "state": str(b), "socket": str(RUN / "asmh-broker/sessions.sock"),
                        "key_file": str(b / "provider-key"), "upstream_host": "api.anthropic.com", "max_run_usd": max_run_usd,
                        "total_usd": total_usd, "prices": prices(), "owners": owners}}
@@ -160,7 +168,8 @@ def document(runner_uid: int, custody: Path, data: Path, *, total_usd: float, ma
 def unit(service: str, doc: dict) -> str:
     state = doc[service]["state"]
     extra = EXTRA[service].format(state=state, devices=DEVICES[doc["controller"]["artefacts"] is not None].format(state=state))
-    return UNIT.format(service=service, user=SERVICES[service], state=state, python=doc["python"], tools=BASE / "bin",
+    mounts = f"{state} {Path(doc[service]['seal_key_file']).parent}" if service == "controller" else state
+    return UNIT.format(service=service, user=SERVICES[service], state=state, mounts=mounts, python=doc["python"], tools=BASE / "bin",
                        module=MODULES[service].format(src=SOURCE), extra=extra)
 
 
@@ -289,7 +298,9 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     for e in signers:
         dry = "[dry-run] " if do.dry else ""
         print(f"{dry}owner whose signature opens a broker session: {e['identity']} {e['key_id']} {e['status']}", flush=True)
-    doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, microvm=microvm)
+    doc = document(runner, custody, data, total_usd=a.total_usd, max_run_usd=a.max_run_usd, owners=signers, microvm=microvm,
+                   wrapping=signer_holds_the_keys(custody))
+    keep_periods(doc)
     if not do.dry and pwd.getpwnam(CONTROLLER).pw_dir != doc["controller"]["state"]:
         do.run("usermod", "--home", doc["controller"]["state"], CONTROLLER)
     venv = BASE / "venv"
@@ -309,6 +320,11 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         if not do.dry and os.path.lexists(state) and os.lstat(state).st_uid != pwd.getpwnam(user).pw_uid:
             raise Refused(f"{state} exists and is not {user}'s: look at it, then move it away")
         do.run("install", "-d", "-m", "0700", "-o", user, "-g", user, state, *([state / "tmp"] if service == "controller" else []))
+    seal = Path(doc["controller"]["seal_key_file"])
+    if not do.dry and os.path.lexists(seal.parent) and os.lstat(seal.parent).st_uid != pwd.getpwnam(CONTROLLER).pw_uid:
+        raise Refused(f"{seal.parent} exists and is not {CONTROLLER}'s: look at it, then move it away")
+    do.run("install", "-d", "-m", "0700", "-o", CONTROLLER, "-g", CONTROLLER, seal.parent)
+    make_seal_key(seal, Path(doc["controller"]["state"]), do)
     for file, option in (("/etc/subuid", "--add-subuids"), ("/etc/subgid", "--add-subgids")):
         text = Path(file).read_text(encoding="utf-8") if os.path.exists(file) else ""
         if not any(line.startswith(f"{CONTROLLER}:") for line in text.splitlines()):
@@ -329,6 +345,89 @@ def install(a: argparse.Namespace, do: Steps) -> None:
     start_engine(doc, do)
     build_images(doc, do)
     do.write(STAMP, ("COMMIT" if do.dry else head()) + "\n")
+
+
+def keep_periods(doc: dict) -> None:
+    """The owner's longer retention periods outlive an install: without them content would end too early."""
+    path = ETC / "zones.json"           # not `installed()`: this install may be the one for another commit
+    if not os.path.lexists(path):
+        return
+    try:
+        days = json.loads(path.read_text(encoding="utf-8")).get("controller", {}).get("retention_days")
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused(f"{path} cannot be read ({type(e).__name__}), so the retention periods in it are not known: repair it or move it away") from None
+    if days is not None:
+        doc["controller"]["retention_days"] = days
+
+
+def make_seal_key(path: Path, state: Path, do: Steps) -> None:
+    """The key that wraps the controller's own keys, on the other volume than what they open. It is made once: a new one opens nothing."""
+    if do.dry:
+        print(f"[dry-run] make {path} from {KEY_BYTES} random bytes, 0600, {CONTROLLER}'s, unless it is there")
+    elif os.path.lexists(path):
+        print(f"+ {path} is there and stays")
+    elif (state / "kms/kms.sqlite").exists():
+        raise Refused(f"{path} is gone, and the protected tests in {state} open only with it: put it back from your backup of the custody "
+                      "volume. If it is lost, they are too: move that directory away, then install again")
+    else:
+        store_file(path, os.urandom(KEY_BYTES), pwd.getpwnam(CONTROLLER))
+        print(f"+ made {path}, {CONTROLLER}'s alone")
+
+
+def signer_holds_the_keys(custody: Path) -> bool:
+    """Whether the wrapping keys were given to the signer. One of them alone is a step that was cut off."""
+    try:
+        signer = pwd.getpwnam(SERVICES["signer"]).pw_uid
+    except KeyError:
+        return False
+    held = [os.path.lexists(custody / f) and os.lstat(custody / f).st_uid == signer for f in WRAPPING_KEYS.values()]
+    if any(held) and not all(held):
+        raise Refused("only one of the two wrapping keys is the signer's: run `wrapping-keys` again")
+    return all(held)
+
+
+def take_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
+    if do.dry:
+        print("[dry-run] as the runner's user: tools/data_protection_job.py update-keys, while the key files are still that user's\n"
+              f"[dry-run] give {' and '.join(WRAPPING_KEYS.values())} on the custody volume to asmh-signer, 0600\n"
+              f"[dry-run] name them in {ETC / 'zones.json'} (signer.key_files)")
+        return
+    doc = installed()
+    runner, signer = pwd.getpwuid(doc["runner_uid"]), pwd.getpwnam(SERVICES["signer"])
+    custody = Path(doc["signer"]["state"]).parent
+    files = {name: custody / f for name, f in WRAPPING_KEYS.items()}
+    fds = {}
+    try:
+        for name, path in files.items():
+            fds[name] = _key_file(path, (0, runner.pw_uid, signer.pw_uid))
+        if any(os.fstat(fd).st_uid == runner.pw_uid for fd in fds.values()):
+            config = a.config or f"{runner.pw_dir}/.config/asmh/data-protection.json"
+            do.run("runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
+                   doc["python"], "-I", "-B", SOURCE / "tools/data_protection_job.py", "update-keys", "--config", config)
+        for name, fd in fds.items():
+            os.fchmod(fd, 0o600)
+            os.fchown(fd, signer.pw_uid, signer.pw_gid)
+            if (os.lstat(files[name]).st_dev, os.lstat(files[name]).st_ino) != (os.fstat(fd).st_dev, os.fstat(fd).st_ino):
+                raise Refused(f"{files[name]} was replaced meanwhile: look at it, then run this again")
+    finally:
+        for fd in fds.values():
+            os.close(fd)
+    doc["signer"]["key_files"] = {name: str(p) for name, p in files.items()}
+    do.write(ETC / "zones.json", json.dumps(doc, indent=1) + "\n")
+    print(f"the wrapping keys are {signer.pw_name}'s alone; restart the services: {Path(__file__).name} start")
+
+
+def _key_file(path: Path, owners: tuple[int, ...]) -> int:
+    """An open file: the runner's user can write beside it, so what is looked at here is what is given away."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise Refused(f"{path}: {type(e).__name__}: is the volume open, and did tools/setup_data_protection.sh setup run?") from None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size != KEY_BYTES or st.st_uid not in owners or st.st_nlink != 1:
+        os.close(fd)
+        raise Refused(f"{path} is not a key file of {KEY_BYTES} bytes, of one name, and of the runner's user, root or the signer")
+    return fd
 
 
 def head() -> str:
@@ -407,7 +506,11 @@ def set_key(do: Steps) -> None:
 
 
 def store_key(path: Path, value: str, owner: pwd.struct_passwd) -> None:
-    """The directory is the broker's own, so nothing in it is trusted: the file is made new, never followed, and then moved into place."""
+    store_file(path, (value + "\n").encode(), owner)
+
+
+def store_file(path: Path, content: bytes, owner: pwd.struct_passwd) -> None:
+    """The directory is the service's own, so nothing in it is trusted: the file is made new, never followed, and then moved into place."""
     where = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         new = path.name + ".new"
@@ -416,9 +519,9 @@ def store_key(path: Path, value: str, owner: pwd.struct_passwd) -> None:
         except FileNotFoundError:
             pass
         fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=where)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "wb") as f:
             os.fchown(f.fileno(), owner.pw_uid, owner.pw_gid)
-            f.write(value + "\n")
+            f.write(content)
             f.flush()
             os.fsync(f.fileno())
         os.replace(new, path.name, src_dir_fd=where, dst_dir_fd=where)
@@ -429,9 +532,11 @@ def store_key(path: Path, value: str, owner: pwd.struct_passwd) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("install", "key", "start", "stop", "check"):
+    for name in ("install", "key", "wrapping-keys", "start", "stop", "check"):
         p = sub.add_parser(name)
         p.add_argument("--dry-run", action="store_true")
+        if name == "wrapping-keys":
+            p.add_argument("--config", help="the runner's data-protection file")
         if name == "install":
             p.add_argument("--runner", required=True, help="the user the GitHub runner works as")
             p.add_argument("--total-usd", type=float, required=True, help="the most the broker ever spends since its first install, over all trials")
@@ -449,6 +554,8 @@ def main(argv: list[str] | None = None) -> int:
             install(a, do)
         elif a.cmd == "key":
             set_key(do)
+        elif a.cmd == "wrapping-keys":
+            take_wrapping_keys(a, do)
         elif a.cmd == "check":
             return check(do)
         elif a.cmd == "start":
