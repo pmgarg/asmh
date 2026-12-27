@@ -214,3 +214,17 @@ def test_the_bundle_check_sees_every_file(tmp_path, name, ok):
         (b / name).write_text("package evil")
     r = subprocess.run(["sh", str(ROOT / "tools/check_bundle_digest.sh"), str(b)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert (r.returncode == 0) is ok, r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-09
+def test_a_ledger_entry_deleted_on_one_side_is_gone():
+    base = {"stories": {"S1": {"status": "IMPLEMENTED"}, "S2": {}}}
+    merged, problems = IC.merge_ledger(base, json.loads(json.dumps(base)), {"stories": {"S2": {}}}, lambda k: None, None)
+    assert merged == {"stories": {"S2": {}}} and problems == []
+
+
+@pytest.mark.parametrize("ours, theirs, base, status", [
+    ("CANDIDATE_READY", "NOT_STARTED", "NOT_STARTED", "CANDIDATE_READY"), ("CANDIDATE_READY", "NOT_STARTED", "IMPLEMENTED", "NOT_STARTED"),
+    ("CANDIDATE_READY", "IMPLEMENTED", "IN_PROGRESS", "IMPLEMENTED"), ("IN_PROGRESS", "IMPLEMENTED", "IMPLEMENTED", "IN_PROGRESS")])
+def test_the_status_is_that_of_the_side_that_changed_it(ours, theirs, base, status):
+    assert IC.merge_requirement({"status": ours}, {"status": theirs}, {"status": base})["status"] == status
