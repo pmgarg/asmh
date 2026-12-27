@@ -335,6 +335,24 @@ def test_the_stores_are_the_controllers_and_belong_to_one_task(lab, tmp_path):
         prepared(x)
 
 
+def test_a_store_the_agent_nested_deep_or_closed_goes_and_one_that_cannot_go_stops_nothing(lab, monkeypatch):
+    """V-YC-03 and avoid-list kind 7 at the experiments: shutil.rmtree ended in a RecursionError here, at every later step of the project."""
+    x = lab()
+    prepared(x)
+    nest = "import os\nos.mkdir('closed', 0)\nfor _ in range(1500):\n    os.mkdir('d')\n    os.chdir('d')\n"
+    run(x, call("write", path="bench.py", content=BENCH), shell("python3 bench.py"), call("write", path="nest.py", content=nest),
+        shell("python3 nest.py; ls"), submit(report(x)))
+    stores, real = x.f.cp.phase2_research.experiments, type(x.f.cp.phase2_research.experiments).destroy
+
+    def stuck(task):
+        raise PreconditionFailed("a link: not removed")
+    monkeypatch.setattr(stores, "destroy", stuck)
+    assert any("not destroyed yet: a link" in d for d in ended(x)) and spikes(x) == ["REPLAYED_CONSISTENT"]
+    monkeypatch.setattr(stores, "destroy", lambda task: real(stores, task))
+    ws = x.root / "scratch" / x.task
+    assert (ws / "d" / "d" / "d").is_dir() and any(d.endswith("destroyed") for d in x.f.step()) and not ws.exists()
+
+
 def test_a_dataset_that_is_not_the_approved_file_starts_no_experiment(lab, tmp_path):
     (tmp_path / "bad.txt").write_bytes(b"other")
     x = lab(datasets={DIGEST: tmp_path / "bad.txt"})

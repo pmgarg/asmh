@@ -63,6 +63,14 @@ class VerificationService:
                         ask("poll", job=number, stop=True, answer=None)
                     raise
 
+    def holdings(self) -> dict[str, Any]:
+        """What the service keeps of the project: {"items": [store, data class, scope, time, id], "keys": [scope]}; no content."""
+        return self.ask("holdings", project=self.project)
+
+    def end_scope(self, scope: str, days: int) -> dict[str, Any]:
+        """The service's receipt for the end of a retention scope whose period, by its own clock too, is over."""
+        return self.ask("end_scope", project=self.project, scope=scope, days=days)
+
     def store(self, *, operator: Callable[[str], bool] | None = None) -> "RemoteStore":
         return RemoteStore(self, operator)
 

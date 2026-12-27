@@ -523,13 +523,13 @@ def take_tree(image: Path, src: str, dest: Path) -> bool:
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        dump_tree(image, src, dest)
+        was = dump_tree(image, src, dest)
     except NoFolder:
         return False
     def open_up(p: Path) -> None:
         mode = p.lstat().st_mode
         if not stat.S_ISLNK(mode):
-            mine = stat.S_IMODE(mode)
+            mine = was.get(b"" if p == dest else os.fsencode(p.relative_to(dest)), stat.S_IMODE(mode))
             p.chmod(mine | (mine & 0o500) >> 3 | (mine & 0o500) >> 6 | (0o700 if stat.S_ISDIR(mode) else 0o600))
     open_up(dest)
     for at, folders, files in os.walk(dest):                 # topdown: a folder is opened before it is walked

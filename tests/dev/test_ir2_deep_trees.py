@@ -41,6 +41,10 @@ def test_a_folder_of_any_depth_is_removed_and_nothing_outside_it(tmp_path):
     assert workdirs.remove_tree(at) is True and not at.exists()
     assert (tmp_path / "keep/f").read_text() == "x"
     assert workdirs.remove_tree(at) is True                                                     # already gone
+    (at / "a" / "b" / "c").mkdir(parents=True)
+    for x in ("a/b/c", "a/b", "a"):
+        (at / x).chmod(0o500)                                                                   # closed against their own owner
+    assert workdirs.remove_tree(at) is True and not at.exists()
     (tmp_path / "l").symlink_to(tmp_path / "keep")
     assert workdirs.remove_tree(tmp_path / "l") is False and (tmp_path / "keep/f").exists()     # a link is not followed
 
@@ -87,7 +91,8 @@ def test_a_working_directory_is_released_however_deep_it_became():
     assert not os.path.lexists(d)
 
 
-@pytest.mark.parametrize("name", ["adapters/container/adapter.py", "core/workdirs.py", "evals/validity.py", "verify/product_loop.py",
+@pytest.mark.parametrize("name", ["adapters/container/adapter.py", "core/workdirs.py", "evals/validity.py", "security/agent_vm.py",
+                                  "sched/integration/controller.py", "verify/microvm.py", "verify/product_loop.py", "verify/product_vm.py",
                                   "verify/service.py", "verify/test_analysis.py"])
 def test_what_a_program_we_do_not_trust_wrote_into_is_removed_by_the_one_function_for_it(name):
     """These modules run a candidate on a folder and remove it: an rmtree that ignores errors still ends in a RecursionError."""

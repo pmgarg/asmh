@@ -57,6 +57,16 @@ def test_scenario_keeps_public_actions_only_and_is_tamper_evident():
         replay(bad, sim().act, job_inputs(SIM_MANIFEST))
 
 
+def test_a_remark_that_blocks_nothing_becomes_no_scenario_for_a_person_to_admit():
+    """V-ZE-06: "it shows only some records" is a remark, not a defect. As a scenario it kept a finished project waiting for an admission."""
+    from asmh.verify.phase2_product import Phase2Product
+    p2 = Phase2Product(None, CLOCK)
+    p2.suite = lambda _pid, kept=RegressionSuite(PROJECT, CLOCK): kept
+    t = sim_ticket("NO_PERSIST")
+    assert p2.propose(PROJECT, [{**t, "mandatory": False}]) == [] and not p2.suite(PROJECT).entries
+    assert p2.propose(PROJECT, [t]) == ["RT-ses-1"] and p2.propose(PROJECT, [t]) == []
+
+
 def test_unreplayable_classes_and_empty_reproductions_are_refused():
     with pytest.raises(ValidationError):
         scenario_from_ticket({"class": "PACKAGING_DIFFERENCE", "where": "x", "reproduction": [], "regression_test": "RT-1"})

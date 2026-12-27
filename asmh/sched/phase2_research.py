@@ -551,9 +551,14 @@ class ResearchPlane:
             done.append(f"spike {p.entity_id} {st}")
         if self.experiments is not None:
             for t in self._research_tasks(project_id):
-                if t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in waiting \
-                        and self._sandbox_gone(t.data.get("current_run_id")) and self.experiments.destroy(t.entity_id):
-                    done.append(f"experiment stores of {t.entity_id} destroyed")
+                if not (t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in waiting
+                        and self._sandbox_gone(t.data.get("current_run_id"))):
+                    continue
+                try:
+                    if self.experiments.destroy(t.entity_id):
+                        done.append(f"experiment stores of {t.entity_id} destroyed")
+                except PreconditionFailed as e:           # one store that cannot be removed stops neither the others nor the project
+                    done.append(f"experiment stores of {t.entity_id} not destroyed yet: {e}")
         return done
 
     def _sandbox_gone(self, run_id: Any) -> bool:

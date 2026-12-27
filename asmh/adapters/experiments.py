@@ -258,7 +258,7 @@ class ExperimentWorkspaces:
             metrics, problem = self._metrics(clone)
             return {**out, "metrics": metrics, "problem": problem}
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            workdirs.remove_tree(work)
 
     @staticmethod
     def _clone(source: Path, commit: str, clone: Path) -> str | None:
@@ -357,8 +357,8 @@ class ExperimentWorkspaces:
         for p in (store_paths(self.root, task_id)["scratch_workspace"], self.root / INPUTS / task_id):
             if p.is_symlink():
                 raise PreconditionFailed(f"{p} is a link: not removed")
-            if p.exists():
-                shutil.rmtree(p)
+            if p.exists() and not workdirs.remove_tree(p):          # the agent may have closed or nested its folders
+                raise PreconditionFailed(f"{p} cannot be removed completely")
 
 
 __all__ = ["ExperimentWorkspaces", "INPUTS", "METRICS_FILE", "MOUNTS", "PROFILE", "RECORD", "SCRATCH", "WORKDIR",

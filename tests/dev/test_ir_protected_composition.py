@@ -96,6 +96,21 @@ def _close(*zoned):
         z.close()
 
 
+def _the_daily_job_signs_a_deletion_proof():
+    """As tools/data_protection_job.py asks for it, for the project of a trial that waits (owner choice G)."""
+    from asmh.security import zones
+    from asmh.security.privacy import DELETION_PREDICATE, STATEMENT_TYPE
+    from tools import data_protection_job as J
+    session = zones.ServiceSession("signer", {"project": None, "lifecycle": sorted({OPS, PRJ})}, doc=zones.deployment(zones.DEPLOYMENT))
+    try:
+        statement = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE,
+                     "predicate": {"proof_id": "evd_1", "project_id": PRJ, "reason": "RETENTION", "at": "2026-12-27T00:00:00Z", "records": []},
+                     "subject": [{"name": "evd_1", "digest": {"sha256": "0" * 64}}]}
+        assert J._session_client(zones, session).sign(PC.LIFECYCLE, json.dumps(statement).encode(), "application/vnd.in-toto+json")["signatures"]
+    finally:
+        session.close()
+
+
 @pytest.fixture
 def made(services, monkeypatch):
     """One record signed for a run that the service holds as its own; the run itself is tests/dev/test_controller_service.py's."""
@@ -146,6 +161,11 @@ def test_the_controller_signs_for_its_project_only_and_counts(services, made, pr
     zone, controller = _again(**mine_only)                                # the next generation
     assert _signed(controller.report()) == (1, 1, 0) and zone.verifier.verify_evidence(env).record == mine
     _close(zone, controller)
+    _the_daily_job_signs_a_deletion_proof()                               # V-ZC-03: no evidence, so the waiting trial stays acceptable
+    zone, controller = _again(**mine_only)
+    assert _signed(controller.report()) == (1, 1, 0)
+    assert sum(n for by in controller.report()["signed"].values() for who, n in by.items() if who.startswith(PC.LIFECYCLE)) == 1
+    _close(zone, controller)
     other = _again()                                                      # another program, between two generations
     made(other[1])
     _close(*other)
@@ -190,7 +210,7 @@ def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothi
     _close(*later)
 
 
-def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(services, tmp_path):
+def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(services, tmp_path, monkeypatch):
     """V-XA-02, 07: over all generations; and what another program spent on the reservation never goes away."""
     from asmh.security import gateway as G
     from tests.dev.test_zones import Account, Provider, _answer, _body
@@ -232,6 +252,13 @@ def test_a_broker_that_starts_again_and_a_late_answer_leave_the_books_agreeing(s
         got = b.report(booked)
         assert not got["agrees"] and got["not_by_this_trial_usd"] == pytest.approx(0.003) and got["spent_usd"] == pytest.approx(0.009), got
         assert b.mine.ids[:2] == mine.mine.ids
+        for tiny in (2.8e-05, 0.0):                                       # V-ZC-04: no rounding hides a foreign call, whatever it cost
+            spent = {"calls": 0, "spent_by_session": {**dict.fromkeys(b.mine.ids, 0.0), b.mine.ids[0]: 0.009, "another": tiny}}
+            monkeypatch.setattr(b, "status", lambda spent=spent: spent)
+            got = b.report({**booked, "calls": 1000})
+            assert not got["agrees"] and got["foreign_sessions"] == ["another"], got
+            del spent["spent_by_session"]["another"]
+            assert b.report({**booked, "calls": 1000})["agrees"]
     finally:
         b.close()
         service.close()

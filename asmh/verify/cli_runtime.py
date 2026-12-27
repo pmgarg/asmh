@@ -127,7 +127,7 @@ def _written(p: Path) -> tuple[bytes, bool]:
 
 def _drop(p: Path) -> None:
     if p.is_dir() and not p.is_symlink():
-        shutil.rmtree(p, ignore_errors=True)
+        workdirs.remove_tree(p)
     else:
         p.unlink(missing_ok=True)
 
