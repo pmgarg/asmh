@@ -9,12 +9,13 @@ development keys), or no register on the governance ref refuses the run before a
 """
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
+from tests.dev import protected_ref
+from tests.dev.protected_ref import GOVERNANCE_REF
+
 ROOT = Path(__file__).resolve().parents[2]
-GOVERNANCE_REF = "governance/phase1-controls"
 REGISTER_PATH = "governance/policies/policy-signers.json"
 
 
@@ -22,18 +23,16 @@ class OwnerPolicyRefused(RuntimeError):
     pass
 
 
-def protected_register(root: Path = ROOT, path: str = REGISTER_PATH) -> bytes:
+def protected_register(root: Path = ROOT, path: str = REGISTER_PATH, *, patient: bool = True) -> bytes:
     """The policy signers' register (or the owner's file at `path`) as on the protected governance ref (fetched read-only, like the paid workflow's
-    ledger and reviewer register): the checkout's own copy is whatever branch was dispatched and is never read."""
-    ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
-    fetch = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
-                            f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, text=True)
-    if fetch.returncode != 0:
-        raise OwnerPolicyRefused(f"the protected governance ref could not be fetched: {fetch.stderr.strip()[-300:]}")
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
-    if show.returncode != 0 or not show.stdout.strip():
+    ledger and reviewer register): the checkout's own copy is whatever branch was dispatched and is never read. `patient` False: a caller that holds the plane's lock (V-SCC-03)."""
+    try:
+        raw = protected_ref.read(path, root, patient=patient)
+    except protected_ref.RefUnreadable as exc:
+        raise OwnerPolicyRefused(str(exc)) from None
+    if raw is None:
         raise OwnerPolicyRefused(f"no owner's register at {GOVERNANCE_REF}:{path}")
-    return show.stdout
+    return raw
 
 
 def owner_signed_policy(*, bundle: Path | None = None, register: bytes | None = None,

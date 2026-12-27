@@ -73,10 +73,15 @@ def sandbox_flags(*, network: str, workspace: Path | None, workspace_mode: str, 
 
 
 def run_once(image: str, argv: Sequence[str], flags: Sequence[str], timeout: float) -> tuple[int, str]:
+    name = f"asmh-once-{os.urandom(6).hex()}"
     try:
-        r = _run(["run", "--rm", *flags, image, *argv], timeout=timeout)
+        r = _run(["run", "--rm", "--name", name, *flags, image, *argv], timeout=timeout)
     except subprocess.TimeoutExpired:
+        remove(name)
         return 124, "timeout"
+    except BaseException:                   # its client is gone, the container is not (CORE-02)
+        remove(name)
+        raise
     return r.returncode, r.stdout + r.stderr
 
 
