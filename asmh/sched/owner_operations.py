@@ -43,6 +43,7 @@ its own budget stopped goes on with a higher one, within what the project's budg
 REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason}`` (CR-0083): the next version of an approved
 requirement is created and submitted; an owner who is another person reviews and approves it like every other requirement, and only
 then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
+``questions.json`` lists the changes that go no further without it (``changes``).
 
 QA_REPLACEMENT / ``approve``, target ``{signed, reason}`` (CR-0091, FR-POL-06): a QA manifest that changes or drops an earlier obligation
 is registered only when another person than its author approved that. The register states who holds the owner's key (``person``).
@@ -232,8 +233,9 @@ class OwnerOperations:
 
     def _show_questions(self, project_id: str, d: Path) -> None:
         """What waits for an owner operation, for the owner's signing round: the agents' open questions, and the defect tickets a
-        passing session left open (VER-04). Nothing waits and no file: nothing to write."""
+        passing session left open (VER-04), and the changes of requirements that wait for an owner's withdrawal (V-WAA-01). Nothing waits and no file: nothing to write."""
         from asmh.evals.api import write_text_atomic
+        from asmh.req.api import pending_owner_changes
         port = getattr(self.cp, "requirements", None)
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
@@ -241,7 +243,7 @@ class OwnerOperations:
         raises = getattr(self.cp, "budget_raises", None)
         asks = {"tickets": tickets, "replacements": pv.waiting_replacements(project_id) if pv is not None else [], "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
-                "risks": self.cp.risk_register(project_id).needs()}
+                "risks": self.cp.risk_register(project_id).needs(), "changes": pending_owner_changes(port, project_id) if port is not None else []}
         asks = {k: v for k, v in asks.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
