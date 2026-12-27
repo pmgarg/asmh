@@ -766,3 +766,27 @@ def test_one_repository_test_that_never_ends_does_not_cost_the_others(tmp_path, 
     judged, leave = V._judged_from_outside(task, ws, ("test_a.py", "test_b.py"))
     assert {t.split("::")[-1] for t in judged} >= {"test_1", "test_4", "test_5", "test_7"}
     assert {t.split("::")[-1] for t in leave} == {"test_2_waits_for_itself", "test_6_the_candidate_never_answers"}
+
+
+@needs_grader
+def test_a_slow_machine_judges_the_same_tests_and_one_that_cannot_says_so_before_money_is_spent(tmp_path, monkeypatch):
+    """V-UC-04: a run of the controller's own trees that reached the limit of one run counted as "this repository has no test to judge"."""
+    from concurrent.futures import ThreadPoolExecutor
+    task = _probe_task(tmp_path, brownfield=False)[0]
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "m.py").write_text("import time\ndef f():\n    time.sleep(1.5)\n    return 1\n")
+    (ws / "test_a.py").write_text("import m\n" + "".join(f"def test_{n}(): assert m.f() == 1\n" for n in range(4)))      # six seconds in all
+    monkeypatch.setattr(V, "apply_solution", lambda *a: None)
+    monkeypatch.setattr(V, "run_limit", lambda t: 4)
+    monkeypatch.setattr(V, "task_digest", lambda t: "slow-probe")
+    runs, real = [], V._repo_tests
+    monkeypatch.setattr(V, "_repo_tests", lambda *a, **k: runs.append(1) or real(*a, **k))
+    with ThreadPoolExecutor(2) as pool:                                    # two trials at once measure once
+        got = [f.result() for f in [pool.submit(V.run_repo_tests, ws, task, ws, ["test_a.py"]) for _ in range(2)]]
+    assert got == [{"judged": 4, "passed": 4}] * 2 and len(runs) == 4 + 2
+    monkeypatch.setattr(V, "task_digest", lambda t: "too-slow-probe")
+    monkeypatch.setattr(V, "REPO_TEST_SLACK", 1)
+    with pytest.raises(V.GraderUnavailable, match="did not end in 4 s"):
+        V._judged_from_outside(task, ws, ("test_a.py",))
+    assert ("too-slow-probe", ("test_a.py",)) not in V._JUDGED
