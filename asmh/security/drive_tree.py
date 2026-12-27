@@ -85,6 +85,16 @@ def listing(image: Path, path: str = "/") -> dict[bytes, tuple[str, int]]:
     return out
 
 
+class MadeOfHoles(ValidationError):
+    """The drive's files claim more than the drive can hold: they are made of holes, the doing of what ran there, and a copy would fill
+    the host's disk."""
+
+
+def size_problem(image: Path, tree: dict[bytes, tuple[str, int]]) -> str:
+    size = Path(image).stat().st_size
+    return f"files larger than the {size >> 20} MB of its drive" if sum(n for _kind, n in tree.values()) > size else ""
+
+
 def _on_host(root: Path) -> dict[bytes, tuple[str, int]]:
     out: dict[bytes, tuple[str, int]] = {}
 
@@ -122,6 +132,8 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
     if re.search(r'[\s"\\<>]', f"{path}{dest}"):
         raise ValidationError("the drive's folder and the destination are the caller's own plain paths")
     want = listing(image, path)
+    if problem := size_problem(image, want):
+        raise MadeOfHoles(f"{path} holds {problem}")
     dest.mkdir()
     name = path.rstrip("/").rsplit("/", 1)[-1]
     _debugfs(image, f"rdump {path} {dest}")
@@ -141,4 +153,4 @@ def dump_tree(image: Path, path: str, dest: Path) -> None:
                               f"for example {wrong[0].decode('utf-8', 'replace')[:120]!r}")
 
 
-__all__ = ["NoFolder", "dump_tree", "listing", "move"]
+__all__ = ["MadeOfHoles", "NoFolder", "dump_tree", "listing", "move", "size_problem"]

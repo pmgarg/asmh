@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.security.drive_tree import dump_tree, move
+from asmh.security.drive_tree import MadeOfHoles, dump_tree, move
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw
 
 KIND = "microvm"
@@ -368,6 +368,7 @@ class _Vm:
     exit_code: int | None = None
     output: str = ""
     error: str | None = None
+    not_kept: str | None = None       # why the workspace of a run that ended in order was left on its drive: the run's own doing
     relays: list[socket.socket] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
     removed: threading.Event = field(default_factory=threading.Event)
@@ -651,7 +652,8 @@ class MicrovmRuntime:
     def status(self, name: str) -> dict[str, Any] | None:
         with self._lock:
             vm = self._vms.get(name)
-        return None if vm is None else {"state": vm.state, "exit_code": vm.exit_code, "error": vm.error}
+        return None if vm is None else {"state": vm.state, "exit_code": vm.exit_code, "error": vm.error,
+                                       **({"not_kept": vm.not_kept} if vm.not_kept else {})}
 
     # ---- boot and harvest
     def _boot(self, name: str, image: str, argv: Sequence[str], spec: RunSpec) -> _Vm:
@@ -793,10 +795,15 @@ class MicrovmRuntime:
             if vm.error is None:
                 for x in drives:
                     if x["kind"] == "dir" and not x["read_only"]:
-                        _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
+                        try:
+                            _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
+                        except MadeOfHoles as e:
+                            vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
                 self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))
                 written = True
+            if vm.not_kept is not None:                  # it ended in order, and whoever waits for its work gets an error, never the old files
+                vm.error = f"the run's workspace was not taken over: {vm.not_kept}"
             vm.state = "done" if vm.error is None else "failed"
         except Exception as e:  # noqa: BLE001 - a harvest failure must end the run as failed, never as success
             vm.error, vm.state = f"harvest failed: {e!r}", "failed"
@@ -814,7 +821,7 @@ class MicrovmRuntime:
     def _final(self, vm: _Vm, rec: dict[str, Any], status: str) -> None:
         final = {**rec, "status": status, "exited_at": _now(), "exit_code": vm.exit_code,
                  "firecracker_exit": vm.proc.returncode if vm.proc is not None else None,
-                 **({"error": vm.error} if vm.error else {})}
+                 **({"error": vm.error} if vm.error else {}), **({"workspace_not_kept": vm.not_kept} if vm.not_kept else {})}
         last: Exception | None = None
         for attempt in range(5):                      # a concurrent writer can move the version: re-read, retry
             try:

@@ -27,7 +27,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, named_in, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
 
@@ -616,7 +616,7 @@ class RuntimeManifestRegistry:
             if not (approved or REPLACEMENT_ROLES & self._roles(decided_by)) or not str(reason or "").strip():
                 E.append(f"FR-VR-36 (K08): replacing obligations {sorted(used)} needs a decision by a human with the QA or owner role, "
                          "with a reason")
-            elif not approved and _who(decided_by) in authors | self._wrote_replacements(m, used):
+            elif not approved and named_in(_who(decided_by), authors | self._wrote_replacements(m, used)):
                 E.append(f"FR-POL-06 (CR-0091): {decided_by['id']} wrote the replacement of {sorted(used)}: its author never approves it; "
                          "an owner or a QA reviewer who did not write it does")
             else:
@@ -882,7 +882,7 @@ class RuntimeManifestRegistry:
         said = f"the ACTIVE runtime manifest v{ma.version} replaces {list(d['replaced'])}, and "
         att, got = extra.get("attestation"), extra.get("replacement_approval")
         if not isinstance(att, Mapping):
-            return [said + "its author approved that"] if _who(d["by"]) in self._wrote_replacements(ma.manifest, d["replaced"]) else []
+            return [said + "its author approved that"] if named_in(_who(d["by"]), self._wrote_replacements(ma.manifest, d["replaced"])) else []
         if signers is None or not isinstance(got, Mapping) or got.get("signed_manifest") != att.get("body_digest"):
             return [said + "no independent person approved that"]
         wrote = signers.active(att["qa"]["id"], att.get("key_id"))

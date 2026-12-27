@@ -14,6 +14,7 @@ reboots, which ends Firecracker. The spec comes from the read-only spec drive (v
 """
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -85,6 +86,17 @@ def bridge(path, port, uid, gid):
     threading.Thread(target=loop, daemon=True).start()
 
 
+def ended(p):
+    """How the run's command ended. One that its own children stopped (``kill -STOP``) would never end: it is over, by that signal."""
+    while True:
+        _, status = os.waitpid(p.pid, os.WUNTRACED)
+        if os.WIFSTOPPED(status):
+            os.kill(p.pid, signal.SIGKILL)
+            os.waitpid(p.pid, 0)
+            return -os.WSTOPSIG(status)
+        return os.waitstatus_to_exitcode(status)
+
+
 def main():
     os.makedirs("/proc", exist_ok=True)
     sh("mount", "-t", "proc", "proc", "/proc")
@@ -118,8 +130,8 @@ def main():
         os.setgid(gid)
         os.setuid(uid)
     try:
-        code = subprocess.run(spec["argv"], cwd=spec["workdir"], env=env, stdout=out, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, preexec_fn=drop).returncode
+        code = ended(subprocess.Popen(spec["argv"], cwd=spec["workdir"], env=env, stdout=out, stderr=subprocess.STDOUT,
+                                      stdin=subprocess.DEVNULL, preexec_fn=drop))
     except OSError as e:
         out.write(f"asmh-agent-init: cannot run {spec['argv'][:1]}: {e}\n".encode())
         code = 127
