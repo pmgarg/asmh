@@ -144,6 +144,10 @@ def run(out: Path) -> dict:
 
         def verifier():
             return EvidenceVerifier(trust, SignerKeyRegister.from_records(records()))
+
+        def opened(envelope):
+            v = verifier()
+            return v._open(envelope, v.keys.snapshot())
         cdir, ldir = Path(ready["clients"][CTRL]), Path(ready["clients"][LIFE])
         kw = {"ca_pem": cdir / "ca.pem", "server_name": ready["server_name"]}
         live = {"addr": tuple(ready["address"])}
@@ -170,7 +174,7 @@ def run(out: Path) -> dict:
                          "predicateType": "urn:asmh:predicate:verification-evidence:v1",
                          "predicate": evidence(PRJ_A, 2)}, sort_keys=True, separators=(",", ":")).encode()
         env_sock = sign_via_socket(ready["socket"], st, PAYLOAD_TYPE, extra={"project_id": PRJ_A})
-        v = verifier()._open(env_sock)
+        v = opened(env_sock)
         cell("socket_peer_uid_signs_and_verifies", v[2] == PRJ_A, v[2])
         eb = path(PRJ_B)[0].produce(evidence(PRJ_B, 3))
         store(PRJ_B).append_evidence(eb)
@@ -241,7 +245,7 @@ def run(out: Path) -> dict:
         old_priv = state / "keys" / PRJ_A / CTRL / f"v{old['version']}" / "cosign.key"
         cell("rotation_keeps_history_and_destroys_old_private_key",
              new["version"] == old["version"] + 1 and new["keyid"] != old["keyid"] and not old_priv.exists()
-             and e2["signatures"][0]["keyid"] == new["keyid"] and verifier()._open(e1)[0],
+             and e2["signatures"][0]["keyid"] == new["keyid"] and opened(e1)[0],
              {"old": old["keyid"], "new": new["keyid"], "old_private_exists": old_priv.exists()})
 
         # 5. revocation of the old version (compromise): its signatures stop verifying, the new key's do not

@@ -6,12 +6,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import socket
 import ssl
 import struct
 import subprocess
 import time
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +26,7 @@ from asmh.security import signer_server as S
 from asmh.verify.api import CONTROLLER
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
 from tests.dev import acceptance_run as A
+from tests.dev import protected_ref as R
 from tests.dev import test_cp33_heldout_approval as HT
 from tests.dev import test_cp33_independent_qa as T
 from tests.dev.test_cp33_heldout_approval import w as suite_world  # noqa: F401 - a fixture
@@ -58,7 +61,7 @@ def ref(tmp_path, monkeypatch):
         git(origin, "commit", "-qm", "x")
         git(origin, "branch", "-f", A.GOVERNANCE_REF)
     put(json.dumps({"entries": T.register().entries}).encode())
-    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    monkeypatch.setattr(R, "PAUSES_S", (0, 0))
     return SimpleNamespace(here=here, put=put, broken=lambda yes: git(here, "remote", "set-url", "origin",
                                                                       str(tmp_path / "gone") if yes else str(origin)))
 
@@ -71,22 +74,92 @@ def test_a_protected_file_is_read_now_or_not_at_all(ref, monkeypatch):
         with pytest.raises(kind, match="could not be fetched"):
             read()
     ref.broken(False)
-    real, seen = A.subprocess.run, []
+    real, seen = R._git, []
 
-    def once(argv, **kw):
-        seen.append(argv)
-        assert kw.get("timeout") and kw.get("stdin") == subprocess.DEVNULL
-        if len(seen) == 1:
-            raise subprocess.TimeoutExpired(argv, kw["timeout"])
-        return real(argv, **kw)
-    monkeypatch.setattr(A.subprocess, "run", once)
+    def once(root, *args):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 255, b"", b"lost") if len(seen) == 1 else real(root, *args)
+    monkeypatch.setattr(R, "_git", once)
     assert json.loads(read())["entries"]                                  # one lost fetch is tried again
+
+
+def hang(ref, tmp_path, seconds):
+    """origin answers a fetch only after `seconds`, or when the returned file is gone."""
+    gate, pack = tmp_path / "gate", tmp_path / "slow-upload-pack"
+    gate.write_text("")
+    pack.write_text(f"#!/bin/sh\ni=0\nwhile [ -e {gate} ] && [ $i -lt {seconds * 20} ]; do sleep 0.05; i=$((i+1)); done\nexec git-upload-pack \"$@\"\n")
+    pack.chmod(0o755)
+    subprocess.run(["git", "-C", str(ref.here), "config", "remote.origin.uploadpack", str(pack)], check=True)
+    return gate
+
+
+def test_a_hanging_fetch_never_holds_the_planes_lock_for_long(ref, tmp_path, monkeypatch):
+    """V-SCC-01, V-SCC-03: a read inside a turn waits three seconds in all, however many reads the turns make meanwhile; the fetch goes
+    on beside them and its answer is used once. A register changed after that fetch began is not missed by the read after it."""
+    from tests.dev import kvm_real_model_trial as K
+    from tests.dev import owner_policy as OP
+    monkeypatch.setattr(R, "TURN_WAIT_S", 1.0)
+    gate = hang(ref, tmp_path, 60)
+    turn = lambda: A.protected_file(A.QA_SIGNERS_PATH, ref.here, patient=False)  # noqa: E731
+    t0 = time.monotonic()
+    for _ in range(5):
+        with pytest.raises(A.ProtectedRefUnavailable, match="still being fetched"):
+            turn()
+    with pytest.raises(OP.OwnerPolicyRefused, match="still being fetched"):
+        OP.protected_register(ref.here, A.QA_SIGNERS_PATH, patient=False)
+    assert time.monotonic() - t0 < 2.5, "six reads share one wait"
+    gate.unlink()
+    until = time.monotonic() + 20
+    while not (f := R._left[str(ref.here.resolve())]).done.is_set() and time.monotonic() < until:
+        time.sleep(0.02)
+    assert f.commit and json.loads(turn())["entries"]                     # the fetch it gave up on ended well
+    ref.put(json.dumps({"entries": []}).encode())
+    assert json.loads(turn())["entries"] == []                            # every other read is a fetch of its own
+    assert K.owner_trust.__kwdefaults__ == {"patient": False}             # the owner's operations are read inside a turn too
+
+
+def test_an_old_or_failed_fetch_is_never_the_answer(ref, tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "TURN_WAIT_S", 0.3)
+    turn = lambda: A.protected_file(A.QA_SIGNERS_PATH, ref.here, patient=False)  # noqa: E731
+    gate = hang(ref, tmp_path, 60)
+    with pytest.raises(A.ProtectedRefUnavailable):
+        turn()
+    gate.unlink()
+    assert R._left[str(ref.here.resolve())].done.wait(20)
+    ref.put(json.dumps({"entries": []}).encode())
+    monkeypatch.setattr(R, "TURN_WAIT_S", 20)
+    monkeypatch.setattr(R, "LEFT_OVER_S", 0.0)
+    assert json.loads(turn())["entries"] == []                            # too old: fetched again
+
+
+def test_a_stopped_fetch_leaves_the_checkout_usable(ref, tmp_path, monkeypatch):
+    """V-SCC-02: SIGKILL inside a shallow fetch left .git/shallow.lock, and every later fetch failed."""
+    assert A.protected_file(A.QA_SIGNERS_PATH, ref.here)
+    ref.put(json.dumps({"entries": []}).encode())
+    bin_, git = tmp_path / "bin", shutil.which("git")                     # stalls while the pack is indexed, the lock already taken
+    bin_.mkdir()
+    stall = tmp_path / "stall"
+    stall.write_text("")
+    exec_path = subprocess.run([git, "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
+    for f in Path(exec_path).iterdir():
+        (bin_ / f.name).symlink_to(f)
+    (bin_ / "git").unlink(missing_ok=True)
+    (bin_ / "git").write_text(f"#!/bin/sh\ncase \"$*\" in *index-pack*|*unpack-objects*) [ -e {stall} ] && sleep 30;; esac\nexec {git} \"$@\"\n")
+    (bin_ / "git").chmod(0o755)
+    monkeypatch.setattr(R, "FETCH_TIMEOUT_S", 1.5)
+    monkeypatch.setenv("GIT_EXEC_PATH", str(bin_))
+    with pytest.raises(A.ProtectedRefUnavailable, match="no answer in time"):
+        A.protected_file(A.QA_SIGNERS_PATH, ref.here)
+    monkeypatch.delenv("GIT_EXEC_PATH")
+    stall.unlink()
+    assert not list((ref.here / ".git").glob("*.lock"))
+    assert json.loads(A.protected_file(A.QA_SIGNERS_PATH, ref.here))["entries"] == []
 
 
 def signers_of(ref, monkeypatch, tmp_path):
     """The reader a dispatched run composes (acceptance_for), over ``ref``."""
     real = A.protected_file
-    monkeypatch.setattr(A, "protected_file", lambda p: real(p, ref.here))
+    monkeypatch.setattr(A, "protected_file", lambda p, **kw: real(p, ref.here, **kw))
     monkeypatch.setenv("ASMH_ACCEPTANCE_DIR", str(tmp_path))
     f = T.write_zip(tmp_path / "s.zip")
     row = {"name": "s", "file": "s.zip", "sha256": Q.load_suite(f)["file_sha256"], "reservations": ["r"]}

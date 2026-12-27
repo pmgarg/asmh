@@ -3,7 +3,7 @@ signing path"; re-review CP16-05: project-scoped keys; S1.5.6, FR-RL-05, NFR-SE-
 services.signer and services.kms).
 
   python -m asmh.security.signer_deploy serve --state DIR --trust-policy FILE [--host 127.0.0.1] [--port 0]
-         [--peer UID=IDENTITY@PROJECT[,PROJECT] ...] [--client IDENTITY@PROJECT[,PROJECT] ...]
+         [--peer UID=IDENTITY@PROJECT[,PROJECT] ...] [--client IDENTITY@PROJECT[,PROJECT] ...] [--until-stdin-closes]
   python -m asmh.security.signer_deploy rotate --state DIR --project P --identity I
   python -m asmh.security.signer_deploy revoke-key --state DIR --project P --identity I --version N --reason TEXT
   python -m asmh.security.signer_deploy retire-project --state DIR --project P
@@ -27,7 +27,8 @@ One long-running process is the signer zone:
 * **Unix socket.** `--state/sock/signer.sock`, in a 0700 directory.
 * **Readiness.** Once both endpoints listen, it writes `--state/ready.json`: address, socket path, the key register,
   the CA certificate digest and the pid. It serves until SIGTERM or SIGINT, and every signature (with its project)
-  is logged to `--state/signature-log.jsonl`.
+  is logged to `--state/signature-log.jsonl`. With `--until-stdin-closes` it also ends when its standard input closes: a
+  service that starts the zone for itself holds the other end, so the zone never outlives it, not even when it is killed.
 
 Never in this process: an owner, security-approver, QA or reviewer key (those are human keys held by people). Only the
 service identities of trust-zones.yaml `services.signer.accepts_identities` have keys here.
@@ -148,6 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=0)
     s.add_argument("--peer", action="append", default=[], help="UID=IDENTITY@PROJECT[,PROJECT] for the Unix socket")
     s.add_argument("--client", action="append", default=[], help="IDENTITY@PROJECT[,PROJECT]: an mTLS client cert")
+    s.add_argument("--until-stdin-closes", action="store_true", help="end when standard input closes (the starter ended)")
     r = sub.add_parser("rotate")
     r.add_argument("--state", type=Path, required=True)
     r.add_argument("--project", required=True)
@@ -180,6 +182,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
+    if a.until_stdin_closes:
+        def watch() -> None:
+            while os.read(0, 4096):
+                pass
+            stop.set()
+        threading.Thread(target=watch, name="starter", daemon=True).start()
     print(json.dumps({"ready": str(a.state / "ready.json"), "address": dep.ready["address"]}), flush=True)
     stop.wait()
     dep.close()

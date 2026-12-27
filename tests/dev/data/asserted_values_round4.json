@@ -48,6 +48,14 @@
     "when": "a user runs python tool.py 100",
     "then": "it prints \"212.0\" and exits with code 0"
    }
+  },
+  "POOL": {
+   "text": {
+    "given": "the service runs",
+    "when": "a client sends POST /bookings with an end before its start",
+    "then": "the answer has status 422"
+   },
+   "operation": "POST /bookings"
   }
  },
  "cases": [
@@ -1322,6 +1330,90 @@
    "criterion": "CLI",
    "accept": true,
    "test": "def run(*args):\n    p = subprocess.run([sys.executable, 'tool.py', *args], capture_output=True, text=True)\n    return p.returncode, p.stdout\ndef test_cli():\n    rc, out = run('100')\n    assert not rc\n    assert '212.0' in out.split()\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: thread fn append",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    ts=[threading.Thread(target=go) for _ in range(3)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    assert out==[422]*3\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: thread fn append, args",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go(b, acc):\n        acc.append(post(b))\n    ts=[threading.Thread(target=go,args=(BAD,out)) for _ in range(3)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    assert out==[422,422,422]\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: thread fn slot",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[None]*3\n    def go(i):\n        out[i]=post(BAD)\n    ts=[threading.Thread(target=go,args=(i,)) for i in range(3)]\n    [t.start() for t in ts]; [t.join() for t in ts]\n    assert all(s==422 for s in out)\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: thread dict slot",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out={}\n    def go():\n        out[\"s\"]=post(BAD)\n    t=threading.Thread(target=go); t.start(); t.join()\n    assert out[\"s\"]==422\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: pool map",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\nfrom concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor(3) as ex:\n        out=list(ex.map(lambda _: post(BAD), range(3)))\n    assert out==[422]*3\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: pool submit",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\nfrom concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor(3) as ex:\n        fs=[ex.submit(post,BAD) for _ in range(3)]\n        assert [f.result() for f in fs]==[422]*3\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: called fn append",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    go(); go()\n    assert out==[422,422]\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: all over thread list",
+   "accept": false,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    ts=[threading.Thread(target=go) for _ in range(3)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    assert all(s==422 for s in out)\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: all over thread list, length",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    ts=[threading.Thread(target=go) for _ in range(3)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    assert len(out)==3\n    assert all(s==422 for s in out)\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: nonlocal",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    got=None\n    def go():\n        nonlocal got\n        got=post(BAD)\n    t=threading.Thread(target=go); t.start(); t.join()\n    assert got==422\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: module helper with list",
+   "accept": true,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef go(b, acc, i):\n    acc[i]=post(b)\ndef test_a():\n    acc=[None, None]\n    ts=[threading.Thread(target=go,args=(BAD,acc,i)) for i in range(2)]\n    [t.start() for t in ts]; [t.join() for t in ts]\n    for s in acc:\n        assert s==422\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: or-constant",
+   "accept": false,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    t=threading.Thread(target=go); t.start(); t.join()\n    assert out or [422]==[422]\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: thread 200",
+   "accept": false,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        out.append(post(BAD))\n    ts=[threading.Thread(target=go) for _ in range(3)]\n    for t in ts: t.start()\n    for t in ts: t.join()\n    assert len(out)==3\n"
+  },
+  {
+   "criterion": "POOL",
+   "what": "threads: constant list",
+   "accept": false,
+   "test": "import os, threading, urllib.request, urllib.error, json\nB=os.environ[\"ASMH_TARGET\"]\ndef post(b):\n    r=urllib.request.Request(B+\"/bookings\",data=json.dumps(b).encode(),method=\"POST\",headers={\"Content-Type\":\"application/json\"})\n    try:\n        with urllib.request.urlopen(r,timeout=5) as a: return a.status\n    except urllib.error.HTTPError as e: return e.code\nBAD={\"start\":\"2027-01-02\",\"end\":\"2027-01-01\"}\ndef test_a():\n    out=[]\n    def go():\n        post(BAD); out.append(422)\n    t=threading.Thread(target=go); t.start(); t.join()\n    assert out==[422]\n"
   }
  ]
 }
