@@ -14,12 +14,14 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from asmh.evals.arm_isolation import MicrovmSessionIsolation
 from asmh.evals.arm_mechanisms import StandaloneAgent
 from asmh.evals.arm_runner import MICROVM_SESSION_GAP
 from asmh.security.api import IsolationRecorder, MicrovmRuntime
 from tests.dev.cp21_arms_world import GOOD, World, from_steps, tool, write
-from tests.dev.test_arm_session_isolation import IMAGE, outputs
+from tests.dev.test_arm_session_isolation import IMAGE, PKILL, outputs
 
 
 def test_a_session_runs_wholly_inside_its_own_microvm_and_is_graded(policy_trust, policy_keys, tmp_path):
@@ -43,6 +45,26 @@ def test_a_session_runs_wholly_inside_its_own_microvm_and_is_graded(policy_trust
         assert w.history(rid)["isolation"]["class"] == "MICROVM" and MICROVM_SESSION_GAP not in r["qualification_problems"], r
         assert rt.recorder.current(rid)[0]["status"] == "EXITED"
         assert w.controls.identities.record(rid)["status"] == "CLOSED"
+    finally:
+        w.close()
+        shutil.rmtree(vms, ignore_errors=True)
+
+
+@pytest.mark.parametrize("command", [PKILL % "TERM", "kill -9 -1"])
+def test_a_command_that_ends_the_tool_program_ends_the_microvm_in_order_and_its_product_is_graded(policy_trust, policy_keys, tmp_path, command):
+    """P0D-01, in the real microVM: the guest's first process is root's and survives, writes the exit code and unmounts the workspace."""
+    assert os.access("/dev/kvm", os.R_OK | os.W_OK), "this test needs KVM"
+    vms = tempfile.mkdtemp(prefix="asmh-vms-")
+    rt = MicrovmRuntime(Path(os.environ["ASMH_BENCH_ARTEFACTS"]), vms)
+    w = World(tmp_path, policy_trust, policy_keys, from_steps([
+        write("calc.py", GOOD), tool("shell", command=command), {"text": "never asked"}]), isolation=MicrovmSessionIsolation(rt, IMAGE, tmp_path / "iso"))
+    try:
+        rt.recorder = IsolationRecorder(w.eng)
+        w.task = replace(w.task, visible_tests=("python3", "tests/test_visible.py"))
+        r = w.run("A", StandaloneAgent())
+        s = r["sessions"][0]
+        assert s["outcome"] == "ENDED_BY_ITS_OWN_COMMAND" and r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}, r
+        assert rt.recorder.current(s["run_id"])[0]["status"] == "EXITED" and len(w.provider.bodies) == 2
     finally:
         w.close()
         shutil.rmtree(vms, ignore_errors=True)

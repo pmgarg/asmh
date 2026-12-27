@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from asmh.adapters.container import compat
 from asmh.evals.arm_guest import IsolationRefused
 from asmh.evals.arm_isolation import MicrovmSessionIsolation
 from asmh.evals.arm_mechanisms import SequentialRefinement, StandaloneAgent
-from asmh.evals.arm_runner import MICROVM_SESSION_GAP, IsolationUnavailable
+from asmh.evals.arm_runner import MICROVM_SESSION_GAP, IsolationUnavailable, SessionEnded
 from asmh.security.api import MicrovmRuntime
 from tests.dev.cp21_arms_world import BAD, GOOD, World, from_steps, tool, write
 
@@ -147,6 +148,35 @@ def test_a_sandbox_that_dies_is_a_harness_failure_with_its_identity_closed(world
     assert (ident["status"], ident["outcome"]) == ("CLOSED", "INTERRUPTED")
 
 
+PKILL = "for p in /proc/[0-9]*; do grep -q python $p/comm && kill -%s ${p#/proc/}; done; sleep 9"      # the image has no pkill
+
+
+@pytest.mark.parametrize("command", [PKILL % "TERM", PKILL % "INT", "kill -9 -1", "kill -9 $PPID"])
+def test_a_command_that_ends_the_tool_program_ends_the_session_and_its_product_is_graded(world, command):
+    """P0D-01: such a command is the agent's own doing. The trial was lost as a harness failure, so a baseline that did badly was never counted."""
+    rt = Containers(lambda n, i, a, f: compat.start_detached(n, i, a, [*f, "--init"]))       # as in the VM, the first process is not the tool program
+    w = world(from_steps([write("calc.py", GOOD), tool("shell", command=command), {"text": "never asked"}]), rt)
+    r = w.run("A", StandaloneAgent())
+    s = r["sessions"][0]
+    assert s["outcome"] == "ENDED_BY_ITS_OWN_COMMAND" and len(w.provider.bodies) == 2, (r["status"], r["result"], s["outcome"])
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}, r["grading"]
+    ident = w.controls.identities.record(s["run_id"])
+    assert (ident["status"], ident["outcome"]) == ("CLOSED", "ENDED_BY_ITS_OWN_COMMAND")
+
+
+def test_a_sandbox_the_host_ends_during_a_command_is_still_a_harness_failure(world):
+    rt = Containers()
+    remove = threading.Timer(4.0, lambda: compat.remove(rt.started[0]))
+
+    def plan(key, role, turn, req):
+        if turn == 0:
+            return write("calc.py", GOOD)
+        remove.start()
+        return tool("shell", command="sleep 20")
+    r = world(plan, rt).run("A", StandaloneAgent())
+    assert "INFRASTRUCTURE_FAILURE" in (r["status"], r["result"]) and r["grading"] is None, r
+
+
 @pytest.mark.parametrize("how", ["not_started", "never_dials"])
 def test_a_sandbox_that_never_starts_is_a_harness_failure_before_any_model_call(world, how, monkeypatch):
     from asmh.evals import arm_isolation
@@ -198,6 +228,31 @@ def test_a_microvm_that_did_not_end_in_order_is_never_read(tmp_path):
             with pytest.raises(IsolationUnavailable):
                 s.finish()
             assert s.state == "RUNNING"
+
+
+@pytest.mark.parametrize("status, record, ends", [
+    ({"exit_code": -9}, "EXITED", True), ({"exit_code": 143}, "EXITED", True),                        # a signal, and the VM ended by itself
+    ({"exit_code": -9}, "FAILED", False), ({"exit_code": -9, "error": "harvest"}, "EXITED", None),
+    ({"exit_code": 1}, "EXITED", None), ({"exit_code": None, "error": "no exit code"}, "FAILED", None), (None, "EXITED", None)])
+def test_only_a_signal_in_a_vm_that_ended_by_itself_is_the_commands_doing(tmp_path, status, record, ends):
+    """P0D-01: ends None: the harness's failure at the command; False: at the end of the session, whose record does not say EXITED."""
+    rt = MicrovmRuntime.__new__(MicrovmRuntime)
+    rt.recorder = SimpleNamespace(current=lambda rid: ({"status": record}, 0))
+    rt.running, rt.status, rt.remove = (lambda n: False), (lambda n: status), (lambda n: None)
+    s = MicrovmSessionIsolation(rt, IMAGE, tmp_path / "iso").open("k", _tree(tmp_path), masked=())
+    s.state, s.name, s.run_id = "RUNNING", "n", "r"
+
+    def gone(*_a, **_k):
+        raise IsolationUnavailable("the peer closed the session channel")
+    s._ask = gone
+    with pytest.raises(IsolationUnavailable if ends is None else SessionEnded):
+        s.run(["pkill", "python"], 5)
+    if ends:
+        s.finish()
+        assert s.state == "FINISHED"
+    else:
+        with pytest.raises(IsolationUnavailable):
+            s.finish()
 
 
 def test_one_workspace_per_session_and_one_start_per_sandbox(tmp_path):

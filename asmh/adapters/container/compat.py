@@ -103,6 +103,13 @@ def running(name: str) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
+def status(name: str) -> dict | None:
+    """As the microVM launcher tells it: how the container ended (None: there is none)."""
+    r = _run(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name], timeout=20)
+    state, _, code = r.stdout.strip().partition(" ")
+    return {"state": state, "exit_code": int(code) if state == "exited" else None, "error": None} if r.returncode == 0 else None
+
+
 def exists(name: str) -> bool:
     return _run(["inspect", "-f", "{{.Id}}", name], timeout=20).returncode == 0
 

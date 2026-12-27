@@ -25,6 +25,15 @@ def test_every_answer_of_the_double_is_measured_whatever_its_length(mod):
     assert assess_usage(200, "text/event-stream", _answer(mod, 0, tools=40)).complete
 
 
+@pytest.mark.parametrize("mod", [SA, SM], ids=["adapter", "tests"])
+def test_the_double_never_reports_a_longer_answer_than_the_request_allowed(mod):
+    """A 650 KB answer was reported as 213,000 tokens of a call limited to 64,000: the free size check then refused every paid run at USD 5."""
+    turn = {"tools": [{"name": "write", "input": {"c": "x" * 650_000}}], "text": "done"}
+    for most, said in ((64_000, 64_000), (None, 162_506), (100, 10_157)):       # 100: never less than the gateway accepts for that content
+        v = assess_usage(200, "text/event-stream", mod._sse(mod.turn_events(turn, 1, most=most)))
+        assert v.complete and v.usage["output_tokens"] == pytest.approx(said, abs=3), (most, v.usage)
+
+
 def test_the_gateway_still_refuses_an_answer_that_reports_too_little():
     body = _answer(SA, 5000)
     n = assess_usage(200, "text/event-stream", body).usage["output_tokens"]

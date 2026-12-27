@@ -313,6 +313,10 @@ class IsolationUnavailable(IsolationRefused):
     """The isolation itself cannot run here (a harness failure, never the agent's doing: cold review 1 P1-6)."""
 
 
+class SessionEnded(Exception):
+    """A command of the agent ended its own session (P0D-01): the agent's doing, so what it left is graded, never a lost trial."""
+
+
 # ------------------------------------------------------------------------------------- development isolation
 def _special(src: str, names: list[str]) -> set[str]:
     """copytree ignore: sockets, FIFOs and devices a session left in its workspace are not copied (a FIFO would block
@@ -1355,8 +1359,13 @@ class ArmRunner:
                 out, is_error = self._tool(t, rec, run, sandbox, str(u.get("name")), u.get("input"))
                 results.append({"type": "tool_result", "tool_use_id": u.get("id"), "content": out[:OUTPUT_CAP],
                                 "is_error": is_error})
+                if getattr(sandbox, "ended_by_command", False):
+                    break
             messages.append({"role": "user", "content": results})
             self._save(t, rec)                          # every turn's calls and decisions committed as they happen
+            if getattr(sandbox, "ended_by_command", False):
+                outcome = "ENDED_BY_ITS_OWN_COMMAND"    # no tool answers any more; its product is graded as it stands
+                break
         sandbox.finish()                                # the session's own processes are gone before its product is read
         visible = self._visible(t, rec, run, sandbox) if feedback else None
         return final, outcome, visible
@@ -1410,6 +1419,9 @@ class ArmRunner:
             return f"denied by policy ({d.get('decision')}): {', '.join(entry['reasons'])}", True
         try:
             out, code = self._execute(t, sandbox, name, params)
+        except SessionEnded as e:
+            entry.update(executed=True, error=type(e).__name__)
+            return f"error: {e}", True
         except IsolationUnavailable as e:              # the isolation cannot run: a harness failure (P1-6)
             entry["isolation_refused"] = str(e)
             raise self._harness_failure(t, rec, "isolation", type(e).__name__, str(e)) from e
@@ -1764,7 +1776,7 @@ class GitCandidateStore:
 
 __all__ = ["ARM_SESSION_HISTORY_RECORD", "ARM_TRIAL_RECORD", "INFRASTRUCTURE_FAILURE", "MAX_TURNS",
            "MICROVM_SESSION_GAP", "NO_SESSION_IDENTITY", "SESSION_ROLES", "TRIAL_RESULTS", "ArmSessionIdentity",
-           "TOOLS", "ArmRunner", "GitCandidateStore", "HarnessFailure", "IsolationRefused", "IsolationUnavailable",
+           "TOOLS", "ArmRunner", "GitCandidateStore", "HarnessFailure", "IsolationRefused", "IsolationUnavailable", "SessionEnded",
            "MechanismContext", "MechanismOutcome", "ModelConfiguration", "NamespaceIsolation", "SessionResult",
            "SessionRun", "SharedControls", "TaskSpec", "TrialSpec", "VisibleFeedback", "allocation_problems",
            "spend_problems"]
