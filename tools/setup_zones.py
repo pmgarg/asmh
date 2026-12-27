@@ -122,6 +122,12 @@ class Refused(Exception):
     pass
 
 
+def child(argv, **kw) -> subprocess.CompletedProcess:
+    """Every program that this script starts. It starts at the root of the disk, never in the folder the owner stands in: that one is the
+    runner's user's, and `python -m venv` would run a venv.py from there as root (V-WBB-01)."""
+    return subprocess.run([str(a) for a in argv], cwd="/", **kw)
+
+
 def prices(source: Path = SOURCE) -> dict:
     """The list prices the trials book with, read from their source without running it: {model: gateway price fields}."""
     found = {}
@@ -134,7 +140,7 @@ def prices(source: Path = SOURCE) -> dict:
 
 def governed(file: str, source: Path = SOURCE) -> str:
     """A file of the protected governance branch as GitHub gave it to this clone (never of the checkout of a trial's commit)."""
-    said = subprocess.run(["git", "-C", source, "show", f"{GOVERNANCE_REF}:{file}"], capture_output=True, text=True)
+    said = child(["git", "-C", source, "show", f"{GOVERNANCE_REF}:{file}"], capture_output=True, text=True)
     if said.returncode != 0:
         raise Refused(f"this clone has no {file} of {GOVERNANCE_REF}: sudo git -C {source} fetch origin")
     return said.stdout
@@ -200,7 +206,7 @@ class Steps:
             shown = [f"as {CONTROLLER}:", *shown[len(as_controller(".")):]]
         print(("[dry-run] " if self.dry else "+ ") + " ".join(shown), flush=True)
         if not self.dry:
-            subprocess.run([str(a) for a in argv], check=True, **kw)
+            child(argv, check=True, **kw)
 
     def write(self, path: Path, text: str) -> None:
         print(f"{'[dry-run] ' if self.dry else '+ '}write {path}:" + "".join("\n    " + line for line in text.splitlines()), flush=True)
@@ -269,7 +275,7 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         if bad:
             raise Refused(f"the code of the services must be root's alone; {len(bad)} paths are not, first {bad[0]}: clone it with sudo into "
                           f"{BASE}/src and start this script from there")
-        changed = subprocess.run(["git", "-C", SOURCE, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+        changed = child(["git", "-C", SOURCE, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
         if changed:
             raise Refused(f"the checkout differs from its commit: {changed.splitlines()[0]}")
         for volume in (custody, data):
@@ -306,11 +312,11 @@ def install(a: argparse.Namespace, do: Steps) -> None:
         do.run("usermod", "--home", doc["controller"]["state"], CONTROLLER)
     venv = BASE / "venv"
     if do.dry or not (venv / "bin/python").exists():
-        do.run(a.python, "-m", "venv", "--copies", venv)
-    do.run(venv / "bin/python", "-m", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:", "-r",
+        do.run(a.python, "-I", "-m", "venv", "--copies", venv)
+    do.run(venv / "bin/python", "-I", "-m", "pip", "--isolated", "install", "-q", "--require-hashes", "--only-binary", ":all:", "-r",
            SOURCE / "tools/zones-requirements.txt")
     do.write(venv / "lib/python3.12/site-packages/asmh-zones.pth", f"{SOURCE}\n")
-    do.run("env", f"ASMH_TOOL_CACHE={BASE / 'bin'}", venv / "bin/python", "-B", SOURCE / "tools/fetch_policy_tools.py")
+    do.run("env", f"ASMH_TOOL_CACHE={BASE / 'bin'}", venv / "bin/python", "-I", "-B", SOURCE / "tools/fetch_policy_tools.py")
     do.run("chmod", "-R", "u=rwX,go=rX", BASE / "venv", BASE / "bin")
     # as tools/setup_data_protection.sh leaves them: root's and sticky, so the runner's user cannot move a service's directory away
     for volume in (custody, data):
@@ -432,7 +438,7 @@ def _key_file(path: Path, owners: tuple[int, ...]) -> int:
 
 
 def head() -> str:
-    return subprocess.run(["git", "-C", SOURCE, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    return child(["git", "-C", SOURCE, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def installed() -> dict:
@@ -475,18 +481,18 @@ def check(do: Steps) -> int:
     doc = installed()
     state, runner = doc["controller"]["state"], pwd.getpwuid(doc["runner_uid"])
     problems = [f"{u}.service does not run" for u in SERVICES.values()
-                if subprocess.run(["systemctl", "is-active", "--quiet", f"{u}.service"]).returncode != 0]
-    said = subprocess.run([*as_controller(state), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
+                if child(["systemctl", "is-active", "--quiet", f"{u}.service"]).returncode != 0]
+    said = child([*as_controller(state), "docker", "info", "--format", ENGINE_ASKED], capture_output=True, text=True)
     problems += engine_problems(said.stdout, state) if said.returncode == 0 else \
         [f"the controller's Docker does not answer: {said.stderr.strip()[-300:]}"]
-    groups = subprocess.run(["id", "-nG", CONTROLLER], capture_output=True, text=True).stdout.split()
+    groups = child(["id", "-nG", CONTROLLER], capture_output=True, text=True).stdout.split()
     if groups != [CONTROLLER]:
         problems.append(f"{CONTROLLER} is in the groups {' '.join(groups)}: its own is enough")
     for p in problems:
         print(f"PROBLEM {p}")
     ask = ["runuser", "-u", runner.pw_name, "--", "env", "-i", "-C", "/", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={runner.pw_dir}",
            doc["python"], "-I", "-B"]
-    codes = [subprocess.run([*ask, *what]).returncode for what in (["-c", LOOK], ["-m", "asmh.security.zones"])]
+    codes = [child([*ask, *what]).returncode for what in (["-c", LOOK], ["-m", "asmh.security.zones"])]
     ok = not problems and not any(codes)
     print("CHECK " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
