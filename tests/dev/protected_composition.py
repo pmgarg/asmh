@@ -62,7 +62,7 @@ def same_launcher(module: str, *args: str) -> list[str]:
 def operations_project() -> str:
     """The project of the lifecycle manager's records, from the owner's data-protection file."""
     from asmh.evals import deployment as D
-    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT)
+    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT, key_files="away")
     if problems:
         raise PolicyDenied("a protected trial's deletion proofs are signed for the operations project, which the owner's data-protection file "
                            "names; no provider call was made: " + "; ".join(problems), issues=list(problems))
@@ -163,12 +163,21 @@ class SignerZone(_Zone):
         policy = verified_trust_policy(json.loads(TRUST_FILE.read_text(encoding="utf-8")))
         self.project, self.operations, self.signer = project, operations, _Clients(self)
         super().__init__("signer", sessions)
+        self._keys: Any = None
         self.verifier = EvidenceVerifier(policy, LiveKeyRegister(self.records), security_approvers=(), require_project_keys=True)
 
     def _open(self) -> Any:
         from asmh.security import zones
         return zones.ServiceSession("signer", {"project": self.project, "lifecycle": [self.operations, self.project]},
                                     doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
+
+    @property
+    def keys(self) -> Any:
+        """The port to the wrapping keys of data protection, which the service holds (owner choice A); None where it holds none."""
+        from asmh.security.api import session_keys
+        if self._keys is None and self.session.answer.get("keys"):
+            self._keys = session_keys(self.session, reopen=self.renewed)
+        return self._keys
 
     def _take(self, session: Any) -> None:
         from asmh.thread.api import register_file
@@ -266,6 +275,19 @@ def provider_key_places() -> list[str]:
     default = Path.home() / ".config/asmh/anthropic-api-key"
     files = {str(p) for p in (default, Path(os.environ.get("ASMH_MODEL_KEY_FILE") or default)) if os.path.lexists(p)}
     return sorted(files) + [f"${n}" for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if os.environ.get(n)]
+
+
+def with_deployed_keys(use: Callable[[Any], Any]) -> Any:
+    """`use(port to the wrapping keys)` in a session for the operations project alone, before a trial opens; `use(None)` without a deployment."""
+    from asmh.security import zones
+    from asmh.security.api import session_keys
+    if not zones_deployed():
+        return use(None)
+    session = zones.ServiceSession("signer", {"project": None, "lifecycle": [operations_project()]}, doc=zones.deployment(zones.DEPLOYMENT), checkout=ROOT)
+    try:
+        return use(session_keys(session))
+    finally:
+        session.close()
 
 
 def _signer_answers(session: Any, project: str) -> None:
