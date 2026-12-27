@@ -289,6 +289,24 @@ def test_a_criterion_that_a_later_submission_leaves_out_keeps_what_was_said_of_i
     assert effects()[other] == [said]
     submit(p, {**submission(p, [api("IF-APPROVE", "POST /approve/now", [c])]), "test_obligations": [say(c, "none")]}, "s2")
     assert effects().get(other) == [said]
+    assert "said_then_withdrawn" not in current(p).data                           # kept, so nothing was withdrawn
+
+
+def test_an_effect_of_the_design_in_force_that_its_next_version_leaves_out_is_shown_by_its_criterion():
+    """V-YAD-03 on compiled designs: the recorded one has the compiler's obligation ids, the submission its author's; both are read by
+    criterion, so an effect that is still said is not listed and one that is gone names where it was."""
+    p, criterion = designing()
+    say = _saying(p)
+    mail, log = "NETWORK: an email is sent to every member", "creates app.log in the working directory"
+    submit(p, say(mail, log), "s1")
+    assert "said_then_withdrawn" not in current(p).data
+    submit(p, say(log), "s2")
+    row = {"obligation": criterion, "field": "side_effects", "said": mail, "now": [log]}
+    assert thaw(current(p).data)["said_then_withdrawn"] == [row]
+    submit(p, say(log, "creates two.log in the working directory"), "s3")         # the list goes on with the design that had it
+    assert [r["said"] for r in thaw(current(p).data)["said_then_withdrawn"]] == [mail]
+    submit(p, say(log, mail), "s4")                                               # said again: nothing is withdrawn
+    assert [r["said"] for r in thaw(current(p).data).get("said_then_withdrawn", ())] == ["creates two.log in the working directory"]
 
 
 def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_first():

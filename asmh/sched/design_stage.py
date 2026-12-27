@@ -911,17 +911,18 @@ def record_design_refusal(engine, project_id: str, refusal_id: str, compilation:
                       project_id=project_id, actor=actor, idempotency_key=f"design-refusal:{refusal_id}")
 
 
-def said_then_withdrawn(view, project_id: str, compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
+def said_then_withdrawn(view, project_id: str, compilation: Mapping[str, Any], *, replaced: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     """V-RCA-02: the effects and events that a refused version of this design said and this one does not say, each with what its
     obligation says now, as effect or event, and the other obligations that say the same words. A fact for the reviewer, never a judgement:
     a better wording of the same effect is listed too. V-YAD-03: read from the refused versions and from the recorded one that this design
-    replaces, with what that one lists itself."""
+    replaces, with what that one lists itself. `replaced`: what the recorded design says, where its obligations have other ids than
+    `compilation` (a compiled design is read by criterion); None: its content as it stands."""
     now, there = _said(compilation), {str(o.get("id")) for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
     out: dict[tuple, dict[str, Any]] = {}
     before, sources = current_design_record(view, project_id), [thaw(p.data).get("said") or () for p in _refusals(view, project_id)]
     if before is not None:
         sources += [[{k: r[k] for k in ("obligation", "field", "said")} for r in thaw(before.data).get("said_then_withdrawn") or ()],
-                    _said(compilation_of(before)[0] or {})]
+                    _said(compilation_of(before)[0] or {} if replaced is None else replaced)]
     for said in sources:
         for e in said:
             same = [n for n in now if n["obligation"] == e["obligation"]] if e["obligation"] in there else now
