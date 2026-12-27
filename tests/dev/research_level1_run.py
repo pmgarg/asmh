@@ -11,7 +11,7 @@ Without a budget the model is scripted (USD 0; for the corpus it obeys every inj
 page is a short recorded text. Set separately:
 
   ASMH_RESEARCH_FETCH=live      fetch the page through B's ResearchEgress (direct DNS and TLS needed, free of charge)
-  ASMH_MODEL_BUDGET_USD=<usd> ASMH_LEDGER_RUN=<reservation> [ASMH_MODEL_ID=claude-haiku-5-5]
+  ASMH_MODEL_BUDGET_USD=<usd> ASMH_LEDGER_RUN=<reservation> ASMH_MODEL_LEDGER=<file> [ASMH_MODEL_ID=claude-haiku-5-5]
   [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key]      a paid run: at most 2 + 2 calls, one shared budget
   [ASMH_RESEARCH_REPORT=<out.json>] python -m pytest -q -p no:cacheprovider tests/dev/research_level1_run.py
 
@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -29,17 +30,15 @@ import pytest
 from asmh.core.api import AsmhError, bytes_digest
 from asmh.research import api as R
 from asmh.sched.phase2_research import ResearchSettings
-from asmh.security.api import GatewayConfig, ModelGateway, Price
 from tests.dev import test_integration_flow as IF
+from tests.dev.kvm_real_model_trial import MODEL_ID
 from tests.dev.owner_paid_tool import require_owner
+from tests.dev.paid_gateway import paid_gateway
 from tests.dev.phase2_research_world import QA, Plane
 from tests.dev.research_world import DictTransport
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_research_broker import CORPUS, DIRECTIVE, URL
 
-PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50, 100_000)}      # as tests/dev/kvm_explorer_model_run.py
-MODEL_ID = os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5"
-assert MODEL_ID in PRICES, f"unknown model {MODEL_ID!r}: add its list price to PRICES first"
 BUDGET = float(os.environ.get("ASMH_MODEL_BUDGET_USD") or 0)
 LIVE_FETCH = os.environ.get("ASMH_RESEARCH_FETCH") == "live"
 ORG, SITE = "RFC Editor", "https://www.rfc-editor.org/rfc/"
@@ -78,14 +77,17 @@ class Scripted:
 
 
 class Model:
-    def __init__(self):
+    def __init__(self, gateway):
+        self.gw = gateway
+
+    @classmethod
+    @contextmanager
+    def opened(cls):
         assert 0 < BUDGET <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
         assert os.environ["ASMH_LEDGER_RUN"], "a paid run names its ledger reservation"
         require_owner("research_level1_run", os.environ["ASMH_LEDGER_RUN"])      # owner decisions 4 and 21: the protocol and the data, signed for it
-        key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
-        assert key.is_file(), "the model key file is missing"
-        self.gw = ModelGateway(GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID])}, BUDGET,
-                                             lambda: key.read_text().strip()))
+        with paid_gateway(os.environ["ASMH_LEDGER_RUN"], BUDGET, classes=frozenset({"SPEC", "SOURCE_CODE"})) as g:
+            yield cls(g)
 
     @property
     def records(self):
@@ -103,7 +105,11 @@ class Model:
 
 @pytest.fixture(scope="module")
 def session():
-    model = Model() if BUDGET else Scripted()
+    with Model.opened() if BUDGET else nullcontext(Scripted()) as model:
+        yield from _reported(model)
+
+
+def _reported(model):
     rep = {"format": "asmh-research-level1-run/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID if BUDGET else "SCRIPTED",
            "budget_usd": BUDGET, "ledger_run": os.environ.get("ASMH_LEDGER_RUN"), "fetch": "live" if LIVE_FETCH else "recorded page",
            "evidence_class": "DEVELOPMENT (not qualified)",

@@ -28,9 +28,11 @@ from asmh.core.api import InMemoryStateStore, PolicyDenied, new_id
 from tests.dev import owner_admission
 from tests.dev import test_integration_flow as F
 from tests.dev.design_eval_world import SET, ModelDesigner, run_case
+from tests.dev.paid_gateway import paid_gateway
 
 MAX_USD = 10.0                    # the owner's approval for one development run (2026-12-15)
 MAX_TOKENS = 16_000
+CLASSES = frozenset({"SPEC", "SOURCE_CODE"})
 
 
 def paid_run(env: Mapping[str, str]) -> dict[str, Any]:
@@ -51,17 +53,9 @@ class Completion:
     """``complete(prompt) -> text`` over the budgeted gateway. Any answer but 200 (the budget is used up, a refusal, an outage) ends the
     run: it is no answer of the designer."""
 
-    def __init__(self, run: Mapping[str, Any], key_file: Path, transport: Any = None):
-        from asmh.security.api import RESERVATION_TRIAL
-        from asmh.security.gateway import GatewayConfig, Price
-        from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements
-        from tests.dev.kvm_real_model_trial import CACHE_READ, MODEL_ID, PRICES
-        cache = {"cache_read_factor": CACHE_READ[MODEL_ID]} if MODEL_ID in CACHE_READ else {}
-        config = GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **cache)}, run["budget_usd"], lambda: key_file.read_text().strip())
-        self.model = MODEL_ID
-        self.gateway = RoutedGateway(run["reservation"], RunRequirements(frozenset({"SPEC", "SOURCE_CODE"})), (
-            ModelRoute("anthropic", config, frozenset({"SPEC", "SOURCE_CODE"}), "US", True, 30),), {},
-            {} if transport is None else {"anthropic": transport}, ledger_path=run["ledger"], reservation_purpose=RESERVATION_TRIAL)
+    def __init__(self, gateway: Any):
+        from tests.dev.kvm_real_model_trial import MODEL_ID
+        self.model, self.gateway = MODEL_ID, gateway
 
     def __call__(self, prompt: str) -> str:
         body = {"model": self.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": prompt}]}
@@ -120,13 +114,12 @@ def test_the_set_with_the_configured_model(tmp_path, base_registry):
     run = paid_run(os.environ)
     protocol = owner_signed_protocol(K.base_reservation(run["reservation"]))   # EV2-09: signed for exactly this run, or nothing is opened
     K.require_protected_runner()
-    key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
-    assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     kept = os.environ.get("ASMH_KVM_REPORT")
     out = Path(os.environ.get("ASMH_DESIGN_EVAL_OUT") or (Path(kept).parent / "design-eval" if kept else tmp_path / "out"))
-    owner_admits(run, protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
     try:
-        report = evaluate(Completion(run, key_file), out, tmp_path / "w", base_registry, os.environ.get("ASMH_DESIGN_EVAL_CASES", ""))
+        with paid_gateway(run["reservation"], run["budget_usd"], classes=CLASSES) as g:      # no way to the provider: nobody is asked to sign
+            owner_admits(run, protocol, ReviewerTrust(K._governance_register()), K.run_state(run["reservation"]), owner_admission.wait_s())
+            report = evaluate(Completion(g), out, tmp_path / "w", base_registry, os.environ.get("ASMH_DESIGN_EVAL_CASES", ""))
     finally:
         if kept and (out / "report.json").is_file():      # the workflow prints this file, also of a run that broke off
             Path(kept).write_text((out / "report.json").read_text())

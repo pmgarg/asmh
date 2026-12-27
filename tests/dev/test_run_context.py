@@ -141,6 +141,14 @@ def test_a_refused_length_forces_the_full_stage_and_is_tried_twice(tmp_path):
     ctx.answered(said(0, 100))
     assert ctx.overflow(no)                                                     # in a row: an answer between them counts anew
     assert not made(tmp_path, "continue")[0].overflow(no)
+    cut = {"status": 200, "error": None, "stop_reason": "model_context_window_exceeded", "input_tokens": 990}
+    ctx, _ = made(tmp_path)
+    tries = []
+    for i in range(6):                                                          # an answer that the window cut off is no answer between them
+        ctx.request([*session(30), *(m for k in range(40, 40 + i) for m in step(k))])
+        ctx.answered(cut)
+        tries.append(ctx.overflow(cut))
+    assert tries == [True, True, False, False, False, False]
 
 
 def test_a_compaction_that_makes_nothing_shorter_is_not_made(tmp_path):
@@ -167,6 +175,47 @@ def test_reset_starts_again_from_the_task_and_the_handoff(tmp_path):
     assert text.startswith(TASK["content"]) and "# Handoff (context reset)" in text and "- AC-1" in text
     assert "- a.py\n## Open problems\n- write c.py: lint error" in text and 'propose plan.submit: {"status": "ACCEPTED"}' in text
     assert "## Next step\nNext I run the tests." in text and "RESULT:" not in text and done[0]["full"]
+
+
+DENIED = "[asmh: policy DENY: rule no-network: host\n example.org is not allowed]"
+
+
+@pytest.mark.parametrize("name,count", [("compact", 700), ("compact", 995), ("reset", 700)])
+def test_no_strategy_forgets_what_the_policy_refused(tmp_path, name, count):
+    """V-XD-03: a refusal older than the newest results is told once, with its call, through every later compaction."""
+    ctx, done = made(tmp_path, name)
+    s = [TASK, *step(50, args={"command": "curl example.org"}, out=DENIED, error=True), *step(51, args={"command": "curl example.org"}, out=DENIED, error=True),
+         *step(52, "write", {"path": "/etc/x", "content": "y"}, "[asmh: policy MODIFY not applied (no rule); nothing was run]", error=True),
+         *(m for i in range(12) for m in step(i))]
+    for more in ([], [m for i in range(20, 32) for m in step(i)], [m for i in range(40, 49) for m in step(i)]):
+        s = [*s, *more]
+        ctx.answered(said(0, count))
+        text = text_of(ctx.request(s)["message"])
+        assert text.count("shell curl example.org: [asmh: policy DENY: rule no-network: host example.org is not allowed]") == 1, text
+        refused = "[asmh: policy MODIFY not applied (no rule); nothing was run]"
+        assert text.count(refused) == 1 and (f"write /etc/x: {refused}" in text or f"first line: [error] {refused}" in text)     # a collapsed result still says it
+    assert len(done) >= 2
+
+
+def test_a_refusal_that_is_still_shown_is_not_told_twice_and_a_text_that_quotes_one_is_none(tmp_path):
+    ctx, _ = made(tmp_path)
+    s = [*session(12), *step(60, out="the log says " + DENIED), *step(61, args={"command": "curl example.org"}, out=DENIED, error=True)]
+    ctx.answered(said(0, 995))
+    assert "refused by policy so far" not in text_of(ctx.request(s)["message"])
+
+
+@pytest.mark.parametrize("name", ["compact", "reset"])
+def test_what_the_run_was_told_last_is_kept(tmp_path, name):
+    """V-XD-04: a refused completion is told to the model in the harness's own message; a reset must not answer it with "none"."""
+    ctx, _ = made(tmp_path, name)
+    told = "Your completion was refused: output report.json is missing."
+    s = [*session(8), {"role": "assistant", "content": [{"type": "text", "text": "All done."}]}, {"role": "user", "content": told},
+         *(m for i in range(20, 28) for m in step(i))]
+    ctx.answered(said(0, 995))
+    text = text_of(ctx.request(s)["message"])
+    assert text.count(told) == 1 and "## Open problems\n- none" not in text
+    if name == "reset":
+        assert f"## Open problems\n- You were told: {told}" in text
 
 
 def test_a_history_that_cannot_be_archived_leaves_nothing_out(tmp_path):

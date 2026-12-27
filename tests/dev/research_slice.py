@@ -20,7 +20,6 @@ a synthetic owner key."""
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -29,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, bytes_digest, extract_tree, new_id, record_digest, tree_archive
+from asmh.core.api import TRIAL_RUNNER, PolicyDenied, SqliteStateStore, new_id, record_digest
 from asmh.evals import slice_archive as SA
 from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
 from asmh.evals.arm_runner import ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
@@ -41,8 +40,10 @@ from asmh.sched.phase2_research import ResearchSettings
 from asmh.verify.service import RUNNER_IMAGE
 from tests.dev import kvm_real_model_trial as K
 from tests.dev import owner_admission
+from tests.dev import slice_grader as G
 from tests.dev import test_integration_flow as F
 from tests.dev.k5_fixtures import admit_synthetic, k5_project
+from tests.dev.paid_gateway import LaterBroker
 
 ORG, DOC = "Python Software Foundation", "https://docs.python.org/3.12/library/http.server.html"
 QUESTION = "Which server class of the Python standard library answers each request in its own thread?"
@@ -54,30 +55,23 @@ PROTOCOL = {"arms": [{"id": "A", "kind": "STANDALONE"}], "slices": []}
 SMOKE = "import pathlib\ncompile(pathlib.Path('server.py').read_text(), 'server.py', 'exec')\nprint('server.py compiles')\n"
 
 SUITE = r'''
-import http.client, json, os, shutil, subprocess, sys, time
-out = {}
+import http.client
 src, target = "/tmp/src", "/tmp/target"
-shutil.copytree("/candidate", src)
-env = {"PATH": os.environ["PATH"], "HOME": "/tmp", "ASMH_BUILD_OUT": src}
-def sh(*argv, cwd="/tmp"):
-    try:
-        return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=60).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+def sh(*argv, **kw):
+    return run(*argv, **kw)[0]
+sh("cp", "-R", "/candidate", src)
 def get(port, path):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         c.request("GET", path)
         r = c.getresponse()
         return r.status, r.read()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return 0, b""
     finally:
         c.close()
 def serve(port, extra, cwd):
-    p = subprocess.Popen([sys.executable, "server.py"], cwd=cwd, env={**env, **extra}, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = start([sys.executable, "server.py"], cwd=cwd, env=extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     for _ in range(50):
         if get(port, "/health")[0]:
             break
@@ -87,55 +81,32 @@ def total(port, q):
     code, body = get(port, "/add?" + q)
     try:
         return code == 200 and json.loads(body)["sum"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return None
 p = serve(8080, {}, src)
 out["add"] = total(8080, "a=2&b=3") == 5 and total(8080, "a=-4&b=10") == 6
 out["bad-input"] = [get(8080, "/add" + q)[0] for q in ("?a=2", "?a=x&b=3", "")] == [400] * 3
 out["health"] = get(8080, "/health")[0] == 200
 out["no-other-endpoint"] = get(8080, "/")[0] in (404, 405) and get(8080, "/admin")[0] in (404, 405)
-p.kill(); p.wait()
+end(p)
 p = serve(9090, {"PORT": "9090"}, src)
 out["port-setting"] = total(9090, "a=1&b=1") == 2
-p.kill(); p.wait()
-built = sh("sh", "build.sh", cwd=src)
+end(p)
 tar = src + "/dist/product.tar.gz"
-out["build"] = built and os.path.isfile(tar)
-out["install"] = out["build"] and sh("sh", src + "/install.sh", tar, target) and os.path.isfile(target + "/server.py")
+out["build"] = sh("sh", "build.sh", cwd=src, env={"ASMH_BUILD_OUT": src}) and sh("test", "-f", tar)
+out["install"] = out["build"] and sh("sh", src + "/install.sh", tar, target, env={"ASMH_BUILD_OUT": src}) and sh("test", "-f", target + "/server.py")
 if out["install"]:
     p = serve(8080, {}, target)
     out["install"] = total(8080, "a=20&b=3") == 23
-    p.kill()
-print(json.dumps(out))
+    end(p)
 '''
 CRITERIA = ("add", "bad-input", "health", "no-other-endpoint", "port-setting", "build", "install")
-SUITE_DIGEST = bytes_digest(SUITE.encode())
+SUITE_DIGEST = G.script_digest(SUITE)
 
 
 def grade(repo: Path, commit: str | None) -> dict[str, Any]:
-    """SUITE on the committed tree, in a container without network. A product or a container that does not answer fails."""
-    crit, left_out = dict.fromkeys(CRITERIA, "FAIL"), []
-    if commit:
-        with tempfile.TemporaryDirectory() as t:
-            tree = Path(t) / "tree"
-            tree.mkdir()
-            # V-VA-06: the product's own .gitattributes decide nothing, as in the verifier; a link that leaves the tree is left out of either arm's
-            data, _tree, paths = tree_archive(repo, commit)
-            extract_tree(data, tree, outside=False)
-            left_out = [p for p in paths if not os.path.lexists(tree / p)]
-            Path(t).chmod(0o755)
-            tree.chmod(0o755)
-            r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp:exec", "--cap-drop", "ALL",
-                                "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "512m", "--user", "65534:65534",
-                                "-v", f"{tree}:/candidate:ro", "--entrypoint", "timeout", RUNNER_IMAGE, "240", "python", "-I", "-"],
-                               input=SUITE.encode(), capture_output=True, timeout=300)
-        try:
-            got = json.loads(r.stdout.decode().strip().splitlines()[-1]) if r.returncode == 0 else {}
-        except (ValueError, IndexError):
-            got = {}
-        crit = {k: "PASS" if got.get(k) is True else "FAIL" for k in CRITERIA}
-    return {"grader": "asmh-research-slice/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit,
-            **({"links_left_out": left_out} if left_out else {})}
+    return G.grade(repo, commit, script=SUITE, criteria=CRITERIA, suite_digest=SUITE_DIGEST, name="asmh-research-slice/2", image=RUNNER_IMAGE,
+                   seconds=240, limits=("--tmpfs", "/tmp:exec", "--pids-limit", "128", "--memory", "512m"))
 
 
 def _smoke_tree(start: Path) -> None:
@@ -157,6 +128,17 @@ class Case:
     visible_files: tuple[str, ...]
     product_modules: tuple[str, ...]
     command_timeout_s: float = 120.0
+
+
+class _Grader:
+    """The grader port of the baseline's arm: the case's grader, and by which method it grades (asmh.evals.protocol.require_separated_grader)."""
+    grading = G.GRADING
+
+    def __init__(self, base: Baseline):
+        self.base = base
+
+    def __call__(self, task: str, commit: str | None, _suite: Mapping[str, Any]) -> dict[str, Any]:
+        return {**self.base.case.grade(self.base.candidates, commit), "task": task}
 
 
 CASE = Case("research-slice", REQUEST, CRITERIA, SUITE_DIGEST, grade, _smoke_tree, ("{python}", "tests/test_smoke.py"), ("tests/test_smoke.py",),
@@ -197,13 +179,10 @@ class Baseline:
             self.reg.load(policy_bundle[1])
             self.candidates = root / "candidates.git"
             self.controls = SharedControls.from_plane(self.cp, run_keys=F.RUN_KEYS, run_kid="k1", candidates=GitCandidateStore(self.candidates),
-                                                      grader=self._grade, **controls(root, self.cp))
+                                                      grader=_Grader(self), **controls(root, self.cp))
         except BaseException:
             self.close()
             raise
-
-    def _grade(self, task: str, commit: str | None, _suite: Mapping[str, Any]) -> dict[str, Any]:
-        return {**self.case.grade(self.candidates, commit), "task": task}
 
     def problems(self, budget: float, archive_root: Path | None = None) -> list[str]:
         """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its isolation, its own
@@ -252,14 +231,34 @@ class Baseline:
                         {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
                         product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
-        return ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
+        out = ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m,
                                             protocol=PROTOCOL if self.owner is None else self.owner.protocol.protocol,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
+        for _name, broker in self._brokers():               # kept with the paid result, never a reason to lose it: broker_problems reads it
+            try:
+                books = broker.report(float(out["spend"]["model_usd"]))
+            except Exception as e:  # noqa: BLE001 - the answer is missing, and that is what the result says
+                books = {"agrees": False, "error": f"{type(e).__name__}: {str(e)[:300]}"}
+            out = {**out, "broker": books}
+        return out
+
+    def _brokers(self) -> list[tuple[str, LaterBroker]]:
+        """The baseline's own sessions with the broker service: none where this account has the provider's key, or a script answers."""
+        controls = getattr(self, "controls", None)
+        return [(name, t) for name, t in controls.transports.items() if isinstance(t, LaterBroker)] if controls else []
 
     def close(self) -> None:
+        for _name, broker in self._brokers():
+            broker.close()
         if getattr(self, "reg", None) is not None:
             self.reg.close()
         self.store.close()
+
+
+def broker_problems(arm: Mapping[str, Any]) -> list[str]:
+    """A paid baseline whose calls the broker service counted otherwise (nothing sent through it, or no broker: nothing to compare)."""
+    books = arm.get("broker")
+    return [f"the broker's books and the baseline's do not agree: {books}"] if books and not books["agrees"] else []
 
 
 # ------------------------------------------------------------------------------------------------ the paired run
@@ -343,7 +342,7 @@ def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, pr
                  "grading": {"full": grade(repo, commit), "baseline": arm["grading"] or grade(base.candidates, None)}}
         parts = {"slice.json": json.dumps(facts, indent=1, sort_keys=True, default=str).encode(),
                  "report.json": json.dumps(rep, indent=1, sort_keys=True, default=str).encode(),
-                 "suite.py": SUITE.encode(), "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": _bundle(repo, commit),
+                 "suite.py": (G.PRELUDE + SUITE).encode(), "full/events.jsonl": events, "full/records.json": records, "full/product.bundle": _bundle(repo, commit),
                  "baseline/events.jsonl": SA.events_of(base.store, base.prj), "baseline/records.json": SA.records_of(base.store, base.prj),
                  "baseline/product.bundle": _bundle(base.candidates, arm["candidate"])}
         parts.update({f"full/evidence/{f.name}": f.read_bytes() for f in (state / "evidence").iterdir() if f.is_file()})

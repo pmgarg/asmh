@@ -145,7 +145,7 @@ def redefined_operations(approved, reported) -> list[tuple[str, str]]:
 
 
 class ShadowModel:
-    def __init__(self, ops, pages=(), page_views=None, transforms=None):
+    def __init__(self, ops, pages=(), page_views=None, transforms=None, approved=None):
         self.ops = {o["name"]: o for o in ops if isinstance(o, dict) and o.get("name")}
         # intended normalisation comes from the APPROVED manifest's operations only, never from the running product
         self.transforms = {n: dict(o.get("transform") or {}) for n, o in self.ops.items()} if transforms is None else dict(transforms)
@@ -155,7 +155,8 @@ class ShadowModel:
         self.dirty_since_restart: set = set()
         self.unverified: set = set()
         self.failed_reads: set = set()
-        self.shown = ShownSoFar()                  # what each view showed: some views show only some records (V-RE-02)
+        # what each view showed: some views show only some records (V-RE-02), where the approved operations declare it (V-XD-01)
+        self.shown = ShownSoFar(approved=self.ops.values() if approved is None else approved)
 
     def views_of(self, ent):
         out = []
@@ -449,7 +450,7 @@ class Explorer:
         if same is not None:
             self.findings.remove(same)                          # a failure is never hidden behind a remark (V-PA-01)
         self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": mandatory,
-                              "detail": str(detail)[:300]})
+                              "detail": str(detail)[:500]})
 
     def run(self):
         try:
@@ -475,17 +476,21 @@ class Explorer:
         extra = [x for x in core if x[2] == "unexpected record"]
         miss = [x for x in core if x[2] != "unexpected record"]
         if miss:
-            self._find(cls_missing, where, self.trajectory[-4:], miss[:3])
+            self._find(cls_missing, where, self.trajectory[-4:], self._said(ent, miss))
         if extra:
             self._find("UNEXPECTED_STATE", where, self.trajectory[-4:], extra[:3])
         if not core:
-            self._find("VIEW_MISMATCH", where, self.trajectory[-4:], d[:3])
+            self._find("VIEW_MISMATCH", where, self.trajectory[-4:], self._said(ent, d))
         for v, rid, why in core:
             if why == "unexpected record":
                 self.M.state.setdefault(ent, {})[rid] = {}
             elif v != "db":
                 self.M.state.get(ent, {}).pop(rid, None)
         return False
+
+    def _said(self, ent, d):
+        """The differences, and first what the approved interface would have to declare for them to be right (V-XD-01)."""
+        return next((f"{why}. {d[:3]}" for v, rid, what in d if what == "missing" and (why := self.M.shown.undeclared(ent, v, rid))), d[:3])
 
     def _explained(self, ent, where, d, durable):
         """`d` without the records a view leaves out for a reason (V-RE-02, asmh.verify.partial_views; :meth:`_beyond_pages`). What only
@@ -502,6 +507,7 @@ class Explorer:
         rest = self._beyond_pages(ent, d)
         later, pages = [], self._pages_of(ent)
         whole = [v for v in views if v in pages or (not v.startswith("page:") and self.M.ops[v].get("kind") != "search")]
+        listed = [v for v in lists if not v.startswith("page:") or v in pages]
         gone = [x for x in rest if x[2] == "missing" and x[0] in lists]
         if gone:
             full = {*self.M._full_views(ent), *(v for v in views if v not in lists and self.M.ops[v].get("kind") != "search")}
@@ -509,7 +515,7 @@ class Explorer:
             rows = (o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")) or ()
             held = {x[1] for x in gone if x[1] in rows or any(v not in failed and x[1] not in short.get(v, ()) for v in full - {x[0]})}
             for x in [x for x in gone if x[1] in held]:
-                if x[0] in narrow or shown.left(ent, x[0], x[1], any(v != x[0] and x[1] not in short.get(v, ()) for v in whole)):
+                if x[0] in narrow or shown.left(ent, x[0], x[1], any(v != x[0] and x[1] not in short.get(v, ()) for v in listed)):
                     self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
                                + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
                     rest.remove(x)
@@ -585,7 +591,7 @@ class Explorer:
             # reported, not a failure by itself: every check below holds the product to the approved definition
             self._find("INTERFACE_MISMATCH", f"sitemap:{name}", self.trajectory[-1:], why, mandatory=False)
         self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
-        self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
+        self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()), approved=self.surfaces.get("api") or ())
         self.M.ops.update(apis)
         self.M.pages = sorted(set(self.M.pages) | set(sm.get("pages") or []) | set(self.surfaces.get("pages") or []))
         lists = sorted(n for n, o in apis.items() if o.get("kind") == "list")
@@ -730,7 +736,8 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         model = ShadowModel(merged_operations(approved, sm.get("api")).values(),
                             pages=set(manifest["interfaces"].get("pages", {})) | set(sm.get("pages") or []),
                             page_views=manifest["interfaces"].get("page_views"),
-                            transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")}) \
+                            transforms={o["name"]: dict(o.get("transform") or {}) for o in approved if isinstance(o, dict) and o.get("name")},
+                            approved=approved) \
             if state_model_applies(manifest) else None
         obs["journeys"] = run_journeys(act, manifest, model)
         obs["checks"] = OR.run_checks(act, manifest, judge)

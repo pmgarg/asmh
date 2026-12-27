@@ -38,6 +38,7 @@ UNCALIBRATED_ORACLES = {
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
 from asmh.verify.obligations import command_criteria
+from asmh.verify.partial_views import declaration_problems
 from asmh.verify.qa_signers import (PROJECT_FORMAT, QaSignerRegister, signature_valid, template_digest, template_obligations,
                                     verify_attestation)
 
@@ -532,6 +533,7 @@ class RuntimeManifestRegistry:
                     OR.normalise("x", ops)
                 except OR.Unverifiable as e:
                     E.append(f"FR-VR-36: operation {o.get('name')} transform of {f}: {e}")
+        E += [f"FR-VR-36: {why}" for why in declaration_problems(m["interfaces"])]
         scr = (m.get("install") or {}).get("script") if isinstance(m.get("install"), dict) else None
         if not isinstance(scr, str) or not scr.strip() or scr.startswith("/") or ".." in scr.split("/"):
             E.append("FR-VR-39 (P09): install.script must name a setup script committed in the repository (relative path)")

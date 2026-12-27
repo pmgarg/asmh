@@ -58,7 +58,7 @@ from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, Trial
                                verify_report_digest)
 from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
 from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
-from asmh.evals.validity import (GraderUnavailable, grader_identity, repo_integration, require_grader, run_build_check,  # noqa: E402
+from asmh.evals.validity import (GraderUnavailable, grader_identity, measure_original_tests, repo_integration, require_grader, run_build_check,  # noqa: E402
                                  run_hidden_tests, run_original_tests)
 from asmh.security import reservation_registry  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
@@ -635,6 +635,19 @@ def resumed(out: Path) -> Path:
     return out / "trials.jsonl"
 
 
+def measure_tasks(ids: list[str], cache: Path) -> None:
+    """V-UC-04: what the grading of a repository needs to know of the controller's own trees takes minutes, on a slow machine many. It is
+    measured before the reservation is claimed: a machine that cannot do it costs nothing."""
+    for tid in ids:
+        task = load_task(ROOT / "evals" / "corpus" / tid)
+        with tempfile.TemporaryDirectory(prefix="baseline-start-") as d:
+            start = Path(d) / "S"
+            materialise_start(task, start, cache)
+            targets = _original_visible_tests(task, start)
+            if targets:
+                print(f"{tid}: the repository's own tests measured, slowest run {measure_original_tests(task, start, targets):.0f} s", flush=True)
+
+
 def continued(out: Path, run_id: str) -> Path:
     """The folder of the interrupted run `run_id`, beside `out` (kvm-bench-env.yml names them baseline-<run id>)."""
     old = out.parent / f"baseline-{run_id}"
@@ -705,6 +718,7 @@ def main(argv=None) -> int:
     report_to = a.out
     if a.continue_run:
         a.out = continued(a.out, a.continue_run)
+    measure_tasks(a.tasks, a.cache)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
     ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,

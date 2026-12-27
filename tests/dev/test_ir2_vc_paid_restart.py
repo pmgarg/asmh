@@ -194,3 +194,20 @@ def test_the_money_of_a_call_in_flight_is_shared_once_among_the_trials_of_its_st
     third = begin("r:three")
     assert third.lost("c/t/trial-2", 1.0)["spend"] == pytest.approx(0.025) and third.lost("c/t/trial-2", 0.02)["spend"] == 0.02
     assert third.account(0.05)["not_in_a_trial_usd"] == 0
+
+
+def test_the_repositories_are_measured_before_the_reservation_is_claimed(tmp_path, monkeypatch):
+    """V-UC-04: a machine that cannot measure the controller's own trees costs nothing."""
+    asked = []
+
+    def cannot(task, start, targets):
+        asked.append((task.id, bool(targets) and all((start / t).exists() for t in targets)))
+        raise GraderUnavailable("too slow")
+    monkeypatch.setattr(pb, "measure_original_tests", cannot)
+    pb.measure_tasks([T], tmp_path / "cache")                                      # no test of its own at the start: nothing to measure
+    assert asked == []
+    source = Path(pb.__file__).read_text()
+    assert source.index("    measure_tasks(a.tasks, a.cache)\n") < source.index("    ex = VmExecutor(a.artefacts")
+    with pytest.raises(GraderUnavailable):
+        pb.measure_tasks(["notes-saas", "rate-limiter", "invoice-incident", "colorama-truecolor"], Path("/tmp/asmh-eval-repo-cache"))
+    assert len(asked) == 1 and asked[0][1]

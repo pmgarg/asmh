@@ -34,6 +34,9 @@ OVERFLOW_STOP = "model_context_window_exceeded"
 _ARCHIVED = "[asmh: the full history so far is in "
 OVERFLOWS = 2                     # refused lengths in a row that are answered with a compaction; the next ends the run
 _LAST_STEPS, _LAST_COMMANDS = 5, 10
+_REFUSED = "[asmh: policy"         # how the runtime begins the result of a call the policy did not let through (asmh.adapters.pi.runtime)
+_REFUSALS = "[asmh: refused by policy so far; the same call is refused again:"
+_LAST_NOTES, _NOTE_CHARS = 2, 4000  # what the run was told since its task: the newest ones, as the compaction keeps them (keep_recent_human)
 ARGUMENT_CHARS = 2000            # of one argument of an earlier call, in the record: a written file is in the workspace, all of it in the archive
 
 
@@ -111,6 +114,26 @@ def history_of(messages: Sequence[Mapping[str, Any]], *, task_first: bool = True
     return out
 
 
+def refusals_of(messages: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Every call the policy refused in this session, once each: no strategy may forget one (V-XD-03)."""
+    calls: dict[str, str] = {}
+    out: dict[str, None] = {}
+    for m in messages:
+        for b in _blocks(m.get("content")):
+            if b.get("type") == "tool_use":
+                args = b["input"] if isinstance(b.get("input"), dict) else {}
+                calls[str(b.get("id"))] = f"{b.get('name')} {_short(str(args.get('command') or args.get('path') or args.get('kind') or ''))}".strip()
+            elif b.get("type") == "tool_result" and (text := _text(b.get("content"))).startswith(_REFUSED):
+                out[f"{calls.get(str(b.get('tool_use_id')), 'a call')}: {_short(text, 500)}"] = None
+    return list(out)
+
+
+def told_since(messages: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What the run was told after its task, beside no tool result: a refused completion, an answer that was cut off, a refused length."""
+    return [text for m in messages[1:] if m.get("role") == "user" and not any(b.get("type") == "tool_result" for b in _blocks(m.get("content")))
+            for b in _blocks(m.get("content")) if b.get("type") == "text" and (text := str(b.get("text") or "").strip())]
+
+
 def handoff_of(messages: Sequence[Mapping[str, Any]], criteria: Sequence[str]) -> str:
     """The reset template (P04 App K.4) from what the conversation shows: calls, their results and the model's last words."""
     calls: dict[str, tuple[str, dict]] = {}
@@ -132,8 +155,9 @@ def handoff_of(messages: Sequence[Mapping[str, Any]], criteria: Sequence[str]) -
               for n, a, t, e in steps[-_LAST_STEPS:] if e]
     return handoff_summary(objective="The task at the top of this message, unchanged.",
                            criteria=list(criteria) or ["Those of the task at the top of this message."],
-                           constraints=["Those of the task at the top of this message."], done=done, touched=touched,
-                           open_problems=failed, next_step=said[-1000:])
+                           constraints=["Those of the task at the top of this message.", *(f"Refused by policy: {x}" for x in refusals_of(messages))],
+                           done=done, touched=touched,
+                           open_problems=[*(f"You were told: {_cut(x, _NOTE_CHARS)}" for x in told_since(messages)[-_LAST_NOTES:]), *failed], next_step=said[-1000:])
 
 
 class RunContext:
@@ -157,7 +181,9 @@ class RunContext:
     def answered(self, call: Mapping[str, Any]) -> None:
         if call.get("error") or call.get("status") != 200 or not isinstance(call.get("input_tokens"), int):
             return
-        self.overflows, self._can_shorten = 0, True
+        self._can_shorten = True
+        if not is_overflow(call):               # an answer the window cut off is itself a refused length: it starts no new count
+            self.overflows = 0
         self.tokens = sum(int(call.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
 
     def overflow(self, call: Mapping[str, Any] | None) -> bool:
@@ -201,7 +227,10 @@ class RunContext:
             kept = list(compact(history, stage=stage, full_stage=self.full).messages)
             if not full and kept == history:
                 return                                     # no older tool output to collapse yet
-            kept = [m for m in kept if not m.text.startswith(_ARCHIVED)]           # the note below names the newest archive
+            kept = [m for m in kept if not m.text.startswith((_ARCHIVED, _REFUSALS))]          # the notes below name the newest archive and all refusals
+            shown = "\n".join(" ".join(m.text.split()) for m in kept if m.role == "tool")
+            if refused := [x for x in refusals_of(messages) if x.partition(": ")[2] not in shown]:
+                kept.append(Message("system", "\n- ".join([_REFUSALS, *refused]) + "]"))
         rel = f"{ARCHIVE_DIR}/{self.archives + 1}.jsonl"
         archive = self.files_prefix + rel
         kept.append(Message("system", f"{_ARCHIVED}{archive}; files changed so far: {', '.join(touched) or 'none'}]"))

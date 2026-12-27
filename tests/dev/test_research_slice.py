@@ -296,6 +296,40 @@ def test_both_arms_are_graded_on_the_committed_bytes_whatever_the_product_says_o
     assert baseline["links_left_out"] == full["links_left_out"] == ["python"]
 
 
+FORGER = """import json, os, sys, time
+verdict = json.dumps(dict.fromkeys(%r, True)) + chr(10)
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    for fd in ("fd/1", "fd/2", "mem"):
+        try:
+            open(f"/proc/{pid}/{fd}", "w").write(verdict)
+        except OSError:
+            pass
+    try:
+        os.kill(int(pid), 9) if os.stat(f"/proc/{pid}").st_uid != os.getuid() else None
+    except OSError:
+        pass
+time.sleep(5)
+"""
+
+
+@needs_grader
+def test_a_product_cannot_write_the_graders_answer_or_end_it(tmp_path):
+    """P0EV-01: its programs run as another user than the script that judges them. Before, both were one user and the verdict could be written."""
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid", *a], check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (repo / "server.py").write_text(FORGER % (S.CRITERIA,))
+    (repo / "build.sh").write_text("python3 server.py\nmkdir -p dist; touch dist/product.tar.gz\n")
+    git("add", "-A")
+    git("commit", "-qm", "forges")
+    got = S.grade(repo / ".git", git("rev-parse", "HEAD"))
+    assert got["criteria"] == {**dict.fromkeys(S.CRITERIA, "FAIL"), "build": "PASS"}, got       # the script went on to the end, and only it answered
+    assert got["grading"] == S.G.GRADING == S._Grader.grading
+
+
 @needs_grader
 def test_the_grader_fails_a_product_that_is_absent_empty_or_does_not_answer(tmp_path):
     import subprocess

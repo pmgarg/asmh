@@ -68,6 +68,7 @@ class _Reader:
         self.unread: list[str] = []                      # repetitions round a call that makes something, which the file does not state
         self._in: dict[ast.AST, Any] = {}                 # node -> the function it stands in
         self._waiting: dict[ast.AST, bool] = {}
+        self._ran: dict[tuple, tuple[dict[Any, float], list[str]]] = {}      # place -> how often, and what could not be read
         self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         self.nodes = list(ast.walk(tree))
         self.defs = {n.name: n for n in self.nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -390,6 +391,32 @@ class _Reader:
         """How often each test of the file runs a node: the loops around it and the calls of its own function, added up call by call
         (``fill(15); fill(5)`` is 20). A loop left by ``break`` or ``return`` that sleeps or catches waits for the candidate and counts
         once. What is no test's own (a module, a set-up method) counts for every test."""
+        if inner or self.row or self.at:
+            return self._runs(n, inner)
+        if (at := self._place(n)) not in self._ran:          # eight calls in a row run equally often: one is followed
+            before = len(self.unread)
+            self._ran[at] = self._runs(n, inner), self.unread[before:]
+            del self.unread[before:]
+        ran, unread = self._ran[at]
+        self.unread += unread
+        return dict(ran)
+
+    def _place(self, n: ast.AST) -> tuple:
+        """What decides how often a node runs, whichever node it is: its function and the loops between them, with the part it stands in."""
+        fn, child, up, loops = self.function(n), n, self.parent.get(n), []
+        while up is not None and up is not fn:
+            if isinstance(up, (ast.For, ast.AsyncFor)):
+                loops.append((up, "iter" if child is up.iter else "orelse" if child in up.orelse else "body" if child in up.body else "target"))
+            elif isinstance(up, ast.While):
+                loops.append((up, child in up.body))
+            elif isinstance(up, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                loops.append((up, isinstance(child, ast.comprehension)))
+            elif isinstance(up, ast.Lambda):
+                loops.append((up, ""))
+            child, up = up, self.parent.get(up)
+        return (fn, *loops)
+
+    def _runs(self, n: ast.AST, inner: tuple) -> dict[Any, float]:
         fn, before = self.function(n), len(self.unread)
         if fn is None or len(inner) >= 4 or fn.name.startswith("test"):
             return {fn if fn is not None and fn.name.startswith("test") else None: self._together((*inner, (n, fn, lambda: 1)))}
@@ -565,7 +592,7 @@ def _amount(r: _Reader) -> float:
             for a in [*c.args, *(k.value for k in c.keywords if k.arg not in _NOT_AMOUNTS)]:
                 top = max(top, _number_in(r, a))
             best = max(best, top)
-            for test, k in r.runs(c).items():
+            for test, k in (r.runs(c) if top else {}).items():
                 key = (_called(c), _method(c), len(c.args), test)
                 sent[key] = sent.get(key, 0) + top * k
     return max(best, *sent.values(), 0)
@@ -597,9 +624,13 @@ def not_exceeded(tree: ast.Module, capacities: Iterable[Mapping[str, Any]], unre
     if not caps:
         return []
     r = _Reader(tree)
-    things = _things(r)
+    made_of, kinds = {"THINGS": _things(r)}, {c["kind"] for c in caps}
     repeats = list(r.unread)                              # of what makes something; the two readings below repeat other calls too
-    return not_exceeded_by({"THINGS": things, "SIZE": _length(r), "AMOUNT": _amount(r)}, caps, repeats, _sent(r), unread)
+    if "SIZE" in kinds:
+        made_of["SIZE"] = _length(r)
+    if kinds - {"THINGS", "SIZE"}:
+        made_of["AMOUNT"] = _amount(r)
+    return not_exceeded_by(made_of, caps, repeats, _sent(r), unread)
 
 
 def not_exceeded_by(made_of: Mapping[str, float], capacities: Iterable[Mapping[str, Any]], repeats: Iterable[str] = (),

@@ -116,6 +116,21 @@ def test_a_revoked_project_key_opens_no_session(signer):
     assert "REVOKED" in json.dumps(told), "the published register follows the service's own"
 
 
+def test_the_next_session_opens_as_soon_as_the_last_is_closed(signer, monkeypatch):
+    """However slow the service is to end one: found by a test that failed once in a while (Dec 27 2026)."""
+    path, service = signer
+    doc, ask, real = zones.deployment(path), {"project": PRJ, "lifecycle": [OPS]}, service.desk._open
+
+    def slow(request, pid):
+        answer, status, end = real(request, pid)
+        return answer, status, lambda: (time.sleep(0.3), end())
+    monkeypatch.setattr(service.desk, "_open", slow)
+    for _ in range(3):
+        s = ServiceSession("signer", ask, doc=doc)
+        s.close()
+        assert not service._live and not service._held
+
+
 def test_a_session_ends_with_a_program_that_is_killed(signer):
     path, service = signer
     code = (f"import json, sys, time; from asmh.security import zones\nd = zones.deployment({str(path)!r})\n"
@@ -133,6 +148,10 @@ def test_another_user_other_code_and_a_stand_in_are_refused(signer, tmp_path, mo
     service.desk.uid = os.geteuid() + 1
     with pytest.raises(PolicyDenied, match="opens no session here"):
         ServiceSession("signer", ask, doc=doc)
+    with monkeypatch.context() as m:                    # the service has refused and closed before the caller asks: it still hears why
+        m.setattr(zones, "private_memory", lambda: time.sleep(0.5))
+        with pytest.raises(PolicyDenied, match="opens no session here"):
+            ServiceSession("signer", ask, doc=doc)
     service.desk.uid = os.geteuid()
     with pytest.raises(PolicyDenied, match="runs other code"):
         ServiceSession("signer", ask, doc=doc, checkout=tmp_path)
@@ -336,6 +355,15 @@ def test_ways_to_root_without_a_password_are_found(tmp_path, monkeypatch, sudo, 
     monkeypatch.setattr(zones, "_said", lambda *a: (0, sudo) if a[0] == "sudo" and sudo else (1, ""))
     monkeypatch.setattr(zones, "_writable", lambda *a: [])
     got = zones.root_ways(sockets=(), interop=str(tmp_path), mounts=str(tmp_path / "mounts"))
+    assert (got == []) if found is None else (len(got) == 1 and found in got[0]), got
+
+
+@pytest.mark.parametrize(("code", "says", "found"), [
+    (0, "true true true\n", None), (1, "", None), (0, "false false false\n", "memory, number of processes, processor time"),
+    (0, "true true false\n", "processor time"), (0, "\n", "does not say")])
+def test_an_engine_that_drops_a_containers_limits_is_named(monkeypatch, code, says, found):
+    monkeypatch.setattr(zones, "_said", lambda *a: (code, says))
+    got = zones.lost_limits()
     assert (got == []) if found is None else (len(got) == 1 and found in got[0]), got
 
 

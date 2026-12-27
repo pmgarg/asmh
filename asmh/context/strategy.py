@@ -27,6 +27,7 @@ from asmh.core.interfaces import ValidationError, record_digest
 STRATEGIES = ("continue", "compact", "reset")
 DEFAULT_THRESHOLDS = (0.70, 0.80, 0.90, 0.99)
 CHARS_PER_TOKEN = 4
+COLLAPSED = "[observation collapsed: "     # a collapsed result is not collapsed again: that would cut its first line
 KEEP_RECENT_OBSERVATIONS = 5
 
 
@@ -118,13 +119,13 @@ def compact(history: Sequence[Message], *, stage: int, full_stage: int, workspac
     dropped: list[Message] = []
     full = stage >= full_stage
     for i, m in enumerate(history):
-        if m.verbatim or i in human_idx or m.role == "system" or i >= recent_from:
+        if m.verbatim or i in human_idx or m.role == "system" or i >= recent_from or not full and m.text.startswith(COLLAPSED):
             out.append(m)                                  # kept as is
         elif full:
             dropped.append(m)                              # older unpinned turns leave the context
         elif m.role == "tool":
             first = m.text.strip().splitlines()[0][:120] if m.text.strip() else ""
-            out.append(Message("tool", f"[observation collapsed: {len(m.text)} chars; first line: {first}]"))
+            out.append(Message("tool", f"{COLLAPSED}{len(m.text)} chars; first line: {first}]"))
         else:
             out.append(m)
     archived = None

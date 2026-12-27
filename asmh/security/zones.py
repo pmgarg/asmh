@@ -36,6 +36,7 @@ SERVICES = {"signer": "asmh-signer", "broker": "asmh-broker"}
 ROOT_HELPERS = frozenset({"/usr/local/sbin/asmh-bench-net"})      # tools/host/asmh-bench-net: takes a slot number and nothing else
 SOURCE = Path(__file__).resolve().parents[2]
 MAX_LINE, MAX_SESSIONS, OPENING_S = 1 << 20, 8, 30.0
+CLOSING_S = 10.0                       # how long a caller waits for the service to end its session
 _ERRORS = {"PolicyDenied": PolicyDenied, "ValidationError": ValidationError}
 
 
@@ -134,7 +135,6 @@ class SessionDesk:
             return False
 
     def _session(self, conn: socket.socket, pid: int) -> None:
-        end: Callable[[], None] | None = None
         self._conns.add(conn)
         try:
             with conn, conn.makefile("rb") as f:
@@ -147,16 +147,17 @@ class SessionDesk:
                 except (PolicyDenied, ValidationError, Unavailable) as e:
                     self._send(conn, _refusal(e))
                     return
-                conn.settimeout(None)
-                alive = self._send(conn, answer)
-                while alive and _line(f) is not None:
-                    alive = self._send(conn, status())
+                try:
+                    conn.settimeout(None)
+                    alive = self._send(conn, answer)
+                    while alive and _line(f) is not None:
+                        alive = self._send(conn, status())
+                finally:
+                    end()                                                # before the connection closes: the caller waits for that
         except (OSError, ValidationError):
             return                                                       # the caller broke off or said nonsense: its session is over
         finally:
             self._conns.discard(conn)
-            if end is not None:
-                end()
             self._slots.release()
 
     def close(self) -> None:
@@ -226,7 +227,10 @@ class ServiceSession:
     def _ask(self, doc: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
             try:
-                self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                try:
+                    self._sock.sendall(json.dumps(doc).encode() + b"\n")
+                except (BrokenPipeError, ConnectionResetError):      # refused before it was asked: the reason is there to read
+                    pass
                 reply = _line(self._file)
             except OSError as e:
                 raise Unavailable(f"the {self.service} service did not answer: {type(e).__name__}") from None
@@ -240,9 +244,13 @@ class ServiceSession:
         return self._ask({"ask": "status"})
 
     def close(self) -> None:
+        """Returns when the service has ended the session, so that the next one of this project can open at once."""
         try:
-            self._sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
+            self._sock.shutdown(socket.SHUT_WR)
+            self._sock.settimeout(CLOSING_S)
+            while self._sock.recv(65536):
+                pass
+        except OSError:                                                  # it ended before, or the service is gone or stuck
             pass
         self._sock.close()
 
@@ -282,7 +290,7 @@ def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path 
     code = Path(doc.get("code") or "/nonexistent")
     for p in (code, code / "asmh", code / "asmh" / "security" / "zones.py", Path(doc.get("python") or "/nonexistent")):
         out += _writable(p, "the services' code")
-    return out + root_ways()
+    return out + root_ways() + lost_limits()
 
 
 def _writable(path: Path, what: str) -> list[str]:
@@ -335,6 +343,19 @@ def root_ways(*, sockets: tuple[str, ...] = ("/run/docker.sock", "/run/container
     return out
 
 
+def lost_limits() -> list[str]:
+    """Limits that the harness gives its containers and this engine only pretends to keep: without the kernel's control groups a rootless
+    Docker starts a container all the same, with a warning, and it may then use all memory and start any number of processes."""
+    code, text = _said("docker", "info", "--format", "{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}")
+    if code != 0:
+        return []                                         # no engine: no container either
+    kept = dict(zip(("memory", "number of processes", "processor time"), text.split()))
+    lost = [name for name, on in kept.items() if on != "true"]
+    if len(kept) != 3:
+        return ["the Docker engine does not say which limits of a container it keeps"]
+    return [f"the Docker engine does not keep a container's limit of {', '.join(lost)} (tools/setup_zones.md, control groups)"] if lost else []
+
+
 def main() -> int:
     """`python -m asmh.security.zones`, as the runner's user: what still keeps signer and broker from being separate; nothing is changed."""
     problems = separation_problems()
@@ -342,7 +363,7 @@ def main() -> int:
     return 1 if problems else 0
 
 
-__all__ = ["DEPLOYMENT", "Credential", "ServiceSession", "SessionDesk", "code_differences", "code_facts", "deployment", "own_state",
+__all__ = ["DEPLOYMENT", "Credential", "ServiceSession", "SessionDesk", "code_differences", "code_facts", "deployment", "lost_limits", "own_state",
            "peer", "private_memory", "root_ways", "separation_problems"]
 
 if __name__ == "__main__":

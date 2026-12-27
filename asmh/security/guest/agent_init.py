@@ -41,21 +41,27 @@ def sh(*argv):
     subprocess.run(list(argv), check=True)
 
 
-def pump(a, b):
+def pump(a, b, answer=False):
+    """One direction of a relayed connection. The side that answers may refuse a request before it has read all of it and close: the rest
+    is then read and dropped, so that the refusal still arrives, and its end is passed on after its last byte (`answer`: this is the
+    direction to the side that asked). When the side that asked is gone, both ends are closed."""
+    taken = True
     try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
+        while data := a.recv(65536):
+            if taken:
+                try:
+                    b.sendall(data)
+                except OSError:
+                    taken = False
+                    if answer:
+                        break
     except OSError:
         pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+    for s, how in ((a, socket.SHUT_RDWR), (b, socket.SHUT_WR if answer and taken else socket.SHUT_RDWR)):
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
 
 
 def bridge(path, port, uid, gid):
@@ -75,7 +81,7 @@ def bridge(path, port, uid, gid):
                 c.close()
                 continue
             threading.Thread(target=pump, args=(c, v), daemon=True).start()
-            threading.Thread(target=pump, args=(v, c), daemon=True).start()
+            threading.Thread(target=pump, args=(v, c, True), daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
 
 

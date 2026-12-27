@@ -39,9 +39,10 @@ def test_what_the_file_does_not_state_is_named_for_the_review(then, sent, asked)
     assert asked in unread[0]
 
 
-def test_a_large_table_and_a_long_chain_of_helpers_end():
+@pytest.mark.parametrize("asked, most", [("the list has at most 20 notes", 5), ("a note has at most 200 characters", 30), ("the total is at most 5000", 30)])
+def test_a_large_table_and_a_long_chain_of_helpers_end(asked, most):
     chain = "".join(f"def f{i}(n):\n" + f"    f{i + 1}(n)\n" * 8 for i in range(5)) + "def f5(n):\n    for i in range(n): call('POST', '/n', {})\n"
     body = chain + "".join(f"def test_{i}():\n    for a in {list(range(30))}:\n        for b in {list(range(30))}: f{i % 6}(1)\n" for i in range(60))
-    t = time.monotonic()
-    not_exceeded(ast.parse(HEAD + body), output_capacities("the list has at most 20 notes"))
-    assert time.monotonic() - t < 5
+    t = time.process_time()                                  # its own work, whatever else the machine does
+    not_exceeded(ast.parse(HEAD + body), output_capacities(asked))
+    assert time.process_time() - t < most

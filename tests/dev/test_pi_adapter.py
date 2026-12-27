@@ -677,7 +677,7 @@ def test_a_run_whose_last_model_call_failed_is_never_completed(call, cls):
     the model channel), so the runtime judges the last model call it observed, not only Pi's exit code."""
     from asmh.adapters.pi.runtime import Runtime
     rt = Runtime.__new__(Runtime)
-    rt.last_model_call = call
+    rt.last_model_call, rt._last_asked, rt._taps = call, 0.0, []
     got = rt.failed_last_call()
     assert (got or {}).get("class") == cls
     if got:
@@ -690,6 +690,7 @@ def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure(
     rt = Runtime.__new__(Runtime)
     rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
     rt.loop, rt.suspended, rt.pi = LoopDetector(), None, None
+    rt._last_asked, rt._taps = float("-inf"), []
     rt._answered, rt._answers = {}, __import__("threading").Condition()
     rt.span = lambda *a, **k: None
     rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})
