@@ -78,10 +78,10 @@ def test_a_criterion_of_another_task_does_not_count():
 
 # ------------------------------------------------------------------ web application with a threat model
 def _web(**kw):
-    """Every interface of the web application is external and has an abuse case, as the threat model's own check demands."""
+    """Every external interface has a flow over the trust boundary and an abuse case, as the threat model's own check demands; "help" is internal."""
     tm = model()
     tm["assets"].append({"id": "help", "name": "help texts", "sensitivity": "LOW"})
-    tm["interfaces"].append({"id": "about", "kind": "WEB_UI", "exposure": "EXTERNAL"})
+    tm["interfaces"] += [{"id": "about", "kind": "WEB_UI", "exposure": "EXTERNAL"}, {"id": "report", "kind": "JOB", "exposure": "INTERNAL"}]
     tm["data_flows"].append({"id": "read", "source": "anon", "target": "system", "interface": "about", "assets": ["help"], "crosses": ["internet"]})
     tm["abuse_cases"].append({"id": "AC-D", "stride": "DENIAL_OF_SERVICE", "boundary": "internet", "interface": "about", "asset": "help",
                               "description": "many calls", "mitigation": "cache"})
@@ -89,19 +89,35 @@ def _web(**kw):
     return tm
 
 
-def test_a_web_task_counts_at_the_interface_that_carries_sensitive_data_and_not_at_an_ordinary_one():
-    got, why = _ask(_req(), comp=_design(("api",)), models=[_web()])
-    assert got is True and "interface api of the threat model" in why and "over the trust boundary internet" in why
-    got, why = _ask(_req(), comp=_design(("about",)), models=[_web()])          # external, with an abuse case, but nothing sensitive
-    assert got is False and "no interface it affects" in why
-    assert _ask(_req(), comp=_design(("about",)), models=[_web()], interfaces=["api"])[0] is True      # the task names it
-
-
-def test_an_abuse_case_of_identity_counts_at_its_interface():
-    tm = _web()
-    tm["abuse_cases"][-1]["stride"] = "ELEVATION_OF_PRIVILEGE"
+@pytest.mark.parametrize("sensitivity", ["LOW", "MEDIUM", "HIGH"])
+def test_a_trust_boundary_counts_whatever_the_rating_of_the_data_that_crosses_it(sensitivity):
+    """Owner's choice C (Dec 27 2026): an affected trust boundary or security-relevant interface triggers level 3 regardless of the rating."""
+    tm = _web(abuse_cases=[])
+    tm["assets"][-1]["sensitivity"] = sensitivity
     got, why = _ask(_req(), comp=_design(("about",)), models=[tm])
-    assert got is True and "AC-D (authorization)" in why
+    assert got is True and "interface about of the threat model" in why and "over the trust boundary internet" in why
+    assert _ask(_req(), comp=_design(("report",)), models=[tm], interfaces=["about"])[0] is True      # the task names it
+
+
+def test_a_web_task_at_an_ordinary_interface_does_not_count():
+    got, why = _ask(_req(), comp=_design(("report",)), models=[_web()])
+    assert got is False and "no interface it affects" in why
+
+
+def test_an_abuse_case_makes_its_interface_security_relevant_whatever_it_is_about():
+    for stride, about in (("ELEVATION_OF_PRIVILEGE", "authorization"), ("DENIAL_OF_SERVICE", "an abuse of help texts")):
+        tm = _web(data_flows=[])
+        tm["abuse_cases"][-1]["stride"] = stride
+        got, why = _ask(_req(), comp=_design(("about",)), models=[tm])
+        assert got is True and f"AC-D ({about})" in why
+
+
+@pytest.mark.parametrize("sensitivity, counts", [("LOW", False), ("MEDIUM", False), ("HIGH", True)])
+def test_medium_data_alone_does_not_count_and_an_operation_on_high_data_does(sensitivity, counts):
+    tm = _web()
+    tm["assets"].append({"id": "roster", "name": "roster", "sensitivity": sensitivity})
+    assert _ask(_req("The roster is sorted by day."), comp=_design(("report",)), models=[tm])[0] is counts
+    assert _ask(_req("The roster is sorted by day."), comp=None, models=[tm])[0] is counts
 
 
 def test_an_interface_that_every_task_shares_counts_only_for_the_change_that_is_about_the_sensitive_asset():
@@ -110,13 +126,14 @@ def test_an_interface_that_every_task_shares_counts_only_for_the_change_that_is_
     assert got is False and "shared by every obligation" in why
     got, why = _ask(_req("An employee submits an expense."), comp=comp, models=[_web()])
     assert got is True and "expense claims" in why
+    assert _ask(_req("The help texts are listed."), comp=comp, models=[_web(interfaces=_web()["interfaces"] + [{"id": "x", "kind": "JOB", "exposure": "INTERNAL"}])])[0] is False
     assert _ask(_req("The page shows the version number."), comp=_design(("api",), ()), models=[_web()])[0] is True    # the whole design
 
 
 def test_a_design_with_other_interface_names_is_decided_by_what_the_change_is_about():
     comp = _design(("IF-7",), (("IF-8",),))
     got, why = _ask(_req("The page shows the version number."), comp=comp, models=[_web()])
-    assert got is False and "does not use the threat model's interface names ['api']" in why
+    assert got is False and "does not use the threat model's interface names ['about', 'api']" in why
     assert _ask(_req("Expenses are approved."), comp=comp, models=[_web()])[0] is True
     assert _ask(_req("A manager signs in."), comp=comp, models=[_web()])[0] is True
 

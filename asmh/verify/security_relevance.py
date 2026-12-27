@@ -11,15 +11,16 @@ run verifies) is security-relevant, in ANY profile and with or without a threat 
    characteristic, or is about an attack or a protection against one.
 2. authentication or authorization: a criterion shows HTTP 401, 403 or 407, or the requirement, its criteria's When and Then, its
    prohibitions are about signing in, credentials, permissions or access of one user to another's things.
-3. sensitive data: the requirement's data class is SECRET or CUSTOMER_DATA, or its text is about secrets, encryption, payment,
-   health or personal data.
-4. threat model: the change affects an interface at which a model in force has a flow that carries sensitive data (an asset rated
-   HIGH or held per tenant) over a trust boundary, or an abuse case of spoofing, elevation of privilege or such an asset.
+3. sensitive data: the requirement's data class is SECRET or CUSTOMER_DATA, its text is about secrets, encryption, payment,
+   health or personal data, or it names an asset that a threat model in force rates HIGH. MEDIUM alone is no trigger.
+4. trust boundary or security-relevant interface: the change affects an interface at which a model in force has a flow over a trust
+   boundary or an abuse case, WHATEVER the rating of the data there (owner's choice C, Dec 27 2026: "an affected security requirement,
+   trust boundary, authentication or authorization mechanism, sensitive-data operation or security-relevant interface must trigger
+   Level 3 verification regardless of risk rating"; "MEDIUM-risk data classification alone does not").
 
-Every interface of a web application is external and has an abuse case, so "external" alone says nothing and is not a trigger. For
-the same reason an interface that ALL obligations of the design share ("api") does not tell one task from another: there, and
-where the design does not use the model's interface names, 4 holds when the change is about the sensitive asset (its name). A change
-that covers the whole design affects every interface of it.
+An interface that ALL obligations of the design share ("api") does not tell one task from another, and level 3 is not for "every
+unrelated web-app task" (decision 7): there, and where the design does not use the model's interface names, 4 holds when the change
+names an asset that is at the boundary, of any rating. A change that covers the whole design affects every interface of it.
 
 The name of an interface ("IF-LOGIN") is a label and not a trigger of its own; a "no" says when a name points that way.
 
@@ -155,26 +156,25 @@ def _by_requirement(rid: str, data: Mapping[str, Any], parent: Mapping[str, Any]
     return None
 
 
-def _sensitive(asset: Mapping[str, Any]) -> bool:
-    return asset.get("sensitivity") == "HIGH" or bool(asset.get("tenant_scoped"))
-
-
-def _model_interfaces(models: Iterable[Mapping[str, Any]]) -> tuple[dict[str, str], dict[str, Mapping], set[str]]:
-    """(interface -> why it is security-relevant, the sensitive assets, every interface the models name)."""
+def _model_interfaces(models: Iterable[Mapping[str, Any]]) -> tuple[dict[str, str], dict[str, list[Mapping]], set[str]]:
+    """(interface -> why it is security-relevant, interface -> the assets there, every interface the models name)."""
     why: dict[str, str] = {}
-    assets: dict[str, Mapping] = {}
+    assets: dict[str, list[Mapping]] = {}
     known: set[str] = set()
     for tm in models:
-        here = {a["id"]: a for a in tm["assets"] if _sensitive(a)}
-        assets.update(here)
+        every = {a["id"]: a for a in tm["assets"]}
         known |= {i["id"] for i in tm["interfaces"]}
         for f in tm["data_flows"]:
-            carried = sorted(set(f.get("assets") or ()) & set(here))
-            if f.get("interface") and f["crosses"] and carried:
-                why.setdefault(f["interface"], f"carries {here[carried[0]]['name']} over the trust boundary {f['crosses'][0]}")
+            if f.get("interface") and f["crosses"]:
+                carried = [every[a] for a in sorted(set(f.get("assets") or ()) & set(every), key=lambda a: (every[a].get("sensitivity") != "HIGH", a))]
+                assets.setdefault(f["interface"], []).extend(carried)
+                why.setdefault(f["interface"], f"carries {carried[0]['name'] if carried else 'data'} over the trust boundary {f['crosses'][0]}")
         for a in tm["abuse_cases"]:
-            if a.get("interface") and (a["stride"] in _IDENTITY_STRIDE or a.get("asset") in here):
-                about = _IDENTITY_STRIDE.get(a["stride"]) or f"an abuse of {here[a['asset']]['name']}"
+            if a.get("interface"):
+                asset = every.get(a.get("asset"))
+                if asset:
+                    assets.setdefault(a["interface"], []).append(asset)
+                about = _IDENTITY_STRIDE.get(a["stride"]) or f"an abuse of {asset['name'] if asset else 'it'}"
                 why.setdefault(a["interface"], f"has the abuse case {a['id']} ({about})")
     return why, assets, known
 
@@ -202,32 +202,39 @@ def relevance(requirements: Mapping[str, Mapping[str, Any]], criteria: Iterable[
     models = list(models)
     if not models:
         return False, f"{none}; the project has no threat model"
+    said = " ".join(t for d in requirements.values() for t in _requirement_text(d, wanted))
+
+    def about(assets: Iterable[Mapping[str, Any]]) -> tuple[str, str] | None:
+        return next(((a["name"], w) for a in assets for w in [_names(said, a)] if w), None)
+
+    def otherwise(reason: str) -> tuple[bool, str]:
+        """No interface decides it: an operation on data rated HIGH counts by itself."""
+        held = about(a for tm in models for a in tm["assets"] if a.get("sensitivity") == "HIGH")
+        return (True, f"the change is about {held[0]} (\"{held[1]}\"), which the threat model rates HIGH") if held else (False, reason)
     if comp is None and not affected:
-        return False, f"{none}; no design in force, so no interface was compared with the threat model"
+        return otherwise(f"{none}; no design in force, so no interface was compared with the threat model")
     why, assets, known = _model_interfaces(models)
     others = [o for o in obligations if not wanted & set(o.get("criteria") or ())]
-    said = " ".join(t for d in requirements.values() for t in _requirement_text(d, wanted))
-    named = next(((a["name"], w) for a in assets.values() for w in [_names(said, a)] if w), None)
     for i, how in sorted(affected.items()):
         if i not in why:
             continue
         shared = bool(others) and all(i in (o.get("interfaces") or ()) for o in others)
         if not shared:
             return True, f"{how} interface {i} of the threat model, which {why[i]}"
-        if named:
+        if named := about(assets.get(i, ())):
             return True, f"{how} interface {i} of the threat model and the change is about {named[0]} (\"{named[1]}\")"
-        none += f"; interface {i} of the threat model is shared by every obligation of the design and the change names no sensitive asset"
+        none += f"; interface {i} of the threat model is shared by every obligation of the design and the change names no asset at it"
     designed = set(described) | {i for o in obligations for i in o.get("interfaces") or ()}
     missing, unknown = sorted(set(why) - designed), sorted(set(affected) - known)
     if missing and unknown:
         if not others:
             return True, (f"{affected[unknown[0]]} interface {unknown[0]}, which the threat model does not name; its interfaces {missing} are not in "
                           "the design and the change covers the whole design")
-        if named:
+        if named := about(a for i in missing for a in assets.get(i, ())):
             return True, (f"{affected[unknown[0]]} interface {unknown[0]}, which the threat model does not name while its interfaces {missing} are not "
                           f"in the design, and the change is about {named[0]} (\"{named[1]}\")")
-        none += f"; the design does not use the threat model's interface names {missing}, and the change names no sensitive asset"
-    return False, f"{none}, and no interface it affects is one the threat model names for sensitive data, authentication or authorization"
+        none += f"; the design does not use the threat model's interface names {missing}, and the change names no asset at them"
+    return otherwise(f"{none}, and no interface it affects is one at which the threat model has a flow over a trust boundary or an abuse case")
 
 
 __all__ = ["SECURITY_CHARACTERISTICS", "relevance", "security_topic"]

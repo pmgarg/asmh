@@ -289,9 +289,18 @@ def _design(b, interface="api"):
                                  {"id": "TO-X", "criteria": ["req_x.AC1"], "interfaces": ["internal"]}]}
 
 
+def _plain(b):
+    """The requirement says nothing of an asset of the threat model."""
+    with b.p.store.read() as u:
+        plain = [{**thaw(c), "when": "a value is converted", "then": "the result is shown"}
+                 for c in u.projections.get("requirement", b.rid).data["acceptance_criteria"]]
+    _set(b, title="Convert units", statement="Units are converted.", acceptance_criteria=plain)
+
+
 def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
     from tests.dev.test_threat_model import model
     b.design()
+    _plain(b)
     comp = _design(b)
     got, why = _trigger(b, comp)
     assert got is False and "the project has no threat model" in why
@@ -301,6 +310,10 @@ def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
     assert _trigger(b, None)[0] is False and "no design in force" in _trigger(b, None)[1]
     comp["test_obligations"][0]["interfaces"] = ["csv"]                                # inside, in no abuse case
     assert _trigger(b, comp)[0] is False
+    _set(b, title="Expense claims of a manager")                                       # an operation on data rated HIGH, at any interface
+    got, why = _trigger(b, comp)
+    assert got and "rates HIGH" in why
+    _set(b, title="Convert units")
     comp["test_obligations"][0]["interfaces"] = ["api"]
     assert _trigger(b, comp, ["req_x.AC1"])[0] is False                                # the change is elsewhere
     assert _trigger(b, comp, project=new_id("prj"))[0] is False                        # another project's model
@@ -314,12 +327,9 @@ def test_a_design_that_names_its_interfaces_otherwise_than_the_model_does_not_sw
     alone = {**_design(b, "IF-LOGIN"), "test_obligations": _design(b, "IF-LOGIN")["test_obligations"][:1]}
     got, why = _trigger(b, alone)                                                      # the change is the whole design
     assert got and "IF-LOGIN" in why and "['api'] are not in the design" in why
-    with b.p.store.read() as u:
-        plain = [{**thaw(c), "when": "a value is converted", "then": "the result is shown"}
-                 for c in u.projections.get("requirement", b.rid).data["acceptance_criteria"]]
-    _set(b, title="Convert units", statement="Units are converted.", acceptance_criteria=plain)
+    _plain(b)
     got, why = _trigger(b, _design(b, "IF-LOGIN"))                                     # one task of several: what is it about?
-    assert got is False and "['api']" in why and "names no sensitive asset" in why and "named after authentication" in why
+    assert got is False and "['api']" in why and "names no asset at them" in why and "named after authentication" in why
     _set(b, title="Expense claims of a manager")                                       # the model's asset of sensitivity HIGH
     got, why = _trigger(b, _design(b, "IF-LOGIN"))
     assert got and "expense claims" in why
@@ -336,6 +346,7 @@ def test_a_newer_open_model_never_takes_level_3_away(b):
     """V-IB-02: a reviewed model names the interface; an agent's newer, unreviewed one leaves it out."""
     from tests.dev.test_threat_model import model
     b.design()
+    _plain(b)
     with_api, without = model(project_id=b.p.prj), model(project_id=b.p.prj)
     without["interfaces"][0]["exposure"] = "INTERNAL"
     without["abuse_cases"] = [{k: v for k, v in a.items() if k != "interface"} for a in without["abuse_cases"]]
