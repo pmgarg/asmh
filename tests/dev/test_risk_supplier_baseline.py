@@ -66,15 +66,19 @@ def granted(risks, approvals, key="R-1", by=OWNER):
     return rid
 
 
+REQS = "sha256:" + "1" * 64
+
+
 @pytest.fixture
 def risks(engine, clock):
-    r = RiskRegister(engine, project_id=PRJ, now=clock, directory=DIRECTORY)
+    r = RiskRegister(engine, project_id=PRJ, now=clock, directory=DIRECTORY, requirements_of=lambda view, pid: REQS)
     r.register(risk_key="R-1", title="tenant data leak via shared cache", source="THREAT_MODEL", owner=OWNER,
                likelihood="MEDIUM", impact="HIGH", treatment="MITIGATE", controls=["per-tenant cache keys"],
                evidence=["evd_01J00000000000000000000001"], residual="HIGH", review_date="2027-01-31T00:00:00Z",
                actor=AGENT)
     r.register(risk_key="R-2", title="slow CSV export", source="REQUIREMENT", owner=OTHER, likelihood="LOW",
                impact="LOW", treatment="ACCEPT", residual="LOW", review_date="2027-01-31T00:00:00Z", actor=OWNER)
+    r.assess(scope="the export service", requirements=REQS, outcome="RISKS_IDENTIFIED", owner=OWNER, review_date="2028-01-01T00:00:00Z", actor=OWNER)
     return r
 
 
@@ -86,7 +90,7 @@ def test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate(risks, app
     risks.accept("R-1", actor=OWNER, approval_ref=granted(risks, approvals), rationale="mitigated to cache "
                  "keys; residual accepted until review")
     assert risks.gate_item() == {"item": "risk_register.high_residual_accepted", "status": "PASS", "unaccepted": [],
-                                 "registered": 2}
+                                 "registered": 2, "unassessed": ""}
 
 
 def test_acceptance_is_human_and_by_the_owner_only(risks):
@@ -184,7 +188,7 @@ def test_register_validation(risks, engine, clock):
     with pytest.raises(ValidationError):
         risks.update("R-2", actor=OWNER, acceptance={"by": OWNER})
     other = RiskRegister(engine, project_id=new_id("prj"), now=clock)
-    assert other.entries() == [] and other.gate_item()["status"] == "PASS"
+    assert other.entries() == [] and other.gate_item()["unassessed"] == "nobody assessed the risks of this project"
     assert [e["risk_key"] for e in risks.entries()] == ["R-1", "R-2"]
 
 

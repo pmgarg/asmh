@@ -10,7 +10,8 @@ run with the run's data classes, taken from the task's context bundle:
   allowed on any route. CUSTOMER_DATA reaches only a route that names it, typically the private route (NFR-PR-06).
 * **Pinned models.** A route's price table is its pinned model list; a request for any other model id is refused.
 * **Redaction.** Secret-shaped strings and personal data are replaced before forwarding, wherever a request carries
-  text; published sample values that belong to no one stay. The cost is bounded on the redacted body.
+  text; published sample values stay. Only the forwarded copy is changed: the caller's request, the files and the records it was
+  made of are not, and `redactions` counts what was replaced. The cost is bounded on the redacted body.
 * **Budget.** Before every call on a PAID route the gateway re-reads the ledger FILE the composition names
   (`ledger_path`, required for a paid route: the protected governance ref's copy the workflow fetched, never a file
   next to this source or in the dispatched checkout) and admits the call only under the exact reservation of the
@@ -70,8 +71,10 @@ _NO_MAILBOX = re.compile(r"^(?:git|hg|svn|no-?reply|do-?not-?reply)@|@(?:[A-Za-z
                          r"(?:[A-Za-z0-9-]+\.)(?:invalid|test|localhost|local|localdomain))$"
                          r"|@(?:self|cls|super|torch|np|numpy)\."
                          r"|@[\w.]+\.(?:weights?|bias|values?|matrix|array|kernel|transpose|grad)$", re.IGNORECASE)
-# card numbers the payment providers publish for tests; no account stands behind them. Not among them: 4111 1111 1111 1111,
-# which AT-NFR-PR-06 uses as a customer's card (as it does DE89 3704 ..., a +44 20 7946 number and a `.example` address)
+# card numbers the payment providers publish for tests; no account stands behind them. 4111 1111 1111 1111 is published for tests
+# too, and so are DE89 3704 0044 0532 0130 00, the +44 20 7946 numbers and the `.example` names. They are samples, not known data
+# of any customer. They are still replaced (owner decision 27: conservative redaction stays), because the synthetic-data
+# blocking test AT-NFR-PR-06 uses them as its stand-ins for customer data and must keep blocking them
 _TEST_CARDS = frozenset("""4242424242424242 4012888888881881 4000056655665556 4222222222222
     5555555555554444 5105105105105100 5200828282828210 2223003122003222 2223000048400011 378282246310005
     371449635398431 378734493671000 6011111111111117 6011000990139424 6011981111111113 3056930009020004
@@ -162,7 +165,7 @@ _KEEP: tuple[tuple[re.Pattern[str], Any], ...] = (
 def redact_text(s: str, *, published: bool = True) -> tuple[str, int]:
     """cp22 Fpolicy-06: the shared telemetry redactor's patterns (secret shapes incl. github_pat_ and bearer tokens,
     secrets registered by the broker/egress proxy, e-mail, payment cards, SSN, IBAN, phone numbers), so the model
-    gateway is never narrower than telemetry, but for the published values above that belong to no one. A secret
+    gateway is never narrower than telemetry, but for the published sample values above. A secret
     registered with the redactor is removed even when it looks like one of them. `published` False (project memory, which
     holds no source text): only the names that never resolve are left (`_NEVER_RESOLVES`)."""
     from asmh.security.telemetry import DEFAULT as REDACTOR

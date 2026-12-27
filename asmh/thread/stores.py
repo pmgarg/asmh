@@ -69,7 +69,9 @@ class ArtifactStore:
     def __init__(self, root: str | os.PathLike, *, project_id: str | None = None, cipher: Any = None):
         """cp23 B1 (Fpolicy-05, NFR-PR-04): with `cipher` (asmh.security ProjectCipher) the store is bound to ONE
         project and every object is sealed on disk under that project's content key, its digest and data class bound
-        as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes."""
+        as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes.
+        SEC-01: the key is the one of the object's class and day of writing. `expire` deletes the objects of such a scope at the
+        end of its retention period; the digest and the class stay (`<digest>.class`, `<digest>.expired`)."""
         if cipher is not None and not (isinstance(project_id, str) and project_id.startswith("prj_")):
             raise ValidationError("an encrypted artifact store is bound to one project (prj_ id)")
         self.root, self.project_id, self.cipher = Path(root), project_id, cipher
@@ -102,6 +104,8 @@ class ArtifactStore:
             self.get(digest)                    # existing object must still match its digest
             if self.data_class(digest) != tag:
                 raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
+            if self.cipher is not None and self.cipher.scope_of(p.read_bytes()) != self.cipher.day_scope(tag):
+                self._seal_again(digest, tag, bytes(data))
             return digest
         try:
             tag_path.unlink(missing_ok=True)          # a tag left by an interrupted put of these same bytes
@@ -113,8 +117,7 @@ class ArtifactStore:
             os.unlink(p)
             raise
         try:
-            body = bytes(data) if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag),
-                                                                           bytes(data))
+            body = self._stored(digest, tag, bytes(data))
             with os.fdopen(fd, "wb") as f:
                 f.write(body)
                 f.flush()
@@ -123,14 +126,48 @@ class ArtifactStore:
             os.unlink(p)
             tag_path.unlink(missing_ok=True)
             raise
+        p.with_name(p.name + ".expired").unlink(missing_ok=True)      # deleted once, and now written again
         return digest
+
+    def _stored(self, digest: str, tag: str, data: bytes) -> bytes:
+        return data if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag), data,
+                                                                 scope=self.cipher.day_scope(tag))
+
+    def _seal_again(self, digest: str, tag: str, data: bytes) -> None:
+        """The same bytes were written again on a later day: their retention period starts again. The content does not change."""
+        p = self._path(digest)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}-{threading.get_ident()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o400)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(self._stored(digest, tag, data))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def expire(self, scope: str) -> list[str]:
+        """Delete every object sealed under `scope` (its key is destroyed). Returns their digests; safe to repeat."""
+        out = []
+        for tag_path in sorted(self.root.glob("??/*.class")):
+            p = tag_path.with_suffix("")
+            if p.is_file() and self.cipher.scope_of(p.read_bytes()) == scope:
+                p.with_name(p.name + ".expired").write_text(scope)
+                p.unlink()
+                out.append("sha256:" + p.name)
+        return out
 
     def get(self, digest: str) -> bytes:
         p = self._path(digest)
         try:
             st = os.lstat(p)
         except FileNotFoundError:
-            raise NotFound(f"artifact {digest} not found")
+            gone = p.with_name(p.name + ".expired")
+            if self.cipher is not None and gone.is_file() and self.cipher.expired(self.project_id, gone.read_text()):
+                raise NotFound(f"artifact {digest} was deleted at the end of its retention period ({gone.read_text()})") from None
+            raise NotFound(f"artifact {digest} not found") from None
         if not stat.S_ISREG(st.st_mode):
             raise Conflict(f"artifact {digest} is not a regular file")
         data = p.read_bytes()
@@ -230,7 +267,17 @@ class EvidenceStore:
             sealed = None
         return self.cipher.open_json(self.project_id, self._aad(row), sealed)
 
-    def _insert(self, row: tuple) -> None:
+    def _expired(self, row: tuple) -> bool:
+        """SEC-01: the row's retention period ended and its key was destroyed. The row stays, with its digest and metadata, and is no
+        evidence any more: lists leave it out, `get` says that it expired."""
+        if self.cipher is None:
+            return False
+        try:
+            return self.cipher.expired(self.project_id, self.cipher.scope_of(json.loads(row[7])))
+        except (ValueError, PolicyDenied):
+            return False                                       # not a sealed row: refused where it is read
+
+    def _insert(self, row: tuple, data_class: str = "EVIDENCE_AUDIT") -> None:
         record_id, envelope = row[0], row[-1]
         with self._lock:
             cur = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE record_id = ?", (record_id,)).fetchone()
@@ -239,8 +286,8 @@ class EvidenceStore:
                     return                                     # byte-identical repeat: no-op
                 raise Conflict(f"record {record_id} already stored; evidence is append-only (overwrite refused)")
             if self.cipher is not None:
-                row = row[:-1] + (canonical_json(self.cipher.seal_json(self.project_id, self._aad(row), envelope)
-                                                 ).decode("utf-8"),)
+                row = row[:-1] + (canonical_json(self.cipher.seal_json(
+                    self.project_id, self._aad(row), envelope, scope=self.cipher.day_scope(data_class))).decode("utf-8"),)
             self._conn.execute(f"INSERT INTO evidence ({self._COLS}) VALUES (?,?,?,?,?,?,?,?)", row)
 
     def on_revocation(self, listener: Callable[[str], None]) -> None:
@@ -257,7 +304,7 @@ class EvidenceStore:
         _sensitive_gate(self.cipher, rec["data_class"])
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
-                      v.signer_identity, v.payload_digest, env_text))
+                      v.signer_identity, v.payload_digest, env_text), rec["data_class"])
         return rec["id"]
 
     def append_revocation(self, envelope: Mapping[str, Any]) -> str:
@@ -289,7 +336,7 @@ class EvidenceStore:
 
     def _envelopes(self, where: str, params: tuple = ()) -> list[str]:
         return [self._text(r) for r in self._conn.execute(
-            f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall()]
+            f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall() if not self._expired(r)]
 
     def unsealed_count(self) -> int:
         """cp23 B1: rows whose envelope is not sealed (0 on an encrypted store written only through it)."""

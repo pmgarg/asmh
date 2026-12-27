@@ -217,11 +217,13 @@ def paid(agent_side: dict) -> bool:
 
 def require_protected_runner() -> None:
     """USD 0, before a paid trial opens (a refusal here uses no reservation): the owner's data-protection file is usable, every
-    path it names and the trial states' lie on encrypted volumes, and no plaintext working copy of an ended process is left in
+    path it names and the trial states' lie on encrypted volumes, the wrapping keys are in a custody of their own and their
+    recovery is demonstrated and attested by the owner (SEC-09), and no plaintext working copy of an ended process is left in
     the temporary root (deleted first: this job holds the paid runner alone). The composed plane is checked again, in full,
     before the first call (`_data_protection`)."""
     from asmh.core.api import PolicyDenied, workdirs
     from asmh.evals import deployment as D
+    from asmh.evals import key_recovery
     from asmh.security.api import unencrypted_paths
     doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT)
     if not problems:
@@ -230,6 +232,7 @@ def require_protected_runner() -> None:
         problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
         problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
                                        "trial states": run_state("reservation:any").parent})
+        problems += key_recovery.problems(os.environ[D.DATA_PROTECTION_ENV], doc, trust_of=owner_trust, now=real_time())
     if problems:
         raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
                            issues=list(problems))

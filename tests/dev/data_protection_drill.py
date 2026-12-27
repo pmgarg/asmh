@@ -43,16 +43,18 @@ class _Deployment:
     """What tests/dev/test_at_production_root.py composes from: the drill's own deployment file on the owner's volumes."""
 
     def __init__(self, folders: Mapping[str, Path], status: Any):
+        from tests.dev.key_recovery_fixture import attest, new_key
         self.ops, self.status, self.planes = new_id("prj"), status, []
         etc = folders["kms_custody_root"] / "etc"
         etc.mkdir(mode=0o700)
-        key, self.config = etc / "synthetic-custodian.key", etc / "data-protection.json"
-        with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-            f.write(os.urandom(D.CUSTODIAN_KEY_BYTES))
+        self.config = etc / "data-protection.json"
+        key, wrapping = new_key(etc / "synthetic-custodian.key"), new_key(etc / "synthetic-wrapping.key")
         self.state = folders["data_root"] / "state.db"
         self.doc = {"format": D.DATA_PROTECTION_FORMAT, D.OPERATIONS_PROJECT: self.ops, D.KEY_FILE: str(key),
+                    D.MASTER_KEY_FILE: str(wrapping),
                     **{k: str(v / "root") for k, v in folders.items()}}
         self.config.write_text(json.dumps(self.doc), encoding="utf-8")
+        attest(self.config, self.doc)
 
     def plane(self) -> ControlPlane:
         from tests.dev.test_integration_flow import DIRECTORY, Clock

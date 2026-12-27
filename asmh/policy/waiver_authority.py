@@ -299,6 +299,7 @@ WAIT_ESCALATION = "WAIT_ESCALATION"          # E2E-09: re-opens a wait whose esc
 REQUIREMENT_REVIEW_CONTROL = "REQUIREMENT_REVIEW_CONTROL"   # SW4-03: re-opens a requirement review whose grant they revoked
 INCREMENT_EXCLUSION = "INCREMENT_EXCLUSION"  # E2E-09: a verified build that is left out of the product for good
 TASK_BUDGET = "TASK_BUDGET"                  # CR-0082: raises the budget of a task its own budget stopped (FR-CP-08)
+RISK_ASSESSMENT = "RISK_ASSESSMENT"          # CR-0089: the project's risks were assessed; a risk is accepted (FR-POL-13)
 REQUIREMENT_CHANGE = "REQUIREMENT_CHANGE"    # CR-0083: the next version of an approved requirement (Q04, P06; FR-SM-07)
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
@@ -307,7 +308,30 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    CONSULTATION: ("answer",), DEFECT_TICKET: ("close",), WAIT_ESCALATION: ("reopen",),
                                                    REQUIREMENT_REVIEW_CONTROL: ("reopen",),
                                                    INCREMENT_EXCLUSION: ("exclude",), TASK_BUDGET: ("raise",),
-                                                   REQUIREMENT_CHANGE: ("propose", "withdraw"), **PLANE_OPERATIONS}
+                                                   REQUIREMENT_CHANGE: ("propose", "withdraw"),
+                                                   RISK_ASSESSMENT: ("record", "accept"), **PLANE_OPERATIONS}
+
+
+# SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
+KEY_RECOVERY = "KEY_RECOVERY"
+ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest",)}
+
+
+def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime) -> dict[str, Any]:
+    """The target of an owner attestation of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
+    It states what the owner saw at `granted_at`, so it does not end with the short window of an operation; it ends when
+    the register no longer holds the key, and when what it names is no longer what the deployment uses (the caller checks)."""
+    auth, predicate = _verified_operation(envelope, trust)
+    if auth.capability != capability or predicate.get("operation") not in ATTESTATIONS[capability]:
+        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability}")
+    if auth.projects != {project}:
+        raise PolicyDenied(f"the owner's attestation covers {sorted(auth.projects)}, not exactly {project}")
+    if auth.granted_at > now:
+        raise PolicyDenied("the owner's attestation is dated in the future")
+    target = predicate.get("target")
+    if not isinstance(target, Mapping):
+        raise PolicyDenied("the owner's attestation names no target")
+    return {**target, "granted_at": auth.granted_at.timestamp(), "decided_by": auth.decided_by}
 
 
 def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None

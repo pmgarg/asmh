@@ -50,28 +50,30 @@ def test_print_config_is_the_format_the_production_loader_reads(tmp_path):
     cfg = tmp_path / "etc" / "data-protection.json"
     cfg.parent.mkdir()
     cfg.write_text(r.stdout)
-    # the owner's custodian key is not there yet: the loader names exactly that, nothing else
+    # the two keys are not there yet: the loader names exactly them, nothing else
     _, problems = D.data_protection_config_problems(cfg, checkout=ROOT)
-    assert len(problems) == 1 and D.KEY_FILE in problems[0] and "does not exist" in problems[0], problems
-    key = Path(doc[D.KEY_FILE])
-    key.parent.mkdir(parents=True)
-    key.write_bytes(os.urandom(D.CUSTODIAN_KEY_BYTES))                  # synthetic, this test only
-    key.chmod(0o600)
+    assert [n in p and "does not exist" in p for n, p in zip((D.KEY_FILE, D.MASTER_KEY_FILE), problems, strict=True)] == [True] * 2, problems
+    for name in (D.KEY_FILE, D.MASTER_KEY_FILE):
+        key = Path(doc[name])
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_bytes(os.urandom(D.CUSTODIAN_KEY_BYTES))              # synthetic, this test only
+        key.chmod(0o600)
     parsed, problems = D.data_protection_config_problems(cfg, checkout=ROOT)
     assert problems == [] and parsed == doc, problems
-    assert set(doc) == {"format", D.OPERATIONS_PROJECT, D.KEY_FILE, *D.PATH_KEYS}
+    assert set(doc) == {"format", D.OPERATIONS_PROJECT, D.KEY_FILE, D.MASTER_KEY_FILE, *D.PATH_KEYS}
     assert doc["format"] == D.DATA_PROTECTION_FORMAT and doc[D.OPERATIONS_PROJECT] == ops
     # two volumes: the custodian target and key on the custody volume, never under the data volume
     data, custody = str(tmp_path / "base" / "data"), str(tmp_path / "base" / "custody")
     assert all(doc[k].startswith(data + "/") for k in D.PATH_KEYS if k != "kms_custody_root")
     assert doc["kms_custody_root"].startswith(custody + "/") and doc[D.KEY_FILE].startswith(custody + "/")
+    assert doc[D.MASTER_KEY_FILE].startswith(custody + "/") and doc[D.MASTER_KEY_FILE] != doc[D.KEY_FILE]
     # without --operations-project a new id is made (and kept from an existing config file: idempotent)
     r2 = _sh("print-config", *_common(tmp_path))
     assert r2.returncode == 0 and json.loads(r2.stdout)[D.OPERATIONS_PROJECT].startswith("prj_"), r2.stderr
     (tmp_path / "cfg").mkdir()
-    (tmp_path / "cfg" / "data-protection.json").write_text(r.stdout)
+    (tmp_path / "cfg" / "data-protection.json").write_text(json.dumps({**doc, "retention_days": {"*": {"SPEC": 9}}}))
     r3 = _sh("print-config", *_common(tmp_path))
-    assert json.loads(r3.stdout)[D.OPERATIONS_PROJECT] == ops
+    assert json.loads(r3.stdout) == {**doc, "retention_days": {"*": {"SPEC": 9}}}          # what the owner added stays
 
 
 @pytest.mark.parametrize("args", [["--passphrase", "hunter2-xyz"], ["--passphrase=hunter2-xyz"],
@@ -114,7 +116,8 @@ def test_dry_run_prints_the_two_luks2_volumes_and_changes_nothing(tmp_path):
     for v in ("asmh-data", "asmh-custody"):
         assert f"[dry-run] cryptsetup luksFormat --type luks2 --verify-passphrase {tmp_path}/containers/{v}.luks" in out
         assert f"[dry-run] cryptsetup open --type luks2 {tmp_path}/containers/{v}.luks {v}" in out
-    assert f"chmod 0600 {tmp_path}/base/custody/kms-custodian.key" in out
+    for name in ("kms-custodian.key", "kms-wrapping.key"):
+        assert f"chmod 0600 {tmp_path}/base/custody/{name}" in out
     assert f"ASMH_DATA_PROTECTION_CONFIG={tmp_path}/cfg/data-protection.json" in out
     assert not (tmp_path / "base").exists() and not (tmp_path / "containers").exists()
     assert not (tmp_path / "cfg").exists()

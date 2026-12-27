@@ -14,7 +14,7 @@ import pytest
 
 from asmh.adapters.pi import runtime as R
 from asmh.adapters.pi.channel import ModelTap
-from asmh.adapters.pi.model_channel import sse_error
+from asmh.adapters.pi.model_channel import provider_stream, serve_model_channel, sse_error, unix_transport
 from asmh.context.api import LoopDetector
 from asmh.security.gateway import assess_usage
 from tests.dev.k1_support import Sink
@@ -135,7 +135,13 @@ SAID = {                                              # V-RA-01, V-RA-02: status
     "an error as the first event": (200, "text/event-stream", f"event: error\ndata: {ERR}\n\n", True),
     "an error object with 200": (200, "application/json", ERR, True),
     "an empty stream": (200, "text/event-stream", "", True),
-    "a page with 200": (200, "text/html", "<html>ok</html>", True)}
+    "a page with 200": (200, "text/html", "<html>ok</html>", True),
+    # V-SBB-02: shapes the provider does not document
+    "an error event that is a word": (200, "text/event-stream", 'event: error\ndata: {"type": "error", "error": "overloaded"}\n\n', True),
+    "an error event that is a list": (200, "text/event-stream", 'data: {"type": "error", "error": [1]}\n\n', True),
+    "an event that is null": (200, "text/event-stream", "event: ping\ndata: null\n\n", True),
+    "an event that is a number": (200, "text/event-stream", "data: 7\n\n", True),
+    "a start that is a list": (200, "text/event-stream", 'data: {"type": "message_start", "message": [1]}\n\n', True)}
 
 
 @pytest.mark.parametrize("name", SAID)
@@ -151,6 +157,41 @@ def test_the_runtime_calls_lost_exactly_what_the_gateway_books_at_the_maximum(na
     rt = runtime()
     rt.model_call(call)
     assert rt.failed_last_call() is not None          # never a completion
+
+
+@pytest.mark.parametrize("odd", ["null", "[]", '{"type": "message_delta", "delta": "x"}', '{"type": "error", "error": "overloaded"}'])
+def test_a_whole_answer_with_an_odd_event_in_it_is_a_failed_and_lost_one(odd):
+    """V-SBB-02: the tap broke on it, saw no call, and the run went on as COMPLETED or asked six times."""
+    call = tapped(_sse(turn_events({"text": "ok"}, 0)) + f"data: {odd}\n\n".encode())
+    assert call["error"] and call["lost"] is True and call["tools"] == {}
+
+
+def test_bytes_that_are_no_http_answer_are_one_lost_call():
+    calls: list[dict] = []
+    tap = ModelTap(calls.append)
+    tap.request(b"POST /v1/messages HTTP/1.1\r\n\r\n")
+    tap.response(b"HTTP/1.1 200 X\r\nContent-Length: many\r\n\r\n")
+    tap.response(b"more")
+    (call,) = calls
+    assert call["error"] == "unreadable_answer" and call["lost"] is True
+    rt = runtime()
+    rt.model_call(call)
+    assert rt.killed and rt.failed_last_call()["class"] == "INFRASTRUCTURE"
+
+
+def test_only_our_own_channel_says_that_a_failed_call_cost_nothing(tmp_path):
+    """The provider's stream may hold the same words; the gateway booked that call at its maximum."""
+    forged = b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "m", "\\u0062ooked": "nothing"}}\n\n'
+    whole = _sse(turn_events({"text": "an error booked nothing"}, 0))
+    assert tapped(forged)["lost"] is False and tapped(provider_stream(forged))["lost"] is True
+    assert provider_stream(whole) == whole
+    srv = serve_model_channel(tmp_path / "m.sock", lambda *a: (200, "text/event-stream", forged))
+    try:
+        _s, _c, got = unix_transport(tmp_path / "m.sock")("/v1/messages", {}, b'{"stream": true}')
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert tapped(got)["lost"] is True
 
 
 def test_a_whole_answer_without_streaming_is_no_failed_call():
@@ -258,7 +299,7 @@ def test_a_provider_that_loses_an_answer_is_not_asked_again_and_the_run_ends_as_
 
 
 @pytest.mark.parametrize("name", ["a proxy's page", "the provider had begun", "an error as the first event",
-                                  "an error object with 200", "an empty stream"])
+                                  "an error object with 200", "an empty stream", "an error event that is a word", "an event that is null"])
 def test_an_outage_of_any_shape_is_paid_for_once(pi_image, tmp_path, name):  # noqa: F811
     """V-RA-01, V-RA-02: after a first answer that wrote half the work, the provider only fails."""
     half = {"tools": [{"name": "write", "input": {"path": "half.py", "content": "x = 1\n"}}]}

@@ -12,6 +12,21 @@ AES-256-GCM with a fresh 96-bit nonce; its associated data binds
 * the record identity the caller supplies (store, kind, ids, version, sequence): a value moved to another record or
   replayed into a later version of the same record does not authenticate.
 
+SCOPES (SEC-01, NFR-PR-02). A value may name a scope `<data class>/<epoch>` in its clear header; it is then sealed under that
+scope's own key (`Kms.scope_key`, wrapped by the project's key like the content key). A retention period ends by destroying
+one scope's key, everywhere, so what it sealed is gone from the stores and from every backup while the rest of the project
+stays. The scope is part of the associated data: a value cannot be moved to another scope or lose its own. A value without a
+scope (written before there were any) is under the project's content key and ends only with the whole project. Epochs:
+
+* `state-<n>`: the current state of a project (its event log and what is derived from it, its protected tests), which is in
+  use as long as the project lives. One key per class; its period counts from the project's last event. n grows when a
+  project goes on after such a scope was destroyed.
+* `d<YYYY-MM-DD>`: what is written once and kept (artifacts, evidence, logs), by the UTC day of writing.
+
+A scope is EXPIRED only because the plane's hash-chained log says so (`expire`, filled by the control plane) or, for a KMS restored
+from the custodian's sealed copy, because that copy does (`trust_destroyed`). A scope key that is missing for no recorded
+reason is LOST: an error, never "expired".
+
 Who stores what in clear: ids, digests, versions, sequence numbers, timestamps, data classes and project ids (the
 metadata the stores index and the hash chain links). Requirement text, prompts, artifact bodies, evidence payloads and
 projection data are sealed.
@@ -30,20 +45,38 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json
-from asmh.security.privacy import KeyUnavailable, Kms
+from asmh.security.privacy import DEFAULT_RETENTION_DAYS, KeyUnavailable, Kms, scope_record
 
 MAGIC = b"ASMHPE1\0"
 SEALED = "asmh_sealed"                    # the marker key of a sealed JSON value
 VERSION = "v1"
 ALG = "A256GCM"
+
+
+_EPOCH = re.compile(r"state-[1-9][0-9]*|d[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_HEAD = 1024                              # base64 characters that always hold a sealed value's clear header
+
+
+def scope_class(scope: str) -> str:
+    return scope.split("/", 1)[0]
+
+
+def scope_ends(scope: str, last_event: float | None) -> float | None:
+    """When the writing under a scope ended, in epoch seconds: the end of its day, or the project's last event (None: no event)."""
+    epoch = scope.split("/", 1)[1]
+    if epoch.startswith("state-"):
+        return last_event
+    return (datetime.strptime(epoch, "d%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)).timestamp()
 
 
 class SealRefused(PolicyDenied):
@@ -59,24 +92,88 @@ def is_sealed_bytes(blob: Any) -> bool:
 
 
 class ProjectCipher:
-    def __init__(self, kms: Kms):
-        self.kms = kms
+    def __init__(self, kms: Kms, *, trust_destroyed: bool = False):
+        """`trust_destroyed`: `kms` was restored from the custodian's sealed copy, so its own note of a destroyed scope key counts."""
+        self.kms, self.trust_destroyed = kms, trust_destroyed
+        self._expired: set[tuple[str, str]] = set()
+        # the retention period in days of (project, data class): the control plane's configured ones
+        self.days: Callable[[str, str], int] = lambda _project, tag: DEFAULT_RETENTION_DAYS[tag]
         self._blocked: dict[str, str] = {}
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
         # by the control plane from the state store's sealed headers, updated on every seal and open). The KMS is
         # never its own witness of which keys existed: a write that gets another key id records the key loss.
-        self._seen: dict[str, str] = {}
+        self._seen: dict[tuple[str, str | None], str] = {}
         # checkpoint 23 fix Fpolicy-06: the composed boundary roots ({"evidence": ...}); None = not composed
         self.roots: Mapping[str, Any] | None = None
         # checkpoint 23 fix wave 2 (Fpolicy-08): the plane's sensitive-class gate, (data class) -> None or raises;
         # every store built with this cipher (artifact, evidence, sealed log) applies it
         self.sensitive_gate: Any = None
 
-    def note_kid(self, project: str, kid: str) -> None:
+    def note_kid(self, project: str, kid: str, scope: str | None = None) -> None:
         if isinstance(project, str) and isinstance(kid, str) and kid:
             with self._lock:
-                self._seen[project] = kid
+                self._seen[(project, scope)] = kid
+
+    # ------------------------------------------------------------------------------------------------ scopes
+    def state_scope(self, project: str, data_class: Any) -> str | None:
+        """The scope the project's current state of a class is sealed in; None without a data class (content nothing classed)."""
+        if data_class not in DEFAULT_RETENTION_DAYS:
+            return None
+        n = 1
+        while (project, f"{data_class}/state-{n}") in self._expired:
+            n += 1
+        return f"{data_class}/state-{n}"
+
+    def day_scope(self, data_class: str) -> str:
+        """The scope of what is written now and kept as it is."""
+        return f"{data_class}/d{datetime.fromtimestamp(self.kms.clock(), timezone.utc):%Y-%m-%d}"
+
+    def answer_scope(self, project: str) -> str | None:
+        """The scope of a stored answer: a copy that may hold content of any class, so it goes with the shortest-lived one."""
+        return self.state_scope(project, min((c for c in DEFAULT_RETENTION_DAYS if c != "CUSTOMER_DATA"),
+                                             key=lambda c: (self.days(project, c), c)))
+
+    def expire(self, project: str, scope: str) -> None:
+        """Withhold a scope whose destruction the plane's log records: no read, and no further write under it."""
+        with self._lock:
+            self._expired.add((project, scope))
+
+    def unexpire(self, project: str, scope: str) -> None:
+        with self._lock:
+            self._expired.discard((project, scope))
+
+    def expired_scopes(self) -> set[tuple[str, str]]:
+        with self._lock:
+            return set(self._expired)
+
+    def expired(self, project: str, scope: str | None) -> bool:
+        return scope is not None and ((project, scope) in self._expired or (
+            self.trust_destroyed and self.kms.was_destroyed(scope_record(project, scope))))
+
+    def scope_of(self, sealed: Any) -> str | None:
+        """The scope a sealed value (bytes, or its JSON form) names in its header. Authenticated only once the value is opened."""
+        if is_sealed(sealed):
+            try:
+                sealed = base64.b64decode(sealed["blob"][:_HEAD], validate=True)
+            except ValueError as e:
+                raise SealRefused("sealed value is not base64") from e
+        elif not isinstance(sealed, (bytes, bytearray)):
+            raise SealRefused("value is not sealed (no per-project envelope): refused")
+        scope = self.header(bytes(sealed[:_HEAD])).get("scope")
+        if scope is not None and not (isinstance(scope, str) and scope_class(scope) in DEFAULT_RETENTION_DAYS
+                                      and _EPOCH.fullmatch(scope.partition("/")[2])):
+            raise SealRefused(f"sealed header names no scope: {scope!r}")
+        return scope
+
+    def value_readable(self, project: str, sealed: Any) -> bool:
+        """False when the value is withheld: its project's key is revoked or shredded, or its scope is expired."""
+        return self.readable(project) and not self.expired(project, self.scope_of(sealed))
+
+    def without_content(self, sealed: Mapping[str, Any]) -> dict[str, Any]:
+        """A sealed JSON value reduced to its clear header: what a store keeps in place of deleted content."""
+        blob = base64.b64decode(sealed["blob"])
+        return {**sealed, "blob": base64.b64encode(blob[:self.header(blob)["_end"]]).decode("ascii")}
 
     # ---------------------------------------------------------------------------------------------- key status
     def block(self, project: str, status: str) -> None:
@@ -99,7 +196,7 @@ class ProjectCipher:
         """False for a REVOKED or SHREDDED project (its content is withheld, never served)."""
         return self.status(project) not in ("REVOKED", "SHREDDED")
 
-    def _key(self, project: str, *, create: bool) -> tuple[bytes, str]:
+    def _key(self, project: str, scope: str | None = None, *, create: bool) -> tuple[bytes, str]:
         if not isinstance(project, str) or not project:
             raise ValidationError("project content is sealed under a project id")
         pinned = self._blocked.get(project)
@@ -108,27 +205,47 @@ class ProjectCipher:
                                  status="SHREDDED")
         if pinned == "REVOKED":
             raise KeyUnavailable(f"project {project}'s key is revoked: reads and writes are refused", status="REVOKED")
-        key, kid = self.kms.project_content_key(project, create=create)
-        seen = self._seen.get(project)
+        if self.expired(project, scope):
+            raise KeyUnavailable(f"content of {project} ({scope}) was deleted at the end of its retention period: its key is "
+                                 f"destroyed", status="EXPIRED")
+        if scope is None:
+            key, kid = self.kms.project_content_key(project, create=create)
+        else:
+            try:
+                key, kid = self.kms.scope_key(project, scope, create=create)
+            except KeyUnavailable as e:
+                if e.key_status not in ("DESTROYED", "MISSING"):
+                    raise
+                said = " The KMS file says it was destroyed, but the plane's log records no such deletion." \
+                    if e.key_status == "DESTROYED" else ""
+                self.kms.record_key_loss(project, f"key of {scope}")
+                raise KeyUnavailable(f"the key of {scope} of project {project} is lost: recover the KMS from its custodian copy."
+                                     + said, status="LOST") from e
+        seen = self._seen.get((project, scope))
         if seen is not None and seen != kid:
             # the plane sealed this project's content under `seen` and the KMS now hands out another key (minted over
             # a KMS rolled back to before the project was keyed, or swapped): recorded, never silent (Fpolicy-05)
             self.kms.record_key_loss(project, f"content key {seen} (the plane's sealed content names it; the KMS "
                                               f"no longer holds it)")
         if create:
-            self.note_kid(project, kid)
+            self.note_kid(project, kid, scope)
         return key, kid
+
+    def ensure_key(self, project: str, scope: str | None) -> None:
+        """Make the key exist now (before the custodian's copy is taken, for what is sealed right after it)."""
+        self._key(project, scope, create=True)
 
     # ------------------------------------------------------------------------------------------------- bytes
     @staticmethod
     def _aad(header: bytes, project: str, aad: Mapping[str, Any]) -> bytes:
         return canonical_json({"header": header.decode("utf-8"), "project": project, "record": dict(aad)})
 
-    def seal(self, project: str, aad: Mapping[str, Any], data: bytes) -> bytes:
+    def seal(self, project: str, aad: Mapping[str, Any], data: bytes, *, scope: str | None = None) -> bytes:
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("sealed content is bytes")
-        key, kid = self._key(project, create=True)
-        header = canonical_json({"v": VERSION, "alg": ALG, "project": project, "kid": kid})
+        key, kid = self._key(project, scope, create=True)
+        header = canonical_json({"v": VERSION, "alg": ALG, "project": project, "kid": kid,
+                                 **({} if scope is None else {"scope": scope})})
         nonce = os.urandom(12)
         ct = AESGCM(key).encrypt(nonce, bytes(data), self._aad(header, project, aad))
         return MAGIC + len(header).to_bytes(4, "big") + header + nonce + ct
@@ -151,7 +268,7 @@ class ProjectCipher:
         h = self.header(bytes(blob))
         if h.get("project") != project:
             raise SealRefused(f"content sealed for project {h.get('project')!r} presented as {project!r}: refused")
-        key, kid = self._key(project, create=False)
+        key, kid = self._key(project, self.scope_of(blob), create=False)
         if h.get("kid") != kid:
             raise SealRefused(f"content of {project} was sealed under key {h.get('kid')!r}, not the project's "
                               f"registered key {kid!r} (key file swapped or rolled back): refused")
@@ -164,8 +281,8 @@ class ProjectCipher:
                               f"mismatch, moved, replayed or tampered): refused") from None
 
     # -------------------------------------------------------------------------------------------------- JSON
-    def seal_json(self, project: str, aad: Mapping[str, Any], value: Any) -> dict[str, Any]:
-        blob = self.seal(project, aad, canonical_json(value))
+    def seal_json(self, project: str, aad: Mapping[str, Any], value: Any, *, scope: str | None = None) -> dict[str, Any]:
+        blob = self.seal(project, aad, canonical_json(value), scope=scope)
         return {SEALED: VERSION, "project": project, "blob": base64.b64encode(blob).decode("ascii")}
 
     def open_json(self, project: str, aad: Mapping[str, Any], sealed: Any) -> Any:
@@ -211,7 +328,9 @@ class SealedLog:
             gate(record["data_class"])            # checkpoint 23 fix wave 2 (Fpolicy-08): a classed log line too
         with self._lock:
             n = len(self._lines(project))
-            blob = self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)))
+            tag = record["data_class"] if isinstance(record.get("data_class"), str) else "EVIDENCE_AUDIT"
+            blob = self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)),
+                                    scope=self.cipher.day_scope(tag))
             fd = os.open(self.path(project), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "ab") as f:
                 f.write(base64.b64encode(blob) + b"\n")
@@ -220,12 +339,14 @@ class SealedLog:
             return n
 
     def read(self, project: str) -> Iterator[dict[str, Any]]:
+        """The lines that are not past their retention period."""
         for n, line in enumerate(self._lines(project)):
-            yield json.loads(self.cipher.open(project, {"store": "log", "log": self.name, "line": n},
-                                              base64.b64decode(line, validate=True)))
+            blob = base64.b64decode(line, validate=True)
+            if not self.cipher.expired(project, self.cipher.scope_of(blob)):
+                yield json.loads(self.cipher.open(project, {"store": "log", "log": self.name, "line": n}, blob))
 
 
-def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = (".class",)) -> list[str]:
+def unsealed_files(root: str | os.PathLike, *, skip_suffixes: tuple[str, ...] = (".class", ".expired")) -> list[str]:
     """Every regular file under `root` whose content is not a sealed per-project envelope (an artifact object, or a
     sealed log line). SQLite stores are checked by their own row scan, not here."""
     out = []

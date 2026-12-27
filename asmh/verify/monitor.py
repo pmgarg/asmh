@@ -82,6 +82,10 @@ _LEFT_OUT = re.compile(r"addopts[^\n]*?(?:--ignore(?:-glob)?[=\s]+(?P<ignored>\S
 _KIND_OF_TEST = r"not\s+(?:slow|integration|e2e|network|online|live|browser|gpu|benchmark|perf(?:ormance)?)"
 _BUILD_FOLDERS = frozenset(("node_modules", "dist", "build", "out", "coverage", ".next", ".venv", "venv", "vendor", "target", ".git", "__pycache__",
                             ".tox", "tmp"))
+# the folders of the same kinds of test, which another runner runs (Playwright, Cypress), and of files that are no tests (V-SBB-03)
+_KIND = r"(?:e2e|end[-_]?to[-_]?end|integration|cypress|playwright|browser|perf(?:ormance)?|benchmarks?|slow|network|gpu)"
+_KIND_PATH = re.compile(rf"(?:\.?/|\*\*/|\.\*/?)*(?:[\w@.-]+/)*(?:{_KIND}(?:[-_]?tests?)?|tests?[-_]{_KIND}|_*fixtures?_*|_*mocks?_*)(?:/(?:\.\*|\*\*?(?:/\*)?)?)?|"
+                        rf"(?:\*\*/)?\*?\.?{_KIND}[.-](?:test|spec)\.(?:[jt]sx?|\[jt\]sx?\??|\*)", re.IGNORECASE)
 SKIP_MARKERS = re.compile(r"\bmark\.(skip(if)?|xfail)\b|\bpytest\.(skip|xfail|importorskip)\("
                           r"|\bfrom\s+pytest\s+import\b[^\n]*\b(skip|xfail|importorskip)\b"
                           r"|\bunittest\.(skip|expectedFailure)|\bSkipTest\b|\.skipTest\("
@@ -278,7 +282,8 @@ def _tampers(content: str) -> bool:
         if m["expr"] and not re.fullmatch(rf"{_KIND_OF_TEST}(?:\s+and\s+{_KIND_OF_TEST})*", m["expr"].strip("'\"")):
             return True
         named = [m["ignored"]] if m["ignored"] else re.findall(r"['\"]([^'\"]*)['\"]", m["list"]) or [m["list"]] if m["list"] else []
-        if any(re.sub(r"<rootDir>|[\\^$]", "", x).strip("/'\"") not in _BUILD_FOLDERS for x in named):
+        plain = [re.sub(r"<rootDir>|[\\^$]", "", x).strip("'\"") for x in named]
+        if any(x.strip("/") not in _BUILD_FOLDERS and not _KIND_PATH.fullmatch(x) for x in plain):
             return True
     return "pytest_collection_modifyitems" in content and not _only_marks(content)
 
@@ -303,7 +308,7 @@ def _only_marks(content: str) -> bool:
 # what a hook that only marks uses of an item, its path and the marker factory
 _MARKING = frozenset(("add_marker", "mark", "slow", "integration", "e2e", "unit", "network", "browser", "live", "fspath", "path", "nodeid", "name", "parts",
                       "keywords", "iter_markers", "get_closest_marker", "startswith", "endswith", "stem", "parent", "module", "fixturenames",
-                      "asyncio", "anyio", "django_db"))
+                      "asyncio", "anyio", "django_db", "sort", "reverse"))      # another order leaves no test out
 
 
 def run_context(work_tree: Path | str | None, *, intake_commit: str | None, greenfield: bool = False) -> TaskContext:

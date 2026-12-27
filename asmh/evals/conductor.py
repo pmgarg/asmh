@@ -59,6 +59,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
+from asmh.evals.open_requests import needless, put_otherwise
 from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, maintenance_questions
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
@@ -778,9 +779,11 @@ class Conductor:
         """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
         approval held back by the requirement review (never put to anyone until the review allows it) is not a
         person's pending work (checkpoint 23 fix wave Fruntime-02)."""
+        settled = needless(self.cp, self.project_id)
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
-               if not self._held_for_requirement_review(a)]
+               if a["id"] not in settled and not self._held_for_requirement_review(a)
+               and not put_otherwise(self.cp, self.project_id, a)]
         for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
             try:
                 out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
@@ -800,7 +803,7 @@ class Conductor:
             out["requirement review"] = req.review_needs
             out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
-            out["question to the owner"] = req.open_questions               # RUN-05
+            out["question to the owner"] = lambda pid: [*req.open_questions(pid), *req.denied_questions(pid)]      # RUN-05, V-SEE-03
             from asmh.req.api import pending_owner_changes
             out["refused requirement change"] = lambda pid: pending_owner_changes(req, pid)       # CR-0083
         ds = getattr(self.cp, "design_stage", None)
@@ -1290,7 +1293,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
-        upkeep = maintenance_questions(ReadView(u), pid)
+        upkeep = maintenance_questions(ReadView(u), pid) | needless(cp, pid)
         sessions = [d.get("record") or {} for d in sorted(
             (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")

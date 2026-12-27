@@ -93,9 +93,5 @@ def test_every_paid_driver_asks_for_it_before_its_trial_opens():
     import inspect
 
     from tests.dev import kvm_real_model_trial as K
-    from tests.dev import kvm_rm_research_slice as R
-    from tests.dev import kvm_rm_slice2_t2 as S
-    for of, opens in ((K._drive, "drive_trial(ledger_run"), (R.test_the_research_to_code_slice, "S.drive("),
-                      (S.test_the_paired_simdjson_extension_task, "P.drive(")):
-        text = inspect.getsource(of)
-        assert text.index("owner_signed_protocol(") < text.index(opens) and "protocol=protocol" in text, of
+    text = inspect.getsource(K._drive)                                 # phase 1 has this one paid driver
+    assert text.index("owner_signed_protocol(") < text.index("drive_trial(ledger_run") and "protocol=protocol" in text

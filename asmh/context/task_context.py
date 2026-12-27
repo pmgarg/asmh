@@ -1096,6 +1096,9 @@ class TaskContext:
             "\"{{output:<name>}}\"}",
             f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
             "saw_candidate: false}; test.status = PROPOSED (or omit it)",
+            "   - a criterion that refuses something needs a request that is refused and an assert of that refusal; one that only caps "
+            "what the product gives out (\"at most 20 notes\") needs no refusal, but the test creates more than the cap (21 notes) "
+            "and asserts the cap on the answer",
             "3. You never see candidate code or other protected tests; write the test from the requirement, the "
             "obligation and the interface only."]
         return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
@@ -1460,7 +1463,10 @@ class TaskContext:
                       "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
                       "\"SECTION\", \"value\": <the requirement's id>} to its `source_refs`; a new title without it drafts a "
                       "second requirement. Do not resubmit unchanged content: a denial of that content stands. Then "
-                      "submit a new `elicitation_report.submit`."]
+                      "submit a new `elicitation_report.submit`.",
+                      "If a requirement should not exist at all (the request does not ask for it), propose its withdrawal instead: send its "
+                      "`requirement.draft` with {\"source_id\": \"withdraw\", \"kind\": \"SECTION\", \"value\": <its id>} in `source_refs` and "
+                      "the reason as `statement`. It stays until the owner decides; a refused proposal is not made again."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
             out += words

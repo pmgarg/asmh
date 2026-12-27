@@ -56,7 +56,9 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
     return {"format": PACKET_FORMAT, "project_id": r["project_id"], "review_id": str(review_id),
             "set_digest": r["set_digest"], "binding": binding, "items": list(r["items"]),
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
-            "checklist": [{"item": i} for i in r["items"]], "ask": ask}
+            "checklist": [{"item": i} for i in r["items"]], "ask": ask,
+            # decision 14: what an agent proposes to withdraw, and what the owner refused before for the same content
+            **({"withdrawal_proposals": r["withdrawal_proposals"]} if r.get("withdrawal_proposals") else {})}
 
 
 def packet_problems(packet: Mapping[str, Any]) -> list[str]:
@@ -69,7 +71,7 @@ def packet_problems(packet: Mapping[str, Any]) -> list[str]:
     bad = [f"requirement {q.get('id')}: the content shown is not the content bound" for q in reqs
            if spec_binding(q) != q.get("spec_binding")]
     entries = [{k: q.get(k) for k in ("id", "version", "spec_binding", "authors", "assumptions")} for q in reqs]
-    if set_digest(entries, p.get("stakeholder_map_digest")) != p.get("set_digest"):
+    if set_digest(entries, p.get("stakeholder_map_digest"), p.get("withdrawal_proposals") or ()) != p.get("set_digest"):
         bad.append("the set digest is not the digest of the requirements shown")
     return bad
 
@@ -96,8 +98,11 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
     if withdraw:
         body["withdraw"] = sorted({str(r) for r in withdraw})
-        if why := withdrawal_problem(body):
-            raise ValidationError(why)
+    from asmh.req.withdrawal import answers
+    if given := answers(packet.get("withdrawal_proposals") or (), body.get("withdraw") or ()):
+        body["withdrawal_answers"] = given             # decision 14: every proposal shown is accepted or refused, by content
+    if why := withdrawal_problem(body):
+        raise ValidationError(why)
     return body
 
 
@@ -105,6 +110,14 @@ def withdrawal_problem(body: Mapping[str, Any]) -> str | None:
     """RUN-09: why the ``withdraw`` list of a decision may not stand (None when absent or sound). Q05 is the owner's act, so only
     the OWNER_APPROVER key signs it; each withdrawn requirement is one of the set and carries a verdict that is not PASS (the
     reason, with its evidence), so the review's outcome is DEFECTS and the smaller set gets its own review; one stays."""
+    if "withdrawal_answers" in body:
+        from asmh.req.withdrawal import answers
+        given = body["withdrawal_answers"]
+        if (body.get("reviewer") or {}).get("role") != OWNER_APPROVER:
+            return (f"an agent proposes to withdraw {[a.get('requirement') for a in given]}: only the owner answers that, so sign this "
+                    f"review with an {OWNER_APPROVER} key")
+        if given != answers([{**a, "status": "OPEN"} for a in given], body.get("withdraw") or ()):
+            return "the answers to the proposed withdrawals are not what the decision withdraws"
     if "withdraw" not in body:
         return None
     w, items, verdicts = body["withdraw"], [str(i) for i in body.get("items") or ()], body.get("verdicts") or {}
@@ -148,6 +161,7 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
         raise ValidationError("not a requirement review decision")
     lines = [f"Requirement review {body['review_id']} (project {body['project_id']}, set {body['set_digest']})",
              "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(body["verdicts"].items())]
+    lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in body.get("withdrawal_answers") or ()]
     lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in body.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
 
@@ -170,11 +184,12 @@ def _verified(signed: Any, fmt: str, who_key: str, roles: tuple[str, ...], trust
 
 
 def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str, set_digest: str, binding: str,
-                    items: list[str], ask: str | None) -> dict:
+                    items: list[str], ask: str | None, proposals: Any = ()) -> dict:
     """The decision's body when it is a valid signature, by an ACTIVE owner-registered key in a signer role, over a
     decision of exactly this review (project, review id, set digest, binding and checklist) answering exactly the ask
     ``ask`` (the REVIEW approval it was signed for; P2-RV-03: an older signature never answers a later ask). Raises
-    otherwise; no ask (None) refuses every decision."""
+    otherwise; no ask (None) refuses every decision. ``proposals``: the withdrawals proposed in the review's record; the
+    decision answers each of them for exactly the content it names (decision 14)."""
     body = _verified(signed, DECISION_FORMAT, "reviewer", REVIEW_SIGNER_ROLES, trust, "requirement review")
     want = {"project_id": project_id, "review_id": review_id, "set_digest": set_digest, "binding": binding}
     if any(body.get(k) != v for k, v in want.items()) or sorted(body.get("items") or ()) != sorted(items):
@@ -183,6 +198,9 @@ def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str,
         raise PolicyDenied(f"the signed requirement review answers ask {body.get('ask')!r}, not the open ask {ask!r} "
                            "of this review: a signed decision answers one ask once (an expired or revoked ask's "
                            "decision is never replayed; P2-RV-03)")
+    from asmh.req.withdrawal import answers
+    if (body.get("withdrawal_answers") or []) != answers(proposals or (), body.get("withdraw") or ()):
+        raise PolicyDenied("the signed requirement review does not answer the withdrawals proposed in this review: sign its current packet")
     if why := withdrawal_problem(body):
         raise PolicyDenied(f"the signed requirement review is refused: {why}")
     return body
@@ -269,7 +287,8 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
                                    "not decided through the signed reviewer-key path")
             body = verify_decision((rec.get("authentication") or {}).get("signed"), trust, project_id=project_id,
                                    review_id=rid, set_digest=rec["set_digest"], binding=RV.review_binding(rec),
-                                   items=list(rec["items"]), ask=rec.get("approval"))
+                                   items=list(rec["items"]), ask=rec.get("approval"),
+                                   proposals=rec.get("withdrawal_proposals"))
             got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]}
                    for i in rec["items"]}
             if got != rec.get("verdicts") or (rec.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:

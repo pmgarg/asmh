@@ -90,10 +90,7 @@ def test_a_kms_restored_from_the_custodian_knows_the_destroyed_records(tmp_path)
 
 def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  # noqa: F811
     dep = Deployment(tmp_path)
-    key = dep.custody / "kms-master.key"
-    key.write_bytes(M)
-    os.chmod(key, 0o600)
-    cfg = dep.write({**dep.doc, "kms_master_key_file": str(key)}, "m.json")
+    key, cfg = dep.wrapping_key, dep.config
 
     def plane(config):
         cp = dep.plane()
@@ -107,8 +104,8 @@ def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  
     (b,) = SM.backups(cfg)
     assert SM.restore(cfg, b["backup"], dep.enc / "back")["events"] > 0
     assert len(sqlite3.connect(dep.enc / "back" / "data" / "kms.sqlite").execute("SELECT key FROM kek").fetchone()[0]) == 40
-    with pytest.raises(KeyUnavailable, match="master key that was not given"):                   # the setting was dropped
-        plane(dep.config)
+    with pytest.raises(PolicyDenied, match="OWNER: kms_master_key_file"):                        # the setting was dropped
+        plane(dep.write({k: v for k, v in dep.doc.items() if k != "kms_master_key_file"}, "n.json"))
     for bad in (str(dep.enc / "data" / "m.key"), str(dep.key), str(dep.custody / "none")):
         if "data" in bad:
             shutil.copyfile(key, bad)
@@ -120,9 +117,8 @@ def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  
     for f in dep.enc.glob("data/kms.sqlite*"):
         f.unlink()
     ProjectCipher(Kms(kms)).seal(dep.ops, {}, b"x")
-    for config in (cfg, dep.config):
-        with pytest.raises(PolicyDenied, match="custodian copy says it was"):
-            plane(config)
+    with pytest.raises(PolicyDenied, match="custodian copy says it was"):
+        plane(cfg)
 
 
 def test_a_wrapped_file_whose_mark_was_removed_is_refused(tmp_path):
