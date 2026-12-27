@@ -24,7 +24,10 @@ admission authority is an ephemeral pipeline key (descriptive only).
   pipeline_baseline.py plan  --tasks ... [--trials 5]          print trials and per-trial budget, spend nothing
   pipeline_baseline.py run   --artefacts DIR --rootfs F --out DIR --model M --budget-usd X [--upstream anthropic]
                              every finished trial is in DIR/trials.jsonl at once; the same command again after an interruption runs
-                             only the others (one that was interrupted after a model call counts as INFRA_FAILURE with its spend)
+                             only the others (one that was interrupted after a model call counts as INFRA_FAILURE with its spend).
+                             It needs a NEW reservation: the first belongs to the process that died, and is refused before any trial.
+                             From the workflow (a new dispatch has a new folder): add `--continue-run RUN_ID` to baseline_args, the
+                             id of the interrupted run; its folder `baseline-RUN_ID` beside --out goes on, and --out gets the report
 """
 from __future__ import annotations
 
@@ -39,24 +42,28 @@ import subprocess
 import sys
 import tempfile
 import threading
-from dataclasses import replace
+import time
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_env as be  # noqa: E402
-from asmh.core.interfaces import ValidationError, record_digest  # noqa: E402
+from baseline_folder import FILE as STARTS, BaselineFolder  # noqa: E402
+from asmh.core.interfaces import PolicyDenied, ValidationError, record_digest  # noqa: E402
 from asmh.evals.admission import AdmissionAuthority, AdmissionVerifier  # noqa: E402
 from asmh.evals.corpus import load_task, materialise_start  # noqa: E402
 from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, TrialResult, run_comparison,  # noqa: E402
                                verify_report_digest)
 from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
 from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
-from asmh.evals.validity import (grader_identity, repo_integration, require_grader, run_build_check,  # noqa: E402
+from asmh.evals.validity import (GraderUnavailable, grader_identity, repo_integration, require_grader, run_build_check,  # noqa: E402
                                  run_hidden_tests, run_original_tests)
+from asmh.security import reservation_registry  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ScriptedTransport  # noqa: E402
+from asmh.security.reservation_rules import BENCHMARK  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -247,13 +254,24 @@ def _plain_folder(out: Path) -> None:
         raise SystemExit(f"refused: the output folder {str(out)!r} needs a plain path (no blanks, quotes or angle brackets)")
 
 
-def _logged(log: Path) -> tuple[int, float | None]:
-    """(calls, charged USD) of a gateway usage log; None when its last line was cut off, so that what the call cost is not known."""
-    lines = log.read_text().splitlines() if log.exists() else []
-    try:
-        return len(lines), sum(json.loads(x).get("charged_usd", 0.0) for x in lines)
-    except ValueError:
-        return len(lines), None
+# A refusal by the reservation, its registry, the ledger or the replay gate starts with its code; the trial's own cap and a request of the
+# agent that names no model have none. No later call of this process can succeed (V-VC-01).
+_NO_AUTHORITY = re.compile(r"\[[A-Z][A-Z_]+\]")
+GRADER_PAUSES = (10, 60)                 # seconds: a container engine that restarts is asked again; the trial is paid already
+
+
+def _refusals(gw) -> list[str]:
+    """The refusals that reach the guest as a plain 403 and leave no record in the gateway; filled while it serves."""
+    said, handle = [], gw.handle
+
+    def watched(*a, **k):
+        try:
+            return handle(*a, **k)
+        except PolicyDenied as e:
+            said.append(str(e))
+            raise
+    gw.handle = watched
+    return said
 
 
 def _graded(task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
@@ -290,6 +308,16 @@ class VmExecutor:
         _plain_folder(out)
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
+        settings = {"model": model, "upstream": upstream, "price": asdict(price), "timeout_s": timeout_s, "max_tokens": MAX_TOKENS,
+                    "samples": N_SAMPLES, "rounds": ROUNDS, "guest_jobs": record_digest({r: job_script(r, model, ".") for r in ROLES})}
+        self.folder = BaselineFolder(out, settings, reservation=reservation, key=lambda: (
+            read_secret_file(self.profile["key_file"]) if session is None else "unused"))
+        if session is None:                      # V-VC-01: a reservation of another process is refused here, not at every call
+            try:
+                reservation_registry.claim(reservation, BENCHMARK.name)
+            except PolicyDenied as e:
+                raise SystemExit(f"refused: {e}. No trial was started. An interrupted run goes on in its folder {out} with a NEW "
+                                 "reservation (from the workflow: --continue-run with the id of the interrupted run)") from None
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
         self.cache, self.slot, self.timeout_s = cache, slot, timeout_s
         # One network slot (tap asmh-tN, its own /30 and firewall table) per concurrent trial: a trial holds its
@@ -301,6 +329,7 @@ class VmExecutor:
         self.session = session or be.agent_vm_session       # injectable for builder tests (no KVM)
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
+        self.folder.begin()
 
     def _start(self, task, dest: Path) -> Path:
         with self._lock:                         # concurrent trials of one task share one start tree
@@ -322,6 +351,7 @@ class VmExecutor:
             gw = be.benchmark_gateway(cfg, self.reservation, self.ledger_path, transport=_Upstream(self.profile))
         else:                                        # builder tests (injected session): nothing can be forwarded
             gw = ModelGateway(cfg, transport=ScriptedTransport(be._no_upstream))
+        refused = _refusals(gw)
         start = self._start(task, self.out / "_start" / task.id)
         snaps: dict[int, Path] = {}
         digests: dict[str, str] = {}
@@ -331,6 +361,9 @@ class VmExecutor:
             leaked = self._steps(task, role, d, slot, gw, start, snaps, digests, envs, vms)
         except HOST_FAULTS as e:
             fault = f"{type(e).__name__}: {e}"[:300]
+        why = next((r for r in [*refused, *(r.refused for r in gw.records)] if r and _NO_AUTHORITY.match(r)), None)
+        if why:                                          # the agent could not work: what it left is no result (V-VC-01)
+            raise SystemExit(f"stopped: the reservation refuses the model calls of {c.id}/{task.id}/trial-{k}: {why}"[:900])
         (d / "snapshot-digests.json").write_text(json.dumps(digests, indent=1, sort_keys=True))
         spend = sum(r.charged_usd for r in gw.records)
         return {"n": n, "dir": d, "snaps": snaps, "snapshot_digests": digests, "start": start, "spend": spend, "fault": fault,
@@ -393,12 +426,14 @@ class VmExecutor:
         lost = self._lost(c, task_id, trial, budget_usd)
         if lost is not None:
             return lost
+        self.folder.trial(f"{c.id}/{task_id}/trial-{trial}")
         n = N_SAMPLES if c.role == "BEST_OF_N" else 1
         slot, samples = self.slots.get(), []
         try:
             for i in range(1, n + 1):
                 samples.append(self._sample(c, task, trial, i, budget_usd / n, c.role, slot))
                 if samples[-1]["leaked"]:
+                    self.folder.leaked(f"{c.id}/{task_id}/trial-{trial}", self.secret())
                     raise RuntimeError("provider key found in guest output: run stopped")
                 if samples[-1]["fault"] and not samples[-1]["timed_out"]:
                     break                                 # the trial is lost: the others would be paid for nothing
@@ -410,7 +445,7 @@ class VmExecutor:
         why = next((s["fault"] for s in samples if s["fault"] and not s["timed_out"]), None)
         if why is None:
             try:
-                outcomes, metrics, _ = _graded(task, samples, admitted)
+                outcomes, metrics, _ = self._grade(task, samples, admitted)
             except HOST_FAULTS as e:
                 why = f"grading: {type(e).__name__}: {e}"[:300]
         detail = {"samples": [{k: s.get(k) for k in ("visible_passed", "spend", "calls", "refused", "vms", "timed_out")}
@@ -419,17 +454,22 @@ class VmExecutor:
             return TrialResult({}, spend, "INFRA_FAILURE", json.dumps(detail), env)
         return TrialResult(outcomes, spend, "OK", json.dumps(detail), env, metrics, GRADING)
 
+    def _grade(self, task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
+        """`_graded`, asked again after a pause when the grader itself could not start. When it stays away the run stops: every later
+        trial would be paid for nothing."""
+        for pause in (*GRADER_PAUSES, None):
+            try:
+                return _graded(task, samples, admitted)
+            except GraderUnavailable:
+                if pause is None:
+                    raise
+                time.sleep(pause)
+
     def _lost(self, c, task_id: str, trial: int, budget_usd: float) -> TrialResult | None:
-        """A trial that an earlier start of this run began and did not finish: it is not in the journal and has called the model. Run
-        again it could spend its reservation twice, so it is a failure of the infrastructure with what it spent."""
-        logs = sorted((self.out / c.id / task_id / f"trial-{trial}").glob("sample-*/usage.jsonl"))
-        seen = [_logged(p) for p in logs]
-        if not any(calls for calls, _ in seen):
-            return None
-        spend = budget_usd if any(charged is None for _, charged in seen) else sum(charged for _, charged in seen)
-        return TrialResult({}, spend, "INFRA_FAILURE", json.dumps({
-            "samples": [{"calls": calls, "spend": charged} for calls, charged in seen],
-            "why": "the run was interrupted during this trial; a call in flight then is not in the usage log"}), None)
+        """A trial that an earlier start of this run began and did not finish: it is not in the journal and may have called the model. Run
+        again it could spend its reservation twice, so it is a failure of the infrastructure with what it spent (baseline_folder.py)."""
+        lost = self.folder.lost(f"{c.id}/{task_id}/trial-{trial}", budget_usd)
+        return None if lost is None else TrialResult({}, lost.pop("spend"), "INFRA_FAILURE", json.dumps(lost), None)
 
 
 def build_spec(tasks: list[str], model: str, total_budget: float, trials: int, upstream_host: str,
@@ -589,13 +629,17 @@ def regrade(a) -> int:
 
 
 def resumed(out: Path) -> Path:
-    """The journal of the run in `out` (asmh/evals/trial_journal.py): the same command again goes on with it. A folder in which trials
-    called the model and no journal names a finished one is refused: nothing in it can be used and nothing is paid twice unseen."""
-    journal = out / "trials.jsonl"
-    begun = any(log.stat().st_size for log in out.glob("*/*/trial-*/sample-*/usage.jsonl"))
-    if begun and (not journal.is_file() or len(journal.read_bytes().splitlines()) < 2):
-        raise SystemExit(f"refused: {out} holds trials that called the model and no finished one ({journal.name}); use a new --out folder")
-    return journal
+    """The journal of the run in `out` (asmh/evals/trial_journal.py): the same command again goes on with it. Which folder may go on, and
+    which trials were begun and never finished, BaselineFolder says."""
+    return out / "trials.jsonl"
+
+
+def continued(out: Path, run_id: str) -> Path:
+    """The folder of the interrupted run `run_id`, beside `out` (kvm-bench-env.yml names them baseline-<run id>)."""
+    old = out.parent / f"baseline-{run_id}"
+    if not re.fullmatch(r"[0-9]{1,20}", run_id) or old.is_symlink() or not (old / STARTS).is_file():
+        raise SystemExit(f"refused: {old} is not the folder of an interrupted baseline ({STARTS} is missing)")
+    return old
 
 
 def main(argv=None) -> int:
@@ -629,6 +673,8 @@ def main(argv=None) -> int:
         if name == "run":
             p.add_argument("--parallel", type=int, choices=range(1, 5), default=1, metavar="1..4",
                            help="trials at once, each holding its own network slot and microVM (2 vCPU, 2 GiB)")
+            p.add_argument("--continue-run", metavar="RUN_ID", help="go on with the interrupted run in baseline-RUN_ID beside --out, "
+                           "under this dispatch's new reservation")
     a = ap.parse_args(argv)
     if a.cmd == "regrade":
         return regrade(a)
@@ -654,6 +700,9 @@ def main(argv=None) -> int:
     #                                         reservation and the current governance, in this dispatch
     if a.cmd == "calibrate":
         return calibrate(a, price)
+    report_to = a.out
+    if a.continue_run:
+        a.out = continued(a.out, a.continue_run)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
     ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,
@@ -663,9 +712,11 @@ def main(argv=None) -> int:
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",
                                                    "SEQUENTIAL_REFINEMENT": f"{ROUNDS} test-feedback rounds per step",
                                                    "HARNESS_SCALING": f"{ROUNDS} self-review turns per step"},
-                                   "environment_digests_seen": sorted(ex.env_digests)}
-    a.out.mkdir(parents=True, exist_ok=True)
-    (a.out / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+                                   "environment_digests_seen": sorted(ex.env_digests),
+                                   "money": ex.folder.account(sum(t["spend_usd"] for c in report["configurations"] for t in c["trials"]))}
+    for d in {a.out, report_to}:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(json.dumps({k: report[k] for k in ("status", "environment_digest") if k in report}, indent=1))
     return 0 if report.get("status") == "COMPLETE" else 1
 
