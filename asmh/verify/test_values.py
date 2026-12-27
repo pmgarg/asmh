@@ -320,14 +320,15 @@ class Scope:
 class Flow:
     """See the module text. ``observed``: the literals the test compares with the candidate's answer; ``sent``: those that only
     went into the calls whose answer it asserts. ``negated``/``bounded``: the criterion states what must not be there, or a
-    limit; ``choice``: it allows one of several values; ``wanted``: the criterion's own values."""
+    limit; ``choice``: it allows one of several values; ``wanted``: the criterion's own values; ``inclusive``: those of its limits that a right
+    answer may have itself ("400 to 499"), so that a test which excludes them refuses a right product."""
     BUDGET = 60000                                                         # steps; when they are spent, values are not found
 
     def __init__(self, tree: ast.Module, helpers: Mapping[str, ast.AST], *, negated: bool = False, bounded: bool = False,
-                 choice: bool = False, wanted: Iterable[str] = (), ordered: bool = False, given: str = ""):
+                 choice: bool = False, wanted: Iterable[str] = (), ordered: bool = False, given: str = "", inclusive: Iterable[float] = ()):
         self.helpers, self.negated, self.bounded, self.choice, self.steps = helpers, negated, bounded, choice, 0
         self.wanted = {str(v).strip().strip("'\"").lower() for v in wanted}
-        self.wanted_numbers = numbers(self.wanted)
+        self.wanted_numbers, self.inclusive = numbers(self.wanted), {float(n) for n in inclusive}
         self.ordered = ordered and not any(_shows_order(x) for x in ast.walk(tree) if isinstance(x, ast.Compare))      # stated, and not shown yet
         self.given = {v for v in self.wanted if _names_text(v, [given])}    # its values that the Given made: they go in with a request
         self.printed = [str(c.value) for x in ast.walk(tree) if isinstance(x, ast.Call) and call_name(x.func) in ("print", "write", "echo")
@@ -1051,6 +1052,9 @@ class Flow:
         n, other = self._number(b, sc), {ast.Lt: -1, ast.GtE: -1, ast.LtE: 1, ast.Gt: 1}[op]
         if n is None:
             n, other = self._number(a, sc), -other
+        if n is not None and op in (ast.Lt, ast.Gt) and float(n) in self.inclusive:      # 400 < s: a right 400 fails
+            self._loosely(a, f"< and > leave out {n:g} itself, which the criterion allows: compare with <= or >=")
+            return frozenset(v for v in got[0] if not carried(f"{n:g}", {v})), got[1]
         if got == NOTHING or not isinstance(n, int) or float(n) in self.wanted_numbers or float(n + other) not in self.wanted_numbers:
             return got
         return got[0] | {n + other}, got[1]
