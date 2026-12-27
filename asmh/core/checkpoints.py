@@ -193,14 +193,33 @@ def dir_digest(root: Path) -> str:
     return _listing_digest(listing)
 
 
+def _is_empty_dir(repo: Path, name: str) -> bool:
+    at = repo / name
+    try:
+        return at.resolve() == repo.resolve() / name and at.is_dir() and next(at.iterdir(), None) is None
+    except OSError:
+        return False
+
+
 def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:
     """Commit the whole work tree (tracked, modified, untracked; ignored files excepted) to `ref` through a private
     index. HEAD, branches, the real index and the work tree are left as they were."""
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        nested = []
         if _head(repo) is not None:
             _git(repo, "read-tree", "HEAD", env=env)
+            nested = [row for row in _git_bytes(repo, "ls-files", "-s", "-z", env=env).split(b"\0") if row.startswith(b"160000 ")]
+        # V-VA-01: for a nested repository in the index, `git add` runs `git status` inside it, under that repository's own settings. It
+        # is taken out first: `add` then records the commit the nested repository is at, and runs nothing there.
+        names = [row.partition(b"\t")[2] for row in nested]
+        if names:
+            _git(repo, "update-index", "-z", "--force-remove", "--stdin", env=env, input=b"\0".join(names) + b"\0")
         _git(repo, "add", "-A", ".", env=env)
+        # a submodule that was never fetched is an empty directory: it stays what the last commit says
+        kept = [row for row, name in zip(nested, names) if _is_empty_dir(repo, os.fsdecode(name))]
+        if kept:
+            _git(repo, "update-index", "-z", "--index-info", env=env, input=b"\0".join(kept) + b"\0")
         tree = _git(repo, "write-tree", env=env).strip()
     args = ["commit-tree", tree, "-m", message] + (["-p", parent] if parent else [])
     commit = _git(repo, *args).strip()
