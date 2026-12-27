@@ -44,6 +44,7 @@ from pathlib import Path
 import pickle
 import signal
 import threading
+from dataclasses import replace
 
 from asmh.core.api import SqliteStateStore, new_id, thaw
 from asmh.evals import trial_resume as TR
@@ -914,8 +915,10 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
     from tests.dev.owner_policy import owner_signed_policy
     owner_trust, owner_bundle, activation = owner_signed_policy()
-    from tests.dev.owner_protocol import owner_signed_protocol
-    protocol = owner_signed_protocol(base_reservation(ledger_run))       # EV2-09: signed for exactly this run, or it does not open
+    from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
+    # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
+    protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), budget, "tests/dev/kvm_real_model_trial.py" if acceptance is None
+                                             else "tests/dev/kvm_real_e07_trial.py", MODEL_ID))
     require_protected_runner()
     require_product_vm(artefacts, rootfs)
     prechecks = None
@@ -1332,8 +1335,8 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
     by an owner of the governance register (SW4-07); the durable recovery ran in this process and accepted the store against its signed log anchor
     and separate witness (FR-CP-05; a resume's owner-checkpointed witness, CR-0070, was verified before the store was opened);
     the policy in force is the activated, signed bundle (FR-POL-03/04; the owner's digest when the driver names one); the
-    ledger's reservation admits this generation's allowance under the TRIAL purpose; the owner's signed protocol review covers that
-    reservation and its key is still in the register (`protocol`, `owners`; EV2-09). Returns what held, for the report.
+    ledger's reservation admits this generation's allowance under the TRIAL purpose; the owner's signed protocol review covers this run
+    with the whole trial's budget and the active policy, and its key is still in the register (`protocol`, `owners`; EV2-09, CR-0098). Returns what held, for the report.
     ``required`` (a paid generation, or the protected free run): any problem refuses the generation, with no provider call."""
     from asmh.core.api import PolicyDenied
     problems: list[str] = []
@@ -1359,8 +1362,10 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
         out["reservation"] = {"run": rm["ledger_run"], "usd": report["budget_usd"], "admitted": bool(v.ok)}
         if not v.ok:
             problems.append(f"the reservation does not admit this generation: {v.reason}")
-        problems += protocol.problems(base_reservation(rm["ledger_run"]), owners) if protocol is not None else [
-            "no evaluation protocol signed by the owner for this run"]
+        if protocol is None:
+            problems.append("no evaluation protocol signed by the owner for this run")
+    if protocol is not None:
+        problems += protocol.problems(owners, run=replace(protocol.run, budget_usd=report["trial_budget_usd"]), policy_digest=digest)
     out["problems"] = problems
     if required and problems:
         raise PolicyDenied("a paid generation needs its recovery, policy and reservation in order; no provider call was made: "

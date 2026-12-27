@@ -16,15 +16,17 @@ from __future__ import annotations
 
 import math
 import re
+import subprocess
 from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from importlib import resources
+from pathlib import Path
 from statistics import fmean
 from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
-from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, ValidationError, freeze, record_digest, thaw
+from asmh.core.api import SEPARATE_GRADING, AsmhError, FrozenDict, PolicyDenied, Unavailable, ValidationError, freeze, record_digest, thaw
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
@@ -347,7 +349,7 @@ class ProtocolReview:
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
     signer_key_id: str = ""
-    scope: tuple[str, ...] = ()              # the ledger reservations whose paid runs the owner approved it for ((): no paid run)
+    scope: tuple[Mapping[str, Any], ...] = ()    # the runs the owner approved it for, each a `paid_run_scope` ((): none)
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -408,14 +410,63 @@ def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
     return body, signer, r["signature"]
 
 
+def paid_run_scope(*, reservation: str, commit: str, tree: str, policy_digest: str, budget_usd: float, program: str, model: str) -> dict:
+    """One run as the owner's approval names it (owner's condition on CR-0098, 2026-12-27): the base reservation, the exact candidate, the
+    policy bundle in force, the budget of the whole trial and what is executed: the program and the model ("none": no provider call)."""
+    return {"reservation": reservation, "candidate": {"commit": commit, "tree": tree}, "policy_digest": policy_digest,
+            "budget_usd": float(budget_usd), "execution": {"program": program, "model": model}}
+
+
+def checkout_scope(root: Path, *, reservation: str, budget_usd: float, program: str, model: str) -> dict:
+    """The `paid_run_scope` of a run started from this checkout: its commit and tree and the policy bundle it packages. A tracked file that
+    differs from the commit is refused: the owner would sign, or a run would claim, something the commit does not hold."""
+    from asmh.policy.api import BASE_BUNDLE, bundle_digest, read_bundle_files
+    root = Path(root)
+
+    def git(*args: str) -> str:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise Unavailable(f"git {args[0]} does not answer for {root}: {r.stderr.strip()[-200:]}")
+        return r.stdout.strip()
+    if changed := git("status", "--porcelain", "--untracked-files=no"):
+        raise PolicyDenied(f"{root} is not the committed candidate: {changed.splitlines()[:5]}")
+    return paid_run_scope(reservation=reservation, commit=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"),
+                          policy_digest=bundle_digest(read_bundle_files(BASE_BUNDLE)), budget_usd=budget_usd, program=program, model=model)
+
+
+def _scope_entry(e: Any) -> bool:
+    if not isinstance(e, Mapping) or set(e) != {"reservation", "candidate", "policy_digest", "budget_usd", "execution"}:
+        return False
+    c, x, usd = e["candidate"], e["execution"], e["budget_usd"]
+    named = [e["reservation"], *(x.values() if isinstance(x, Mapping) else ())]
+    return (isinstance(c, Mapping) and set(c) == {"commit", "tree"} and all(_COMMIT.match(str(v)) for v in c.values()) and
+            isinstance(x, Mapping) and set(x) == {"program", "model"} and all(isinstance(v, str) and v and v == v.strip() for v in named) and
+            bool(_SHA.match(str(e["policy_digest"]))) and type(usd) in (int, float) and 0 < usd < float("inf"))
+
+
+def scope_problems(review: "ProtocolReview", run: Mapping[str, Any]) -> list[str]:
+    """Why the owner's verified approval does not cover `run` (a `paid_run_scope` with what is true now). The budget is a ceiling: a
+    trial may be dispatched with less, never with more; everything else is equal or refused."""
+    signed = [e for e in review.scope if e["reservation"] == run["reservation"]]
+    if len(signed) != 1:
+        return [f"the owner's approval of the evaluation protocol is not for {run['reservation']} but for "
+                f"{sorted(e['reservation'] for e in review.scope) or 'no paid run'}"]
+    e, what = signed[0], {"candidate": "another candidate", "policy_digest": "another policy bundle", "execution": "another execution"}
+    out = [f"the owner approved {run['reservation']} for {text} ({thaw(e[k])}), not for {thaw(run[k])}"
+           for k, text in what.items() if thaw(e[k]) != thaw(run[k])]
+    if not 0 < run["budget_usd"] <= e["budget_usd"]:
+        out.append(f"the owner approved {run['reservation']} for at most USD {e['budget_usd']}, not for USD {run['budget_usd']}")
+    return out
+
+
 def protocol_review_body(protocol: Mapping[str, Any], *, reviewer: str, decision: str, reviewed_at: str,
-                         decision_ref: str, closed_items: Sequence[str] = (), scope: Sequence[str] = ()) -> dict:
-    """The exact body the owner signs to approve (or reject) one protocol digest. ``scope``: the ledger reservations of the paid runs the
-    approval is for (owner decision EV2-09 of 2026-12-27: bound to its exact version and scope); without one it covers no paid run."""
+                         decision_ref: str, closed_items: Sequence[str] = (), scope: Sequence[Mapping[str, Any]] = ()) -> dict:
+    """The exact body the owner signs to approve (or reject) one protocol digest. ``scope``: the runs the approval is for, each a
+    `paid_run_scope` (owner decision EV2-09 of 2026-12-27 and the condition on CR-0098); without one it covers no paid run."""
     return {"format_body": PROTOCOL_REVIEW_FORMAT, "protocol_digest": protocol_digest(protocol),
             "protocol_version": protocol.get("version"), "reviewer": reviewer, "decision": decision,
             "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items),
-            **({"scope": sorted(scope)} if scope else {})}
+            **({"scope": sorted((thaw(e) for e in scope), key=lambda e: e["reservation"])} if scope else {})}
 
 
 def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolReview:
@@ -435,10 +486,11 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
     if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
         raise PolicyDenied("protocol review: closed_items is a list of item ids")
     scope = body.get("scope") or []
-    if not isinstance(scope, list) or not all(isinstance(x, str) and x and x == x.strip() for x in scope):
-        raise PolicyDenied("protocol review: scope is a list of ledger reservations")
+    if not isinstance(scope, list) or not all(map(_scope_entry, scope)) or len({e["reservation"] for e in scope}) != len(scope):
+        raise PolicyDenied("protocol review: scope is a list of runs, each with its reservation, candidate, policy digest, budget and execution")
     return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
-                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")), scope=tuple(scope)),
+                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")),
+                                        scope=tuple(freeze(e) for e in scope)),
                          _VERIFIED)
 
 
