@@ -370,11 +370,16 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
+    "asmh/verify/test_jobs.py::accepted_test": (
+        "AUTHORITY", "CR-0024 amendment 1: the owner's yes to the open questions of ONE protected test: the escalation (kind, project, "
+                     "required role owner, a human approver) is GRANTED and binds the digest of the words it was asked with, which name "
+                     "the test's handle, body digest, requirement version and questions; the evaluation operator (_owner_accepted) then "
+                     "passes exactly these questions and no failed check"),
     "asmh/verify/test_jobs.py::_escalation_wait": (
         "AUTHORITY", "checkpoint 23 pass 3 (escalation class): the owner's GRANT of a spent rework bound's escalation "
         "counts only through WaitBounds.owner_decision (this ask-only wait's OWN ask: subject = the wait record, binds = "
         "the escalation digest) and only for the rework slot the escalation names; used once (the slot RELEASED with "
-        "optimistic concurrency, the wait DISPOSED): one more bounded round of MAX_REWORK rework jobs, nothing else; "
+        "optimistic concurrency, the wait DISPOSED): one more bounded round of MAX_REWORK rework jobs, or, when it asked about a test's open questions, one new review of that test (accepted_test), nothing else; "
         "a decision of an earlier slot is disposed of, never applied"),
     "asmh/security/dep_install.py::granted_problem": (
         "AUTHORITY", "B's dependency install authority (CP15-07): GRANTED, same project, scope exactly (action, target, "

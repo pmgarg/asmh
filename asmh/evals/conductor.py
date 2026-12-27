@@ -61,7 +61,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
 from asmh.evals.open_requests import needless, put_otherwise
-from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, left_behind, maintenance_questions
+from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, left_behind, maintenance_questions, wait_question
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
@@ -195,6 +195,8 @@ class TrialRecord:
     # checkpoint 24 round 2: the eval-suite audit of the trial project at its end (asmh.evals.suite_audit:
     # ledger/billing reconciliation, trace completeness, control-plane overhead, digital-thread backward queries)
     audit: dict | None = None
+    # CR-0024 amendment 1: tests the owner accepted although a question about them was open: {test, criterion, approval, person, questions}
+    accepted_questions: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
@@ -202,7 +204,7 @@ class TrialRecord:
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
                 "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels),
-                "audit": self.audit}
+                "audit": self.audit, "accepted_questions": list(self.accepted_questions)}
 
 
 class Conductor:
@@ -754,6 +756,7 @@ class Conductor:
         else:
             self._save(rec)
         rec.completion = self.completion()
+        rec.accepted_questions = self.accepted_questions()
         if self.audit is not None and rec.outcome in FINAL_OUTCOMES:
             try:
                 rec.audit = thaw(self.audit(self.project_id))
@@ -764,6 +767,14 @@ class Conductor:
                       **(dict(self.provenance(self.project_id)) if self.provenance else {}),
                       **({"data_protection": dp} if dp else {})}
         return rec
+
+    def accepted_questions(self) -> list[dict]:
+        """The open questions the owner's yes accepted, from the decisions that were granted on it (they stay in the trial's result)."""
+        with self.cp.store.read() as u:
+            rows = [(r.entity_id, thaw(r.data)) for r in u.projections.list("record:operator_decision")
+                    if r.data.get("project_id") == self.project_id and r.data.get("outcome") == "GRANT" and r.data.get("accepted_questions")]
+            tests = {i: (u.projections.get("approval", i).data.get("subject") or {}).get("id") for i, _ in rows}
+        return [{"test": tests[i], "review": i, **d["accepted_questions"]} for i, d in sorted(rows)]
 
     def _end_outage(self, rec: TrialRecord) -> TrialRecord:
         """Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which would
@@ -806,7 +817,7 @@ class Conductor:
         person's pending work (checkpoint 23 fix wave Fruntime-02)."""
         settled = needless(self.cp, self.project_id)
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
-                "expires_at": a.get("expires_at")} for a in self.open_approvals()
+                "expires_at": a.get("expires_at"), **({"question": a["question"]} if a.get("question") else {})} for a in self.open_approvals()
                if a["id"] not in settled and not self._held_for_requirement_review(a)
                and not put_otherwise(self.cp, self.project_id, a)]
         for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
@@ -1006,8 +1017,9 @@ class Conductor:
     # ------------------------------------------------------------------------------------------------ humans
     def open_approvals(self) -> list[dict]:
         with self.cp.store.read() as u:
-            return [{**thaw(a.data), "id": a.entity_id, "state": a.state} for a in u.projections.list("approval")
-                    if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
+            view = ReadView(u)
+            return [{**thaw(a.data), "id": a.entity_id, "state": a.state, **({"question": q} if (q := wait_question(view, a.data)) else {})}
+                    for a in u.projections.list("approval") if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
 
     def _answer_approvals(self) -> list[str]:
         # CP23-04: a requirement review decision recorded but not (fully) settled (a crash, an error) is settled from

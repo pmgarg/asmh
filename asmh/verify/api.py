@@ -191,10 +191,10 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
 from asmh.verify.build_jobs import task_expected  # noqa: E402
-from asmh.verify.test_jobs import suite_status  # noqa: E402
+from asmh.verify.test_jobs import accepted_test, suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
-            "task_expected", "suite_status"]
+            "task_expected", "suite_status", "accepted_test"]
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
