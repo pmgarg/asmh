@@ -169,10 +169,58 @@ def test_the_controller_signs_for_its_project_only_and_counts(services, made, pr
     other = _again()                                                      # another program, between two generations
     made(other[1])
     _close(*other)
-    for _ in range(2):                                                    # V-XA-03: it never goes away again
-        later = _again(**mine_only)
-        assert _signed(later[1].report()) == (2, 1, 1, 0)
-        _close(*later)
+    for _ in range(2):                                                    # V-XA-03: it never goes away again; V-TBB-04: so the trial does not go on
+        with pytest.raises(PolicyDenied, match="nothing was spent: this project has evidence that the trial did not ask for.*'by_signer': 2, 'in_own_sessions': 1"):
+            _again(**mine_only)
+
+
+def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, made, tmp_path):
+    """V-TBB-04: it went on to DONE, and only then its evidence was refused."""
+    mine_only, log = {"sessions": tmp_path / PC.SESSIONS}, services.log
+    first = _again(**mine_only)                                           # a new trial: nothing is signed yet
+    made(first[1])
+    _close(*first)
+    kept = {p: p.read_bytes() for p in (log, log.with_name(f"{log.name}.count"))}
+    second = _again(**mine_only)
+    made(second[1])
+    _close(*second)
+
+    def signer_with(files):
+        services.signer.close()
+        for p, raw in files.items():
+            p.write_bytes(raw)
+        services.signer = Z.start_signer(services.path)
+    newest = {p: p.read_bytes() for p in kept}
+    signer_with(kept)                                                     # its records are put back from an older backup
+    for _ in range(2):
+        with pytest.raises(PolicyDenied, match="nothing was spent: the signer's log has fewer signatures.*older copy.*new reservation"):
+            _again(**mine_only)
+    other = _again(project=new_id("prj"), sessions=tmp_path / "another.json")                    # another project's trial goes on
+    _close(*other)
+    signer_with(newest)
+    _close(*_again(**mine_only))
+
+
+@pytest.mark.parametrize("spent, booked, why", [
+    ({"own": 0.5}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, None),
+    ({"own": 0.1}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, "name USD 0.1 for its sessions, the trial at least USD 0.5"),
+    ({}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9}, "at least USD 0.5"),
+    ({"own": 0.1}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5, "uncertain_usd": 0.4}, None),       # one call whose end the trial does not know
+    ({"own": 0.9}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5, "problems": ["generation 1 was lost"]}, None),
+    ({"by hand": 0.5}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, r"\['by hand'\]"),
+    ({}, None, None), ({"another": 0.0}, None, r"\['another'\]")])
+def test_a_paid_trial_does_not_go_on_with_a_brokers_older_books(spent, booked, why):
+    """V-TBB-04, the broker's own: books from a backup name less than the trial has spent, which refused its evidence only at the end."""
+    from types import SimpleNamespace
+
+    from tests.dev.trial_accounting import earlier_figures
+    b = PC.Broker.__new__(PC.Broker)
+    b.session, b.mine = SimpleNamespace(uid=1), SimpleNamespace(ids=["own"])
+    b.status = lambda: {"calls": 1, "spent_by_session": spent}
+    if why is None:
+        return PC.require_whole_books(b, earlier_figures(booked))
+    with pytest.raises(PolicyDenied, match=f"nothing was spent: .*{why}.*new reservation"):
+        PC.require_whole_books(b, earlier_figures(booked))
 
 
 def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothing(services, made, tmp_path, monkeypatch):
