@@ -67,9 +67,14 @@ CLIENT_FORMAT = "asmh-signer-client/1"   # clients/<identity>/client.json: what 
 
 
 def keyring(state: Path) -> ProjectKeyring:
-    """The zone's project keyring (KMS opened as the `signer` identity)."""
+    """The zone's project keyring (KMS opened as the `signer` identity). The KMS file is made with the first key only: beside keys that it
+    locked a missing one is a loss, and a new one would lead to new signing keys in the place of the old ones (V-ZF-01)."""
     state = _private_dir(Path(state))
-    kms = ProjectKms(Kms(_private_dir(state / "kms") / "kms.sqlite"), "signer")
+    file = _private_dir(state / "kms") / "kms.sqlite"
+    if any((state / "keys").glob("prj_*")) and not (file.is_file() and file.stat().st_size):
+        raise Unavailable(f"OWNER: {file}, which opens the signing keys, is gone or empty, but there are keys: put it back from a backup "
+                          "(tools/setup_zones.md says what to do without one); nothing is signed and no key is made until then")
+    kms = ProjectKms(Kms(file), "signer")
     return ProjectKeyring(_private_dir(state / "keys"), kms)
 
 

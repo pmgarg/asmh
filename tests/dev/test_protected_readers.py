@@ -196,12 +196,13 @@ def _(tmp, mp):
 
 
 # a line without its end was never acknowledged, so a ledger cut inside its first line has no entry
-@row("ledger of the verification controller", "verify/controller_service:ControllerService.entries", absent="nothing", other="x", names="ledger of prj_a",
+@row("ledger of the verification controller", "verify/controller_service:ControllerService._lines", absent="nothing", other="x", names="ledger of prj_a",
      quiet=("empty", "cut off"))
 def _(tmp, mp):
     from asmh.verify.controller_service import ControllerService
     s = ControllerService.__new__(ControllerService)
-    s.state = tmp
+    s.state = s.stores = tmp
+    s.details = s.qa = SimpleNamespace(path=lambda p: tmp / f"{p}.log")    # nothing else of the project is there (test_controller_retention.py)
     f = s._ledger_file("prj_a")
     f.parent.mkdir()
     f.write_text('{"kind": "EVIDENCE"}\n')

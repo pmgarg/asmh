@@ -141,7 +141,7 @@ def test_nothing_of_an_ended_scope_opens_again_after_a_restart_and_the_project_g
     svc.restart()
     s = Session(svc.now, prj)
     assert s.store.inventory(CONTROLLER, purpose="t") == [] and list(svc.now.details.read(prj)) == [] and list(svc.now.qa.read(prj)) == []
-    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] * 2
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["BEGUN"] + ["RETENTION_INTENT", "RETENTION"] * 2
     svc.now.close()                                                                 # OLDER COPY: the key file from before
     shutil.rmtree(svc.root / "c/kms")
     shutil.copytree(copy, svc.root / "c/kms")
@@ -174,7 +174,7 @@ def test_a_deletion_that_was_cut_off_is_finished_by_the_next_session(svc, monkey
             svc.look(prj).end_scope(scope, 365)
     svc.restart()
     assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t") == []
-    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] and scope not in svc.look(prj).holdings()["keys"]
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["BEGUN"] + ["RETENTION_INTENT", "RETENTION"] and scope not in svc.look(prj).holdings()["keys"]
 
 
 def test_nothing_ends_under_work_that_runs(svc):
@@ -340,3 +340,65 @@ def test_the_daily_job_finds_the_deployed_service(svc, monkeypatch):
     with job._controller(here) as service:
         assert service is None
     svc.start()
+
+
+@pytest.mark.parametrize("content", ["stores", "log", "qa", "ledger"])
+@pytest.mark.parametrize("key", ["seal.key", "kms/kms.sqlite"])
+@pytest.mark.parametrize("how", ["gone", "empty"])
+def test_a_lost_key_is_never_made_anew_beside_what_it_sealed(tmp_path, key, content, how):
+    """V-ZF-01: a development service without a key file of its own on the custody volume makes seal.key itself, at its first start only."""
+    from asmh.verify.controller_service import ControllerService
+    doc = json.loads(Z.deployment(tmp_path).read_text())["controller"]
+    doc.pop("seal_key_file", None)
+    doc["socket"] = str(tmp_path / "c.sock")
+
+    def start():
+        return ControllerService(doc, uid=os.geteuid(), executor=SimpleNamespace(identity=dict), open_signer=lambda p: None)
+    first = start()
+    was, lost = first.seal_key, first.state / key
+    first.close()
+    second = start()                                                      # nothing was sealed yet; the key stays the same all the same
+    assert second.seal_key == was
+    second.close()
+    kept = lost.read_bytes()
+    (first.state / content / "prj_x.something").write_bytes(b"x")
+    lost.unlink()
+    if how == "empty":
+        lost.touch(mode=0o600)
+    with pytest.raises(Unavailable, match=f"{lost} are gone or empty.*{content}.*backup"):
+        start()
+    assert lost.exists() == (how == "empty") and not (how == "empty" and lost.stat().st_size)      # and nothing was made
+    lost.write_bytes(kept)
+    lost.chmod(0o600)
+    last = start()
+    assert last.seal_key == was
+    last.close()
+
+
+@pytest.mark.parametrize("what, said", [("stores", "protected tests"), ("log", "log of its runs"), ("qa", "QA manifests"), ("ledger", "ledger")])
+def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
+    """Same class as V-ZF-01: an empty store, log or ledger in its place would forget outcomes, orders and ended periods."""
+    prj, other = new_id("prj"), new_id("prj")
+    for p in (prj, other):
+        _fill(svc.now, p)
+        for kind in ("STORE", "RUN", "QA"):                               # as the calls write them, each after its file
+            svc.now.ledger(p, {"kind": kind})
+    scope = _scope(svc.look(prj))
+    kept = [(f, f.read_bytes()) for f in (svc.now.state / what).glob(f"{prj}*")]
+    assert kept
+    for f, _ in kept:
+        f.unlink()
+    for again in (False, True):
+        if again:
+            svc.restart()
+        with pytest.raises(Unavailable, match=f"the {said} of {prj} .* are gone.*backup"):
+            Session(svc.now, prj)
+        for asked in (lambda: svc.look(prj).end_scope(scope, 365), lambda: svc.look(prj).holdings()):
+            with pytest.raises(Unavailable, match="are gone"):
+                asked()
+        assert not list((svc.now.state / what).glob(f"{prj}*"))           # nothing was made in its place
+        assert Session(svc.now, other).store.inventory(CONTROLLER, purpose="test")
+    for f, raw in kept:
+        f.write_bytes(raw)
+        f.chmod(0o600)
+    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="test")) == 2

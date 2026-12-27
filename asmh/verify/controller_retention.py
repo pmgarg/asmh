@@ -95,6 +95,7 @@ def _project(session: Any, project: Any) -> str:
 def holdings(session: Any, *, project: str) -> dict[str, Any]:
     """What is kept of the project, without content: {"items": [store, class, scope, time, id], "keys": the scopes whose key is here}."""
     service, project = session.service, _project(session, project)
+    service.entries(project)                                         # refuses when a file of the project is gone: "nothing kept" would be wrong
     return {"items": [[x.store, x.data_class, x.scope, x.at, x.ident] for x in _items(service, project)],
             "keys": sorted(service.kms.scopes(project))}
 
