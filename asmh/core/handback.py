@@ -76,6 +76,7 @@ def hand_back(root: str | os.PathLike, image: str | None = None) -> str:
 class Opened(NamedTuple):
     """One folder or file whose mode :func:`open_to_owner` changed: what it was then, not only where."""
     root: str
+    top: tuple[int, int]
     parts: tuple[str, ...]
     ident: tuple[int, int]
     was: int
@@ -110,28 +111,32 @@ def open_folder_to_owner(name: str | os.PathLike, dir_fd: int | None = None) -> 
 def open_to_owner(root: str | os.PathLike, *, write: bool = False) -> list[Opened]:
     """Make every folder and file under ``root`` that was closed against its own owner readable (with ``write`` also writable), so that
     nothing is left out or fails a reader. Git records none of these mode bits. Programs we do not trust may work in the tree meanwhile:
-    everything is reached by handles and through no link, so a folder that is swapped for a link leads nowhere (V-XCC-03). What is not the
-    caller's stays closed, and whoever reads it then says so. Returns what was changed, for :func:`close_again`."""
+    everything is reached by handles and through no link, so a folder that is swapped for a link leads nowhere (V-XCC-03); with ``write``,
+    which is for a folder inside such a tree, ``root`` itself neither (V-TAA-01); Git's objects
+    stay read-only, because another clone may share them. What is not the caller's stays closed, and whoever reads it
+    then says so. Returns what was changed, for :func:`close_again`."""
     root, was, todo = os.fspath(root), [], [()]
     for_folder, for_file = (0o700, 0o600) if write else (0o500, 0o400)
 
     def look(handle: int, parts: tuple[str, ...]) -> bool:
         st = os.fstat(handle)
-        need = for_folder if stat.S_ISDIR(st.st_mode) else for_file if stat.S_ISREG(st.st_mode) else 0
+        need = 0 if not stat.S_ISREG(st.st_mode) else 0o400 if parts[:1] == ("objects",) else for_file
+        need = for_folder if stat.S_ISDIR(st.st_mode) else need
         mode = stat.S_IMODE(st.st_mode)
         if mode & need != need:
             try:
                 _chmod(handle, mode | need)
-                was.append(Opened(root, parts, (st.st_dev, st.st_ino), mode, mode | need))
+                was.append(Opened(root, ident, parts, (st.st_dev, st.st_ino), mode, mode | need))
             except OSError:
                 pass
         return stat.S_ISDIR(st.st_mode)
     try:
-        top = os.open(root, os.O_PATH | os.O_DIRECTORY)
+        top = os.open(root, os.O_PATH | os.O_DIRECTORY | (os.O_NOFOLLOW if write else 0))
     except OSError:
         return was
     last, held = (), os.dup(top)                                      # the folder just read: the next one is mostly in it
     try:
+        ident = (st := os.fstat(top)).st_dev, st.st_ino
         while todo:                                                  # from the top: a folder is opened before it is read
             parts = todo.pop()
             try:
@@ -173,6 +178,8 @@ def close_again(was: Iterable[Opened]) -> None:
         try:
             top = os.open(o.root, os.O_PATH | os.O_DIRECTORY)
             try:
+                if ((st := os.fstat(top)).st_dev, st.st_ino) != o.top:
+                    continue                                         # another folder is there now
                 at = _reach(top, o.parts[:-1])
             finally:
                 os.close(top)
