@@ -591,3 +591,29 @@ def test_phase_1_has_none_of_it():
     assert p.cp.design_compiler is None and p.cp.lifecycle.left_design is None
     IF.to_implementation(p)
     assert not p.listing(f"record:{AD.IN_FORCE}")
+
+
+@pytest.mark.parametrize("sent", ["left out", "again without its effect", "again with its effect", "again with an empty list"])
+def test_an_effect_that_a_redesign_keeps_is_not_listed_as_withdrawn(sent):
+    """V-ZBE-01 (FR-AC-08): the criterion is outside the change, so the compiled design keeps its effect whatever was sent of it. BEFORE: the
+    reviewer was shown the effect in the design and, beside it, that it was withdrawn."""
+    said = "creates report.log in the working directory"
+
+    def saying(comp, *effects):
+        comp = copy.deepcopy(comp)
+        for o in comp["test_obligations"]:
+            if p.c[2] in o["criteria"]:
+                o["contract"].setdefault("expected", {})["side_effects"] = list(effects)
+        return comp
+    p = project()
+    commit(p, saying(only(p, page([p.c[0]]), adder([p.c[1]]), report([p.c[2]])), said))
+    end_design_tasks(p)
+    move(p, "IMPLEMENTATION")
+    gap(p, p.c[1])
+    (task,) = gap_tasks(p)
+    changed = adder([p.c[1]], state_effects=["expense stored"])
+    comp = only(p, changed) if sent == "left out" else only(p, page([p.c[0]]), changed, report([p.c[2]]))
+    commit(p, saying(comp, said) if "with its" in sent else saying(comp) if "empty" in sent else comp, task.entity_id)
+    data = thaw(current(p).data)
+    assert [said] in [(o["contract"].get("expected") or {}).get("side_effects") for o in data["content"]["test_obligations"] if p.c[2] in o["criteria"]]
+    assert "said_then_withdrawn" not in data

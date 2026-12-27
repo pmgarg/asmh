@@ -297,7 +297,7 @@ def test_an_effect_of_the_design_in_force_that_its_next_version_leaves_out_is_sh
     criterion, so an effect that is still said is not listed and one that is gone names where it was."""
     p, criterion = designing()
     say = _saying(p)
-    mail, log = "NETWORK: an email is sent to every member", "creates app.log in the working directory"
+    mail, log = "creates mail.log in the working directory", "creates app.log in the working directory"
     submit(p, say(mail, log), "s1")
     assert "said_then_withdrawn" not in current(p).data
     submit(p, say(log), "s2")
