@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, screen, thaw
 
 PACKET_FORMAT = "asmh-requirement-review-packet/1"
 DECISION_FORMAT = "asmh-requirement-review/1"
@@ -175,12 +175,13 @@ def _sign(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str
 def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
     if body.get("format") != DECISION_FORMAT:
         raise ValidationError("not a requirement review decision")
-    lines = [f"Requirement review {body['review_id']} (project {body['project_id']}, set {body['set_digest']})",
-             "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(body["verdicts"].items())]
-    lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(body.get("security"))
-    lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((body.get("security") or {}).items())]
-    lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in body.get("withdrawal_answers") or ()]
-    lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in body.get("withdraw") or ()]
+    shown = screen.marked(body)                                              # what is signed stays as it is
+    lines = [f"Requirement review {shown['review_id']} (project {shown['project_id']}, set {shown['set_digest']})",
+             "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(shown["verdicts"].items())]
+    lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(shown.get("security"))
+    lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((shown.get("security") or {}).items())]
+    lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in shown.get("withdrawal_answers") or ()]
+    lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in shown.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
 
 
@@ -249,9 +250,10 @@ def map_body(packet: Mapping[str, Any], *, identity: str, role: str, key_id: str
 def sign_map(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
     if body.get("format") != MAP_FORMAT:
         raise ValidationError("not a stakeholder map confirmation")
-    lines = [f"Stakeholder map of project {body['project_id']}"] + [
+    shown = screen.marked(body)
+    lines = [f"Stakeholder map of project {shown['project_id']}"] + [
         f"  {e.get('class')}: {e.get('status')} {e.get('stakeholder_ids') or ''} {e.get('reason') or ''}"
-        for e in body["map"]]
+        for e in shown["map"]]
     return _sign(body, credential, confirm, lines, MAP_SIGNER_ROLES)
 
 

@@ -752,7 +752,8 @@ def sign_reconciliation(body: Mapping[str, Any], credential: Any, confirm: Calla
         raise TrialStateError(f"a {credential.role} credential cannot sign a trial reconciliation (the owner's "
                               f"{'/'.join(RECONCILIATION_SIGNER_ROLES)} key only)")
     phrase = reconciliation_phrase(body)
-    typed = confirm(reconciliation_summary(body) + f"\n\nType exactly: {phrase}\n")
+    from asmh.core.api import screen
+    typed = confirm(reconciliation_summary(screen.marked(body)) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
         raise TrialStateError("the person did not confirm this exact reconciliation; nothing signed")
     return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},

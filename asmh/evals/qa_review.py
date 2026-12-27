@@ -414,7 +414,7 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
                                     acceptance={"format": SUITE_FORMAT, "digest": suite["digest"],
                                                 "checks": [c["id"] for c in checks]})
     changed = "".join(f"  {r['obligation']} is replaced by {', '.join(r['by'])}: {r['reason']}\n"
-                      for r in manifest.get("replacements") or [])
+                      for r in screen.marked(manifest.get("replacements") or []))
     _confirm(body, ask, ("Changed since the earlier manifest. Another person than you must approve these replacements before the "
                          f"manifest is registered:\n{changed}" if changed else "")
                         + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
@@ -476,7 +476,7 @@ def approve(request: Mapping, *, identity: str, key_id: str, use: str, sign: Cal
     body = replacement_approval_body(project_id=request["project_id"], signed_manifest=request["signed_manifest"],
                                      replaced=[r["obligation"] for r in request["replaced"]], reason=reason, qa_identity=identity,
                                      key_id=key_id, approved_at=_now(), use=use)
-    _confirm(body, ask, f"You approve {len(body['replaced'])} replacements in the manifest {request['author']['identity']} signed.")
+    _confirm(body, ask, f"You approve {len(body['replaced'])} replacements in the manifest {screen.quoted(request['author']['identity'])} signed.")
     return dict(sign(body))
 
 
