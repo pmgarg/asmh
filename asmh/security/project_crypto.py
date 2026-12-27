@@ -52,6 +52,7 @@ import json
 import os
 import re
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -128,6 +129,7 @@ class ProjectCipher:
         # the time of writing, in epoch seconds, that names the day a value is sealed under: the retention period counts from it
         self.today: Callable[[], float] = kms.clock
         self._blocked: dict[str, str] = {}
+        self._looking = threading.local()          # the project whose owners this thread looks up (`before_shred`)
         self._lock = threading.Lock()
         # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
         # by the control plane from the state store's sealed headers, updated on every seal and open). The KMS is
@@ -229,8 +231,22 @@ class ProjectCipher:
             if self._blocked.get(project) == "REVOKED":
                 del self._blocked[project]
 
+    def _pin(self, project: str) -> str | None:
+        pinned = self._blocked.get(project)
+        return None if pinned == "SHREDDED" and getattr(self._looking, "project", None) == project else pinned
+
+    @contextmanager
+    def before_shred(self, project: str) -> Iterator[None]:
+        """V-ZD-05: while a shred is ordered and its key is still there, this thread can read whose project it is, before anything is
+        destroyed. The KMS's own status counts as ever: a revoked or destroyed key opens nothing."""
+        self._looking.project = project
+        try:
+            yield
+        finally:
+            self._looking.project = None
+
     def status(self, project: str) -> str | None:
-        return self._blocked.get(project) or self.kms.project_status(project)
+        return self._pin(project) or self.kms.project_status(project)
 
     def readable(self, project: str) -> bool:
         """False for a REVOKED or SHREDDED project (its content is withheld, never served), and for one that this process's key session is
@@ -240,7 +256,7 @@ class ProjectCipher:
     def _key(self, project: str, scope: str | None = None, *, create: bool) -> tuple[bytes, str]:
         if not isinstance(project, str) or not project:
             raise ValidationError("project content is sealed under a project id")
-        pinned = self._blocked.get(project)
+        pinned = self._pin(project)
         if pinned == "SHREDDED":
             raise KeyUnavailable(f"project {project}'s key was crypto-shredded: its content is unrecoverable",
                                  status="SHREDDED")
