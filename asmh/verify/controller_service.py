@@ -66,8 +66,8 @@ CLIENT = "asmh-control-plane"
 WORK = frozenset({"EVIDENCE", "STORE", "PRODUCT", "QA"})                # lines of the ledger that no repeated question makes again
 PURE = frozenset({"status", "usable_for_pass", "suite_digest", "suite_grew_from", "handle_of", "reference", "current_requirement_version",
                   "review_binding_problems", "semantic_review", "qualification_evidence", "vacuity_verified"})
-STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed", "requirement_superseded", "dispute", "usable_tests", "disputes",
-                "obligation_readiness", "obligation_status", "criterion_status", "review_facts", "review_binds_now", "awaiting_review",
+STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed", "requirement_superseded", "design_replaced", "dispute", "usable_tests",
+                "disputes", "obligation_readiness", "obligation_status", "criterion_status", "review_facts", "review_binds_now", "awaiting_review",
                 "inventory", "manifest", "record_qualification_evidence"}
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
