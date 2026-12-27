@@ -26,10 +26,12 @@ import os
 import re
 import subprocess
 import tomllib
+from bisect import bisect_left
 from configparser import ConfigParser
 from dataclasses import asdict, dataclass, field
+from functools import cache
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 import yaml
 
@@ -281,18 +283,12 @@ def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | N
     ext = os.path.splitext(path)[1].lower()
     name = path.rsplit("/", 1)[-1]
 
-    def line_of(leaf: str) -> int:
-        m = re.search(r"(^|[\s\"'{,])" + re.escape(leaf) + r"[\"']?\s*[:=]", text, re.M)
-        return text.count("\n", 0, m.start()) + 1 if m else 1
-
-    def flatten(o: Any, prefix: str = "") -> list[str]:
-        out = []
+    def flatten(o: Any, prefix: str = "") -> Iterator[str]:
         if isinstance(o, dict):
             for k, v in o.items():
                 key = f"{prefix}.{k}" if prefix else str(k)
-                out.append(key)
-                out += flatten(v, key)
-        return out
+                yield key
+                yield from flatten(v, key)
     try:
         if ext in (".yaml", ".yml"):
             keys: list[str] = []
@@ -301,9 +297,9 @@ def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | N
                 if len(keys) > MAX_YAML:
                     raise ValueError("more keys than are read")
         elif ext == ".json":
-            keys = flatten(json.loads(text))
+            keys = list(flatten(json.loads(text)))
         elif ext == ".toml":
-            keys = flatten(tomllib.loads(text))
+            keys = list(flatten(tomllib.loads(text)))
         elif ext in (".ini", ".cfg", ".conf"):
             cp = ConfigParser(interpolation=None, strict=False)
             cp.read_string(text)
@@ -314,10 +310,77 @@ def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | N
     except Exception as e:                      # a parse failure of user data is recorded, never raised
         return [], f"{type(e).__name__}: {str(e)[:200]}"
     del name
-    return [(k, line_of(k.rsplit(".", 1)[-1])) for k in dict.fromkeys(keys)], None
+    leaves = {k: k.rsplit(".", 1)[-1] for k in keys}
+    lines = _lines_of(text, set(leaves.values()))
+    return [(k, lines.get(leaf, 1)) for k, leaf in leaves.items()], None
 
 
-def _resolve_import(lang: str, src_path: str, target: str, level: int, files: set[str],
+def _lines_of(text: str, leaves: set[str]) -> dict[str, int]:
+    """The line on which each of these keys first stands before a `:` or `=`, found in one pass over the text."""
+    lengths: dict[str, set[int]] = {}                                   # last character of a key -> how long such keys are
+    for leaf in filter(None, leaves):
+        lengths.setdefault(leaf[-1], set()).add(len(leaf))
+    by_end = {c: sorted(n) for c, n in lengths.items()}
+    out: dict[str, int] = {}
+    line, counted = 1, 0
+    for m in re.finditer("[:=]", text):
+        end = m.start()
+        while end and text[end - 1].isspace():
+            end -= 1
+        for e in (end - 1, end) if text[end - 1:end] in ("'", '"') else (end,):
+            for n in by_end.get(text[e - 1:e], ()):
+                at = e - n
+                if at < 0:
+                    break
+                if (at == 0 or text[at - 1] in "\"'{," or text[at - 1].isspace()) and text[at:e] in leaves and text[at:e] not in out:
+                    line += text.count("\n", counted, at) if at >= counted else -text.count("\n", at, counted)
+                    out[text[at:e]], counted = line, at
+    return out
+
+
+class _Files(frozenset[str]):
+    """The files of a repository, found by the end of their path and by their directory without a look at every file for each question."""
+
+    def __init__(self, files: Iterable[str] = ()):
+        self._ends: dict[str, list[str]] = {}                            # last name, and last two names, of a path -> the paths
+        self._in: dict[str, list[str]] = {}                              # directory -> the files that stand in it
+        self._dirs: dict[str, list[str]] = {}                            # last name of a directory -> such directories, those without a file of their own too
+        self._sorted = sorted(self)
+        known = {""}
+        for f in self._sorted:
+            parts = f.rsplit("/", 2)
+            self._ends.setdefault(parts[-1], []).append(f)
+            if len(parts) > 1:
+                self._ends.setdefault("/".join(parts[-2:]), []).append(f)
+            d = f.rpartition("/")[0]
+            self._in.setdefault(d, []).append(f)
+            while d not in known:
+                known.add(d)
+                self._dirs.setdefault(d.rpartition("/")[2], []).append(d)
+                d = d.rpartition("/")[0]
+
+    def ending(self, name: str) -> list[str]:
+        """The files whose path ends with `/name`."""
+        return [f for f in self._ends.get("/".join(name.rsplit("/", 2)[-2:]), ()) if f.endswith("/" + name)]
+
+    def directly_in(self, directory: str, ext: str) -> list[str]:
+        return [f for f in self._in.get(directory, ()) if f.endswith(ext)]
+
+    def directories(self, end: str) -> list[str]:
+        """The directories whose path ends with this text."""
+        names = [end.rpartition("/")[2]] if "/" in end else [n for n in self._dirs if n.endswith(end)]
+        return [d for n in names for d in self._dirs.get(n, ()) if d.endswith(end)]
+
+    def below(self, name: str) -> list[str]:
+        """The files with `name` as whole directories somewhere in their path."""
+        out = []
+        for d in self._dirs.get(name.rpartition("/")[2], ()):
+            if d == name or d.endswith("/" + name):
+                out += self._sorted[bisect_left(self._sorted, d + "/"):bisect_left(self._sorted, d + "0")]      # "0" follows "/"
+        return out
+
+
+def _resolve_import(lang: str, src_path: str, target: str, level: int, files: _Files,
                     go_module: str | None) -> list[str]:
     d = src_path.rsplit("/", 1)[0] if "/" in src_path else ""
     out: list[str] = []
@@ -337,7 +400,7 @@ def _resolve_import(lang: str, src_path: str, target: str, level: int, files: se
                 out += hit
                 break
             if not level:   # also try every directory suffix (non-installed source roots)
-                hit = sorted(f for f in files if any(f.endswith("/" + c) for c in cands))
+                hit = sorted(f for c in cands for f in files.ending(c))
                 if hit:
                     out += hit
                     break
@@ -355,8 +418,7 @@ def _resolve_import(lang: str, src_path: str, target: str, level: int, files: se
     elif lang == "go":
         if go_module and (target == go_module or target.startswith(go_module + "/")):
             sub = target[len(go_module):].lstrip("/")
-            out += sorted(f for f in files if f.endswith(".go") and f.rsplit("/", 1)[0] == sub
-                          or (not sub and "/" not in f and f.endswith(".go")))
+            out += files.directly_in(sub, ".go")
     elif lang == "rust":
         if target.startswith("mod:"):
             name = target[4:]
@@ -368,25 +430,29 @@ def _resolve_import(lang: str, src_path: str, target: str, level: int, files: se
                                                                                                     "super")]
             for i in range(len(parts), 0, -1):
                 stem = "/".join(p.strip() for p in parts[:i])
-                hit = sorted(f for f in files if f.endswith(f"/{stem}.rs") or f.endswith(f"/{stem}/mod.rs"))
+                hit = sorted(files.ending(f"{stem}.rs") + files.ending(f"{stem}/mod.rs"))
                 if hit:
                     out += hit
                     break
     elif lang == "java":
         stem = target.rstrip(".*").replace(".", "/")
-        hit = sorted(f for f in files if f.endswith(f"/{stem}.java") or f == f"{stem}.java")
+        hit = sorted([f for f in (f"{stem}.java",) if f in files] + files.ending(f"{stem}.java"))
         if not hit and target.endswith(".*"):
-            hit = sorted(f for f in files if f.endswith(".java") and f.rsplit("/", 1)[0].endswith(stem))
+            hit = sorted(f for d in files.directories(stem) for f in files.directly_in(d, ".java"))
         out += hit
     elif lang in ("c", "cpp"):
         rel = os.path.normpath(os.path.join(d, target)).replace("\\", "/")
         if rel in files:
             out.append(rel)
         else:
-            out += sorted(f for f in files if f == target or f.endswith("/" + target))
+            out += _named(files, target)
     elif lang == "proto":
-        out += sorted(f for f in files if f == target or f.endswith("/" + target))
+        out += _named(files, target)
     return out
+
+
+def _named(files: _Files, name: str) -> list[str]:
+    return sorted([f for f in (name,) if f in files] + files.ending(name))
 
 
 def _go_module(files: set[str], read) -> str | None:
@@ -436,7 +502,7 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
                 links[path] = tree_file(rootp, path)
             except OSError as e:
                 links[path] = f"unreadable: {e}"[:300]
-    files = set(blobs)
+    files = _Files(blobs)
 
     def read(p: str) -> bytes:
         return tree_file(rootp, p).read_bytes()
@@ -529,7 +595,7 @@ def _symbols(ix: RepoIndex, extracts: Mapping[str, Extract]) -> None:
             ix.symbols[s.id] = s
 
 
-def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod: str | None) -> None:
+def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: _Files, gomod: str | None) -> None:
     by_name: dict[str, list[str]] = {}
     by_file: dict[str, dict[str, list[str]]] = {}
     for s in ix.symbols.values():
@@ -578,10 +644,7 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
                     imported.setdefault(p, set()).add(c)
         if lang in ("go", "java"):             # one package = one directory: its files see each other
             d = p.rsplit("/", 1)[0] if "/" in p else ""
-            ext = ".go" if lang == "go" else ".java"
-            for q in files:
-                if q != p and q.endswith(ext) and (q.rsplit("/", 1)[0] if "/" in q else "") == d:
-                    imported.setdefault(p, set()).add(q)
+            imported.setdefault(p, set()).update(q for q in files.directly_in(d, ".go" if lang == "go" else ".java") if q != p)
 
     def scope_node(p: str, scope: str | None) -> str:
         if scope is None:
@@ -597,6 +660,10 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
         if s.kind in ("METHOD", "MESSAGE", "SERVICE") or "." in s.qualname.split("#")[0] and s.kind != "FUNCTION":
             methods.setdefault(s.name, []).append(s.id)
 
+    members: dict[tuple[str, str, str], list[str]] = {}
+    for m in (ix.symbols[i] for ids in methods.values() for i in ids):
+        members.setdefault((m.file, m.qualname.split("#")[0].rsplit(".", 1)[0], m.name), []).append(m.id)
+
     classes_by_name: dict[str, list[str]] = {}
     for s in ix.symbols.values():
         if s.kind in ("CLASS", "TYPE", "IMPL"):
@@ -607,44 +674,56 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
             sid = qual_of.get((p, d.qualname))
             if sid and d.bases:
                 bases_of[sid] = {b for b in d.bases}
-    family_cache: dict[str, set[str]] = {}
+    derived: dict[str, list[str]] = {}                  # name of a type -> the types that name it as a base
+    for c, bs in bases_of.items():
+        for b in bs:
+            derived.setdefault(b, []).append(c)
 
-    def family(cls_id: str) -> set[str]:
-        """The class, every ancestor and every descendant, by name (conservative)."""
-        if cls_id in family_cache:
-            return family_cache[cls_id]
-        fam = {cls_id}
-        todo = [cls_id]
-        while todo:                                     # ancestors
+    @cache
+    def descendants(tops: frozenset[str]) -> frozenset[str]:
+        """These types and every type below one of them, by name. All types under the same ones share it."""
+        fam = set(tops)
+        todo = list({ix.symbols[c].name for c in tops})
+        names = set(todo)
+        while todo:
+            for c in derived.get(todo.pop(), ()):
+                fam.add(c)
+                if (n := ix.symbols[c].name) not in names:
+                    names.add(n)
+                    todo.append(n)
+        return frozenset(fam)
+
+    @cache
+    def family(cls_id: str) -> frozenset[str]:
+        """The class, every ancestor and every descendant of one of them, by name (conservative)."""
+        up, todo, tops = {cls_id}, [cls_id], set()
+        while todo:
             c = todo.pop()
-            for b in bases_of.get(c, ()):
-                for t in classes_by_name.get(b, []):
-                    if t not in fam:
-                        fam.add(t)
-                        todo.append(t)
-        names = {ix.symbols[c].name for c in fam}
-        changed = True
-        while changed:                                  # descendants of any member
-            changed = False
-            for c, bs in bases_of.items():
-                if c not in fam and bs & names:
-                    fam.add(c)
-                    names.add(ix.symbols[c].name)
-                    changed = True
-        family_cache[cls_id] = fam
-        return fam
+            above = {t for b in bases_of.get(c, ()) for t in classes_by_name.get(b, [])}
+            if not above:
+                tops.add(c)
+            todo += above - up
+            up |= above
+        fam = descendants(frozenset(tops))
+        return fam if up <= fam else descendants(frozenset(up))         # types that name each other in a circle have no top
 
+    @cache
+    def family_methods(fam: frozenset[str], name: str) -> list[str]:
+        quals = {(ix.symbols[c].file, ix.symbols[c].qualname.split("#")[0].split("@")[0]) for c in fam}
+        return [m for q in quals for m in members.get((*q, name), ())]
+
+    @cache
     def hierarchy_methods(p: str, scope: str, name: str) -> list[str]:
         parts = scope.split(".")
         for i in range(len(parts), 0, -1):
             cid = qual_of.get((p, ".".join(parts[:i])))
             if cid and ix.symbols[cid].kind in ("CLASS", "TYPE", "IMPL"):
-                quals = {(ix.symbols[c].file, ix.symbols[c].qualname.split("#")[0].split("@")[0]) for c in family(cid)}
-                return [m for m in methods.get(name, []) if (ix.symbols[m].file,
-                        ix.symbols[m].qualname.split("#")[0].rsplit(".", 1)[0]) in quals]
+                return family_methods(family(cid), name)
         return []
 
-    def hub(name: str, targets: list[str], tag: str) -> list[str]:
+    @cache
+    def hub(name: str, tag: str) -> list[str]:
+        targets = (methods if tag == "member" else by_name).get(name, [])
         if len(targets) <= 1:
             return list(targets)
         h = f"name:{tag}:{name}"
@@ -652,13 +731,23 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
             E.add((h, t, "resolves"))
         return [h]
 
-    def top(q: str, name: str, lang: str) -> list[str]:
-        return [s for s in by_file.get(q, {}).get(name, []) if "." not in ix.symbols[s].qualname.split("#")[0]
-                or ix.symbols[s].kind == "METHOD" and lang not in SCOPED_LANGS]
+    def is_top(s: str, lang: str) -> bool:
+        return "." not in ix.symbols[s].qualname.split("#")[0] or ix.symbols[s].kind == "METHOD" and lang not in SCOPED_LANGS
+
+    @cache
+    def top(qs: frozenset[str], name: str, lang: str) -> list[str]:
+        """The definitions of the name in these files, looked for on the shorter side."""
+        named = by_name.get(name, [])
+        found = [s for q in qs for s in by_file.get(q, {}).get(name, [])] if len(qs) < len(named) else [s for s in named if ix.symbols[s].file in qs]
+        return [s for s in found if is_top(s, lang)]
+
+    resolve_import = cache(lambda lang, p, target, level: _resolve_import(lang, p, target, level, files, gomod))
+    method_ids = {m for ms in methods.values() for m in ms}
+    sees = {p: (frozenset(imported.get(p, ())), frozenset(imported.get(p, ())) | {p}) for p in extracts}      # without and with itself
 
     def resolve(p: str, name: str, member: bool, receiver: str | None = None, scope: str | None = None) -> list[str]:
         lang = ix.files[p]["lang"]
-        imp_files = sorted(imported.get(p, ()))
+        imp_files, with_own = sees[p]
         if member and receiver in ("self", "cls", "this", "super", "Self") and scope:
             own = hierarchy_methods(p, scope, name)
             if own:
@@ -666,13 +755,13 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
         if member and receiver and receiver not in ("self", "cls", "this", "super"):
             bound = extracts[p].bindings.get(receiver)
             if bound is not None and receiver not in by_file.get(p, {}):
-                tgt = _resolve_import(lang, p, bound[0], bound[1], files, gomod)
+                tgt = resolve_import(lang, p, bound[0], bound[1])
                 if not tgt:
                     return []       # receiver is an external module or symbol: no definition here can be meant
                 leaf = bound[0].rsplit(".", 1)[-1].rsplit("/", 1)[-1]
-                hit = [s for q in tgt for s in top(q, name, lang)]
-                hit += [m for m in methods.get(name, [])
-                        if ix.symbols[m].file in tgt and ix.symbols[m].qualname.split(".")[0] == leaf]
+                hit = top(frozenset(tgt), name, lang)
+                hit = hit + [m for q in tgt for m in by_file.get(q, {}).get(name, [])
+                             if m in method_ids and ix.symbols[m].qualname.split(".")[0] == leaf]
                 for c in [c for q in tgt for c in by_file.get(q, {}).get(leaf, [])
                           if ix.symbols[c].kind in ("CLASS", "TYPE")]:
                     hit += hierarchy_methods(ix.symbols[c].file, ix.symbols[c].qualname, name)
@@ -683,15 +772,14 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
         if member:
             # obj.name: any method of that name (dynamic dispatch to every implementer), or a top-level definition
             # of a module this file imports (module.name)
-            return hub(name, methods.get(name, []), "member") + \
-                [s for q in imp_files + [p] for s in top(q, name, lang) if s not in methods.get(name, [])]
+            return hub(name, "member") + [s for s in top(with_own, name, lang) if s not in method_ids]
         local = by_file.get(p, {}).get(name)
         if local:
             return local
-        imp = [s for q in imp_files for s in top(q, name, lang)]
+        imp = top(imp_files, name, lang)
         if imp or lang in SCOPED_LANGS:
             return imp
-        return hub(name, by_name.get(name, []), "any")
+        return hub(name, "any")
 
     key_index: dict[str, list[str]] = {}
     leaves: dict[str, list[str]] = {}
@@ -742,11 +830,10 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
                 strings.append((node, u.name, p, u.line))
                 for t in key_index.get(u.name, ()):
                     E.add((node, t, "reads_config"))
-                for m in SQL_TABLE.finditer(u.name):
-                    tname = m.group(1).lower()
-                    if tname not in SQL_WORDS and re.search(r"\b(select|insert|update|delete|create|alter)\b",
-                                                            u.name, re.I):
-                        side = "producers" if SQL_CREATE.search(u.name) else "consumers"
+                names = {m.group(1).lower() for m in SQL_TABLE.finditer(u.name)} - SQL_WORDS
+                if names and re.search(r"\b(select|insert|update|delete|create|alter)\b", u.name, re.I):
+                    side = "producers" if SQL_CREATE.search(u.name) else "consumers"
+                    for tname in sorted(names):
                         tables.setdefault(tname, {"producers": set(), "consumers": set()})[side].add(node)
                 m = re.fullmatch(r"([A-Za-z_][\w]*(?:[./][A-Za-z_]\w*)+)[.:]([A-Za-z_]\w*)", u.name)
                 if m:                                   # dependency injection / registry by qualified name
@@ -780,16 +867,25 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
                     .add(f"file:{p}")
 
     # route consumers: string literals naming a known route outside its registration line
-    templates = [(r.split("/"), ifns) for r, ifns in sorted(route_producers.items())]
+    routes: dict[str, Any] = {}                         # segment -> what may follow it; None -> the interfaces of the route that ends here
+    for r, ifns in route_producers.items():
+        at = routes
+        for seg in r.split("/"):
+            at = at.setdefault(seg, {})
+        at[None] = ifns
+
+    @cache
+    def served(route: str) -> list[str]:
+        ends = [routes]
+        for seg in route.split("/"):
+            ends = [n for e in ends for t, n in (e.items() if seg == "{}" else ((t, e[t]) for t in {seg, "{}"} if t in e)) if t is not None]
+        return [ifn for e in ends for ifn in e.get(None, ())]
     for node, val, p, line in strings:
         if val.startswith("/") or re.match(r"^https?://", val):
-            segs = normalise_route(val).split("/")
-            for tsegs, ifns in templates:
-                if len(tsegs) == len(segs) and all(t == s or t == "{}" or s == "{}" for t, s in zip(tsegs, segs)):
-                    for ifn in ifns:
-                        meta = ix.interfaces[ifn]
-                        if (meta["file"], meta["line"]) != (p, line):
-                            E.add((node, ifn, "consumes_interface"))
+            for ifn in served(normalise_route(val)):
+                meta = ix.interfaces[ifn]
+                if (meta["file"], meta["line"]) != (p, line):
+                    E.add((node, ifn, "consumes_interface"))
     for name, sides in topics.items():
         ifn = f"if:TOPIC:{name}"
         ix.interfaces[ifn] = {"kind": "TOPIC", "name": name, "external": True,
@@ -823,11 +919,12 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
             E.add((ifn, s.id, "implements"))
 
     # generated code depends on its generator inputs
+    made_from = cache(lambda name: _named(files, name) + files.below(name))
     for p, f in ix.files.items():
         if not f.get("generated"):
             continue
         stem = re.sub(GENERATED_SUFFIX, "", p.rsplit("/", 1)[-1])
-        inputs = sorted(q for q in files if q.endswith(".proto") and q.rsplit("/", 1)[-1] == stem + ".proto")
+        inputs = _named(files, stem + ".proto")
         if ix.root is not None and not inputs:
             head = "\n".join(tree_file(ix.root, p).read_text("utf-8", "replace").splitlines()[:10])
             tokens = set(re.findall(r"(?:filename|source|from|input)s?:?\s+([\w./-]+)", head, re.I))
@@ -837,8 +934,7 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
                 tok = tok.strip("./")
                 if not tok or tok.lower() in ("e.g", "i.e"):
                     continue
-                hits |= {q for q in files if q != p and not ix.files[q].get("generated")
-                         and (q == tok or q.endswith("/" + tok) or q.startswith(tok + "/") or f"/{tok}/" in q)}
+                hits |= {q for q in made_from(tok) if q != p and not ix.files[q].get("generated")}
             inputs = sorted(hits)
         f["generator_inputs"] = inputs
         for q in inputs:
@@ -852,8 +948,8 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
         if not f["test"] or f["role"] != "source":
             continue
         if f["lang"] == "python":
-            fns = [s for s in ix.symbols.values() if s.file == p and s.name.startswith("test")
-                   and s.kind in ("FUNCTION", "METHOD")]
+            fns = [ix.symbols[i] for name, ids in by_file.get(p, {}).items() if name.startswith("test") for i in ids
+                   if ix.symbols[i].kind in ("FUNCTION", "METHOD")]
             for s in fns:
                 ix.tests[p + "::" + s.qualname.split("#")[0].replace(".", "::")] = s.id
             if not fns:

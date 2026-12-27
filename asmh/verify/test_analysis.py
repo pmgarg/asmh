@@ -57,9 +57,9 @@ from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
 from asmh.verify.reference_run import BLIND, OPEN, reference_runs, server_source
 from asmh.verify.testhost_tests import analyse_checks, bounds_asked, is_testhost, null_library_runs
-from asmh.verify.test_values import Flow, call_name, carried, constant_of, other_request, tests_of, value_present
+from asmh.verify.test_values import QUESTION, Flow, call_name, carried, constant_of, other_request, tests_of, value_present
 
-ANALYSIS_VERSION = "cr0024-test-analysis/24"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08; /21 V-QAA-01; /22 V-QBA-01, -02, -05; /23 V-TCA-03, -04; /24 V-WBC-01, -05
+ANALYSIS_VERSION = "cr0024-test-analysis/25"   # /4 CP19-02 vacuity; /5 E2E-01; /6 SW1-01; /7 V-PB-01, V-PB-04; /8 capacity; /9 V-SAA-01, -02; /11 V-UA-04; /12 V-UA-06, V-TB-03; /13 V-VA-02, V-VE-01, -02; /14 V-WA-01, -04; /15 V-XB-01, -02, -05; /16, /17 V-ZD-01; /18 V-XAA-01; /19 a run without a result; /20 V-SAA-06, -08; /21 V-QAA-01; /22 V-QBA-01, -02, -05; /23 V-TCA-03, -04; /24 V-WBC-01, -05; /25 FR-08-2
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "NEGATIVE", "REJECT", "DENY"})     # no LIMIT: its check is `capacity`
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -596,7 +596,7 @@ def _unsent(when: str, tree: ast.Module, flow: Flow, extra: str) -> list[str]:
     return list(dict.fromkeys(missing))
 
 
-_QUESTION = "not read, for the review of the test"
+_QUESTION = QUESTION
 
 
 def _for_the_review(missing: Iterable[str], tree: ast.Module, flow: Flow) -> str:
@@ -958,7 +958,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     caps = output_capacities(then, " ".join(str(v) for v in crit.values()))
     if is_testhost(record):                     # S2.7.4: the body is data, judged by its own reader
         checks = analyse_checks(body, obligation, compilation, values=values,
-                                negative=polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES)
+                                negative=polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES, then=then)
         return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing, caps)
     try:
         tree = ast.parse(body.decode("utf-8"))

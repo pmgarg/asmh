@@ -16,6 +16,7 @@ from asmh.verify import testhost_tests as TT
 from asmh.verify.api import TESTHOST_MEMBER_EXAMPLE
 from asmh.verify.native_verify import NativeToolchain, native_plan
 from asmh.verify.service import freeze
+from asmh.verify.test_values import QUESTION
 from asmh.verify.testhost_runtime import call_problems, host_source, library_problems
 from tests.dev.test_native_verify import needs_native
 from tests.dev.test_testhost_product import git
@@ -174,6 +175,7 @@ def test_the_analysis_reads_the_objects_and_the_member_functions():
     ob = {"id": "TO-1", "interfaces": ["IF-1"]}
     got = TT.analyse_checks(T1, ob, comp, values=[".a[1]0", DOC, "BAD_PATH"], negative=True)
     assert all(c["ok"] for c in got.values()), got
+    assert got["values"]["detail"].startswith(QUESTION)                         # the document and the path are only sent
     other = {"interfaces": [dict(comp["interfaces"][0], signature={"operation": "minify"}, name="other")]}
     assert not TT.analyse_checks(T1, ob, other, values=None, negative=False)["operation"]["ok"]
     assert TT.null_library_runs(T1)["status"] == "OK"

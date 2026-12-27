@@ -3,22 +3,23 @@ fault beside it that must still be caught."""
 import json
 import os
 import subprocess
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 from asmh.arch.api import read_pdf
-from asmh.core.api import ValidationError, new_id
+from asmh.core.api import ValidationError, new_id, record_digest
 from asmh.repo.api import build_index, diff_change, discover, language_symbols
 from asmh.repo.coverage import changed_since
 from asmh.repo.sources import UNKNOWN as UNKNOWN_SOURCE
 from asmh.repo.sources import language
-from asmh.req.constraint_graph import CheckEvidence, diff_evidence, run_checker
+from asmh.req.constraint_graph import NOT_SHOWN, CheckEvidence, diff_evidence, run_checker
 from asmh.sched import phase2_repo
 from asmh.sched.integration.githost import TRAILER, GitHost
 from asmh.sched.integration.plane import VerificationPlane
 from asmh.sched.phase2 import Phase2
-from asmh.sched.phase2_constraints import derived, tree_texts
+from asmh.sched.phase2_constraints import ConstraintControl, derived, tree_texts
 from asmh.sched.phase2_trace import SYMBOLS, TraceControl
 from asmh.thread.trace_builder import python_symbols
 from asmh.verify import behaviour as B
@@ -440,6 +441,45 @@ def test_a_ban_is_kept_only_when_everything_was_read(script, want):
     assert banned(script, "git push") == want
 
 
+@pytest.mark.parametrize("script", [
+    "uv run pytest -q", "poetry run pytest", "coverage run -m pytest", "npx pytest", "xvfb-run -a pytest", "tox -e py -- pytest", "python -m coverage run -m pytest",
+    "find . -name x -exec pytest {} +", "python -c 'import os; os.system(\"pytest -q\")'"])
+def test_a_launcher_that_is_given_the_command_is_a_question_and_the_answer_names_the_call(script):
+    assert ran(script, "pytest") == banned(script, "pytest") == "UNKNOWN"
+    ev = CheckEvidence(commands=[{"seq": 1, "argv": ["bash", "-lc", script]}])
+    why = run_checker({"id": "CON-1", "version": 1, "check_kind": "RULE", "evidence_type": "TRAJECTORY",
+                       "checker": {"name": "command_presence", "params": {"command": "pytest"}}}, ev)["evidence"][0]
+    assert why.startswith(NOT_SHOWN) and "seq 1" in why and "call 'pytest' itself" in why
+    assert ran(script + "\npytest", "pytest") == "PASS"                                      # the way on
+
+
+@pytest.mark.parametrize("script", [
+    "find . -exec git push {} \\;", "flock f git -C a push", "trap 'git push' EXIT", "parallel git push", "alias g='git push'; g", "watch -n 5 'git push'",
+    "npx -c 'git push'", "git grep --open-files-in-pager='git push' x", "rg --pre 'git push' x"])
+def test_a_ban_is_not_kept_by_handing_the_command_to_somebody_else(script):
+    assert banned(script, "git push") == "UNKNOWN"
+
+
+@pytest.mark.parametrize("script,command", [
+    ("pip install pytest", "pytest"), ("python -m pip install pytest", "pytest"), ("uv add --dev pytest", "pytest"), ("apt-get -y install curl", "curl"),
+    ("which pytest", "pytest"), ("echo git push", "git push"), ("git commit -m 'never git push from here'", "git push"), ("rg 'git push' docs", "git push"),
+    ("grep -rn 'git push' . | head", "git push"), ("cat pytest.ini tests/pytest.py", "pytest"), ("git stash push", "git push"), ("python tests/run_pytest.py", "pytest")])
+def test_words_that_are_certainly_not_run_decide_the_rule(script, command):
+    assert ran(script, command) == "FAIL" and banned(script, command) == "PASS"
+
+
+def test_a_launcher_leaves_arguments_and_sequences_open():
+    def arg(script, required=True):
+        return said(script, "command_arg_check", command="pytest", arg="-x", required=required)
+    assert arg("pytest -x; uv run pytest") == arg("pytest; uv run pytest -x", required=False) == "UNKNOWN"
+    assert arg("pytest; uv run pytest -x") == "FAIL" and arg("pytest -x; pip install pytest") == "PASS"
+
+    def order(script):
+        return said(script, "action_sequence", sequence=["pytest", "git commit"])
+    assert order("uv run pytest; git commit -m x") == "UNKNOWN" and order("pip install pytest; git commit -m x") == "FAIL"
+    assert order("pytest; git commit -m x; uv run pytest") == "PASS"
+
+
 def test_arguments_and_sequences_ask_for_runs_that_surely_happened():
     def arg(script, required=True):
         return said(script, "command_arg_check", command="git push", arg="--dry-run", required=required)
@@ -656,3 +696,39 @@ def test_a_dictionary_is_data_and_a_script_of_bare_commands_is_not():
     words = "apple\nbread\ncat\ndoor\negg\nfish\ngoat\nhouse\nice\njam\n"
     assert language("data/words", words) is None
     assert language("data/words", "\n".join(reversed(words.split()))) == language("run", "build\nclean\ntest\n") == UNKNOWN_SOURCE
+
+
+# ------------------------------------------------------------------------------------------------ final review: FR-04-2, FR-04-3
+@pytest.mark.parametrize("bare", [True, False])
+def test_the_products_attributes_do_not_make_a_change_smaller(tmp_path, bare):
+    """FR-04-2 (FR-CN-03): with `* -diff` every changed file counted as one line."""
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path / "w"), "-c", "user.name=a", "-c", "user.email=a@b", *a], check=True, capture_output=True, text=True).stdout.strip()      # noqa: E731
+    (tmp_path / "w").mkdir()
+    git("init", "-q")
+    heads = []
+    for n in (1, 500):
+        (tmp_path / "w/.gitattributes").write_text("* -diff\n*.py binary\n")
+        (tmp_path / "w/a.py").write_text("".join(f"x{i} = {n}\n" for i in range(n)))
+        git("add", "-A")
+        git("commit", "-qm", "a")
+        heads.append(git("rev-parse", "HEAD"))
+    if bare:
+        subprocess.run(["git", "clone", "-q", "--bare", str(tmp_path / "w"), str(tmp_path / "b")], check=True)
+    got = diff_evidence(str(tmp_path / ("b" if bare else "w")), *heads)
+    assert (got["a.py"]["added"], got["a.py"]["removed"]) == (500, 1)
+
+
+@pytest.mark.parametrize("why,start,way_on", [(NOT_SHOWN + "seq 1: 'uv run pytest'", "UNREADABLE", "run a required command by itself"),
+                                              ("no verifier test outcome", "UNVERIFIABLE", "")])
+def test_what_the_tool_calls_do_not_show_goes_back_to_the_builder(monkeypatch, why, start, way_on):
+    """FR-04-3: nobody but the builder can show it, and nobody was asked."""
+    cons = [{"id": "CON-1", "version": 1, "priority": "MANDATORY"}]
+    ev = {"strict_all_mandatory": "FAIL", "results": [{"constraint": {"id": "CON-1", "version": 1}, "verdict": "UNVERIFIABLE", "evidence": [why]}]}
+    rows = {"t": {"project_id": "P"}, "e": {"project_id": "P", "task": "t", "tree": "x", "evaluation": ev, "digest": record_digest(ev), "set_digest": ConstraintControl._set_digest(cons)}}
+    u = SimpleNamespace(projections=SimpleNamespace(get=lambda _k, i: SimpleNamespace(data=rows[i])))
+    c = object.__new__(ConstraintControl)
+    c.cp = SimpleNamespace(store=SimpleNamespace(read=lambda: nullcontext(u)))
+    monkeypatch.setattr(ConstraintControl, "applicable", lambda *_a: cons)
+    monkeypatch.setattr(ConstraintControl, "_evaluation_id", lambda *_a: "e")
+    got = c.graph_of("t", "x")
+    assert got.startswith(start) and way_on in got

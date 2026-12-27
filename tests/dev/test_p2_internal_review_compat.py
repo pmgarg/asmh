@@ -171,3 +171,27 @@ def test_a_listing_that_ends_early_is_a_failed_tool(monkeypatch, tmp_path):
     monkeypatch.setattr(an, "_run", lambda *a, **k: subprocess.CompletedProcess([], 0, b"FAILED\n", b""), raising=False)
     with pytest.raises(A.ToolFailed):
         an.untyped(tmp_path, "/old/lib/l.so", "old")
+
+
+# ------------------------------------------------------------------------------------------------ final review: FR-14-4
+@pytest.mark.parametrize("many", [
+    lambda n: {"enum": list(range(n))}, lambda n: {"enum": [f"v{i}" for i in range(n)]}, lambda n: {"enum": [[i, {"a": i}] for i in range(n)]}])
+def test_a_long_enum_in_another_order_is_compared_within_its_bound(many):
+    """24,000 values took 274 seconds inside the plane's store transaction."""
+    def turned(s):
+        return {"enum": s["enum"][::-1]}
+    assert C.compare(many(100), turned(many(100)), "INPUT") == ("COMPATIBLE", None)
+    assert C.compare({"enum": many(100)["enum"]}, {"enum": turned(many(100))["enum"][1:]}, "INPUT")[0] == "BREAKING"
+    t = time.monotonic()
+    assert C.compare(many(24_000), turned(many(24_000)), "INPUT")[0] in ("UNKNOWN", "COMPATIBLE")
+    assert time.monotonic() - t < 20
+
+
+def test_a_long_list_of_other_values_is_compared_within_its_bound():
+    """The other keywords whose library check looks at every pair."""
+    t = time.monotonic()
+    value = [{"a": i} for i in range(20_000)]
+    assert C.compare({"const": value}, {"type": "array", "uniqueItems": True}, "INPUT")[0] in ("UNKNOWN", "COMPATIBLE")
+    assert C.compare({"const": [1, True, 1.0]}, {"type": "array", "uniqueItems": True}, "INPUT")[0] != "COMPATIBLE"
+    assert C.compare({"type": "object", "required": [*map(str, range(20_000)), 1]}, {"type": "object"}, "INPUT")[0] != "COMPATIBLE"
+    assert time.monotonic() - t < 20

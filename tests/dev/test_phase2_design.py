@@ -5,6 +5,8 @@ compilation, the coverage derivation and the architecture comparison. Probed per
 altered, foreign project, and a consistent content written by another identity."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from asmh.arch.api import current_design_record, design_record_digest
@@ -536,3 +538,49 @@ def test_the_owners_question_about_a_design_reads_it_with_the_routes_of_this_pla
     (gap,) = [g for g in p.listing(f"record:{DS.CAPABILITY_GAP_RECORD}")]
     assert gap.data["only_unsaid"] and [u["said"] for u in thaw(gap.data)["unsaid"]] == ["no new files"] * len(gap.data["unsaid"])
     assert asked and set(asked) == {2}
+
+
+EVENT = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+
+
+@pytest.mark.parametrize("events,schemas,problem", [
+    ([{"name": "expense.approved", "payload_schema": EVENT}], (..., ...), None),                    # where K5 has the field
+    ([], ({"expense.approved": EVENT}, {"expense.approved": EVENT}), None),
+    ([{"name": "expense.approved", "payload_schema": dict(EVENT, required=[])}], (..., {"expense.approved": dict(EVENT, required=[])}), None),      # the signature's own stays
+    ([{"name": "expense.approved", "payload_schema": EVENT}], ({"expense.approved": EVENT}, ...), None),            # and what one of them leaves out is filled in
+    ([], (..., ...), "state it once in events[]"),
+    ([{"name": "expense.approved", "payload_schema": EVENT}, {"name": "expense.approved", "payload_schema": {"type": "object"}}], (..., ...), "state it once in events[]"),
+    ([], ([{"event": "expense.approved", "payload_schema": EVENT}], ...), "signature.event_schemas is not readable"),
+    ([], ({"expense.approved": EVENT}, None), "signature.event_schemas is not readable")])
+def test_the_payload_of_an_event_is_taken_from_where_the_design_states_it(events, schemas, problem):
+    """FR-15-2 (FR-AC-05, C10.5): the K5 schema has the planner declare it in events[], which nothing read."""
+    p, c1 = designing(more=[("OPTIONAL", dict(IF.crit("the expense list LIST-1 is returned"), when="the manager asks for the list"))])
+    pair = [dict(api("IF-APPROVE", "POST /approve", [c1]), produces=["expense.approved"]), dict(api("IF-LIST", "GET /list", [p.more[0]]), consumes=["expense.approved"])]
+    for i, s in zip(pair, schemas):
+        if s is not ...:
+            i["signature"] = dict(i["signature"], event_schemas=s)
+    comp = dict(submission(p, pair, "BACKEND_SERVICE"), events=events)
+    if problem:
+        with pytest.raises(ValidationError, match=re.escape(problem)):
+            submit(p, comp)
+        return
+    submit(p, comp)
+    made = thaw(current(p).data)["content"]
+    assert made["events"] == [{"name": "expense.approved", "payload_schema": events[0]["payload_schema"] if events else EVENT}]
+    assert [(f["producer"], f["consumer"], f["compatibility"]) for f in made["data_flows"]] == [("IF-APPROVE", "IF-LIST", "COMPATIBLE")]
+
+
+def test_operations_of_two_specifications_with_one_name_are_two_interfaces():
+    """FR-14-2 (C10.4): the second file's operation was merged into the first's."""
+    p, c1 = designing()
+    comp = submission(p, [api("IF-APPROVE", "POST /approve", [c1])])
+    rid = c1.rsplit(".", 1)[0]
+    with p.store.read() as u:
+        when = {c["id"]: c for c in thaw(u.projections.get("requirement", rid).data)["acceptance_criteria"]}[c1]["when"]
+    word = max(re.findall(r"[a-z]+", when), key=len)                                                    # a word of the criterion names both operations
+    comp["nodes"] = [{"requirement": {"id": rid}, "sources": [{"source_id": f, "modality": "API_SPEC"} for f in ("a.yaml", "b.yaml")]}]
+    docs = {f: {"openapi": "3.0.0", "paths": {path: {"get": {"operationId": word, "responses": {}}}}} for f, path in (("a.yaml", "/a"), ("b.yaml", "/b"))}
+    extracted = {PD._claim(s): {**s, "confidence": 1.0, "document": docs[s["source_id"]]} for s in comp["nodes"][0]["sources"]}
+    with p.store.read() as u:
+        got = p.cp.design_compiler._proposal(ReadView(u), p.prj, comp, None, extracted, AGENT, None, None)["interfaces"]
+    assert sorted(i["signature"]["operation"] for i in got) == ["GET /a", "GET /b", "POST /approve"] and len({i["id"] for i in got}) == 3

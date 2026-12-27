@@ -14,7 +14,9 @@ import json
 import subprocess
 import sys
 
-from asmh.arch.adr_checks import (adr_problems, architecture_items, check_layering, compile_checks, run_check,
+import pytest
+
+from asmh.arch.adr_checks import (adr_problems, architecture_items, check_contract_static, check_layering, compile_checks, run_check,
                                   suite_problems)
 from asmh.arch.design_first import plan_refusals, planning_refusals
 from asmh.arch.quality import quality_gate, set_before_coding, target_problems
@@ -174,3 +176,27 @@ def test_implementation_waits_for_interfaces_tests_and_complete_coverage():
     assert planning_refusals(dict(TASK, kind="DESIGN"), **(kw | {"compilation": None})) == []
     bad = plan_refusals([TASK, dict(TASK, id="t2", interface_refs=[{"id": "IF-Z", "version": 1}])], **kw)
     assert list(bad) == ["t2"]
+
+
+@pytest.mark.parametrize("package", [True, False])
+@pytest.mark.parametrize("text", ["from shop.ui import views", "import shop.ui as u", "from shop.ui import *", "import shop.ui.fast"])
+@pytest.mark.parametrize("rule", [{"layers": [{"name": "ui", "modules": ["shop.ui"]}, {"name": "db", "modules": ["shop.db"]}]},
+                                  {"layers": [{"name": "db", "modules": ["shop.db"]}], "forbidden": [{"from": "shop.db", "to": "shop.ui"}]},
+                                  {"layers": [{"name": "db", "modules": ["shop.db"]}], "independent": [["shop.db", "shop.ui"]]}])
+def test_an_import_is_judged_by_its_own_name(rule, text, package):
+    """FR-14-3 (FR-AC-02): with `shop/__init__.py` in the repository `import shop.ui` was judged as an import of `shop`."""
+    files = {"shop/ui/views.py": "x = 1\n", "shop/db/store.py": text + "\n", **({"shop/__init__.py": ""} if package else {})}
+    assert check_layering(rule, files)["verdict"] == "FAIL"
+    assert check_layering(rule, {**files, "shop/db/store.py": "import shop\nimport shop.log\nimport os.path\n", "shop/log.py": ""})["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("doc,right", [
+    ({"openapi": "3.0.3", "servers": [{"url": "https://x.example/api/v1"}]}, "/api/v1/notes/{id}"), ({"openapi": "3.0.3"}, "/notes/{id}"), ({"swagger": "2.0", "basePath": "/v2"}, "/v2/notes/{id}"),
+    ({"openapi": "3.0.3", "servers": [{"url": "https://x.example/{v}", "variables": {"v": {"default": "v3"}}}]}, "/v3/notes/{id}")])
+def test_a_contract_check_reads_the_path_of_the_server(doc, right):
+    """FR-14-1: the right route was "not in the OpenAPI document"."""
+    def verdict(path, item=None):
+        return check_contract_static({**doc, "paths": {"/notes/{note_id}": item or {"get": {}}}},
+                                     {"interfaces": [{"id": "IF-A", "kind": "API_OPERATION", "signature": {"operation": f"GET {path}"}}]})["verdict"]
+    assert verdict(right) == "PASS" and verdict("/api/v9/notes/{id}") == "FAIL"
+    assert verdict("/own/notes/{id}", {"servers": [{"url": "/own"}], "get": {}}) == "PASS" == verdict("/own/notes/{id}", {"get": {"servers": [{"url": "/own"}]}})

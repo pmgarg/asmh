@@ -153,6 +153,34 @@ class RequirementsService:
             if bad:
                 raise ValidationError("; ".join(bad))
 
+    def _check_loop(self, data: Mapping[str, Any]) -> None:
+        """FR-15-1 (C10.11): the design of a requirement comes after what it depends on and before the parts whose ``parent`` it is. Content
+        that closes a loop is its author's to correct here; approved, no design could be made of it."""
+        first = data["id"]
+        with self.engine.store.read() as u:
+            live = {p.entity_id: p.data for p in u.projections.list("requirement")
+                    if p.data.get("project_id") == data["project_id"] and p.state not in records.NOT_CURRENT}
+        after: dict[str, list[str]] = {}
+        for rid, d in {**live, first: data}.items():
+            after.setdefault(rid, []).extend(x["id"] if isinstance(x, Mapping) else x for x in d.get("depends_on") or ())
+            if up := (d.get("parent") or (d.get("derived_from") or {}).get("parent") or {}).get("id"):
+                after.setdefault(up, []).append(rid)
+        came: dict[str, str] = {}
+        todo = [first]
+        while todo:
+            at = todo.pop()
+            for to in after.get(at, ()):
+                if to == first:
+                    path = [at]
+                    while path[-1] != first:
+                        path.append(came[path[-1]])
+                    raise ValidationError(f"{' -> '.join(['this requirement', *list(reversed(path))[1:], 'this requirement'])} is a loop: a requirement is designed after those in its depends_on and "
+                                          "before those that name it as their parent. Leave out the parent or the depends_on that closes it (a part "
+                                          "names its parent only, it does not depend on it too)")
+                if to not in came:
+                    came[to] = at
+                    todo.append(to)
+
     # ------------------------------------------------------------------------------------------- requirements
     def draft(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
               elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None,
@@ -162,6 +190,7 @@ class RequirementsService:
         data = records.requirement_draft(req_id=rid, project_id=task["project_id"], task=task, body=body,
                                          reports=reports, elicitation_report=elicitation_report,
                                          elicitation_ref=elicitation_ref, created_at=self.now())
+        self._check_loop(data)
         self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
                            idempotency_key=idempotency_key, data=data)
         return rid
@@ -184,6 +213,7 @@ class RequirementsService:
                                          reports=reports, elicitation_report=elicitation_report,
                                          elicitation_ref=elicitation_ref, created_at=self.now(),
                                          version=int(p.data.get("version") or 1))
+        self._check_loop(data)
         gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on")
                 if k in p.data and k not in data]
         if gone:
@@ -209,6 +239,7 @@ class RequirementsService:
         rid = new_id("req")
         data = records.new_version(thaw(old.data), old.state, new_id=rid, task=task, body=body, reports=reports,
                                    created_at=self.now())
+        self._check_loop(data)
         self.engine.create("requirement", rid, project_id=task["project_id"], actor=ACTOR,
                            idempotency_key=idempotency_key, data=data)
         return rid
