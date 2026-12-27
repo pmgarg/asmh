@@ -267,6 +267,29 @@ def test_a_protected_test_ends_after_its_last_use_while_the_store_goes_on(w, tmp
     assert _run(w) == "RAN" and not path.exists() and list(path.parent.glob("*.expired-tests.*"))
 
 
+@pytest.mark.parametrize("sealed", [True, False])
+def test_a_store_of_the_format_before_is_read_and_written_on(w, tmp_path, sealed):  # noqa: F811
+    from asmh.verify import protected_persist as P
+    from asmh.verify.protected_store import CONTROLLER
+    from tests.dev import test_verify_protected_store as T
+    from tests.dev.test_protected_store_persistent import PROJECT, open_store, populated
+    cipher = {"cipher": w.dp.cipher} if sealed else {}
+    if sealed:
+        s, active, _stale, _pid, path = _store(w, tmp_path)
+    else:
+        s, active, _stale, _ref = populated(tmp_path / "protected")
+        path = tmp_path / "protected" / f"{PROJECT}.protected-tests.sqlite"
+    with closing(sqlite3.connect(path, isolation_level=None)) as c:
+        c.execute("UPDATE meta SET value=? WHERE key='format'", (P.OLD_FORMAT,))
+        c.execute("UPDATE meta SET value=? WHERE key='seal'", (s._seal(P.OLD_FORMAT),))
+        c.execute("DROP TABLE contents")
+    again = open_store(tmp_path / "protected", **cipher)
+    assert again.read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY and again.suite_digest() == s.suite_digest()
+    with closing(sqlite3.connect(path)) as c:
+        assert dict(c.execute("SELECT key, value FROM meta"))["format"] == P.FORMAT
+    assert open_store(tmp_path / "protected", **cipher).suite_digest() == s.suite_digest()
+
+
 @pytest.mark.parametrize("how", ["relabelled", "emptied", "deleted", "digest", "flag"])
 def test_a_test_in_use_cannot_be_passed_off_as_expired(w, tmp_path, how):  # noqa: F811
     from asmh.verify.protected_store import CONTROLLER
