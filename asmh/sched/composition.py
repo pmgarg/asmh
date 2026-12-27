@@ -838,6 +838,9 @@ class ControlPlane:
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
     protected_root: Any = None
+    # owner decision I of 2026-12-27: the session with the verification controller's own process (asmh.verify.api.VerificationService of this
+    # plane's project), which holds the protected tests; this process then has no `protected_root` and no test's body
+    verification_service: Any = None
     # checkpoint 24 round 3 (FR-VR-17, S1.9.8). OWNER HOOK: (project_id, rubric family) -> the owner-approved K5
     # verification-rubric the verification controller assigns to that family's judge jobs. The items of the
     # derivation_scope rubric (and of every other family) are an OWNER decision, not code: no rubric composed (the
@@ -905,7 +908,9 @@ class ControlPlane:
         if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
             # the state store's lock taken inside a protected store call is an inversion (N4-06)
             self.store._lock = OrderCheckedLock(self.store._lock, self._protected_held, self.mutations)
-        if self.protected_store_of is None and self.protected_root is not None:
+        if self.verification_service is not None and (self.protected_root is not None or self.protected_store_of is not None):
+            raise ValidationError("the protected tests lie with the verification controller's service or here, never both")
+        if self.protected_store_of is None and (self.protected_root is not None or self.verification_service is not None):
             self._persistent_stores: dict[str, Any] = {}
             self._persistent_lock = threading.Lock()         # two threads never load the same file twice
             self.protected_store_of = self._persistent_store
@@ -4308,7 +4313,10 @@ class ControlPlane:
             if project_id not in self._persistent_stores:
                 # N4-06: the operator check is decided before each call, never inside it (OperatorDecision)
                 operator = OperatorDecision(project_id, self.operator_allowed)
-                self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
+                if self.verification_service is not None and self.verification_service.project != project_id:
+                    raise PolicyDenied(f"the verification controller's session is not {project_id}'s")
+                self._persistent_stores[project_id] = SerializedStore(self.verification_service.store(
+                    operator=operator) if self.verification_service is not None else persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
                     seal_key=self.protected_seal_key, cipher=cipher), operator=operator)
