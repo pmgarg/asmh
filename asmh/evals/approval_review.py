@@ -118,7 +118,7 @@ def nobody_signs(packet: Mapping[str, Any]) -> str:
     a = packet.get("approval") or {}
     return (f"nobody can sign {a.get('kind')} {packet.get('approval_id')} here: it asks for the role {a.get('required_role')}, and no key of the "
             f"reviewer register acts in it. Needed: a person with that role and an ACTIVE key {list(signer_roles(packet)) or 'for it'} that has not expired in the "
-            "register (CR-0079)")
+            "register" + (", whose entry and the owner's name two different persons" if a.get("required_role") == "security_approver" else "") + " (CR-0079)")
 
 
 def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
@@ -196,6 +196,8 @@ def verify_decision(decision: Any, packet: Mapping[str, Any], trust: ReviewerTru
         raise PolicyDenied(f"this approval is signed with a key in one of {list(signer_roles(packet))}")
     trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, decision.get("signature"),
                  "approval review")
+    if r["role"] == SECURITY_APPROVER and (why := trust.register.security_approver_problem(str(r["identity"]))):
+        raise PolicyDenied(why)
     return body
 
 
@@ -266,7 +268,9 @@ class ApprovalReviewPort(SourceReviewPort):
             if e["role"] == OWNER_APPROVER and key_counts(e):
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
         for e in trust.register.entries:                        # CR-0079: a person who may also hold an INDEPENDENT_VERIFIER key, never the owner's
-            if e["role"] == SECURITY_APPROVER and key_counts(e):
+            if e["role"] == SECURITY_APPROVER and (why := trust.register.security_approver_problem(str(e["identity"]))):
+                log(f"no answer as security approver: {why}")
+            elif e["role"] == SECURITY_APPROVER:
                 have = self.principals.setdefault(str(e["identity"]), {"kind": "human", "roles": []})
                 have["roles"] = sorted({*have["roles"], "security_approver"})
 
@@ -465,7 +469,8 @@ class RunnerApprovalReviewer:
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related,
-                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e)})}
+                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if key_counts(e) and (
+                      e["role"] != SECURITY_APPROVER or not self.trust.register.security_approver_problem(str(e["identity"])))})}
         packet = json.loads(json.dumps(packet, default=str))
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)

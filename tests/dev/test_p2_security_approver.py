@@ -34,7 +34,7 @@ def world(tmp_path):
     F.to_requirements(p)
     r = Round(p, tmp_path)
     entry, cred = key(tmp_path / "security", NEHA, SECURITY_APPROVER)
-    r.port.trust = ReviewerTrust(ReviewerRegister([*r.port.trust.register.entries, entry]))
+    r.port.trust = ReviewerTrust(ReviewerRegister([*({**e, "person": "Olivia O"} for e in r.port.trust.register.entries), {**entry, "person": "Neha N"}]))
     port = AR.ApprovalReviewPort(tmp_path / "unused", r.port.trust, log=lambda s: None)
     assert port.principals[NEHA] == {"kind": "human", "roles": ["security_approver"]}
     return p, r, cred
@@ -154,6 +154,30 @@ def test_a_key_that_no_longer_counts_is_named_at_once(world, tmp_path, over):
     else:
         assert w["signer_roles"] == [] and "role security_approver" in w["sign"] and "has not expired" in w["sign"]
         assert "security_approver" in O.no_signer(r.reviews)[0]
+
+
+@pytest.mark.parametrize("security,owner,why", [
+    ("Olivia O", "Olivia O", "is the person who holds the owner's key"), (" olivia o", "Olivia O", "is the person who holds the owner's key"),
+    (None, "Olivia O", "does not say which person"), ("Neha N", None, "does not say which person"), ("Neha N", "Olivia O", None)])
+def test_the_register_shows_that_another_person_than_the_owner_answers(world, tmp_path, security, owner, why):
+    """Two names of one person: the owner could give the exception to themselves with a second key (answer E, CR-0083's field ``person``)."""
+    p, r, neha = world
+    names, log = {SECURITY_APPROVER: security, OWNER_APPROVER: owner}, []
+    bare = [{k: v for k, v in e.items() if k != "person"} for e in r.port.trust.register.entries]
+    r.port.trust = ReviewerTrust(ReviewerRegister([{**e, **({"person": names[e["role"]]} if names[e["role"]] else {})} for e in bare]))
+    port = AR.ApprovalReviewPort(tmp_path / "unused3", r.port.trust, log=log.append)
+    assert (NEHA in port.principals) is (why is None) and (why or "") in "".join(log)
+    dependency_ask(p, "security_approver")
+    r.turn()
+    (w,) = r.port.waiting()
+    packet, cred = json.loads(Path(w["packet"]).read_text()), load_credential(neha)
+    signed = AR.sign_decision(AR.decision_body(packet, "DENY", identity=NEHA, role=SECURITY_APPROVER, key_id=cred.key_id), cred, _confirm)
+    if why is None:
+        assert w["signer_roles"] == [SECURITY_APPROVER] and AR.verify_decision(signed, packet, r.port.trust)["verdict"] == "DENY"
+        return
+    assert w["signer_roles"] == [] and "two different persons" in w["sign"]                   # said at once; nobody waits for a file
+    with pytest.raises(PolicyDenied, match=why):
+        AR.verify_decision(signed, packet, r.port.trust)
 
 
 def test_a_change_of_the_policy_is_not_answered_with_this_key(world):

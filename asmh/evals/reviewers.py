@@ -388,6 +388,21 @@ class ReviewerRegister:
                 return e
         return None
 
+    def security_approver_problem(self, identity: str) -> str | None:
+        """CR-0079: why a SECURITY_APPROVER key of ``identity`` answers nothing: the register has to show, by the entries' ``person``, that
+        somebody else than the owner holds it. None: it does."""
+        from asmh.verify.api import person_of
+        mine, owners = ([e for e in self.entries if e["role"] == role and key_counts(e) and (role == OWNER_APPROVER or e["identity"] == identity)]
+                        for role in (SECURITY_APPROVER, OWNER_APPROVER))
+        if not mine:
+            return f"{identity} has no SECURITY_APPROVER key that counts now"
+        for e in (*mine, *owners):
+            if not person_of(e):
+                return f"the reviewer register does not say which person holds the key of {e['identity']} (the owner adds 'person' to the entry)"
+        if {person_of(e) for e in mine} & {person_of(e) for e in owners}:
+            return f"{identity} is the person who holds the owner's key"
+        return None
+
     def revoke(self, key_id: str, reason: str, *, now: str | None = None) -> "ReviewerRegister":
         if not reason:
             raise ValidationError("a revocation states its reason")
