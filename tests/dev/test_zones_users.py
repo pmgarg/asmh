@@ -27,13 +27,28 @@ PRJ, OPS = new_id("prj"), new_id("prj")
 SUDO = [] if os.geteuid() == 0 else ["sudo", "-n"]
 
 
+def _groups() -> str:
+    """The groups that open the way to this checkout and its Python where a home directory is closed to others (0750 on GitHub's machines).
+    They open nothing of the services: their directories are their user's alone."""
+    gids = set()
+    for start in (ROOT, Path(sys.executable), Path(sys.executable).resolve(), Path(pytest.__file__)):
+        for p in start.parents:
+            st = p.stat()
+            if not st.st_mode & 0o001 and st.st_mode & 0o010:
+                gids.add(st.st_gid)
+    return ",".join(map(str, sorted(gids - {0})))
+
+
+GROUPS = f"--groups={_groups()}" if _groups() else "--clear-groups"
+
+
 def _root(*argv, **kw):
     return subprocess.run([*SUDO, *map(str, argv)], capture_output=True, text=True, timeout=120, **kw)
 
 
 def _can() -> bool:
     try:
-        return shutil.which("setpriv") is not None and _root("setpriv", f"--reuid={RUNNER}", f"--regid={RUNNER}", "--clear-groups", "true").returncode == 0
+        return shutil.which("setpriv") is not None and _root("setpriv", f"--reuid={RUNNER}", f"--regid={RUNNER}", GROUPS, "true").returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -51,7 +66,7 @@ pwd.getpwnam = lambda n: pwd.struct_passwd((n, "x", names[n], names[n], "", "/no
 
 
 def _as(uid: int, code: str, *, tools: Path, **kw):
-    argv = [*SUDO, "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs", "env", "-i", "PATH=/usr/bin:/bin", "HOME=/tmp",
+    argv = [*SUDO, "setpriv", f"--reuid={uid}", f"--regid={uid}", GROUPS, "--no-new-privs", "env", "-i", "PATH=/usr/bin:/bin", "HOME=/tmp",
             f"ASMH_TOOL_CACHE={tools}", sys.executable, "-B", "-c", PRELUDE + textwrap.dedent(code)]
     return subprocess.Popen(argv, cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
 
