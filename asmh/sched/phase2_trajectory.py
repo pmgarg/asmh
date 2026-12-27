@@ -16,6 +16,7 @@ from typing import Any, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.req.api import trajectory_failures
+from asmh.sched.accepted_work import accepted_work
 from asmh.sched.phase2_constraints import derived
 from asmh.sched.phase2_reviews import review, standing
 
@@ -151,12 +152,17 @@ class TrajectoryControl:
             denied = failing and standing(self.cp, view, t.data.get("project_id"), (SUBJECT, task_id), "owner")[0] == "DENIED"
         return f"the owner denied the trajectory review of {task_id}: {[f['id'] for f in failing]}" if denied else None
 
+    def stands(self, task_id: str) -> bool | None:
+        """Whether the work of a lost run may end its task (asmh.sched.accepted_work), as T12 would judge it: True; None: a person
+        decides first; False: they said no, or it cannot be judged."""
+        return True if not self.cp.trajectory_of(task_id) else None if self.human_wait(task_id) else False
+
     def step(self, project_id: str) -> list[dict]:
         out = []
         with self.cp.store.read() as u:
             view = ReadView(u)
             tasks = [t.entity_id for t in view.projections("task") if t.data.get("project_id") == project_id
-                     and t.state in ACTIVE and t.data.get("current_run_id")]
+                     and (t.state in ACTIVE or accepted_work(view, t)) and t.data.get("current_run_id")]
             failing, missing = [], None
             for tid in tasks:
                 try:

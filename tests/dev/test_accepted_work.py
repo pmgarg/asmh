@@ -7,7 +7,7 @@ from types import SimpleNamespace as P
 import pytest
 
 import tests.dev.test_integration_flow as F
-from asmh.core.api import InMemoryStateStore, thaw
+from asmh.core.api import EventDraft, InMemoryStateStore, new_id, thaw
 from asmh.sched.accepted_work import STAGES, accepted_work
 from asmh.sched.leases import EXPIRY_LIMIT
 from tests.dev.test_cp33_h2_decisions import asks, in_discovery, later
@@ -55,6 +55,14 @@ def test_a_task_that_a_run_holds_or_whose_result_is_judged_on_the_task_is_left_a
         assert all(accepted_work(*world(k, task=state)) is None for k in RESULT)
     assert all(accepted_work(*world(k)) is None for k in ("IMPLEMENTATION", "REPAIR", "VERIFICATION_JOB", "OPERATIONS"))
     assert set(STAGES) == {*RESULT, "ELICITATION"}
+
+
+def test_a_research_task_of_phase_2_is_judged_on_the_task():
+    """Its plan or its first evidence is not its result: cancelled, it left the project without a research task (P05: "no research task")."""
+    for mark in ({"research_level": 0}, {"research_level": 1}, {"research_level": 2}, {"research_of": "tsk_0"}):
+        view, t = world("RESEARCH")
+        t.data.update(mark)
+        assert accepted_work(view, t) is None, mark
 
 
 def test_a_run_the_plane_stopped_is_the_owners_to_judge_before_the_task_ends():
@@ -113,6 +121,42 @@ def test_a_slow_owner_is_asked_once_and_their_yes_counts(p):
     p.grant(apr)
     later(p, minutes=1)
     assert p.state("project", p.prj) == "REQUIREMENTS" and [a.state for a in asks(p, "DISCOVERY")] == ["GRANTED"]
+
+
+PROD = [{"name": "production", "kind": "PRODUCTION", "hosts": ["prod-db.internal.example.com"]}]
+
+
+@pytest.mark.parametrize("answer", ["yes", "no", "no registry"])
+def test_what_t12_asks_about_a_run_is_asked_when_the_run_was_lost(answer, monkeypatch):
+    """Phase 2, S2.7.2: a lost run that called a production host. Its task ended without the owner's review, which T12 would have waited for."""
+    p = F.Platform(InMemoryStateStore(), deployed_phase=2)
+    tr = p.cp.phase2.trajectory
+    with monkeypatch.context() as m:
+        if answer == "no registry":                                                # the fixture states one for every project
+            m.setattr(tr, "register_environments", lambda *a, **k: None)
+        in_discovery(p)
+        t = p.task_of("DISCOVERY").entity_id
+    if answer != "no registry":
+        tr.register_environments(p.prj, PROD, actor=OWNER)
+    F.run_task(p, t)
+    with p.store.transaction() as u:
+        u.events.append(EventDraft(p.prj, "policy.decided", "policy_decision", new_id("pol"), {"id": "builder", "kind": "agent_role"}, {
+            "decision": "ALLOW", "action_type": "tool.call", "run_id": p.proj("task", t).data["current_run_id"],
+            "input_redacted": {"action": {"type": "tool.call", "target": "bash", "params": {"argv": ["curl", "https://prod-db.internal.example.com/x"]}}}}))
+    p.clock.advance(hours=1)
+    p.leases.reap()
+    for _ in range(3):
+        p.cp.scheduler(p.prj).tick()
+        tr.step(p.prj)
+        assert p.state("task", t) == "READY"                                       # neither ended nor run again: a person decides first
+    if answer == "no registry":
+        assert "environment-registry" in str([thaw(a.data) for a in p.listing("approval")] + [thaw(w.data) for w in p.listing("record:persistent_wait")])
+        tr.register_environments(p.prj, [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}], actor=OWNER)
+    else:
+        (rev,) = [a for a in p.listing("approval") if a.data["subject"]["type"] == "trajectory_review"]
+        p.grant(rev.entity_id, OWNER) if answer == "yes" else p.approvals.deny(rev.entity_id, OWNER)
+    p.cp.scheduler(p.prj).tick()
+    assert p.state("task", t) == ("LEASED" if answer == "no" else "CANCELLED")
 
 
 def test_a_no_opens_a_rework_that_knows_why(p):

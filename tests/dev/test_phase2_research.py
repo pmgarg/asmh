@@ -296,6 +296,31 @@ def experiment(f):
     return [t for t in f.p.tasks("RESEARCH") if t.data.get("research_of")]
 
 
+@pytest.mark.parametrize("level", [1, 2])
+def test_a_run_lost_after_its_first_accepted_proposal_leaves_the_research_going_on(plane, level):
+    """The join of V-PAA-03: the task was cancelled as done, so nothing judged its claims or its plan and P05 found no research task."""
+    f = plane()
+    if level == 1:
+        res, _ = f.brownfield()
+        f.step()
+        run, tok = f.start(res)
+        f.research.fetch(run, tok, PG_DOC)
+        ack = f.propose(res, run, tok, "research_evidence.add", f.evidence_body(run))
+    else:
+        res = f.new_product()
+        f.step()
+        run, tok = f.start(res)
+        ack = f.propose(res, run, tok, "research_plan.update", {"plan": f.by_run(run, {**spike_plan(f), "project_id": f.prj})})
+    assert ack["status"] == "ACCEPTED", ack
+    f.p.clock.advance(hours=1)
+    f.p.leases.reap()
+    assert f.p.proj("execution_run", run).state == "EXPIRED"
+    f.step()
+    assert f.state(res) == "LEASED" and f.data(res)["current_run_id"] != run
+    with f.p.store.read() as u:
+        assert R.research_task_ids(ReadView(u), f.prj) == [res]
+
+
 def test_a_level_2_plan_needs_the_expert_review_of_its_current_content(plane):
     f = plane()
     res, _ = level2(f)
