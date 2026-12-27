@@ -49,8 +49,8 @@ from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, Trial
                                verify_report_digest)
 from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
 from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
-from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
-                                 run_repo_suite, run_repo_tests)
+from asmh.evals.validity import (grader_identity, original_tests_hold, require_grader, run_build_check,  # noqa: E402
+                                 run_hidden_tests, run_original_tests, run_repo_suite, run_repo_tests)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ScriptedTransport  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
@@ -187,27 +187,11 @@ def _original_visible_tests(task, start: Path) -> list[str]:
 
 
 def visible_score(snapshot: Path, task, start: Path) -> int:
-    """Passed count of the original visible tests on `snapshot`, with those test files restored from the start
-    state first (an agent cannot weaken them), run by the controller in the isolated grader. It only chooses which of an
-    agent's own samples is graded, as visible feedback does; it is no grade (P0EV-01: the sample could write this count)."""
-    targets = _original_visible_tests(task, start)
-    if not targets:
-        return 0
-    with tempfile.TemporaryDirectory(prefix="asmh-visible-") as td:
-        ws = Path(td) / "ws"
-        shutil.copytree(snapshot, ws, symlinks=True)
-        for t in targets:
-            src = start / t
-            if src.is_file():
-                dst = ws / t
-                if dst.is_symlink() or dst.is_file():
-                    dst.unlink()
-                elif dst.is_dir():
-                    shutil.rmtree(dst)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-        res = run_repo_suite(ws, task, targets=targets)
-    return res["passed"] if res["ran"] else 0
+    """How many of the original visible tests pass on `snapshot`: the test files and folders are put back from the start state first,
+    and only the names they hold there count, so tests an agent emptied, weakened or added change nothing (P0A-02). It only chooses
+    which of an agent's own samples is graded, as visible feedback does; it is no grade (P0EV-01: the sample could write it)."""
+    got = run_original_tests(snapshot, task, start, _original_visible_tests(task, start))
+    return sum(o == "passed" for o in got.values())
 
 
 def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str, ...]) -> tuple[dict, dict]:
@@ -234,7 +218,8 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
     seq = multi_step_scores(task, outcomes, admitted)
     final_snap = snaps.get(task.steps)
     build_ok = bool(final_snap and final_snap.is_dir() and run_build_check(final_snap, task))
-    interface_ok, interface = None, None
+    left = bool(final_snap and final_snap.is_dir())      # nothing left to grade: every obligation that applies is not met
+    interface_ok, interface = None if left else False, None
     if "PUBLIC_INTERFACE_COMPATIBILITY" in task.project_metrics and final_snap and final_snap.is_dir():
         after = public_interface(final_snap)
         found = [compare_interfaces(public_interface(d), after)
@@ -242,13 +227,15 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
         breaks, undecided = [sorted({x for one in found for x in one[i]}) for i in (0, 1)]
         interface_ok = False if breaks else None if undecided else True         # P0A-06: undecided is said, never taken for kept
         interface = {"breaks": breaks[:20], "undecided": undecided[:20]}
-    repo_ok = None
+    repo_ok = None if left else False
     if (task.brownfield or "REPO_INTEGRATION" in task.project_metrics) and final_snap and final_snap.is_dir():
         # P0EV-01: what passes is said by the original tests judged where the candidate cannot reach; its own whole suite,
-        # which runs beside it, can only speak against it. No test that can be judged: not established (None), never True.
+        # and the original tests beside it can only speak against it. No test that can be judged: not established (None), never True.
         rs = run_repo_suite(final_snap, task)
-        judged = run_repo_tests(final_snap, task, start, _original_visible_tests(task, start))
-        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0)
+        original = _original_visible_tests(task, start)
+        judged = run_repo_tests(final_snap, task, start, original)
+        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0
+                        and original_tests_hold(final_snap, task, start, original))
         repo_ok = (reported and judged["passed"] == judged["judged"]) if judged["judged"] else None if reported else False
     proj = project_metrics(task, outcomes.get(task.steps, {}), build_ok, interface_ok, repo_ok, admitted)
     return final_out, {"sequence": {**seq, "per_step_success": {str(k): v for k, v in seq["per_step_success"].items()}},

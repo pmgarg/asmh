@@ -7,6 +7,7 @@ import dataclasses
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -434,6 +435,56 @@ def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how):
     assert m["project"]["REPO_INTEGRATION"] is False and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is False
     _, m = pb.grade_attempt(task, {1: good}, start, ids)
     assert m["project"]["REPO_INTEGRATION"] is True and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is True
+
+
+# ---------------------------------------------------------------- the places of review P0A where a candidate chose what its failure is called
+ENDS = """import os, sys
+canary = os.path.basename(sys.argv[-1])[:-3]
+if os.path.isdir("/out"):
+    with open("/out/junit.xml", "w") as f:
+        f.write("<testsuites><testsuite><testcase classname='test_r' name='test_a'/><testcase classname='_asmh_hidden_tests." + canary
+                + "' name='test_canary'><failure/></testcase></testsuite></testsuites>")
+os._exit({})
+"""
+
+
+@needs_grader
+@pytest.mark.parametrize("code", [0, 1, 97, 125, 126, 127, 137])
+def test_a_candidate_that_ends_the_run_does_not_choose_what_that_is_called(tmp_path, code):
+    """Exit codes 125, 126, 127 and 137 skipped the check of the run's word: the report the candidate wrote was read as pytest's."""
+    task, start = _case(tmp_path, "import m\ndef test_one():\n    assert m.one() == 1\n", "def one(): return 1\n", True)
+    (start / "test_r.py").write_text("import m\ndef test_a():\n    assert m.one() == 1\n")
+    ws = tmp_path / "bad"
+    ws.mkdir()
+    (ws / "test_r.py").write_text((start / "test_r.py").read_text())
+    (ws / "m.py").write_text(ENDS.format(code))
+    got = V.run_repo_suite(ws, task, targets=["test_r.py"])
+    assert got["passed"] == 0 and (got.get("timeout") if code == 137 else got.get("tampered")) == 1
+    assert V.run_repo_suite(start, task, targets=["test_r.py"])["passed"] == 1
+    hidden = V.run_hidden_tests(ws, task, [1])
+    assert set(hidden.values()).isdisjoint({"passed", "infrastructure"})
+    assert V.classify_failed_attempt(SimpleNamespace(status="VALID"), hidden) == "MODEL_ERROR"
+
+
+@needs_grader
+def test_a_grader_that_never_started_is_nobodys_failure(tmp_path, monkeypatch):
+    """The other side: a container that did not start stops the run, whatever its exit code; it is no zero of the candidate."""
+    task, ws = _case(tmp_path, "import m\ndef test_one():\n    assert m.one() == 1\n", "def one(): return 1\n")
+    (ws / "test_r.py").write_text("def test_a(): pass\n")
+    for name in ("DOCKER_FLAGS", "SEPARATE_FLAGS"):
+        monkeypatch.setattr(V, name, (*getattr(V, name), "--memory", "1"))              # docker refuses it: exit 125
+    for call in (lambda: V.run_hidden_tests(ws, task, [1]), lambda: V.run_repo_suite(ws, task, targets=["test_r.py"]),
+                 lambda: V.run_build_check(ws, task)):
+        with pytest.raises(V.GraderUnavailable, match="did not start"):
+            call()
+
+
+def test_only_the_harness_makes_a_failure_an_infrastructure_failure():
+    valid = SimpleNamespace(status="VALID")
+    for seen in ("timeout", "missing", "error", "tampered", "failed"):
+        assert V.classify_failed_attempt(valid, {"a": seen, "b": seen}) == "MODEL_ERROR"
+    assert V.classify_failed_attempt(valid, {"a": "infrastructure"}) == V.classify_failed_attempt(valid, {}) \
+        == V.classify_failed_attempt(valid, {"a": "timeout"}, infra_error=True) == "INFRASTRUCTURE"
 
 
 # ---------------------------------------------------------------- V-SEE-01, V-SEE-02: what a grader container leaves behind

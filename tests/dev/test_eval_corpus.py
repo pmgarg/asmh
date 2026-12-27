@@ -174,7 +174,8 @@ def test_unstated_behaviour_detected(tmp_path):
 def test_failed_attempt_classification(tmp_path):
     v = check_validity(load_task(toy(tmp_path)), tmp_path / "cache")
     assert classify_failed_attempt(v, {"x": "failed"}) == "MODEL_ERROR"
-    assert classify_failed_attempt(v, {"x": "missing"}) == "INFRASTRUCTURE"
+    assert classify_failed_attempt(v, {"x": "missing"}) == "MODEL_ERROR"              # P0A: a candidate can cause it
+    assert classify_failed_attempt(v, {"x": "infrastructure"}) == "INFRASTRUCTURE"
     assert classify_failed_attempt(v, {"x": "failed"}, infra_error=True) == "INFRASTRUCTURE"
     v.status = "INVALID"
     assert classify_failed_attempt(v, {"x": "failed"}) == "TASK_DEFECT"
