@@ -118,11 +118,11 @@ def test_the_hosts_disk_filling_up_leaves_the_host_folder_as_it_was(drive, monke
     image, _seed, host, out = drive
     before, n, move = tree(host), [], shutil.move
 
-    def full(src, dst):
+    def full(src, dst, **how):
         n.append(src)
         if len(n) == 3:
             raise OSError(28, "No space left on device")
-        return move(src, dst)
+        return move(src, dst, **how)
     monkeypatch.setattr(AV.shutil, "move", full)
     with pytest.raises(OSError, match="No space"):
         AV._copy_back(image, host, out)
