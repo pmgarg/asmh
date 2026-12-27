@@ -19,9 +19,9 @@ Controls (the reference kernel's kinds, plus NOT_ADMITTED for the durable engine
   HUMAN_APPROVED    shown to a human who approves the record (the approval binds its digest)
   CONST             the schema allows one value
   UNUSED            no guard or controller decision reads the field
-  NOT_ADMITTED      the proposal kind is not admitted by the phase-1 control plane (the run sink rejects every
-                    proposal kind except task_graph.update, which only the planner's PlannerAdmission commits);
-                    the field must be registered with a real control before its kind is admitted
+  NOT_ADMITTED      no committer of the kind is composed in this phase, so the proposal pipeline rejects every
+                    proposal of it; its fields must be registered with their real controls before its kind is
+                    added to ADMITTED_PROPOSALS (a test holds that list equal to the composed committers' kinds)
   OPEN              no structural control yet (honest gap, not a pass)
 
 Type 4 (approvals not bound to what they authorise). GRANTED_USES lists every function in asmh/ that reads an
@@ -46,7 +46,17 @@ EXPLICIT_FIELDS = frozenset({"task-graph-update.add_tasks[].repairs_incident",
 
 RUNTIME_REQUESTS = ("runtime/heartbeat", "runtime/telemetry-batch", "runtime/permission-request", "events/proposal",
                     "runtime/run-result")
-ADMITTED_PROPOSALS = frozenset({"task-graph-update"})
+# the kinds the composed plane has a committer for (composition.proposal_pipeline: A, B, C, D), as schema names: each claim
+# field of these is named below by hand, so a new one fails the build
+ADMITTED_PROPOSALS = frozenset({
+    "task-graph-update", "research-plan-update", "interface-contract-update", "adr-draft", "design-compilation-submit",
+    "memory-propose", "trace-link-propose", "dependency-add",
+    "requirement-draft", "requirement-derive", "requirement-clarify", "discovery-report-submit", "consultation-request",
+    "elicitation-report-submit", "constraint-add",
+    "protected-test-submit", "merge-request", "rubric-score-submit",
+    # composed from phase 2 on
+    "research-evidence-add", "spike-report-submit", "research-report-submit", "claim-verdict-submit", "experiment-dependency-add",
+    "implementation-provenance-submit"})
 
 
 def _schemas() -> Iterator[tuple[str, dict[str, Any]]]:
@@ -103,6 +113,13 @@ _LEASE = ("MUST_EQUAL", "C's B2 gate (RunEndpoints._lease_problem): must equal t
 _RUN = ("MUST_EQUAL", "must equal the path run, and the bearer's run (EngineRunDirectory.authenticate); a token is "
         "accepted only on its own run's endpoints")
 _TASK = ("MUST_EQUAL", "must equal the run's task (RunEndpoints: proposal/result task_id differs -> refused)")
+_PROJECT = ("MUST_EQUAL", "the kind's committer refuses an artifact that names another project than the proposing run's")
+_AUTHOR = ("UNUSED", "no guard reads it: the committed record names the proposing run or task from the controller's own state")
+_PLAN = ("BOUND_APPROVAL", "no guard reads it: the plan as a whole counts at P05 only with a GRANTED REVIEW bound to its digest "
+         "(DesignStagePredicates.research_resolved)")
+_REPORT = ("RESTRICTS_ONLY", "an open entry stops Q01 (no_blocking_ambiguity, the automated review); any other value only lifts "
+           "that stop: Q02 still needs the owner's SPEC approval of the requirement's content and cited assumptions, and an "
+           "entry that names a part of the request is resolved only by the owner's approval (asmh.req.coverage)")
 
 CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
     # ---- K1 runtime requests (the RUNTIME class; S1.17.11 STR-03 tests the gate)
@@ -121,7 +138,7 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
     "runtime/run-result.local_tests[].passed": (
         "UNUSED", "no guard reads the builder's local test report; verification re-runs tests in the verifier's "
         "sandbox (D) and only controller-observed evidence counts"),
-    # ---- task_graph.update (the only proposal kind the phase-1 plane admits, through PlannerAdmission)
+    # ---- task_graph.update (A's PlannerAdmission)
     "proposals/task-graph-update.add_tasks[].repairs_incident": (
         "RESTRICTS_ONLY", "PlannerAdmission refuses any task that names an incident (R31: incident repairs are "
         "planned by the incident's OPERATIONS task, phase 6)"),
@@ -129,10 +146,89 @@ CLAIM_CONTROLS: dict[str, tuple[str, str]] = {
         "RESTRICTS_ONLY", "PlannerAdmission stores max(declared, the project's owner-assessed risk class): the "
         "planner can raise a task's risk (deeper verification, stricter gates and routes), never lower it below the "
         "project; a project with no known class admits no task (sched.admission.effective_risk)"),
+    # ---- design stage records (A's design_committers)
+    "proposals/research-plan-update.plan.project_id": _PROJECT,
+    **{f"proposals/research-plan-update.plan.{f}": _PLAN for f in (
+        "reflections[].outcomes[].result", "reflections[].verdict", "subtasks[].status", "subtasks[].waiver",
+        "subtasks[].waiver.approval")},
+    "proposals/interface-contract-update.contract.project_id": _PROJECT,
+    "proposals/interface-contract-update.contract.interface.reuse.decision": (
+        "MUST_EQUAL", "the contract's interface must be the current design's own definition of it "
+        "(design_stage.interface_contract_problems); one that differs counts only with a GRANTED REVIEW of its digest"),
+    "proposals/design-compilation-submit.compilation.project_id": _PROJECT,
+    "proposals/design-compilation-submit.compilation.interfaces[].reuse.decision": (
+        "BOUND_APPROVAL", "no guard reads it: the design as a whole counts only with a GRANTED REVIEW bound to the digest of the "
+        "current record"),
+    "proposals/design-compilation-submit.compilation.test_obligations[].tier": (
+        "RESTRICTS_ONLY", "tier 2 asks for a protected test with controller-observed evidence; any other tier leaves an approved "
+        "criterion uncovered and the design incomplete (derive_coverage), except one that only CLI commands realise, which "
+        "the product validation journey verifies (CR-0018)"),
+    # ---- trace links (B's thread committers)
+    "proposals/trace-link-propose.link.project_id": _PROJECT,
+    "proposals/trace-link-propose.link.produced_by.run_id": ("MUST_EQUAL", "must be the proposing run"),
+    "proposals/trace-link-propose.link.produced_by.task_id": ("MUST_EQUAL", "must be the proposing task"),
+    "proposals/trace-link-propose.link.validation.status": (
+        "MUST_EQUAL", "must be PROPOSED; only the trace validator or a human sets another status (SR-11)"),
+    # ---- requirements (C's committers)
+    "proposals/requirement-draft.priority": (
+        "HUMAN_APPROVED", "part of the requirement's content (records.SPEC_CONTENT), whose digest the owner's SPEC approval binds"),
+    "proposals/requirement-derive.priority": (
+        "RESTRICTS_ONLY", "a derived requirement only adds to its parent, which stays approved with its own priority and criteria; "
+        "`critical` is taken from the parent, and a child outside the parent's scope needs a SPEC approval (SR-14)"),
+    "proposals/constraint-add.priority": (
+        "HUMAN_APPROVED", "phase 1 refuses every constraint.add (CR-0023, records.CONSTRAINT_EVALUATORS); from phase 2 on the owner approves the "
+        "constraint, its priority included, before it binds"),
+    "proposals/discovery-report-submit.report.project_id": (
+        "UNUSED", "no code reads it: the report is stored on the proposing task's own project, and P02 needs the owner's DISCOVERY "
+        "approval of its digest"),
+    "proposals/elicitation-report-submit.report.project_id": _PROJECT,
+    **{f"proposals/elicitation-report-submit.report.{f}": _REPORT for f in (
+        "ambiguities[].severity", "ambiguities[].status", "conflicts[].status", "rounds[].questions[].status")},
+    # ---- phase 2: research (asmh/research/proposals.py, controller.py) and implementation provenance (asmh/sched/phase2_trace.py)
+    "proposals/research-evidence-add.claim_ledger.project_id": _PROJECT,
+    "proposals/research-evidence-add.claim_ledger.claims[].answers[].subtask_id": (
+        "RE_DERIVED", "add_evidence drops the agent's `answers`; the controller writes them from the independent claim check"),
+    "proposals/research-evidence-add.claim_ledger.claims[].materiality": (
+        "RESTRICTS_ONLY", "a question is answered only by a SUPPORTED claim that is DECISIVE, and a DECISIVE claim needs the stronger "
+        "sources (SR-12); one with contradicting evidence cannot be lowered (dropped_contradictions)"),
+    "proposals/research-evidence-add.claim_ledger.claims[].subtask_ids": (
+        "RESTRICTS_ONLY", "names the questions the claim is judged against; it answers one only by the independent check's ANSWERS for it"),
+    **{f"proposals/research-evidence-add.claim_ledger.sources[].{f}": (
+        "RE_DERIVED", "derive_source sets it from the catalog and this run's own fetch log; the agent's word is kept as `declared_...`")
+       for f in ("fresh", "quality")},
+    "proposals/research-evidence-add.claim_ledger.sources[].identity.repository": (
+        "RESTRICTS_ONLY", "gives the source a quality only when the controller has indexed that repository of the project"),
+    "proposals/research-evidence-add.claim_ledger.sources[].origin_experiment": (
+        "RESTRICTS_ONLY", "gives the source a quality only when it is an experiment whose replay the controller made (_replayed_origins)"),
+    "proposals/spike-report-submit.report.subtask_id": ("MUST_EQUAL", "must be a SPIKE subtask of the task's committed plan (SR-16)"),
+    **{f"proposals/research-report-submit.report.{f}": (
+        "RE_DERIVED", "submit_report refuses a report that holds it; the synthesis audit writes it (SR-13)")
+       for f in ("audit.status", "extracted_statements[].verdict")},
+    **{f"proposals/{doc}.report.project_id": (
+        "UNUSED", "no code reads it: the report is stored on the proposing run's own project")
+       for doc in ("spike-report-submit", "research-report-submit")},
+    **{f"proposals/claim-verdict-submit.{f}": (
+        "ROLE_OUTPUT", "the independent checker's own judgement, on its own job, of a ledger and report bound by digest; a relevance "
+        "outside the fixed set is refused, one for a question the claim does not name counts for nothing, and the outcome is derived (derive_claim)")
+       for f in ("relevance[].subtask_id", "relevance[].verdict", "report_statements[].verdict")},
+    "proposals/implementation-provenance-submit.provenance.project_id": _PROJECT,
+    "proposals/implementation-provenance-submit.provenance.run_id": ("MUST_EQUAL", "must be the submitting run"),
+    **{f"proposals/{doc}.produced_by.{f}": ("MUST_EQUAL", "must be the submitting run and its task, or be left out")
+       for f in ("run_id", "task_id") for doc in ("research-evidence-add.claim_ledger", "spike-report-submit.report",
+                                                  "research-report-submit.report", "implementation-provenance-submit.provenance")},
+    # ---- verification jobs (D's committers)
+    "proposals/protected-test-submit.test.project_id": _PROJECT,
+    "proposals/rubric-score-submit.score.project_id": _PROJECT,
+    "proposals/rubric-score-submit.score.verdict": (
+        "RE_DERIVED", "RubricScorer.submit derives it from the item scores the held evidence supports (SR-07)"),
+    **{f"proposals/{doc}.produced_by.{f}": _AUTHOR for f in ("run_id", "task_id") for doc in (
+        "research-plan-update.plan", "interface-contract-update.contract", "design-compilation-submit.compilation",
+        "discovery-report-submit.report", "elicitation-report-submit.report", "protected-test-submit.test",
+        "rubric-score-submit.score")},
 }
 
-_NOT_ADMITTED = ("NOT_ADMITTED", "proposal kind not admitted by the phase-1 run sink (RejectAllProposals; C02.9 "
-                 "pipeline not composed); register a real control before admitting the kind")
+_NOT_ADMITTED = ("NOT_ADMITTED", "no committer of this kind is composed in this phase: the proposal pipeline rejects it "
+                 "(asmh.sched.proposals); register a real control before admitting the kind")
 
 
 def _not_admitted() -> dict[str, tuple[str, str]]:

@@ -51,10 +51,11 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 from asmh.adapters.api import RUN_ENDPOINTS, EngineRunDirectory, EngineRunSink, RunEndpoints
 from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, record_digest, thaw
-from asmh.core.claims import CLAIM_CONTROLS, CONTROL_KINDS, GRANTED_USES, agent_claim_fields
+from asmh.core.claims import ADMITTED_PROPOSALS, CLAIM_CONTROLS, CONTROL_KINDS, GRANTED_USES, agent_claim_fields
 from asmh.core.transitions import rebuild
 from asmh.policy.api import HumanToken
 from asmh.policy.authz import enforced_openapi, openapi, operations
+from asmh.sched.admission import proposal_kinds
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import Platform, run_task, to_implementation
@@ -571,11 +572,25 @@ def test_str07_open_entries_are_the_stated_gaps():
     assert sorted(f for f, (k, _) in GRANTED_USES.items() if k == "OPEN") == []
 
 
-def test_str07_not_admitted_proposal_kinds_are_rejected_by_the_run_sink(store):
-    """NOT_ADMITTED is true only while the run sink rejects those kinds: a memory.propose from the run is REJECTED."""
+def test_str07_the_admitted_kinds_are_those_the_plane_has_a_committer_for():
+    """FR-01-3: a kind with a committer has each of its claim fields named by hand; only the others are NOT_ADMITTED."""
+    p = Platform(InMemoryStateStore())
+    p.cp.proposal_pipeline(decide=lambda inp: {"decision": "DENY"}, verify_ports={
+        k: lambda *a: None for k in ("protected_store_of", "test_body_of", "request_test_review")})
+    assert {k.replace(".", "-").replace("_", "-") for k in p.cp.proposal_owners} == ADMITTED_PROPOSALS
+    kind = lambda f: f.removeprefix("proposals/").split(".", 1)[0]                                   # noqa: E731
+    assert not [f for f, (c, _) in CLAIM_CONTROLS.items() if (c == "NOT_ADMITTED") == (kind(f) in ADMITTED_PROPOSALS)
+                and f.startswith("proposals/")]
+
+
+def test_str07_nothing_commits_a_kind_that_is_not_admitted(store):
+    """The pipeline holds no committer for these kinds (its step 4 then rejects them), and a sink without a pipeline rejects all."""
     r = Running(store)
-    b = json.loads((EXAMPLES / "events/proposal/valid-min.json").read_text())
     t = r.p.proj("task", r.task).data
+    pipe = r.p.cp.proposal_pipeline(decide=lambda inp: {"decision": "ALLOW"})
+    kinds = {k for k in proposal_kinds() if k.replace(".", "-").replace("_", "-") not in ADMITTED_PROPOSALS}
+    assert "paper_contract.submit" in kinds and not kinds & set(pipe.committers)
+    b = json.loads((EXAMPLES / "events/proposal/valid-min.json").read_text())
     b.update(run_id=r.run, lease_id=t["lease_id"], fencing_token=t["lease_token"], task_id=r.task,
              proposal_id=new_id("prp"), idempotency_key="k-" + new_id("evt"))
     b["body"]["origin_run"] = r.run
@@ -583,19 +598,37 @@ def test_str07_not_admitted_proposal_kinds_are_rejected_by_the_run_sink(store):
     assert resp.status == 202 and resp.body["status"] == "REJECTED"
 
 
-def test_str07_an_unregistered_agent_status_field_fails_the_build(monkeypatch):
+def _with_field(monkeypatch, name, where, field):
+    """The K5 schema `name` with one more field under `where`."""
     import asmh.core.claims as claims
     real = claims._schemas
 
     def with_extra():
-        for name, doc in real():
-            if name == "runtime/run-result":
+        for n, doc in real():
+            if n == name:
                 doc = copy.deepcopy(doc)
-                doc["properties"]["verified"] = {"type": "boolean"}
-            yield name, doc
+                at = doc
+                for k in where:
+                    at = at["properties"].setdefault(k, {})
+                at.setdefault("properties", {})[field] = {"type": "boolean"}
+            yield n, doc
     monkeypatch.setattr(claims, "_schemas", with_extra)
+    return claims
+
+
+def test_str07_an_unregistered_agent_status_field_fails_the_build(monkeypatch):
+    claims = _with_field(monkeypatch, "runtime/run-result", (), "verified")
     assert "runtime/run-result.verified" in claims.agent_claim_fields()  # AT-FR-SM-15: NEGATIVE str07-unregistered-agent-status-field-is-found
     assert "runtime/run-result.verified" not in CLAIM_CONTROLS
+
+
+@pytest.mark.parametrize("name, where, field", [("proposals/requirement-draft", (), "approved"),
+                                                ("proposals/rubric-score-submit", ("score",), "accepted")])
+def test_str07_a_new_field_of_an_admitted_proposal_is_not_registered_by_itself(monkeypatch, name, where, field):
+    """FR-01-3: before, every field of these kinds got the entry NOT_ADMITTED without anybody naming its control."""
+    claims = _with_field(monkeypatch, name, where, field)
+    new = ".".join((name, *where, field))
+    assert new in claims.agent_claim_fields() and new not in {**CLAIM_CONTROLS, **claims._not_admitted()}
 
 
 # ------------------------------------------------------------------------------------------------ STR-08

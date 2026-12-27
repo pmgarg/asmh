@@ -719,3 +719,25 @@ def test_a_run_is_this_account_on_the_host_whatever_daemon_runs_it(monkeypatch, 
         assert run[run.index("--user") + 1] == (user or own) and "ALL" in run and "no-new-privileges" in run
     other = compat.for_daemon(["--user", "10001:10001"])
     assert other == ["--user", "10001:10001"]
+
+
+def test_what_a_probe_prints_is_the_programs_choice(monkeypatch, tmp_path):
+    """FR-13-3: one byte that is no UTF-8 raised in the control plane, and all output was kept in its memory. A container whose client
+    was ended for its output is removed."""
+    from asmh.adapters.container import compat
+    from asmh.core.api import bounded
+    docker, removed = tmp_path / "docker", tmp_path / "removed"
+    docker.write_text(f"""#!/bin/sh
+case "$1" in
+info) echo '[]';;
+rm) echo "$3" >> {removed};;
+run) case "$*" in *flood*) while :; do printf '%01000d' 0; done;; *) printf 'caf\\351'; exit 3;; esac;;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setattr(compat, "DOCKER", str(docker))
+    monkeypatch.setattr(bounded, "MAX_OUTPUT", 200_000)
+    assert compat.run_once("image", ["cat", "page"], [], 20) == (3, "caf\ufffd") and not removed.exists()
+    code, text = compat.run_once("image", ["flood"], [], 20)
+    assert code == bounded.OUTPUT_LIMIT and len(text) < 400_000 and bounded.FLOODED in text
+    assert removed.read_text().startswith("asmh-once-")

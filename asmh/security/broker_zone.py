@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, body_length, documents, http_post
+from asmh.core.api import AsmhError, BodyTooLarge, PolicyDenied, Unavailable, ValidationError, body_length, documents, http_post
 from asmh.security import gateway as G
 from asmh.security.model_routes import redact_request
 from asmh.security.sandbox import trust_zones
@@ -354,11 +354,9 @@ class BrokerService:
 
             def do_POST(self) -> None:  # noqa: N802
                 try:
-                    n = body_length(self.headers)
+                    n = body_length(self.headers, limit)
                 except ValueError as e:
-                    return self.send_error(400, str(e))
-                if n > limit:
-                    return self.send_error(413)
+                    return self.send_error(413 if isinstance(e, BodyTooLarge) else 400, str(e))
                 mark = fingerprint(self.request.getpeercert(binary_form=True))
                 status, ctype, body, outcome, why = service._call(mark, self.path, dict(self.headers), self.rfile.read(n))
                 self.send_response(status)

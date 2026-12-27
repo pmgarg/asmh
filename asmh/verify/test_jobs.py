@@ -340,8 +340,8 @@ class ProtectedTestJobs:
     def retire_superseded(self, project_id: str, store: Any = None) -> list[dict]:
         """FR-SM-07 replan of protected tests: every protected test bound to a SUPERSEDED or WITHDRAWN requirement of
         the project is retired in the store (ProtectedTestStore.requirement_superseded), so its obligation reads MISSING
-        and order_missing orders a replacement test under the current requirement version (a new order key). Run by
-        order_missing and bind_reviews before they read the store; idempotent."""
+        and order_missing orders a replacement test under the current requirement version (a new order key); so is a test that
+        the design in force can no longer launch. Run by order_missing and bind_reviews before they read the store; idempotent."""
         store = store if store is not None else self.protected_store_of(project_id)
         if store is None:
             return []
@@ -356,7 +356,23 @@ class ProtectedTestJobs:
                 out.append({"handle": h, "requirement": rid, "action": "RETIRED",
                             "reason": "the test's requirement was superseded or withdrawn: a replacement is ordered"})
             self._retired.add((project_id, rid))
-        return out
+        return out + self._retire_unlaunchable(project_id, store)
+
+    def _retire_unlaunchable(self, project_id: str, store: Any) -> list[dict]:
+        """FR-07-5: the same for a test whose startup settings the replaced design no longer allows, once the new design has its
+        review (an obligation keeps its id when only the settings change)."""
+        with self.engine.store.read() as u:
+            rec = current_design_record(ReadView(u), project_id)
+            comp, _ = _compilation(rec)
+        if comp is None or not self._design_reviewed(project_id):
+            return []
+        key = (project_id, "design", design_record_digest(rec.data))
+        if key in self._retired:
+            return []
+        gone = store.design_replaced(CONTROLLER, comp.get("test_obligations") or (), comp.get("configuration"))
+        self._retired.add(key)
+        return [{"handle": h, "design": rec.entity_id, "action": "RETIRED",
+                 "reason": "the design in force does not allow the test's startup settings: a replacement is ordered"} for h in gone]
 
     def _read(self, project_id: str):
         with self.engine.store.read() as u:

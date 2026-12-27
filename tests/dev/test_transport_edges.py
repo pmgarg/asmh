@@ -62,7 +62,7 @@ def test_the_agent_facing_servers_answer_a_bad_length(tmp_path, head):
     s = socket.socket(socket.AF_UNIX)
     s.connect(str(tmp_path / "m.sock"))
     try:
-        assert b" 413 " in _ask(s, head).split(b"\r\n")[0]
+        assert b" 400 " in _ask(s, head).split(b"\r\n")[0]
     finally:
         srv.shutdown()
 
@@ -72,6 +72,41 @@ def test_a_chunk_size_is_checked_before_it_is_read(size):
     import io
     with pytest.raises(ValueError):
         model_channel._read_chunked(io.BytesIO(size + b"\r\nabc"))
+
+
+FLOOD = [("a.sock", b"POST /v1/runs/x/result HTTP/1.1\r\nHost: x\r\nContent-Length: 8000001\r\n\r\n", b"413"),
+         ("a.sock", b"POST /v1/runs/x/result HTTP/1.1\r\nHost: x\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 8000001\r\n\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n7a1201\r\n", b"413"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + b"1" * 1024, b"400"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx" + b"y" * 1024, b"400"),
+         ("m.sock", b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + b"a: b\r\n" * 100, b"400")]
+
+
+@pytest.mark.parametrize("name, sent, status", FLOOD)
+def test_a_program_in_the_sandbox_cannot_fill_the_control_planes_memory(tmp_path, name, sent, status):
+    """FR-13-1: the answer comes at the limit, while the client could go on to send, and the connection is closed."""
+    def refuse(*a):
+        raise AssertionError("the request reached the handler")
+    srv = channel.serve_json(tmp_path / name, refuse) if name == "a.sock" else model_channel.serve_model_channel(tmp_path / name, refuse)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(str(tmp_path / name))
+    try:
+        s.sendall(sent)
+        got = b""
+        while more := s.recv(65536):
+            got += more
+    finally:
+        s.close()
+        (srv[0] if isinstance(srv, tuple) else srv).shutdown()
+    assert got.split(b" ")[1] == status, got[:200]
+
+
+def test_a_chunked_body_is_read_to_its_end():
+    import io
+    rest = io.BytesIO(b"5;x=1\r\nhello\r\n1\r\n!\r\n0\r\nTrailer: a\r\n\r\nNEXT")
+    assert model_channel._read_chunked(rest) == b"hello!" and rest.read() == b"NEXT"
 
 
 def test_every_checked_address_is_tried():

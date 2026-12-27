@@ -21,6 +21,7 @@ controls are enforced by the microVM, egress proxy and broker (K1 s10, FR-RT-10)
 """
 from __future__ import annotations
 
+import codecs
 import os
 import signal
 import subprocess
@@ -42,6 +43,7 @@ DEFAULT_IDLE_S = 60
 DEFAULT_ABSOLUTE_S = 600
 DEFAULT_OUTPUT_CAP_TOKENS = 2000
 PREVIEW_CHARS = 500
+MAX_OUTPUT_BYTES = 16 << 20   # of one command: more ends it (FR-13-2); a program that prints without end filled the sandbox's memory
 CHARS_PER_TOKEN = 4          # conservative estimate used only for the cap; provider counts are used for budgets
 
 
@@ -77,7 +79,7 @@ class ShimConfig:
 class ToolOutcome:
     argv: tuple[str, ...]
     exit_code: int | None
-    killed: str | None               # None, "IDLE_TIMEOUT" or "ABSOLUTE_TIMEOUT"
+    killed: str | None               # None, "IDLE_TIMEOUT", "ABSOLUTE_TIMEOUT" or "OUTPUT_LIMIT"
     output: str                      # what goes into the model context (full text or preview)
     offloaded_to: str | None         # path, as the model names it, of the full output when it was above the cap
     output_bytes: int
@@ -268,7 +270,7 @@ class Shim:
     # ------------------------------------------------------------------------------------------------- tools
     def run_command(self, argv: Sequence[str], *, cwd: Path | None = None, idle_s: float | None = None,
                     absolute_s: float | None = None, env: Mapping[str, str] | None = None) -> ToolOutcome:
-        """Run one tool command in its own process group with idle and absolute timeouts (FR-RT-11)."""
+        """Run one tool command in its own process group with idle and absolute timeouts and an output limit (FR-RT-11)."""
         if self._stopped is not None:
             raise RunRevoked(self._stopped)
         idle = float(idle_s if idle_s is not None else self.cfg.idle_s)
@@ -277,7 +279,7 @@ class Shim:
         proc = subprocess.Popen(list(argv), cwd=str(cwd or self.cfg.workspace), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                                 env=dict(env) if env is not None else None)
-        chunks: list[bytes] = []
+        output = _Output(self.cfg.output_cap_tokens * CHARS_PER_TOKEN, self._offload_path)
         last_output = [time.monotonic()]
 
         def reader():
@@ -286,7 +288,7 @@ class Shim:
                 b = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
                 if not b:
                     return
-                chunks.append(b)
+                output.add(b)
                 last_output[0] = time.monotonic()
 
         t = threading.Thread(target=reader, daemon=True)
@@ -298,6 +300,8 @@ class Shim:
                 killed = "ABSOLUTE_TIMEOUT"
             elif now - last_output[0] >= idle:
                 killed = "IDLE_TIMEOUT"
+            elif output.size > MAX_OUTPUT_BYTES:
+                killed = "OUTPUT_LIMIT"
             if killed:
                 _kill_group(proc)
                 break
@@ -305,31 +309,38 @@ class Shim:
         proc.wait()
         _kill_group(proc)            # nothing the command started outlives the tool call
         t.join(timeout=2)
-        raw = b"".join(chunks)
-        text = raw.decode("utf-8", errors="replace")
-        if killed:
-            text += f"\n[asmh: command killed after {killed.lower().replace('_', ' ')}; process group terminated]"
-        shown, offloaded = self._cap_output(text)
-        return ToolOutcome(tuple(argv), None if killed else proc.returncode, killed, shown, offloaded, len(raw),
+        note = ""
+        if output.size > MAX_OUTPUT_BYTES:           # also of a command that ended by itself: what came later is not kept
+            killed = "OUTPUT_LIMIT"
+            note = (f"\n[asmh: command killed after output limit: it printed more than {MAX_OUTPUT_BYTES >> 20} MB, of which the first are "
+                    "kept; process group terminated]")
+        elif killed:
+            note = f"\n[asmh: command killed after {killed.lower().replace('_', ' ')}; process group terminated]"
+        shown, offloaded = self._cap_output(*output.end(note), note)
+        return ToolOutcome(tuple(argv), None if killed else proc.returncode, killed, shown, offloaded, output.size,
                            time.monotonic() - t0)
 
-    def _cap_output(self, text: str) -> tuple[str, str | None]:
-        if not text:
-            return "[asmh: the command produced no output]", None
-        if len(text) <= self.cfg.output_cap_tokens * CHARS_PER_TOKEN:
-            return text, None
+    def _offload_path(self) -> Path:
         with self._lock:
             self._offload_n += 1
             n = self._offload_n
-        rel = f".asmh/outputs/{n}.txt"
-        path = (self.cfg.files_root or self.cfg.workspace) / rel
+        path = (self.cfg.files_root or self.cfg.workspace) / f".asmh/outputs/{n}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        preview, name = text[:PREVIEW_CHARS], self.cfg.files_prefix + rel
+        return path
+
+    def _cap_output(self, text: str, chars: int, path: Path | None, note: str) -> tuple[str, str | None]:
+        """What the model reads of an output of `chars` characters: `text` when it is all of it, else its beginning and the name of
+        the file that has it."""
+        if not chars:
+            return "[asmh: the command produced no output]", None
+        if path is None:
+            return text, None
+        rel = f".asmh/outputs/{path.name}"
+        preview, name = text[:PREVIEW_CHARS] + note, self.cfg.files_prefix + rel
         shell = self.cfg.files_shell + rel if self.cfg.files_shell else ""       # V-YA-02: each tool by the name it can open
         where = name if not shell else f"{name} (the shell reads it, the file tools do not)" if shell == name else \
             f"{name} (that name is for the file tools; in the shell it is {shell})"
-        return (f"{preview}\n[asmh: output of {len(text)} characters exceeds the cap; full output in {where}]", name)
+        return (f"{preview}\n[asmh: output of {chars} characters exceeds the cap; full output in {where}]", name)
 
     # ------------------------------------------------------------------------------------------------ result
     def upload_output(self, name: str, data: bytes, *, max_bytes: int = 1 << 20) -> dict[str, Any]:
@@ -396,6 +407,48 @@ class Shim:
         if ack.get("status") != "REJECTED":          # a refused completion keeps the run alive (completion gate)
             self.stop_heartbeats()
         return ack
+
+
+class _Output:
+    """A command's output as it comes: up to `cap` characters in memory, from then on in the file `path()` names (FR-13-2)."""
+
+    def __init__(self, cap: int, path: Callable[[], Path]):
+        self.size = self.chars = 0                   # bytes that came, characters kept
+        self._cap, self._path, self._file, self._error = cap, path, None, None
+        self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+        self._text, self._ended, self._lock = "", False, threading.Lock()
+
+    def add(self, data: bytes) -> None:
+        with self._lock:
+            room = 0 if self._ended else MAX_OUTPUT_BYTES - self.size
+            self.size += len(data)
+            if room > 0:
+                self._keep(self._decode(data[:room]))
+
+    def _keep(self, text: str) -> None:
+        self.chars += len(text)
+        try:
+            if self._file is None and self.chars > self._cap:
+                self._file = open(self._path(), "w", encoding="utf-8", newline="")
+                self._file.write(self._text)
+            if self._file is not None:
+                self._file.write(text)
+        except OSError as e:                         # told at the end: the command's output is still read, or it would hang
+            self._error = self._error or e
+        if len(self._text) <= self._cap:
+            self._text += text[:self._cap + 1 - len(self._text)]
+
+    def end(self, note: str) -> tuple[str, int, Path | None]:
+        """(the beginning of the text, or all of it; its characters; the file that has it, if one does), `note` included. What a
+        process that got away still prints is left out."""
+        with self._lock:
+            self._ended = True
+            self._keep(self._decode(b"", True) + note)
+            if self._file is not None:
+                self._file.close()
+            if self._error is not None:
+                raise self._error
+            return self._text, self.chars, self._file and Path(self._file.name)
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

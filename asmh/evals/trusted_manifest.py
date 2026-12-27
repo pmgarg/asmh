@@ -552,15 +552,19 @@ def _compatible(filename: str) -> bool:
         return False
     py, abi, plat = parts[-3], parts[-2], parts[-1]
     x, y = sys.version_info[:2]
-    pys = set(py.split("."))
-    ok_py = bool(pys & {"py3", f"py{x}{y}", f"cp{x}{y}", "py2.py3"}) or any(
-        t.startswith("cp3") and t[3:].isdigit() and int(t[3:]) <= y and abi == "abi3" for t in pys)
-    ok_abi = abi in ("none", "abi3", f"cp{x}{y}")
+
+    def runs(tag: str, a: str) -> bool:        # PEP 425; the same rule as asmh/security/dep_controller.py, which this file cannot import
+        m = re.fullmatch(r"(py|cp)(\d)(\d*)", tag)
+        if m is None or int(m[2]) != x or int(m[3] or 0) > y:
+            return False
+        if m[1] == "py":
+            return a == "none"
+        return a == "abi3" or (m[3] == str(y) and a in ("none", f"cp{x}{y}"))
     machine = os.uname().machine
     plats = plat.split(".")
     ok_plat = "any" in plats or any(sys.platform.startswith("linux") and p.endswith(machine)
                                     and (p.startswith("manylinux") or p.startswith("linux")) for p in plats)
-    return ok_py and ok_abi and ok_plat
+    return ok_plat and any(runs(t, a) for t in py.split(".") for a in abi.split("."))
 
 
 def fetch(repo: Path, store: Path, names: Iterable[tuple[str, str]] | None = None, *, opener=None) -> list[str]:

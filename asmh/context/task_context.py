@@ -1566,6 +1566,19 @@ class TaskContext:
                 for p in self._records(u, "research_plan", pid)]
 
     def _design(self, u, pid, pdata, task) -> list[CandidateItem]:
+        from asmh.arch.api import current_design_record
+        from asmh.core.api import ReadView, record_digest
+        from asmh.sched.api import compilation_of
+        design = current_design_record(ReadView(u), pid)
+        comp, _ = compilation_of(design)
+        now = [record_digest(i) for i in (comp or {}).get("interfaces") or ()]
+
+        def replaced(p) -> bool:
+            """FR-02-6: a contract from before the design in force that says something else than its interfaces. The guard of
+            P07 does not count it, so no worker builds against it."""
+            iface = thaw(p.data).get("contract", {}).get("interface") or {}
+            return comp is not None and p.last_seq < design.last_seq and record_digest(iface) not in now
+
         out = []
         criteria = {c["id"]: c for r in self._project_requirements(u, pid) for c in r.data.get("acceptance_criteria") or ()
                     if isinstance(c, Mapping) and c.get("id")}
@@ -1581,7 +1594,7 @@ class TaskContext:
         for rt, kind in zip(DESIGN_RECORDS, ("HANDOFF_SUMMARY", "INTERFACE_CONTRACT", "HANDOFF_SUMMARY")):
             out += [self._item(kind, f"{rt}/{p.entity_id}@{p.version}", rt.replace("_", " ").capitalize(), p.state,
                                shown(rt, p))
-                    for p in self._records(u, rt, pid)]
+                    for p in self._records(u, rt, pid) if rt != "interface_contract" or not replaced(p)]
         return out
 
 

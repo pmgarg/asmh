@@ -919,14 +919,12 @@ def unsaid_too_often(view, project_id: str, refusal_id: str, unsaid: list[dict[s
 
 
 def say_it_again(view, project_id: str, refusal_id: str) -> str:
-    """What to do for an author who cannot say an effect or event for certain. An agent's call is named by its content
-    (proposal_tool.envelope_ids): the same call again gets the stored refusal and is never counted, so each one needs its own rationale."""
+    """What to do for an author who cannot say an effect or event for certain."""
     base = _design_base(view, project_id)
     rows = [p.entity_id for p in _refusals(view, project_id) if p.data.get("base") == base and p.data.get("unsaid")]
     n = 1 + (rows.index(refusal_id) if refusal_id in rows else len(rows))                  # a repeat after a stop is told the same
     return (f"if neither the request nor a criterion tells what an effect or event named below is, submit the design again as it is, with a "
-            f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked. The same call without a new "
-            "rationale only gets this answer again")
+            f"`rationale` that begins with `not known, refused {n} times` and says why: the owner is then asked")
 
 
 def record_design_refusal(engine, project_id: str, refusal_id: str, compilation: Any, why: list[str], *, unsaid: list[dict[str, str]], run_id: str,

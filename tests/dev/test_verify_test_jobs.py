@@ -121,6 +121,9 @@ def test_awaiting_review_is_reported_and_nothing_is_ordered(pl):
         def obligation_status(self, principal, *, purpose, obligation_ids):
             assert principal == CONTROLLER and purpose
             return {o: "AWAITING_TEST_REVIEW" for o in obligation_ids}
+
+        def design_replaced(self, principal, obligations, configuration):
+            return []
     pl.stores[pl.p.prj] = Waiting()
     (act,) = pl.jobs.order_missing(pl.p.prj)
     assert act["action"] == "AWAITING_TEST_REVIEW" and "TEST_REVIEW" in act["reason"] and pl.authoring_tasks() == []

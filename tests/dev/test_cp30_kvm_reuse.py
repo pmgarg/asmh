@@ -107,6 +107,22 @@ def test_a_kvm_relevant_change_makes_the_kvm_run_stale(repo, path):
     assert why and "KVM-relevant" in why and path in why, why
 
 
+@pytest.mark.parametrize("words", ["import sys\nsys.path.insert(0, 'tools')\nimport by_name\n", "from by_name import probe\n",
+                                   "import by_name.part\n", "subprocess.run([sys.executable, str(TOOLS / 'by_name.py')])\n"])
+@pytest.mark.parametrize("path", ["tools/by_name.py", "tests/dev/by_name.py", "tests/dev/by_name/__init__.py"])
+def test_a_harness_file_used_by_its_bare_name_is_relevant(repo, words, path):
+    """FR-16-1 (CR-0047 closure): kvm_eval_trial.py puts tools/ on sys.path and imports qualify_slice; its change counted as inert."""
+    root, _ = repo
+    _change(root, "tests/dev/helper.py", FILES["tests/dev/helper.py"] + words)
+    base = _change(root, path, "from only_here import x\n")
+    base = _change(root, path.rsplit("/", 1)[0] + "/only_here.py")
+    assert path in RE.kvm_candidate_equivalent(base, _change(root, path, "from only_here import y\n"), root, WFP)
+    base = _git(root, "rev-parse", "HEAD")
+    assert "only_here.py" in RE.kvm_candidate_equivalent(base, _change(root, path.rsplit("/", 1)[0] + "/only_here.py", "x = 2\n"), root, WFP)
+    base = _git(root, "rev-parse", "HEAD")
+    assert RE.kvm_candidate_equivalent(base, _change(root, "tools/not_named.py"), root, WFP) is None
+
+
 def test_a_file_newly_imported_by_the_harness_at_the_candidate_is_relevant(repo):
     """The closure is taken at both commits: a file the candidate's harness starts to import counts."""
     root, kvm_commit = repo

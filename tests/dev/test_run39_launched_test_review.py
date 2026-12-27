@@ -109,3 +109,53 @@ def test_a_default_launch_test_still_binds_the_body_only():
     s, h = _critical(pl)
     f = s.review_facts(CONTROLLER, h, purpose="t")
     assert "launch" not in f and len(f["binds"]["artifact_digests"]) == 1
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("change", ["dropped", "narrowed"])
+def test_a_test_the_new_design_cannot_launch_is_replaced(w, accepted, change):
+    """FR-07-5: the obligation keeps its id when only the startup settings change. The old test stayed READY, or its granted
+    review was refused at every step; no new test was ever ordered."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView
+    pl, prj = w.pl, w.pl.p.prj
+    pl.p.grant(w.request(), IF.REVIEWER)
+    if accepted:
+        assert w.jobs.bind_reviews(prj)[0]["action"] == "BOUND"
+    with pl.p.store.read() as u:
+        rec = current_design_record(ReadView(u), prj)
+    comp = copy.deepcopy(thaw(rec.data)["content"])
+    if change == "dropped":
+        comp["test_obligations"][0].pop("launch_settings")
+        comp["configuration"] = []
+    else:
+        comp["configuration"][0]["range"] = {"min": 1024, "max": 8999}
+    fixture, IF.protected_tests = IF.protected_tests, lambda *a, **k: None
+    try:
+        IF.manual_design(pl.p, comp, rid=rec.entity_id, version=rec.version, review=False)
+        assert not [a for a in w.jobs.order_missing(prj) if a["action"] == "RETIRED"]      # nobody accepted this design yet
+        with pl.p.store.read() as u:
+            IF.review_design(pl.p, current_design_record(ReadView(u), prj))
+    finally:
+        IF.protected_tests = fixture
+    acts = w.jobs.order_missing(prj)
+    assert [a["handle"] for a in acts if a["action"] == "RETIRED"] == [w.handle]
+    assert [a["obligation"] for a in acts if a["action"] == "ORDERED"] == ["TO-PORT"]
+    assert not w.store.usable_for_pass(w.handle) and w.jobs.bind_reviews(prj) == []
+    assert not [a for a in w.jobs.order_missing(prj) if a["action"] in ("RETIRED", "ORDERED")]
+
+
+def test_a_new_design_with_the_same_settings_keeps_the_test(w):
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView
+    w.pl.p.grant(w.request(), IF.REVIEWER)
+    w.jobs.bind_reviews(w.pl.p.prj)
+    with w.pl.p.store.read() as u:
+        rec = current_design_record(ReadView(u), w.pl.p.prj)
+    comp = dict(copy.deepcopy(thaw(rec.data)["content"]), version=2)
+    fixture, IF.protected_tests = IF.protected_tests, lambda *a, **k: None
+    try:
+        IF.manual_design(w.pl.p, comp, rid=rec.entity_id, version=rec.version)
+    finally:
+        IF.protected_tests = fixture
+    assert w.jobs.order_missing(w.pl.p.prj) == [] and w.store.usable_for_pass(w.handle)

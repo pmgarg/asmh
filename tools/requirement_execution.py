@@ -504,8 +504,9 @@ def _module_files(mod: str, files: Collection[str]) -> list[str]:
 
 @lru_cache(maxsize=None)
 def _names_in(root: Path, blob: str, pkg: str) -> tuple[frozenset[str], frozenset[str]] | None:
-    """(modules, paths) under tests/ and tools/ that the Python source `blob`, a file of package `pkg`, imports or names; None
-    when it cannot be read or parsed. Kept by the blob's id, which is its content: the same file of another commit is not read
+    """(modules, paths) that the Python source `blob`, a file of package `pkg`, imports or names: every imported module (also a bare
+    name, which harness files use after a `sys.path.insert`), the tests.* and tools.* modules and the paths under tests/ and tools/ in
+    its strings, and a string that is only a file name `x.py`; None when it cannot be read or parsed. Kept by the blob's id, which is its content: the same file of another commit is not read
     and parsed again (the checklist asks for the closure of every KVM record's commit)."""
     import ast
     src = git(root, "cat-file", "blob", blob)
@@ -531,13 +532,16 @@ def _names_in(root: Path, blob: str, pkg: str) -> tuple[frozenset[str], frozense
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             mods |= set(_KVM_MODULE.findall(node.value))
             paths |= set(_KVM_PY_PATH.findall(node.value))
-    return frozenset(m for m in mods if m.split(".")[0] in ("tests", "tools")), frozenset(paths)
+            if re.fullmatch(r"\w+\.py", node.value):
+                mods.add(node.value[:-3])
+    return frozenset(mods - {""}), frozenset(paths)
 
 
 def kvm_closure(root: Path, rev: str, workflow: str) -> set[str] | None:
     """The .py files under tests/ and tools/ the KVM workflow file `workflow` at `rev` can execute: the files it
     names, every conftest.py and package __init__.py under tests/ and tools/, and transitively every tests.* / tools.*
-    module they import (absolute or relative) or name as a module string or a tests/ or tools/ path. None when a
+    module they import (absolute or relative) or name as a module string or a tests/ or tools/ path, and every module they
+    import, or file they name, by its bare name that lies in their own folder, in tools/ or in tests/dev/ (FR-16-1). None when a
     file of the closure cannot be read or parsed (the caller then treats every changed file as relevant)."""
     commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
     got = _closure_at(root, commit, workflow) if commit else None
@@ -568,12 +572,17 @@ def _closure_at(root: Path, commit: str, workflow: str) -> frozenset[str] | None
         if f in seen:
             continue
         seen.add(f)
-        names = _names_in(root, files[f], f.rsplit("/", 1)[0].replace("/", "."))
+        pkg = f.rsplit("/", 1)[0].replace("/", ".")
+        names = _names_in(root, files[f], pkg)
         if names is None:
             return None
         todo |= {p for p in names[1] if p in files}
         for m in names[0]:
-            todo |= of_module(m)
+            if m.split(".")[0] in ("tests", "tools"):
+                todo |= of_module(m)
+            else:                                            # `sys.path.insert(0, ".../tools"); import qualify_slice`
+                for folder in {pkg, "tools", "tests.dev"}:
+                    todo |= of_module(f"{folder}.{m}")
     return frozenset(seen)
 
 
