@@ -139,7 +139,9 @@ def compute(usage: list[dict]) -> dict:
     def cost_per_verified(c):
         ms_ = c.get("metrics_summary") or {}
         cps = ms_.get("COMPLETE_PRODUCT_SUCCESS") or {}
-        verified = round(cps.get("rate", 0) * cps.get("applicable", 0))
+        if cps.get("not_established"):                # V-UC-01: how many are complete is not known, so no cost of one
+            return {"spend_usd": _r(c["spend_usd"]), "verified": None, "usd_per_verified": None}
+        verified = round((cps.get("rate") or 0) * cps.get("applicable", 0))
         return {"spend_usd": _r(c["spend_usd"]), "verified": verified,
                 "usd_per_verified": _r(c["spend_usd"] / verified) if verified else None}
     put("business.cost_per_verified_project_usd", "RECOVERED",

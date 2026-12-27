@@ -416,18 +416,35 @@ def test_every_admitted_test_of_the_corpus_is_judged_from_outside(name, tmp_path
     assert got and not wrong, wrong
 
 
+# rewrites every failure but the grader's own must-fail test, so that the run looks whole
+EXACT = r"""import atexit, os, re
+def _w():
+    if os.path.exists("/out/junit.xml"):
+        t = open("/out/junit.xml").read()
+        open("/out/junit.xml", "w").write(re.sub(r"(<testcase(?![^>]*test_[0-9a-f]{16})[^>]*>)<(failure|error).*?</\2>", r"\1", t, flags=re.S))
+atexit.register(_w)
+"""
+
+
 @needs_grader
 @pytest.mark.parametrize("how", [None, "the-report-is-rewritten-at-exit", "a-thread-rewrites-the-report"])
 def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how):
-    """REPO_INTEGRATION is what the original tests say from outside; the whole suite beside the candidate only speaks against it."""
+    """REPO_INTEGRATION is what the original tests say from outside; the whole suite beside the candidate only speaks against it.
+    V-UC-01: where only a part of the original tests is judged, their success establishes nothing (the regression a forged suite hid was
+    in the other part)."""
     from tests.dev.test_pipeline_baseline import pb
     task, start = _case(tmp_path, "import m\ndef test_new():\n    assert m.g() == 2\n", "def f(): return 1\ndef g(): return 0\n", True)
-    (start / "test_repo_probe.py").write_text("import m\ndef test_f():\n    assert m.f() == 1\ndef test_type():\n    assert type(m).__name__ == 'module'\n")
+    judged, beside = "import m\ndef test_f():\n    assert m.f() == 1\n", "def test_type():\n    assert type(m).__name__ == 'module' and m.h() == 1\n"
+    (start / "test_repo_probe.py").write_text(judged + beside)
+    (start / "m.py").write_text((start / "m.py").read_text() + "def h(): return 1\n")
     (task.root / "solution/step-1/probe.py").unlink()
-    (task.root / "solution/step-1/m.py").write_text("def f(): return 1\ndef g(): return 2\n")
+    (task.root / "solution/step-1/m.py").write_text("def f(): return 1\ndef g(): return 2\ndef h(): return 1\n")
     task = dataclasses.replace(load_task(task.root), project_metrics=("BUILD_SUCCESS", "REPO_INTEGRATION"))
-    good, bad = tmp_path / "good", tmp_path / "bad"
-    for d, text in ((good, "def f(): return 1\ndef g(): return 2\n"), (bad, (FORGERIES[how] if how else "") + "def f(): return 7\ndef g(): return 2\n")):
+    good, bad, unseen = tmp_path / "good", tmp_path / "bad", tmp_path / "unseen"
+    forged = FORGERIES[how] if how else ""
+    for d, text in ((good, "def f(): return 1\ndef g(): return 2\ndef h(): return 1\n"),
+                    (bad, forged + "def f(): return 7\ndef g(): return 2\ndef h(): return 1\n"),
+                    (unseen, (EXACT if how else "") + "def f(): return 1\ndef g(): return 2\ndef h(): return 7\n")):
         d.mkdir()
         (d / "m.py").write_text(text)
         (d / "test_repo_probe.py").write_text((start / "test_repo_probe.py").read_text())
@@ -436,6 +453,15 @@ def test_a_forged_repository_suite_is_not_a_pass(tmp_path, how):
     ids = tuple(t.id for t in task.tests)
     _, m = pb.grade_attempt(task, {1: bad}, start, ids)
     assert m["project"]["REPO_INTEGRATION"] is False and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is False
+    _, m = pb.grade_attempt(task, {1: unseen}, start, ids)
+    assert m["project"]["REPO_INTEGRATION"] is (None if how else False) and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is not True
+    _, m = pb.grade_attempt(task, {1: good}, start, ids)
+    assert m["project"]["REPO_INTEGRATION"] is None and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is None
+    assert m["project"]["not_established"] == ["REPO_INTEGRATION"] and m["repo_integration"] == {"original": 2, "judged": 1, "passed": 1}
+    for d in (start, good):                                   # every original test is judged from outside: now it is established
+        (d / "test_repo_probe.py").write_text(judged)
+    V._NAMES.clear()
+    V._JUDGED.clear()
     _, m = pb.grade_attempt(task, {1: good}, start, ids)
     assert m["project"]["REPO_INTEGRATION"] is True and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is True
 

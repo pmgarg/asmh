@@ -101,6 +101,6 @@ def test_an_undecided_interface_is_not_established_and_is_named_in_the_metrics(t
                              "broken": (BROKEN["optional keyword removed"][0], False)}.items():
         _tree(tmp_path / how, {**BASE, **files})
         _, m = pb.grade_attempt(task, {1: tmp_path / how}, tmp_path / "start", ids)
-        assert m["project"]["PUBLIC_INTERFACE_COMPATIBILITY"] is ok and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is (ok is True)
+        assert m["project"]["PUBLIC_INTERFACE_COMPATIBILITY"] is ok and m["project"]["COMPLETE_PRODUCT_SUCCESS"] is ok
         assert bool(m["interface"]["breaks"]) is (ok is False) and bool(m["interface"]["undecided"]) is (ok is None)
     assert interface_breaks(public_interface(tmp_path / "start"), public_interface(tmp_path / "broken"))

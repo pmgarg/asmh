@@ -23,7 +23,8 @@ container and the candidate in another, under another user (separate_grader.py, 
 Nothing of the candidate's is imported, and nothing it can write is read, where the assertions are made. So a grade is one of:
   * `run_hidden_tests`: every hidden test, separated;
   * `run_repo_tests`: the repository's own ORIGINAL tests that can be judged from outside, separated. Which these are is measured on the
-    controller's own trees (the start state and the reference), never on the candidate.
+    controller's own trees (the start state and the reference), never on the candidate. Where they are only a part of the original
+    tests, their success does not establish REPO_INTEGRATION (`repo_integration`, V-UC-01).
 `run_repo_suite` (the repository's whole suite beside the candidate, as its developers run it) and `run_original_tests` (its original
 tests, put back as they were: P0A-02) are NOT grades: the candidate can write their result. The second chooses a best-of-N sample, as
 the visible tests do in the VM; a failure either reports counts against the candidate.
@@ -510,6 +511,31 @@ def run_repo_tests(workspace: Path, task: TaskPackage, start: Path, targets: lis
     judged, leave = _judged_from_outside(task, Path(start), tuple(targets)) if targets else (frozenset(), frozenset())
     got = (_repo_tests(workspace, task, start, targets, REPO_TEST_S * REPO_TEST_SLACK, leave=leave) if judged else None) or {}
     return {"judged": len(judged), "passed": sum(got.get(t) == "passed" for t in judged)}
+
+
+def _as_reported(node: str) -> str:
+    """`a/test_b.py::C::test_d[x]` as the suite's own report names it, `a.test_b.C.test_d[x]`."""
+    name, bracket, values = node.partition("[")
+    return name.replace(".py::", ".", 1).replace("::", ".").replace("/", ".") + bracket + values
+
+
+def repo_integration(workspace: Path, task: TaskPackage, start: Path, targets: list[str]) -> tuple[bool | None, dict[str, int]]:
+    """(REPO_INTEGRATION, what it rests on). `original`: the original tests that pass on the start state and on the reference, `judged`:
+    those of them that the separated grader can judge, `passed`: of the judged on `workspace`.
+
+    True only when every original test is judged there and passes (V-UC-01). A failure anywhere is False: a candidate does not forge its
+    own failure. All else is None, not established: what only the suite beside the candidate says for it, the candidate could write."""
+    judged = run_repo_tests(workspace, task, start, targets)
+    original = _original_names(task, Path(start), tuple(targets))[1] if targets else frozenset()
+    rests_on = {"original": len(original), **judged}
+    if judged["passed"] < judged["judged"]:
+        return False, rests_on
+    suite = run_repo_suite(workspace, task)
+    if not (suite["ran"] and suite["passed"] > 0 and suite["failed"] == 0 and suite["errors"] == 0
+            and original_tests_hold(workspace, task, start, targets)):
+        return False, rests_on
+    seen = {_as_reported(t) for t in _judged_from_outside(task, Path(start), tuple(targets))[0]} if targets else set()
+    return (True if original and seen >= set(original) else None), rests_on
 
 
 def run_build_check(workspace: Path, task: TaskPackage) -> bool:
