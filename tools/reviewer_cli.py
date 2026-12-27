@@ -19,7 +19,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py revoke --register PATH --key-id KID --reason TEXT
         mark a key REVOKED in the register file
   reviewer_cli.py protocol-review --credential-file PATH --decision APPROVED|REJECTED --decision-ref REF --out FILE
-        [--protocol YAML]
+        [--protocol YAML] [--scope RESERVATION,usd=USD,program=PATH,model=MODEL]...
         OWNER_APPROVER only (checkpoint 12 review E07): show the protocol digest and version, ask for the confirmation
         phrase, and write the signed asmh-protocol-review/2 record (an APPROVED review closes every open item)
   reviewer_cli.py audit-resolution --credential-file PATH --completion COMPLETION.json --decision ID
@@ -245,6 +245,7 @@ import argparse
 import json
 import os
 import sys
+from typing import Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,7 +314,21 @@ def _owner_sign(cred, fmt: str, body: dict, summary: str, phrase: str, confirm) 
             "signature": cred.sign(body)}
 
 
-def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm, scope: tuple[str, ...] = ()) -> dict:
+def run_scope(text: str) -> dict:
+    """One --scope: the run as named, on exactly the commit, tree and policy bundle of the checkout this tool runs from."""
+    from asmh.evals.protocol import checkout_scope
+    reservation, *rest = text.split(",")
+    named = dict(x.partition("=")[::2] for x in rest)
+    if not reservation or len(named) != len(rest) or set(named) != {"usd", "program", "model"} or not all(named.values()):
+        raise ValidationError(f"--scope is RESERVATION,usd=USD,program=PATH,model=MODEL, not {text!r}")
+    try:
+        usd = float(named["usd"])
+    except ValueError:
+        raise ValidationError(f"--scope {text!r}: usd is a number") from None
+    return checkout_scope(ROOT, reservation=reservation, budget_usd=usd, program=named["program"], model=named["model"])
+
+
+def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm, scope: Sequence[Mapping] = ()) -> dict:
     import yaml
     from asmh.evals.protocol import PROTOCOL_REVIEW_FORMAT, load_protocol, protocol_digest, protocol_review_body
     proto = yaml.safe_load(Path(protocol_path).read_text(encoding="utf-8")) if protocol_path else load_protocol()
@@ -321,9 +336,12 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     body = protocol_review_body(proto, reviewer=cred.identity, decision=decision, reviewed_at=_now(),
                                 decision_ref=decision_ref, closed_items=closed, scope=scope)
     d = protocol_digest(proto)
+    runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
+                   f"{e['execution']['model']}\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
+                   f"    under policy {e['policy_digest']}" for e in body.get("scope") or [])
     summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
                f"closes {closed or 'nothing'}; reference {decision_ref}\n"
-               f"Paid runs it is for: {', '.join(sorted(scope)) or 'none'}")
+               f"Runs it is for: {runs or 'none'}")
     return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
 
 
@@ -852,7 +870,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
-    p.add_argument("--scope", action="append", default=[], metavar="reservation:NAME", help="a paid run the approval is for (repeatable)")
+    p.add_argument("--scope", action="append", default=[], metavar="RESERVATION,usd=USD,program=PATH,model=MODEL",
+                   help="a run the approval is for, on the candidate this checkout holds (repeatable; model=none: no provider)")
     p.add_argument("--out", required=True)
     p = sub.add_parser("audit-resolution")
     p.add_argument("--credential-file")
@@ -1199,7 +1218,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                   f"signer={att.reviewer} author={att.review_author}")
         elif args.cmd == "protocol-review":
             rec = protocol_review(load_credential(_cred_path(args)), decision=args.decision,
-                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm, scope=tuple(args.scope))
+                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm, scope=[run_scope(x) for x in args.scope])
             _write_new(args.out, rec)
             print(f"signed protocol review written to {args.out}")
         elif args.cmd == "audit-resolution":

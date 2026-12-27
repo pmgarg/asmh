@@ -117,7 +117,7 @@ def main(argv=None) -> int:
     # V-VA-04 (owner decisions 4 and 21): the owner's own signatures of the protocol and of the data it sends, for this reservation
     from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
     try:
-        signed = require_owner("pi_smoke", str(a.ledger_run or ""))
+        signed = require_owner("pi_smoke", str(a.ledger_run or ""), budget_usd=a.budget_usd, model=a.model)
     except OwnerProtocolRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

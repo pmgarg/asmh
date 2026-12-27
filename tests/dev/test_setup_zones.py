@@ -35,7 +35,7 @@ def test_the_brokers_prices_are_the_trials_own():
 
 def test_the_document_is_what_the_services_read(tmp_path):
     path = tmp_path / "zones.json"
-    path.write_text(json.dumps(S.document(1000, Path("/srv/asmh/custody"), total_usd=20.0, max_run_usd=5.0)))
+    path.write_text(json.dumps(S.document(1000, Path("/srv/asmh/custody"), total_usd=20.0, max_run_usd=5.0, owners=[])))
     doc = zones.deployment(path)
     from tests.dev.zone_services import deployment
     fake = zones.deployment(deployment(tmp_path / "x"))
@@ -62,6 +62,29 @@ def test_the_pinned_packages_are_the_locks():
     for name, (version, hashes) in listed.items():
         files = [*lock[name].get("wheels", ()), *([lock[name]["sdist"]] if "sdist" in lock[name] else [])]
         assert version == lock[name]["version"] and hashes and hashes <= {f["hash"] for f in files}, name
+
+
+def test_the_broker_gets_the_owners_of_the_governance_branch_only(tmp_path):
+    def git(*a):
+        subprocess.run(["git", "-C", tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+    git("init", "-q")
+    with pytest.raises(S.Refused, match="fetch origin"):
+        S.owners(tmp_path)
+    where = tmp_path / S.REGISTER
+    where.parent.mkdir(parents=True)
+
+    def governed(*entries):
+        where.write_text(json.dumps({"entries": entries}))
+        git("add", "-A")
+        git("commit", "-qm", "x")
+        git("update-ref", S.GOVERNANCE_REF, "HEAD")
+    mine = {"role": "OWNER_APPROVER", "status": "ACTIVE", "identity": "o"}
+    governed({**mine, "status": "REVOKED"}, {**mine, "role": "INDEPENDENT_VERIFIER"})
+    with pytest.raises(S.Refused, match="no owner with a key in use"):
+        S.owners(tmp_path)
+    governed(mine, {**mine, "role": "INDEPENDENT_VERIFIER"})
+    where.write_text(json.dumps({"entries": [{**mine, "identity": "of the checkout"}]}))
+    assert S.owners(tmp_path) == [mine]
 
 
 def test_a_dry_run_shows_every_step_and_changes_nothing():

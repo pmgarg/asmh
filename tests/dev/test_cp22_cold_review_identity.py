@@ -41,6 +41,7 @@ from tests.dev.test_cp22_execution_identity import (INJECTED, _env, _git, _make_
 ROOT = Path(__file__).resolve().parents[2]
 BENCH_P = "phase 1 benchmark arms A-F, batch 1 (kvm-bench-env.yml)"
 REFUSED = "no trustworthy execution identity"
+OWNER = "has no owner-signed review for bench-1"          # what a process with a trusted identity reaches next (V-VA-04)
 
 
 def _run(rt, args: list[str], *, python: Path | None = None, env: dict | None = None, isolated: bool = True,
@@ -182,7 +183,7 @@ def test_c1_02_reviewer_probe_an_untracked_module_stops_the_benchmark_gateway_an
 def test_c1_02_the_paid_benchmark_trial_refuses_before_its_artefacts_key_or_gateway(rt, tmp_path):
     """tools/bench_env.py trial, as kvm-bench-env.yml runs it, with an open benchmark reservation: an untracked input
     stops it at the identity check (before: it went on to the artefacts, the key and the paid gateway). On the
-    clean checkout the identity passes and the step stops only at the (fake) artefacts."""
+    clean checkout the identity passes and the step stops only at the owner's signature, which nobody made (V-VA-04)."""
     args = ["tools/bench_env.py", "trial", "--artefacts", str(rt.art), "--rootfs", str(rt.art / "rootfs.ext4"),
             "--out", str(tmp_path / "out"), "--net-slot", "1", "--budget-usd", "0.05",
             "--key-file", str(tmp_path / "no-key")]
@@ -194,7 +195,7 @@ def test_c1_02_the_paid_benchmark_trial_refuses_before_its_artefacts_key_or_gate
     (rt.checkout / INJECTED).unlink()
     ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
-    assert ok.returncode == 1 and REFUSED not in out and "is not the pinned artefact" in out, out[-3000:]
+    assert ok.returncode == 1 and REFUSED not in out and OWNER in out and not (tmp_path / "out").exists(), out[-3000:]
 
 
 def test_c1_02_the_key_check_refuses_before_it_reads_the_key(rt, tmp_path):
@@ -226,7 +227,7 @@ def test_c1_02_the_paid_pipeline_baseline_refuses_before_it_reads_a_key(rt, tmp_
     (rt.checkout / INJECTED).unlink()
     ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
-    assert ok.returncode != 0 and REFUSED not in out and ".config/asmh" in out, out[-3000:]     # the (absent) key
+    assert ok.returncode != 0 and REFUSED not in out and OWNER in out and ".config/asmh" not in out, out[-3000:]     # before the key
 
 
 # ================================================================== C1-03: loader variables and the producer

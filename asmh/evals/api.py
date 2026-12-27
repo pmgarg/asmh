@@ -2,7 +2,7 @@
 from asmh.evals.capabilities import FR_EV_10, Capability, CapabilityRegistry
 from asmh.evals.exit_report import (EvidenceRecord, EvidenceResolver, ExpectedObligations, check_exit_report,
                                     expected_obligations, metric_catalogue, phase_exit_decision, template)
-from asmh.evals.protocol import (ArmRecord, ProtocolReview, analyse, check_protocol, endpoint_table, load_protocol,
+from asmh.evals.protocol import (ArmRecord, ProtocolReview, analyse, check_protocol, endpoint_table, load_protocol, protocol_review_problems, review_problems,
                                  SliceQualification, pipeline_rates, protocol_digest, qualification_problems,
                                  run_authorised, total_tasks)
 from asmh.evals.admission import (AdmissionAuthority, AdmissionVerifier, ReviewAttestation, ReviewerCredential,
@@ -21,7 +21,7 @@ from asmh.evals.review_files import move_aside, refuse_aside, write_text_atomic
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 
-__all__ = ["DataAdmissionChannel", "move_aside", "refuse_aside", "write_text_atomic", "ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
+__all__ = ["protocol_review_problems", "review_problems", "DataAdmissionChannel", "move_aside", "refuse_aside", "write_text_atomic", "ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
            "total_tasks", "FR_EV_10", "Capability", "CapabilityRegistry", "EvidenceRecord", "EvidenceResolver",
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",

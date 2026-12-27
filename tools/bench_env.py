@@ -272,12 +272,12 @@ def require_replay_gate(reservation: str | None = None) -> dict:
         raise SystemExit(str(exc)) from None
 
 
-def require_owner_signatures(tool: str, reservation: str) -> dict:
+def require_owner_signatures(tool: str, reservation: str, *, budget_usd: float, model: str) -> dict:
     """V-VA-04 (owner decisions 4 and 21): a paid step runs only under the owner's own signatures of the evaluation protocol and of the data
-    it sends, both for exactly this reservation (tests/dev/owner_paid_tool.py). SystemExit otherwise: nothing is spent."""
+    it sends, both for exactly this run (tests/dev/owner_paid_tool.py). SystemExit otherwise: nothing is spent."""
     from tests.dev.owner_paid_tool import OwnerProtocolRefused, require_owner
     try:
-        return require_owner(tool, reservation)
+        return require_owner(tool, reservation, budget_usd=budget_usd, model=model)
     except OwnerProtocolRefused as exc:
         raise SystemExit(f"refused: {exc}; nothing was spent") from None
 
@@ -354,7 +354,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     require_paid_identity()                              # C1-02: before the artefacts, the key or the gateway
     require_replay_gate(reservation)                     # FEVALS-05 / CP23-06: the $0 replay passed for this commit,
     #                                                      run attempt, reservation and the current governance
-    require_owner_signatures("bench_env", reservation)
+    require_owner_signatures("bench_env", reservation, budget_usd=budget_usd, model=TRIAL_MODEL)
     out.mkdir(parents=True, exist_ok=True)
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
