@@ -36,7 +36,7 @@ from __future__ import annotations
 import copy
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.arch.api import (PROFILES, adaptation_problems, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
