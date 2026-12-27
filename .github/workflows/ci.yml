@@ -124,6 +124,18 @@ jobs:
         # closed without them (commands refused), so the arms tests need them on the CI host. Host setting only:
         # no product control changes, and paid routes still require qualified microVM isolation.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && unshare -rnm --fork --pid --mount-proc --kill-child true
+      - name: Docker without root rights, for the tests of the separate services (tools/setup_zones.md, section 1)
+        # V-P0-04: without these programs two of those tests are skipped, and a skip fails the shard. The last package is of the engine that the
+        # runner image has, from Docker's own source; its key is compared with the fingerprint Docker publishes.
+        run: |
+          set -eu
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+          gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | grep -qx 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'
+          sudo install -D -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
+          . /etc/os-release
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" | sudo tee /etc/apt/sources.list.d/docker.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends uidmap slirp4netns iproute2 iptables "docker-ce-rootless-extras=$(dpkg-query -W -f '${Version}' docker-ce)"
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
         run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)
