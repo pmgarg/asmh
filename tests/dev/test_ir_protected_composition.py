@@ -201,7 +201,7 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
             "security_boundaries": {"verdict": "PASS"}, "verifier_qualification": {"in_force": True}, "model_calls": 3,
             "data_admission": {"key": "GOVERNANCE", "problems": []}, "protocol_review": {"key": "GOVERNANCE"}}
     assert PC.evidence_problems(good) == []
-    free = {**good, "model_calls": 0, "verifier_qualification": {"in_force": False}, "protocol_review": {"key": "SYNTHETIC (free)"}}
+    free = {**good, "model_calls": 0, "verifier_qualification": {"in_force": False}}
     assert PC.evidence_problems(free) == []
     other = json.loads(json.dumps(good))
     other["evidence_signing"]["project_id"] = OPS
@@ -209,7 +209,8 @@ def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
                 {k: v for k, v in good.items() if k != "evidence_signing"}, {**good, "verifier_qualification": {"in_force": False}},
                 {**good, "verifier_qualification": {}}, {**good, "protocol_review": {"key": "SYNTHETIC"}},
                 {**good, "data_admission": {"key": "SYNTHETIC (made by the driver)", "problems": []}},
-                {**good, "data_admission": {"key": "GOVERNANCE", "problems": ["expired"]}}, {**free, "data_admission": {}}):
+                {**good, "data_admission": {"key": "GOVERNANCE", "problems": ["expired"]}}, {**free, "data_admission": {}},
+                {**free, "protocol_review": {"key": "SYNTHETIC (labelled free development run)"}}):
         assert len(PC.evidence_problems(bad)) == 1, bad
 
 
@@ -229,3 +230,13 @@ def test_a_whole_trial_is_signed_by_the_zone(tmp_path, custody, base_registry):
     finally:
         evidence.close()
         zone.close()
+
+
+def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
+    """Owner decisions 4 and 21: both before its trial opens or its data are used, as in a paid run (kvm_real_protected_e05.py, KVM only)."""
+    import inspect
+
+    from tests.dev import kvm_real_protected_e05 as E
+    text = inspect.getsource(E.test_one_protected_free_trial_in_microvms)
+    assert text.index("owner_signed_protocol(K.base_reservation(ledger_run))") < text.index("K.drive_trial(")
+    assert "protocol=protocol" in text and "data_protection_required=True" in text          # the second: owner_only admission

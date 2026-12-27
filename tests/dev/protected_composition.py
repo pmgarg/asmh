@@ -134,7 +134,7 @@ def signing_report(records: Sequence[Mapping[str, Any]], mode: str) -> dict:
 
 def evidence_problems(report: Mapping) -> list[str]:
     """Why the evidence of a finished protected trial is not accepted (empty: it may be): its signer, the shown limits, the
-    owner's own data admission (decision 21) and, for a paid one, the verifier's qualification (5) and the owner's protocol (4)."""
+    owner's own data admission (decision 21) and protocol (4) and, for a paid one, the verifier's qualification (5)."""
     out = []
     signing = report.get("evidence_signing") or {}
     keys = {(k["identity"], k["project_id"]) for k in signing.get("keys") or () if k.get("status") == "ACTIVE"}
@@ -145,8 +145,8 @@ def evidence_problems(report: Mapping) -> list[str]:
     admission = report.get("data_admission") or {}
     if admission.get("key") != "GOVERNANCE" or admission.get("problems") != []:
         out.append(f"the project's data were not admitted by an owner of the governance register ({admission.get('key')})")
-    if report.get("model_calls") and (report.get("protocol_review") or {}).get("key") != "GOVERNANCE":
-        out.append("a paid protected run without the owner's signed evaluation protocol")
+    if (report.get("protocol_review") or {}).get("key") != "GOVERNANCE":
+        out.append("a protected run without the owner's signed evaluation protocol")
     if report.get("model_calls") and not (report.get("verifier_qualification") or {}).get("in_force"):
         out.append("a paid protected run without a verifier qualification in force (FR-VR-19)")
     return out

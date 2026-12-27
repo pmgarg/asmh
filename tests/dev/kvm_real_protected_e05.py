@@ -104,6 +104,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                                               pi_image, monkeypatch):
     from asmh.evals.replay_gate import require_gate_pass
     from tests.dev.owner_policy import owner_signed_policy
+    from tests.dev.owner_protocol import owner_signed_protocol
     require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
@@ -111,6 +112,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
     owner_trust, owner_bundle, activation = owner_signed_policy()
+    protocol = owner_signed_protocol(K.base_reservation(ledger_run))     # owner decision 4: signed for exactly this run
     acceptance = acceptance_for(K.base_reservation(ledger_run))     # CP33-IR04: no recorded suite and file, no run
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
     K.require_product_vm(artefacts, rootfs)
@@ -131,7 +133,8 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                            plane=plane, carry_of=K._pi_carry,
                            process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
                            anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True,
-                           conductor_opts=CONDUCTOR_OPTS, acceptance=acceptance, prechecks=prechecks)
+                           conductor_opts=CONDUCTOR_OPTS, acceptance=acceptance, protocol=protocol,
+                           prechecks=prechecks)
     # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
     # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
     # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.
