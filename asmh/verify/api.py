@@ -220,9 +220,9 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
                                       unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
-                                      criterion_text_entry)
+                                      criterion_text_entry, unsaid_entries)
 
-__all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["unsaid_entries", "ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable",
             "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry"]
 

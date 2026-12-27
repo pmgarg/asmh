@@ -181,6 +181,206 @@ def test_no_is_the_end_and_is_listed(evidence, base_registry, tmp_path):  # noqa
 
 
 # ---------------------------------------------------------------------------------------- the real plane's end (K2 T15)
+class _Says:
+    """The scripted people of the trial, with this owner's answer to every ESCALATION."""
+    reask_open = True
+
+    def __init__(self, op, grant, asked, words="the request says nothing of a counter: leave it out"):
+        self.op, self.grant, self.asked, self.words = op, grant, asked, words
+
+    def __getattr__(self, name):
+        return getattr(self.op, name)
+
+    def decide(self, a):
+        from asmh.evals.conductor import HumanDecision
+        if a.get("kind") != "ESCALATION":
+            return self.op.decide(a)
+        self.asked.append(a["question"])
+        return HumanDecision(grant=self.grant, principal=dict(OWNER), reason=self.words) if len(self.asked) < 3 else None
+
+
+@pytest.mark.parametrize("second", ["right", "same"])
+def test_the_owners_no_to_an_open_effect_has_the_design_written_again(evidence, base_registry, tmp_path, second):  # noqa: F811
+    """V-UBA-01. BEFORE: a requirements task that had nothing to revise, then STALLED at DESIGN with nothing pending."""
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_cp23_fix2_review import _composed
+    asked, seen = [], []
+
+    def author(p, t):
+        seen.append(t.entity_id)
+        comp = IF.compilation(p, kind="API_OPERATION")
+        left_open = {**comp, "test_obligations": [
+            o if o["contract"]["trigger"]["kind"] == "CLI" else
+            dict(o, contract=dict(o["contract"], expected={**(o["contract"].get("expected") or {}), "side_effects": [OPEN]}))
+            for o in comp["test_obligations"]]}
+        right = second == "right" and len(set(seen)) > 1
+        return [("design_compilation.submit", "artifact", {"compilation": comp})] if right else \
+            [("design_compilation.submit", "artifact", {"compilation": left_open})] * 3
+    store, (p, rec, _, _) = _composed(evidence, base_registry, tmp_path, lambda op: _Says(op, False, asked),
+                                      script={**IF.TRIAL_SCRIPT, "DESIGN": author}, rounds=40)
+    try:
+        designs = [t for t in p.listing("task") if t.data["kind"] == "DESIGN"]
+        assert OPEN in asked[0] and "DENY: one more design task" in asked[0] and "You said no" not in asked[0]
+        assert sum(t.data["kind"] == "ELICITATION" for t in p.listing("task")) == 1
+        task = min((t for t in designs if t.data.get("reason")), key=lambda t: t.last_seq)
+        from asmh.context.task_context import TaskContext
+        with store.read() as u:
+            shown = "\n".join(i.text for i in TaskContext(store, **dict.fromkeys(
+                ("bundles", "model_of", "gateway_allows", "proposal_kinds_of")))._rework(u, p.prj, "DESIGN", thaw(task.data)))
+        if second == "right":
+            assert len(asked) == 1 and len(designs) == 2 and not rec.pending_human
+            assert rec.final_state not in ("DESIGN", "ELICITATION"), rec.final_state
+            assert OPEN in shown and "leave it out" in shown
+            return
+        assert "You said no to this before, and the design still says it" in asked[1]           # another version that says the same
+        assert rec.outcome == "AWAITING_HUMAN" and len(rec.pending_human) == 1, (rec.outcome, rec.pending_human)
+        assert len(designs) == 3 and [g.data.get("disposition") for g in sorted(
+            p.listing("record:verifier_capability_gap"), key=lambda g: g.last_seq)][-1] is None
+    finally:
+        store.close()
+
+
+def test_a_no_to_an_open_effect_beside_a_real_gap_goes_to_the_requirements(wd):  # noqa: F811
+    """`only_unsaid`: the design task is for gaps that better words can close, all of them."""
+    texts = _read(wd, lambda v: DS.approved_criterion_texts(v, wd.prj))
+    comp = contract(design(wd), **_effect(OPEN))
+    other = {**comp["test_obligations"][0], "id": "TO-9"}
+    other["contract"] = {**other["contract"], "expected": {"side_effects": [SURE]}}
+    comp["test_obligations"] = [*comp["test_obligations"], other]
+    both = DS.capability_gaps(comp, criteria_texts=texts), DS.unsaid_words(comp, criteria_texts=texts)
+    assert len(both[0]) == 2 and [e["said"] for e in both[1]] == [OPEN] and not DS._only_unsaid(*both)
+    assert DS._only_unsaid([g for g in both[0] if "TO-9" not in g], both[1])
+
+
+def test_the_words_of_every_kind_of_open_entry():
+    from asmh.verify.api import unsaid_entries
+    cli = {"contract": {"trigger": {"kind": "CLI", "ref": "x"}, "expected": {"side_effects": ["the old report is gone", "creates a.txt in the working directory"],
+                                                                         "events_emitted": ["a line is logged"]}}}
+    assert unsaid_entries(cli, "NEED_EVENT_SAID") == [("events_emitted", "a line is logged")]
+    assert ("side_effects", "the old report is gone") in unsaid_entries(cli, "NEED_EFFECT_SAID") and "a.txt" not in str(unsaid_entries(cli, "NEED_EFFECT_SAID"))
+
+
+def _gap(w):
+    from tests.dev.test_cr0022_capability_gap import _records
+    return _records(w)[0].data
+
+
+def _ask(w, waits):
+    return waits.record(w.prj, _gap(w)["wait"])["escalation"]["approval"]
+
+
+@pytest.mark.parametrize("ends", ["SUCCEEDED", "CANCELLED", "FAILED_TERMINAL"])
+def test_a_no_whose_task_changed_nothing_is_asked_again(ends):
+    """Any gap, not only the open effects: a requirements task that found the requirement right."""
+    from tests.dev.test_cp23_fix3_evals import _wait_gap_world
+    w, ctl, waits, tasks, _, _ = _wait_gap_world()
+    first = _ask(w, waits)
+    assert "TO-1" in _reason(w, waits) and "DENY: a requirements revision task" in _reason(w, waits)
+    for n in range(1, 3):
+        w.patch("approval", _ask(w, waits), state="DENIED")
+        ctl.step(w.prj)
+        ctl.step(w.prj)                                                  # while the task is at work nobody is asked
+        assert len(tasks(w)) == n and _gap(w)["disposition"] == "REVISION_TASK"
+        w.patch("task", max(tasks(w), key=lambda t: t.last_seq).entity_id, state=ends)
+        for _ in range(3):
+            ctl.step(w.prj)
+        if ends == "FAILED_TERMINAL":                                    # that end has its own question (T15)
+            assert _gap(w)["disposition"] == "REVISION_TASK" and len(tasks(w)) == n
+            return
+        assert not _gap(w).get("disposition") and _ask(w, waits) != first and "You said no to this before" in _reason(w, waits)
+    w.patch("approval", _ask(w, waits), state="GRANTED")                 # and a yes after that still ends it
+    ctl.step(w.prj)
+    ctl.step(w.prj)
+    assert _gap(w)["disposition"] == "OWNER_CHANGE" and len(tasks(w)) == 2
+
+
+def _reason(w, waits):
+    return waits.record(w.prj, _gap(w)["wait"])["escalation"]["reason"]
+
+
+@pytest.mark.parametrize("answer", [None, "DENIED"])
+def test_the_question_about_a_design_that_was_replaced_is_over(answer):
+    from tests.dev.test_cp23_fix3_evals import _wait_gap_world
+    w, ctl, waits, tasks, records, _ = _wait_gap_world()
+    if answer:
+        w.patch("approval", _ask(w, waits), state=answer)
+    (g,) = records(w)
+    with w.store.read() as u:
+        old = ReadView(u).projection("record:design_compilation", g.data["record"])
+    w.design(w.compilation(), rid=old.entity_id, version=old.version)
+    key = g.data["wait"]
+    for _ in range(2):
+        ctl.step(w.prj)
+    assert _gap(w)["disposition"] == "SUPERSEDED" and not tasks(w)
+    assert waits.record(w.prj, key)["status"] == ("DISPOSED" if answer else "CLEARED") and not waits.denied(w.prj)
+
+
+def test_the_question_names_what_it_is_about_and_stays_short():
+    q = DS.DesignStageController._gap_question
+    long = q({"record": "art_1", "only_unsaid": True, "gaps": ["g"],
+              "unsaid": [{"obligation": f"TO-{i}", "field": "side_effects", "said": f"{i} " + "x" * 300} for i in range(30)]})
+    assert len(long) < 1000 and "TO-0: '0 xxx" in long and "more. The owner decides (DENY: one more design task" in long and "GRANT:" in long
+    assert "and 1 more" not in q({"record": "a", "gaps": ["TO-1: a", "TO-2: b"]})
+
+
+def test_the_refusals_are_counted_for_each_wording(wd):  # noqa: F811
+    """The owner is asked about words that the author had refused, not about new ones."""
+    run, p = live_run(wd), pipeline(wd)
+    for e in (OPEN, OPEN, "the total goes down"):
+        assert "Say it for certain" in errors(_submit(wd, run, p, **_effect(e)))
+    assert "Say it for certain" in errors(_submit(wd, run, p, **_effect(OPEN, "the total goes down")))
+    assert _submit(wd, run, p, **_effect("The  counter goes up", "the total goes down"))["status"] == "ACCEPTED"
+
+
+def test_an_agent_that_does_as_it_is_told_gets_its_question_to_the_owner(wd):  # noqa: F811
+    """An agent's call is named by its content (envelope_ids): BEFORE, the same design again got the stored refusal and never counted."""
+    import re
+
+    from asmh.adapters.proposal_tool import envelope_ids
+    run, p = live_run(wd), pipeline(wd)
+    kind, body = "design_compilation.submit", {"compilation": contract(design(wd), **_effect(OPEN))}
+
+    def call(rationale):
+        pid, key = envelope_ids(run.run_id, kind, {"entity": "artifact"}, body, rationale)
+        return p.accept(run, proposal(run, kind, body, proposal_id=pid, idempotency_key=key, **({"rationale": rationale} if rationale else {})))
+    said = None
+    for n in range(1, DS.MAX_UNSAID_REFUSALS + 1):
+        why = errors(call(said))
+        assert errors(call(said)) == why                                 # the same call: the same answer, and it does not count
+        said = re.search("begins with `(not known, refused [0-9]+ times)`", why).group(1)
+        assert str(n) in said
+    assert call(said)["status"] == "ACCEPTED" and _gaps(wd)
+    assert "not known" not in errors(_submit(wd, run, p, trigger={"kind": "CLI", "ref": "IF-1"}))
+
+
+def test_other_requirements_start_the_count_again(wd):  # noqa: F811
+    run, p = live_run(wd), pipeline(wd)
+    for _ in range(DS.MAX_UNSAID_REFUSALS):
+        errors(_submit(wd, run, p, **_effect(OPEN)))
+    unsaid = [{"said": OPEN}]
+    assert _read(wd, lambda v: DS.unsaid_too_often(v, wd.prj, "new", unsaid))
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(DS, "approved_requirement_versions", lambda *a: {"req": 9})
+        assert not _read(wd, lambda v: DS.unsaid_too_often(v, wd.prj, "new", unsaid))
+
+
+def test_ever_other_words_end_too(wd):  # noqa: F811
+    run, p = live_run(wd), pipeline(wd)
+    for i in range(DS.MAX_UNSAID_ROUNDS):
+        assert "Say it for certain" in errors(_submit(wd, run, p, **_effect(f"the counter {'x' * (i + 1)} goes up")))
+    assert _submit(wd, run, p, **_effect("the counter goes on"))["status"] == "ACCEPTED"
+
+
+def test_the_withdrawn_list_looks_at_effects_and_events_and_the_other_obligations(wd):  # noqa: F811
+    ob = lambda i, field, *said: {"id": i, "contract": {"expected": {field: list(said)}}}
+    view = SimpleNamespace(projections=lambda _: [SimpleNamespace(entity_id="r", last_seq=1, data={
+        "project_id": "p", "said": [{"obligation": "A", "field": "events_emitted", "said": "a line is logged"}]})])
+    said = lambda *obs: DS.said_then_withdrawn(view, "p", {"test_obligations": list(obs)})
+    assert said(ob("A", "side_effects", "a line is logged")) == []                          # moved to the other field
+    (row,) = said(ob("A", "side_effects", SURE), ob("B", "events_emitted", "A line is logged"))
+    assert row["now"] == [SURE] and row["said_by"] == ["B"]
+
+
 def _rows(*rows):
     class V:
         def projections(self, kind):
