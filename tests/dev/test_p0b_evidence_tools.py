@@ -109,3 +109,13 @@ def test_a_run_that_died_records_no_earlier_report(repo, tmp_path):
     dead.write_text("#!/bin/sh\nexit 137\n")
     dead.chmod(0o755)
     assert RE.run_local(["tests/dev/test_a.py::test_x"], repo, python=str(dead), failed=failed) == [] and "137" in failed[0]
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-05
+@pytest.mark.parametrize("paths, refused", [(("good.json",), False), (("good.json", "bad.json"), True), (("bad.json",), True), ((), True)])
+def test_every_measured_artefact_has_to_be_right(monkeypatch, paths, refused):
+    monkeypatch.setattr(RC, "_measured_problem", lambda art, results, root: None if art["path"] == "good.json" else f"{art['path']} was altered")
+    at = {"id": "AT-X", "nodes": [], "evidence_kind": "ANALYSIS", "required_level": "COMPONENT", "builder_verdict": "PROVES", "code_paths": ["x"],
+          "artefacts": [{"kind": "MEASURED_DATA", "path": p} for p in paths]}
+    reasons = [r for r in RC._assess_at(at, {}, {}, False, root=ROOT, composition_roots=[])[1] if "measured data artefact" in r]
+    assert bool(reasons) is refused and ("bad.json" in paths) == any("bad.json was altered" in r for r in reasons)

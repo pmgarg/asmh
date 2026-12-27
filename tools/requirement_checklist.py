@@ -558,7 +558,7 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
         measured = [x for x in a.get("artefacts") or [] if isinstance(x, dict) and x.get("kind") == "MEASURED_DATA"]
         measured = [dict(x) for x in measured]
         probs = [_measured_problem(x, results, root) for x in measured]
-        if not measured or all(probs):
+        if not measured or any(probs):                    # P0B-05: an altered file blocks beside a good one
             ok[BUILDER_TOP] = False
             reasons.append(f"{aid}: an Analysis AT needs a measured data artefact (kind MEASURED_DATA) produced by a "
                            "CI/KVM step of the candidate and digest-bound; a unit test of the calculation is not the "
