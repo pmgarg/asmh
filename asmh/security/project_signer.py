@@ -97,6 +97,7 @@ class ProjectKeyring:
         os.chmod(self.dir, 0o700)
         self.register_path = self.dir / "keyring.json"
         self.retired_path = self.dir / "retired-projects.json"
+        self.published_to = self.dir / "published-to"          # names the public copy of the register, for users who cannot open this one
 
     def retired(self, project: str) -> bool:
         """True once the project was retired: no key is ever made or used for it again."""
@@ -113,6 +114,22 @@ class ProjectKeyring:
                 tmp = self.register_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(entries, indent=1, sort_keys=True))
                 tmp.replace(self.register_path)
+                self._publish()
+
+    def publish(self, path: Path) -> None:
+        """From now on `path` is a copy of the register that every user can read, renewed with every change, also by the operator's
+        commands (`rotate`, `revoke-key`)."""
+        self.published_to.write_text(str(path))
+        with self._locked():
+            self._publish()
+
+    def _publish(self) -> None:
+        if self.published_to.exists():
+            to = Path(self.published_to.read_text())
+            tmp = to.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.records(), indent=1, sort_keys=True))
+            os.chmod(tmp, 0o644)
+            tmp.replace(to)
 
     def records(self) -> list[dict[str, Any]]:
         """The public key register (every version, with its status) for verifiers."""
@@ -303,18 +320,22 @@ class RemoteSigner:
     URIs) for `project_id`, with that project's key. `sign(identity, ...)` refuses an identity other than the
     certificate's: the signer decides from the certificate, and this check only fails early."""
 
-    def __init__(self, address: tuple[str, int], *, client_dir: Path, server_name: str, identity: str,
-                 project_id: str, register: Callable[[], list[dict[str, Any]]] | None = None):
-        self.address, self.dir, self.server_name = tuple(address), Path(client_dir), server_name
+    def __init__(self, address: tuple[str, int], *, client_dir: Path | None = None, server_name: str, identity: str,
+                 project_id: str, register: Callable[[], list[dict[str, Any]]] | None = None, credential: Any = None):
+        """The client certificate from the files of `client_dir`, or a session's `credential` (asmh.security.zones.Credential)."""
+        if (client_dir is None) == (credential is None):
+            raise ValidationError("a client signs with the certificate of a directory or of a session")
+        files = {} if client_dir is None else {k: Path(client_dir) / f for k, f in (("ca_pem", "ca.pem"), ("cert", "cert.pem"), ("key", "key.pem"))}
+        self._tls = files or {"context": credential.context}
+        self.address, self.server_name = tuple(address), server_name
         self.identity, self.project_id, self._register = identity, _check_project(project_id), register
 
     def sign(self, identity: str, payload: bytes, payload_type: str) -> dict[str, Any]:
         if identity != self.identity:
             raise PolicyDenied(f"this client signs as {self.identity}, not {identity}")
         from asmh.security.signer_server import sign_via_mtls
-        return sign_via_mtls(self.address, payload, payload_type, ca_pem=self.dir / "ca.pem",
-                             cert=self.dir / "cert.pem", key=self.dir / "key.pem", server_name=self.server_name,
-                             extra={"project_id": self.project_id})
+        return sign_via_mtls(self.address, payload, payload_type, server_name=self.server_name, extra={"project_id": self.project_id},
+                             **self._tls)
 
     def public_keys(self) -> list[dict[str, Any]]:
         if self._register is None:

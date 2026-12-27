@@ -96,7 +96,8 @@ systemctl --user status asmh-data-protection.service     # failed = a store was 
 Hourly is only how often it looks. A backup is still made once a day and the restore drill once a month.
 The job `data_lifecycle` deletes what is past its retention period: the content, its key in the KMS file, and that key in every KMS
 copy at the custodian. A legal hold keeps it. Each deletion ends with a signed proof, so it needs the signing service of the
-lifecycle manager (`--signer DIR`). Without it the job fails when something is due, and nothing is deleted.
+lifecycle manager: the signer service of `tools/setup_zones.md`, which the job finds by itself when it runs the same code
+(`--signer DIR` names another one). Without it the job fails when something is due, and nothing is deleted.
 An older backup that is restored afterwards does not open the deleted content.
 
 ## Restore after a loss

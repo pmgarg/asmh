@@ -36,16 +36,38 @@ from asmh.evals.deployment import DATA_PROTECTION_ENV  # noqa: E402
 from asmh.evals.trial_resume import DEFAULT_STATE_ROOT, STATE_ROOT_ENV  # noqa: E402
 
 
-def _signer(client: str | None):
+def _signer(client: str | None, config: str | None = None):
     """The deployed signing service of the lifecycle manager: DIR holds ca.pem, cert.pem, key.pem and signer.json
-    ({"address": [host, port], "server_name": ..., "project_id": ...})."""
+    ({"address": [host, port], "server_name": ..., "project_id": ...}). Without DIR: a session with this host's signer service
+    (tools/setup_zones.md) for the operations project, for as long as this job runs. None, and said: no signer, so nothing is deleted."""
     if client is None:
-        return None
+        from asmh.security import zones
+        return _service(zones, config) if zones.DEPLOYMENT.exists() else None
     from asmh.security.api import LIFECYCLE
     from asmh.security.project_signer import RemoteSigner
     doc = json.loads((Path(client) / "signer.json").read_text())
     return RemoteSigner(tuple(doc["address"]), client_dir=Path(client), server_name=doc["server_name"], identity=LIFECYCLE,
                         project_id=doc["project_id"])
+
+
+def _service(zones, config: str | None):
+    from asmh.evals import deployment as D
+    from asmh.security.api import LIFECYCLE
+    from asmh.security.project_signer import RemoteSigner
+    doc, problems = D.data_protection_config_problems(config, checkout=ROOT)
+    if problems:
+        return None                                              # the job itself refuses this file, with the reasons
+    try:
+        project = doc[D.OPERATIONS_PROJECT]
+        session = zones.ServiceSession("signer", {"project": None, "operations": project}, doc=zones.deployment(zones.DEPLOYMENT))
+    except AsmhError as e:
+        print(f"PROBLEM: no signature for a deletion proof: {e}", file=sys.stderr)
+        return None
+    a, mine = session.answer, session.answer["clients"][LIFECYCLE]
+    signer = RemoteSigner(tuple(a["address"]), credential=zones.Credential(a["ca_pem"], mine["cert"], mine["key"]),
+                          server_name=a["server_name"], identity=LIFECYCLE, project_id=project)
+    signer.session = session                                     # open as long as the client is in use
+    return signer
 
 
 def _passphrase(new: bool) -> str:
@@ -76,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            out = SM.maintain(a.state_root, a.config, signer=_signer(a.signer), owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
+            out = SM.maintain(a.state_root, a.config, signer=_signer(a.signer, a.config),
+                              owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
             bad = SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []

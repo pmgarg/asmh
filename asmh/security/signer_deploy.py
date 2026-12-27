@@ -4,6 +4,7 @@ services.signer and services.kms).
 
   python -m asmh.security.signer_deploy serve --state DIR --trust-policy FILE [--host 127.0.0.1] [--port 0]
          [--peer UID=IDENTITY@PROJECT[,PROJECT] ...] [--client IDENTITY@PROJECT[,PROJECT] ...] [--until-stdin-closes]
+  python -m asmh.security.signer_deploy sessions [--deployment /etc/asmh/zones.json] --trust-policy FILE
   python -m asmh.security.signer_deploy rotate --state DIR --project P --identity I
   python -m asmh.security.signer_deploy revoke-key --state DIR --project P --identity I --version N --reason TEXT
   python -m asmh.security.signer_deploy retire-project --state DIR --project P
@@ -30,6 +31,9 @@ One long-running process is the signer zone:
   is logged to `--state/signature-log.jsonl`. With `--until-stdin-closes` it also ends when its standard input closes: a
   service that starts the zone for itself holds the other end, so the zone never outlives it, not even when it is killed.
 
+`sessions` is the zone as a system service of its own user (:class:`SignerSessions`; asmh/security/zones.py): no client certificate is
+written to a file; the one permitted user opens a session per trial and gets certificates that count while it is open.
+
 Never in this process: an owner, security-approver, QA or reviewer key (those are human keys held by people). Only the
 service identities of trust-zones.yaml `services.signer.accepts_identities` have keys here.
 """
@@ -46,14 +50,15 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import Unavailable, ValidationError
-from asmh.security.privacy import Kms
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.security.privacy import LIFECYCLE, Kms
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, parse_scope,
                                           project_principal, retire_project_keys)
 from asmh.security.signer import accepted_identities
 from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
 
 
+CONTROLLER = "asmh-verification-controller"
 CLIENT_FORMAT = "asmh-signer-client/1"   # clients/<identity>/client.json: what the service host needs besides the cert
 
 
@@ -139,6 +144,93 @@ class SignerDeployment:
         self.unix.close()
 
 
+class SignerSessions:
+    """The signer zone for sessions of one permitted user. A session is for the operations project (the lifecycle manager's records)
+    and, for a trial, one project (the verification controller's evidence), which no second session holds at the same time. Every
+    signature is logged with its project; a session's `status` gives the project's signatures per key since its first one, so the
+    trial sees signatures it did not ask for."""
+
+    def __init__(self, state: Path, trust_policy: Mapping[str, Any], *, uid: int, socket_path: Path, register: Path,
+                 extra_code: Mapping[str, Path] | None = None, host: str = "127.0.0.1"):
+        from asmh.security.zones import SessionDesk, own_state
+        self.state, self.register, self.host, self._extra = own_state(state), Path(register), host, dict(extra_code or {})
+        self.keyring = keyring(self.state)
+        self.keyring.publish(self.register)
+        self._lock, self._held, self._live, self._log_path = threading.Lock(), set(), set(), self.state / "signature-log.jsonl"
+        self._signed: dict[str, dict[str, int]] = {}
+        if self._log_path.exists():
+            for line in self._log_path.read_text(encoding="utf-8").splitlines():
+                self._count(json.loads(line))
+        service = ProjectSigningService(self.keyring, trust_policy=trust_policy, on_log=self._log)
+        self.ca = SignerCa(_private_dir(self.state / "ca"))
+        cert, key = self.ca.issue("signer-server", server_host=host)
+        self.tls = SignerTlsServer(service, host, 0, ca_pem=self.ca.ca_pem, cert=cert, key=key, live=self._live.__contains__)
+        self.desk = SessionDesk(socket_path, uid=uid, open_=self._open)
+
+    def _count(self, entry: Mapping[str, Any]) -> None:
+        if entry["result"] == "SIGNED":
+            mine = self._signed.setdefault(entry["project_id"], {})
+            who = f"{entry['requester']}@{entry['keyid']}"
+            mine[who] = mine.get(who, 0) + 1
+
+    def _log(self, entry: Any) -> None:
+        doc = asdict(entry)
+        with self._lock:
+            with open(self._log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(doc, sort_keys=True, default=str) + "\n")
+            self._count(doc)
+
+    def _open(self, request: dict, pid: int) -> tuple[dict, Any, Any]:
+        from asmh.security.zones import code_facts
+        project, operations = request.get("project"), request.get("operations")
+        if set(request) != {"project", "operations"} or project == operations:
+            raise ValidationError("a session names its project (or none) and the operations project")
+        scopes = [(LIFECYCLE, operations)] + ([(CONTROLLER, project)] if project is not None else [])
+        for who, pid_ in scopes:
+            project_principal(who, [pid_])
+        with self._lock:
+            if project in self._held:
+                raise PolicyDenied(f"another session signs for {project} now")
+            self._held.add(project) if project is not None else None
+        prints: set[str] = set()
+
+        def end() -> None:
+            with self._lock:
+                self._live.difference_update(prints)
+                self._held.discard(project)
+        try:
+            clients = {}
+            for who, pid_ in scopes:
+                self.keyring.ensure(pid_, who)                       # refused after a revocation or a retirement (CP17-04)
+                clients[who], mark = self.ca.credential(f"session-{pid}-{os.urandom(6).hex()}", identity=who, projects=[pid_])
+                prints.add(mark)
+            with self._lock:
+                self._live |= prints
+        except BaseException:
+            end()
+            raise
+
+        def status() -> dict:
+            with self._lock:
+                return {"signed": dict(self._signed.get(project) or {})}
+        return {"address": list(self.tls.address), "server_name": self.host, "ca_pem": self.ca.ca_pem.read_text("ascii"), "clients": clients,
+                "register": str(self.register), "code": code_facts(self._extra), **status()}, status, end
+
+    def close(self) -> None:
+        self.desk.close()
+        self.tls.close()
+
+
+def _serve_until_stopped(service: Any) -> int:
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    print(json.dumps({"ready": type(service).__name__, "pid": os.getpid()}), flush=True)
+    stop.wait()
+    service.close()
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="ASMH signer zone (project keys in the KMS, mTLS and Unix-socket endpoints)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -150,6 +242,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--peer", action="append", default=[], help="UID=IDENTITY@PROJECT[,PROJECT] for the Unix socket")
     s.add_argument("--client", action="append", default=[], help="IDENTITY@PROJECT[,PROJECT]: an mTLS client cert")
     s.add_argument("--until-stdin-closes", action="store_true", help="end when standard input closes (the starter ended)")
+    n = sub.add_parser("sessions")
+    n.add_argument("--deployment", type=Path, default=None)
+    n.add_argument("--trust-policy", type=Path, required=True)
     r = sub.add_parser("rotate")
     r.add_argument("--state", type=Path, required=True)
     r.add_argument("--project", required=True)
@@ -164,6 +259,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     t.add_argument("--state", type=Path, required=True)
     t.add_argument("--project", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "sessions":
+        from asmh.security import zones
+        doc = zones.deployment(a.deployment or zones.DEPLOYMENT)
+        mine, policy = doc["signer"], a.trust_policy.resolve()
+        return _serve_until_stopped(SignerSessions(
+            Path(mine["state"]), json.loads(policy.read_text()), uid=doc["runner_uid"], socket_path=Path(mine["socket"]),
+            register=Path(mine["register"]), extra_code={policy.relative_to(zones.SOURCE).as_posix(): policy}))
     if a.cmd == "rotate":
         print(json.dumps(keyring(a.state).rotate(a.project, a.identity), sort_keys=True))
         return 0

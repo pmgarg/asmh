@@ -19,6 +19,7 @@ trust-zones.yaml services.signer / services.kms).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -265,15 +266,16 @@ PROJECT_SAN_PREFIX = "urn:asmh:project:"
 class SignerCa:
     """The signer zone's private certificate authority for its mTLS endpoint (NFR-SE-08, FR-RL-05): it issues the
     signer's server certificate and one client certificate per accepted signing identity, naming the identity only in
-    a SAN URI `spiffe://asmh/<identity>`. Its key never leaves the signer zone."""
+    a SAN URI `spiffe://asmh/<identity>`. Its key never leaves the signer zone. The broker's service has a CA of its own for the identities
+    the broker accepts (`clients`; asmh/security/broker_zone.py)."""
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, clients: Iterable[str] | None = None):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
         import datetime as dt
-        self.dir = Path(directory)
+        self.dir, self.clients = Path(directory), accepted_identities() if clients is None else frozenset(clients)
         self.dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self._x509, self._hashes, self._ser, self._ec, self._oid, self._dt = x509, hashes, serialization, ec, NameOID, dt
@@ -291,7 +293,7 @@ class SignerCa:
     def issue(self, name: str, *, server_host: str | None = None, identity: str | None = None,
               projects: Iterable[str] = ()) -> tuple[Path, Path]:
         x509, ser, dt = self._x509, self._ser, self._dt
-        if identity is not None and identity not in accepted_identities():
+        if identity is not None and identity not in self.clients:
             raise PolicyDenied(f"the signer CA issues client certificates only to signing identities, not {identity!r}")
         projects = sorted(set(projects))
         if projects and identity is None:
@@ -326,6 +328,21 @@ class SignerCa:
         os.chmod(kp, 0o600)
         return cp, kp
 
+    def credential(self, name: str, *, identity: str, projects: Iterable[str] = ()) -> tuple[dict[str, str], str]:
+        """A client certificate for one session, as text, and its fingerprint; nothing of its key stays here."""
+        cp, kp = self.issue(name, identity=identity, projects=projects)
+        try:
+            cert, key = cp.read_text("ascii"), kp.read_text("ascii")
+        finally:
+            cp.unlink()
+            kp.unlink()
+        return {"cert": cert, "key": key}, fingerprint(self._x509.load_pem_x509_certificate(cert.encode()).public_bytes(
+            self._ser.Encoding.DER))
+
+
+def fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
+
 
 def _peer_uris(tls_sock: Any) -> list[str]:
     from cryptography import x509
@@ -358,9 +375,10 @@ class SignerTlsServer(_Endpoint):
     request can name or change the identity, and the signing service refuses identities it does not accept."""
 
     def __init__(self, service: SigningService, host: str, port: int, *, ca_pem: Path, cert: Path, key: Path,
-                 on_request: Callable[[str | None], None] | None = None):
+                 on_request: Callable[[str | None], None] | None = None, live: Callable[[str], bool] | None = None):
+        """`live`: whether the certificate with this fingerprint still counts (its session is open); without it every one of the CA does."""
         import ssl
-        self.service, self._on_request = service, on_request
+        self.service, self._on_request, self._live = service, on_request, live
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.verify_mode = ssl.CERT_REQUIRED
@@ -387,6 +405,8 @@ class SignerTlsServer(_Endpoint):
             self._on_request(who)
         if who is None:
             raise PolicyDenied("client certificate names no single signing identity")
+        if self._live is not None and not self._live(fingerprint(conn.getpeercert(binary_form=True))):
+            raise PolicyDenied("the session of this client certificate has ended")
         if scoped:
             from asmh.security.project_signer import Principal
             principal = Principal(who, _peer_projects(conn))
@@ -396,15 +416,18 @@ class SignerTlsServer(_Endpoint):
             return {"envelope": self.service.sign(who, payload, ptype)}
 
 
-def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *, ca_pem: Path, cert: Path,
-                  key: Path, server_name: str, extra: Mapping[str, Any] | None = None,
-                  timeout: float = 30.0) -> dict[str, Any]:
-    """Client: TLS 1.3 with the caller's certificate, verifying the signer's certificate against the signer CA."""
+def sign_via_mtls(address: tuple[str, int], payload: bytes, payload_type: str, *, ca_pem: Path | None = None, cert: Path | None = None,
+                  key: Path | None = None, server_name: str, extra: Mapping[str, Any] | None = None,
+                  timeout: float = 30.0, context: Any = None) -> dict[str, Any]:
+    """Client: TLS 1.3 with the caller's certificate, verifying the signer's certificate against the signer CA; from files, or with a
+    session's `context` (asmh.security.zones.Credential)."""
     import ssl
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    ctx.load_verify_locations(cafile=str(ca_pem))
-    ctx.load_cert_chain(str(cert), str(key))
+    ctx = context
+    if ctx is None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_verify_locations(cafile=str(ca_pem))
+        ctx.load_cert_chain(str(cert), str(key))
     with socket.create_connection(address, timeout=timeout) as raw, \
             ctx.wrap_socket(raw, server_hostname=server_name) as s:
         s.sendall(json.dumps({"payload_type": payload_type, "payload_b64": base64.b64encode(payload).decode(),

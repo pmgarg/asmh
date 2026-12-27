@@ -3202,7 +3202,7 @@ class PiRuntime:
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
         else:
             gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
-                                             transports={},
+                                             transports=dict(rm.get("transports") or {}),
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
                                              ledger_path=rm.get("ledger_path"),
                                              reservation_purpose=rm.get("reservation_purpose"),

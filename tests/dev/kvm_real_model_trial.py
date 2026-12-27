@@ -144,15 +144,20 @@ def _watch_inflight(gw) -> None:
     gw._asmh_inflight_watch = True
 
 
-def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, limits_budget: float | None = None) -> dict:
+def model_prices() -> dict:
+    from asmh.security.gateway import Price
+    return {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]} if MODEL_ID in CACHE_READ else {}))}
+
+
+def _real_model(budget: float, ledger_run: str, key_file: Path | None, calls: list, limits_budget: float | None = None) -> dict:
     """`budget`: this process's gateway cap. `limits_budget` (CP20-05): the ORIGINAL trial budget the project's and
-    tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch."""
+    tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch.
+    `key_file` None: this process has no provider key; the calls go through the broker service, which has it (NFR-SE-03)."""
     from asmh.security.api import Budget
-    from asmh.security.gateway import GatewayConfig, Price
+    from asmh.security.gateway import GatewayConfig
     from asmh.security.model_routes import ModelRoute
-    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
-                                                                    if MODEL_ID in CACHE_READ else {}))}, budget,
-                                                  lambda: key_file.read_text().strip(), max_output_tokens=MAX_ANSWER_TOKENS),
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", model_prices(), budget,
+                                                  lambda: key_file.read_text().strip() if key_file else "", max_output_tokens=MAX_ANSWER_TOKENS),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     # cold review cp21 P1-1: the AUTHORITATIVE ledger is the protected governance ref's copy the workflow fetched to the
     # runner (ASMH_MODEL_LEDGER), never the dispatched checkout's file; the gateway re-reads it before every paid call
@@ -173,7 +178,13 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
     # cold review 2 N2-02: ONE gateway Budget for this whole generation (this process), capped at its allowance
     # (`budget`; the dispatch budget on a first generation) and shared by every agent run's gateway, so the runs
     # together never spend more than the allowance the continuation reservation covers
-    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "process_budget": Budget(budget),
+    broker = None
+    if key_file is None:
+        from tests.dev.protected_composition import Broker
+        broker = Broker(reservation=base_reservation(ledger_run), budget_usd=budget if limits_budget is None else limits_budget,
+                        prices=route.gateway.prices)
+    return {"broker": broker, "transports": {route.name: broker.transport} if broker else {}, "route": route, "ledger": ledger,
+            "ledger_run": ledger_run, "tap": tap, "process_budget": Budget(budget),
             "ledger_path": Path(ledger_path), "reservation_purpose": RESERVATION_TRIAL,
             "budget_usd": budget if limits_budget is None else limits_budget,
             "model_id": MODEL_ID,
@@ -186,7 +197,8 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
     the accounting refused. Same gateway, reservation and process budget as the runs; a streamed tool call, as they make. An answer
     that does not settle stops the generation here, with the reason (what the pinned protocol does not know)."""
     from asmh.security.api import RoutedGateway, RunRequirements
-    g = RoutedGateway(rm["ledger_run"], RunRequirements(frozenset({"SOURCE_CODE"})), (rm["route"],), rm["ledger"], dict(transports or {}),
+    g = RoutedGateway(rm["ledger_run"], RunRequirements(frozenset({"SOURCE_CODE"})), (rm["route"],), rm["ledger"],
+                      dict(rm.get("transports") or {} if transports is None else transports),
                       ledger_path=rm["ledger_path"], reservation_purpose=rm["reservation_purpose"])
     g.gateway.budget = rm["process_budget"]
     calls.append(g)                                     # its spend is in the report like every other call's
@@ -890,8 +902,11 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
-    key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
-    assert key_file.is_file(), "the model key lives only on the self-hosted runner"
+    from tests.dev import protected_composition as PC
+    # where the broker service is set up, and for a protected trial always, the provider's key is the broker's alone
+    key_file = None if acceptance is not None or PC.zones_deployed() else \
+        Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
+    assert key_file is None or key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     _governance_register()      # N3-04: no governance reviewer register, no trial (refused before the trial opens)
     # CP32 final closure, "Policy activation": paid use only under the OWNER-SIGNED base bundle, verified against the
@@ -906,9 +921,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     prechecks = None
     if acceptance is not None:          # E07 (owner decisions 5 and 12, 2026-12-27), before the trial opens or anything is spent
         from asmh.verify.api import verification_executor
-        from tests.dev import protected_composition as PC
         PC.require_qualified_verifier(verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=True))
-        prechecks = {"security_boundaries": PC.demonstrate_boundaries()}
+        prechecks = PC.protected_prechecks(reservation=base_reservation(ledger_run), budget_usd=budget, prices=model_prices())
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
@@ -1129,7 +1143,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     resume = res is not None
     gateways: list = []
     composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
-    evidence = port = p = op = agents = channel = qa = admission = zone = project = None
+    evidence = port = p = op = agents = channel = qa = admission = zone = broker = project = None
     kept_carry_of = carry_of
 
     def carry_of(plane, agents):
@@ -1169,8 +1183,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         from tests.dev import protected_composition as PC
         if acceptance is not None:
             project = meta["project_id"] or new_id("prj")
-            custody, operations = PC.zone_state(state.name)
-            zone = PC.SignerZone(custody, project=project, operations=operations)
+            zone = PC.SignerZone(project=project, operations=PC.operations_project(),
+                                 signed_before=int((meta.get("carried") or {}).get("signatures") or 0))
             producer, verifier, report["evidence_signing"] = zone.producer, zone.verifier, zone.report()
         else:
             report["evidence_signing"] = PC.signing_report(producer.signer.public_keys(), PC.TEST_KEYS)
@@ -1178,6 +1192,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         port = source_review(report)
         channel = requirement_review(report, state)
         agent_side = plane(allowance, trial_budget, gateways)
+        broker = (agent_side.get("real_model") or {}).get("broker")
         admission = _data_admission(report, state, channel, owner_only=paid(agent_side) or data_protection_required, acceptance=acceptance)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost
@@ -1266,6 +1281,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 if p is not None and getattr(kept_store, "content_cipher", None) is None:
                     _content_archive(report, p, anchor, settle_s=0.0 if stop.signals else 120.0)
         finally:
+            _zones_report(report, zone)
             _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
                             carry_of=carry_of, port=port, anchor=anchor if witnessed else None)
             if p is not None:
@@ -1285,7 +1301,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                state)
                 except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
                     report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-            for closing in (evidence, store, zone):
+            _zones_report(report, zone, broker)
+            for closing in (evidence, store, zone, broker):
                 if closing is not None:
                     try:
                         closing.close()
@@ -1293,6 +1310,18 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                         pass
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def _zones_report(report: dict, zone, broker=None) -> None:
+    """What signer and broker say of this generation, by their own counts. Asked before the state for a resume is kept and again when
+    everything is over: a signature in between would be missing from what the next generation counts from."""
+    for key, ask in (("evidence_signing", zone and zone.report),
+                     ("broker", broker and (lambda: broker.report(float(report.get("charged_usd") or 0.0))))):
+        if ask:
+            try:
+                report[key] = ask()
+            except Exception as exc:  # noqa: BLE001 - reported: evidence without this answer is not accepted
+                report[key] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
 
 def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy_digest: str | None = None, protocol=None,
@@ -1577,7 +1606,8 @@ def _end_generation(report: dict, *, state: Path, reservation: str, store, p, ag
                 report["store_spend"] = f"NOT READ: {str(exc)[:300]}"
         carried = {"source_review_dir": str(port.review_dir)} if port is not None and \
             getattr(port, "review_dir", None) is not None else None
-        carried = {**(carried or {}), "provider": provider_total(report, report.get("earlier_generations"))}
+        carried = {**(carried or {}), "signatures": ((report.get("evidence_signing") or {}).get("signatures") or {}).get("total"),
+                   "provider": provider_total(report, report.get("earlier_generations"))}
         fin = TR.finalize(state, reservation=reservation, outcome=report.get("outcome"),
                           charged_usd=float(report.get("charged_upper_usd") or 0.0), project_id=project,
                           carry_bytes=None if carry is None else pickle.dumps(carry), carried=carried,
