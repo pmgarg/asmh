@@ -158,17 +158,50 @@ def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
     return out, bad
 
 
+_held: dict[str, bytes] = {}                       # what `leave_root` read: path of a key file -> its content
+
+
+def key_file(path: str | os.PathLike) -> bytes:
+    """The content of one of the two key files."""
+    return _held.get(os.fspath(path)) or Path(path).read_bytes()
+
+
 def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes]:
     """(the custodian key, the KMS wrapping key) of a data-protection file without problems."""
-    return Path(doc[KEY_FILE]).read_bytes(), Path(doc[MASTER_KEY_FILE]).read_bytes()
+    return key_file(doc[KEY_FILE]), key_file(doc[MASTER_KEY_FILE])
 
 
-def hand_over(like: Path, *made: Path) -> None:
-    """The owner's commands run as root once the keys are another user's: what they leave for the runner is given to the user of `like`."""
-    if os.geteuid() == 0:
-        st = os.stat(like)
-        for p in made:
-            os.chown(p, st.st_uid, st.st_gid, follow_symlinks=False)
+def leave_root(config: str | os.PathLike | None) -> None:
+    """For the owner's commands, which `sudo` runs because the two key files are the signer's: from a tree that is root's alone, read these two, then be the user of the
+    data-protection file for good. Everything else, the stores, the backups, the drive and what is written, is touched as that user:
+    root would follow a link that a program of that user put there, or give it a file it may not have. The kernel lets no other
+    process of that user look into this one (not dumpable since the change of user), which the keys in its memory need.
+    Nothing to do for a process that is not root, and for a deployment that is root's own."""
+    if os.geteuid() != 0 or not config:
+        return
+    import ctypes
+    import pwd
+
+    from asmh.security.api import refuse_foreign_code_as_root
+    try:
+        with open(Path(config).expanduser(), "rb") as f:
+            uid, doc = os.fstat(f.fileno()).st_uid, json.loads(f.read())
+        user = pwd.getpwuid(uid)
+    except (OSError, ValueError, KeyError) as e:
+        raise PolicyDenied(f"the data-protection file {config} cannot be read, or its user is not known: {e}") from None
+    if uid == 0:
+        return
+    refuse_foreign_code_as_root()
+    for name in (KEY_FILE, MASTER_KEY_FILE):
+        path = doc.get(name) if isinstance(doc, dict) else None
+        if isinstance(path, str) and os.path.isabs(path) and not _key_file_problems(path, None, name, key_files="held"):
+            _held[path] = Path(path).read_bytes()
+    os.initgroups(user.pw_name, user.pw_gid)
+    os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
+    os.setresuid(uid, uid, uid)
+    if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0 or os.getresuid() != (uid, uid, uid):          # PR_SET_DUMPABLE
+        raise PolicyDenied("this process could not become the runner's user: nothing was done")
+    os.environ.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name)
 
 
 def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE, *, key_files: str = "own") -> list[str]:

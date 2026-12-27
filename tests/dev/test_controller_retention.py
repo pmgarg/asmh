@@ -292,7 +292,8 @@ def test_the_daily_job_ends_it_there_too_and_keeps_the_receipt(trial, svc, opene
             raise Unavailable("no connection to the controller service")
         return VerificationService(call, project)
     said = day(365, silent)                                                         # it does not answer: said, and nothing is taken as gone
-    assert said["data_lifecycle"].startswith("FAILED") and "nothing was deleted" in said["data_lifecycle"] and "backup" in said, said
+    assert said["data_lifecycle"].startswith("FAILED") and "no connection to the controller service" in said["data_lifecycle"] and "backup" in said, said
+    assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
     assert "does not say what it keeps" in said["data_protection"]
     svc.why = "the clock is not synchronised"
     said = day(365)
@@ -307,6 +308,31 @@ def test_the_daily_job_ends_it_there_too_and_keeps_the_receipt(trial, svc, opene
     after = _events(t)
     assert "data_lifecycle" not in day(367) and _events(t) == after
     assert t.on(3700)["data_lifecycle"].startswith("RAN") and t.there() == set()
+
+
+def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, opened):  # noqa: F811
+    """V-YBB-06: prompt traces due on day 90 were still there on day 121. What the service may keep a part of waits, and is said."""
+    t = trial
+
+    def silent(project):
+        return VerificationService(lambda *_: (_ for _ in ()).throw(Unavailable("no connection to the controller service")), project)
+
+    def ended():
+        return {s.split("/d")[0] for (p, s), r in opened(t).data_protection.expiry.records().items() if r["status"] == "DONE" and p == t.trial}
+    said = t.on(121, silent)
+    assert said["data_lifecycle"].startswith("FAILED") and "no connection" in said["data_lifecycle"] and "PROMPT_TRACE" not in said["data_lifecycle"], said
+    assert ended() == {"PROMPT_TRACE"} and SM.problems({"t": said})
+    n = _events(t)
+    assert t.on(122, silent)["data_lifecycle"].startswith("FAILED") and _events(t) == n                       # nothing due: said, not written
+    said = t.on(3700, silent)                                                       # every period is over; the state's too, but when was it last used?
+    assert said["data_lifecycle"].startswith("FAILED") and ended() == {"PROMPT_TRACE", "SPEC"}, ended()
+    assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
+    n = _events(t)
+    said = t.on(3701, silent)                                                       # only what waits is left: no write
+    assert said["data_lifecycle"].startswith("FAILED: nobody can say what else") and _events(t) == n, said
+    said = t.on(3701)
+    assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == set(), said
+    assert ended() >= {"PROMPT_TRACE", "SPEC", "SPEC/state-1", "TEST_DATA"}, ended()
 
 
 def test_a_legal_hold_on_a_protected_test_keeps_it_there(trial):

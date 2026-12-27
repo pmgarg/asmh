@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, documents, listing, new_id, rebuild, thaw
+from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, documents, listing, new_id, rebuild, thaw
 from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
 from asmh.security.machine_clock import dated_ahead
 
@@ -101,13 +101,13 @@ def _is_sqlite(path: Path) -> bool:
 
 def tree_files(root: str | os.PathLike) -> list[str]:
     """The store files under `root`, relative, sorted. A database's -wal, -shm and -journal files are part of the
-    database (its online copy covers them); a symbolic link is never followed."""
+    database (its online copy covers them), a hidden file is what a writer has not finished; a symbolic link is never followed."""
     base = Path(root)
     out = []
     for d, _dirs, names in os.walk(base, onerror=listing.unread):
         for n in names:
             p = Path(d) / n
-            if p.is_file() and not p.is_symlink() and not n.endswith(("-wal", "-shm", "-journal")):
+            if p.is_file() and not p.is_symlink() and not _unfinished(n) and not n.endswith(("-wal", "-shm", "-journal")):
                 out.append(p.relative_to(base).as_posix())
     return sorted(out)
 
@@ -123,16 +123,37 @@ def make_private(root: Path) -> None:
                 os.chmod(p, 0o700 if n in dirs else 0o600)
 
 
-def _backup_tree(root: Path, target: Path) -> dict[str, dict[str, Any]]:
+def _unfinished(name: str) -> bool:
+    """The temporary name under which a store writes a file before it is whole (asmh.thread.stores)."""
+    return name.startswith(".") and name.endswith((".tmp", ".expired"))
+
+
+# (the tree's name, the file, a time) -> whether the deletion of the file is recorded and was made since then
+Gone = Callable[[str, Path, int], bool]
+
+
+def _backup_tree(name: str, root: Path, target: Path, gone: Gone) -> dict[str, dict[str, Any]]:
+    """All trials share the volume, so the job of another one can delete a file at the end of its retention period between the listing and
+    the copy. Only a file whose deletion is recorded (`gone`) may be missing; for any other one the backup fails and names it."""
     files: dict[str, dict[str, Any]] = {}
+    target.mkdir(mode=0o700, parents=True)
+    began = target.stat().st_mtime_ns                    # the time as the file system writes it, before the listing
     for rel in tree_files(root):
         src, dest = root / rel, target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        db = _is_sqlite(src)
-        if db:
-            copy_database(src, dest)
-        else:
-            shutil.copy2(src, dest)                      # with its time: the retention check reads it
+        try:
+            db = _is_sqlite(src)
+            if db:
+                copy_database(src, dest)
+            else:
+                shutil.copy2(src, dest)                  # with its time: the retention check reads it
+        except (OSError, sqlite3.Error) as e:
+            if os.path.lexists(src):
+                raise
+            if not gone(name, src, began):
+                raise Unavailable(f"{name}/{rel} was there when the backup began and is gone, and no deletion of it is recorded") from e
+            dest.unlink(missing_ok=True)
+            continue
         files[rel] = {"sha256": _sha256(dest), **({"counts": _counts(dest)} if db else {})}
     return files
 
@@ -158,14 +179,23 @@ def _manifest(backup: Path) -> dict[str, Any] | None:
 
 def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike, *,
                clock: Callable[[], float] = time.time, notes: Mapping[str, Any] | None = None,
-               trees: Mapping[str, str | os.PathLike] | None = None) -> dict[str, Any]:
+               trees: Mapping[str, str | os.PathLike] | None = None, gone: Gone = lambda _tree, _file, _since: False) -> dict[str, Any]:
     """stores: {"state": <SqliteStateStore path>, "evidence": ..., "data": ...}; "state" is required. `notes` are
     recorded in the manifest (e.g. where the data keys are backed up, cp22 Fpolicy-08). trees: name -> a directory whose
-    every file is copied (module doc)."""
+    every file is copied (module doc); `gone`: see `_backup_tree`."""
     if "state" not in stores:
         raise ValidationError("the state store (event log) is part of every backup")
     out = Path(dest)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    try:
+        return _backup_into(out, stores, clock, notes, trees, gone)
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)              # no manifest, so no backup, and nobody would ever remove it
+        raise
+
+
+def _backup_into(out: Path, stores: Mapping[str, str | os.PathLike], clock: Callable[[], float], notes: Mapping[str, Any] | None,
+                 trees: Mapping[str, str | os.PathLike] | None, gone: Gone) -> dict[str, Any]:
     manifest = {"taken_at": clock(), "stores": {}}
     if notes:
         manifest["notes"] = dict(notes)
@@ -174,7 +204,7 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
         copy_database(Path(src), target)
         manifest["stores"][name] = {"file": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
                                     "counts": _counts(target)}
-    manifest["trees"] = {name: _backup_tree(Path(root), out / "trees" / name) for name, root in sorted(dict(trees or {}).items())}
+    manifest["trees"] = {name: _backup_tree(name, Path(root), out / "trees" / name, gone) for name, root in sorted(dict(trees or {}).items())}
     st = SqliteStateStore(out / "state.db", verify_on_open=False)
     manifest["newest_event"] = _newest_event_ts(st)
     manifest["events"] = sum(1 for _ in st.iter_events())
@@ -339,7 +369,7 @@ def _lost(before: Mapping[str, Any] | None, root: Path, manifest: Mapping[str, A
     old = (_manifest(root / before["dir"]) or {}).get("trees") or {}
     was = [{"file": f"{name}/{rel}", "rows": (m.get("counts") or {}).get("evidence")}
            for name, files in sorted(old.items()) for rel, m in sorted(files.items())]
-    return [x for x in was if not _holds(manifest, x)
+    return [x for x in was if not _holds(manifest, x) and not _unfinished(x["file"].rsplit("/", 1)[-1])
             and not deleted(x["file"].split("/", 1)[0], root / before["dir"] / "trees" / x["file"])]
 
 
@@ -378,13 +408,14 @@ class BackupSchedule:
                  trees: Mapping[str, str | os.PathLike] | None = None, full_every_s: float = DAY_S,
                  keep_keys: Callable[[Any], None] | None = None,
                  newest_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
-                 deleted: Callable[[str, Path], bool] = lambda _tree, _file: False):
+                 deleted: Callable[[str, Path], bool] = lambda _tree, _file: False, gone: Gone = lambda _tree, _file, _since: False):
         """The plane's event log is shipped to `backups_root` from here on (SEC-07, asmh.security.event_shipping), so
         `rpo_target_s` is about the shipping and `full_every_s` about the age of the newest full backup. `keep_keys` and
         `newest_cipher`: a new project's key goes to the custodian before its events are shipped, and the drill opens
         them with the newest custodian copy.
 
-        `deleted` (SEC-01): whether the plane's log records the deletion of a file an earlier backup held (`_lost`).
+        `deleted` (SEC-01): whether the plane's log records the deletion of a file an earlier backup held (`_lost`). `gone`: the same for a
+        file that vanishes while a backup is made (`_backup_tree`).
 
         `trees` (SEC-02): the store directories whose every file is backed up (evidence, artifacts, protected tests).
 
@@ -404,7 +435,7 @@ class BackupSchedule:
         self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
-        self.kms_custody, self.deleted = kms_custody, deleted
+        self.kms_custody, self.deleted, self.gone = kms_custody, deleted, gone
         self.trees = {k: os.fspath(v) for k, v in dict(trees or {}).items()}
         self.full_every_s, self.newest_cipher = full_every_s, newest_cipher or restored_cipher
         self.shipper = EventShipper(engine.store, backups_root, keep_keys=keep_keys)
@@ -426,7 +457,7 @@ class BackupSchedule:
         dest = self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}"
         self.backups_root.mkdir(parents=True, exist_ok=True)
         before = self._newest(readable=True)
-        manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes, trees=self.trees)
+        manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes, trees=self.trees, gone=self.gone)
         digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
                 "events": manifest["events"], "stores": sorted(manifest["stores"]),
@@ -459,7 +490,7 @@ class BackupSchedule:
         now = self.clock()
         self.backups_root.mkdir(parents=True, exist_ok=True)
         backup_all(self.stores, self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}", clock=lambda: now,
-                   notes={**self.notes, IDLE_OF: log_.stem, "last_event": last}, trees=self.trees)
+                   notes={**self.notes, IDLE_OF: log_.stem, "last_event": last}, trees=self.trees, gone=self.gone)
         if self.kms_custody is not None:
             self.kms_custody()
         for old in copies:
@@ -476,7 +507,7 @@ class BackupSchedule:
 
     def damaged(self) -> list[str]:
         """V-XE-04: the backups whose manifest does not read, of whichever trial. They are left out everywhere and stop nothing."""
-        return [b.name for b in self._backups() if _manifest(b) is None]
+        return [b.name for b in self._backups() if _manifest(b) is None and (b / "manifest.json").exists()]      # else it was rotated away
 
     def _newest(self, *, readable: bool = False) -> dict[str, Any] | None:
         rows = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()
