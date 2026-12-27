@@ -104,3 +104,43 @@ def test_without_its_values_the_message_says_what_is_enough(sq, monkeypatch):  #
     s, found = _stepwise(sq, monkeypatch, {"DONE": "out"}, [])
     (why,) = s.record["reasons"]
     assert s.verdict == "UNVERIFIABLE" and found == [] and "uses the operation with each of them is enough" in why, why
+
+
+# ------------------------------------------------------------------------------------------- each value is tried, or the reasons name it (V-OBB-01)
+def _status(sq, monkeypatch, effect, values, allows, examples=None, when=("DONE",)):  # noqa: F811
+    """One operation ``set_status``; ``allows(status, the values set so far)`` says whether the product takes it now."""
+    says = {"set_status": [{"view": v, "when": {"status": list(when)}} for v in BOTH]}
+    steps = [{"do": "api", "op": "set_status", "body": {"id": "nobody knows it", "status": v}} for v in (values if examples is None else examples)]
+    return judged(sq, monkeypatch, {"set_status": (["status"], lambda b: effect.get(b["status"], "in"))}, says,
+                  journeys=[{"id": "J-EX", "mandatory": False, "steps": steps}],
+                  follows=lambda body, before: allows(body["status"], [b["status"] for b in before]))
+
+
+ROW = [f"S{i}" for i in range(1, 9)] + ["DONE"]
+BRANCHES = {"OK": [None], "NO": [None], "DONE": ["OK", "NO"]}
+DEEP = {"A": [None], "B": ["A"], "C": ["A"], "DONE": ["B", "C"]}
+AFTER = {
+    "nine in a row": (ROW, lambda v, done: v in ROW and len(done) == ROW.index(v)),
+    "two branches": (list(BRANCHES), lambda v, done: (done or [None])[-1] in BRANCHES.get(v, ())),
+    "a branch further on": (list(DEEP), lambda v, done: (done or [None])[-1] in DEEP.get(v, ())),
+    "any text": (["PAID", "DONE"], lambda v, _done: bool(v)),
+}
+
+
+@pytest.mark.parametrize("values,allows", AFTER.values(), ids=AFTER)
+def test_a_right_product_passes_however_its_values_follow_each_other(sq, monkeypatch, values, allows):  # noqa: F811
+    s, found = _status(sq, monkeypatch, {"DONE": "out"}, values, allows)
+    assert s.verdict == "PASS" and found == [], s.record["reasons"]
+
+
+@pytest.mark.parametrize("name,loses", [("nine in a row", "S8"), ("two branches", "NO"), ("two branches", "OK"), ("a branch further on", "C"),
+                                        ("a branch further on", "B"), ("any text", "DONE"), ("any text", "PAID")])
+def test_the_value_that_loses_the_record_is_found_on_whichever_branch(sq, monkeypatch, name, loses):  # noqa: F811
+    s, found = _status(sq, monkeypatch, {"DONE": "out", loses: "lost"}, *AFTER[name])
+    assert s.verdict == "FAIL" and "set_status" in {f["where"] for f in found if f["mandatory"]}, (s.verdict, s.record["reasons"])
+
+
+def test_a_value_the_product_takes_nowhere_is_named(sq, monkeypatch):  # noqa: F811
+    s, found = _status(sq, monkeypatch, {"DONE": "out"}, ["PAID", "GONE", "DONE"], lambda v, _done: v in ("PAID", "DONE"))
+    (why,) = s.record["reasons"]
+    assert s.verdict == "UNVERIFIABLE" and found == [] and '{"status": "GONE"}' in why and "PAID" not in why and "A mandatory journey" in why, why

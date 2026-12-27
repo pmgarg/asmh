@@ -345,7 +345,7 @@ def _owner_sign(cred, fmt: str, body: dict, summary: str, phrase: str, confirm) 
     """Sign `body` with an OWNER_APPROVER credential after the owner types `phrase` on the terminal."""
     if cred.role != OWNER_APPROVER:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: this record needs the owner's key")
-    typed = confirm(f"{summary}\nType exactly: {phrase}\n")
+    typed = confirm(f"{summary}\nType exactly: {quoted(phrase)}\n")
     if (typed or "").strip() != phrase:
         raise PolicyDenied("confirmation phrase not typed: nothing signed")
     return {"format": fmt, "body": body, "signer": {"identity": cred.identity, "key_id": cred.key_id},
@@ -378,9 +378,9 @@ def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: st
     runs = "".join(f"\n  {e['reservation']}: at most USD {e['budget_usd']:g} for the whole trial; runs {e['execution']['program']} with model "
                    f"{e['execution']['model']} and {', '.join(f'{k} {v}' for k, v in e['execution']['settings'].items()) or 'no setting'}"
                    f"\n    on candidate {e['candidate']['commit']} (tree {e['candidate']['tree']})\n"
-                   f"    under policy {e['policy_digest']}" for e in body.get("scope") or [])
-    summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
-               f"closes {closed or 'nothing'}; reference {decision_ref}\n"
+                   f"    under policy {e['policy_digest']}" for e in marked(body.get("scope") or []))
+    summary = (f"Protocol {quoted(proto.get('version'))} digest {d}\nDecision {decision} by {cred.identity}; "
+               f"closes {closed or 'nothing'}; reference {quoted(decision_ref)}\n"
                f"Runs it is for: {runs or 'none'}")
     return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
 
@@ -403,9 +403,9 @@ def audit_resolution(cred, *, completion: dict, decision: str, evidence: dict, o
         raise ValidationError("re-validated trials must be affected trials of the disagreement")
     body = resolution_body(dis, outcome=outcome, revalidated_trials=revalidated, resolver=cred.identity,
                            resolved_at=_now(), affected_evidence={t: evidence[t] for t in dis.trials})
-    summary = (f"Audit batch {dis.batch_id}, operator decision {decision} version {dis.decision_version}, trials "
+    summary = (f"Audit batch {quoted(dis.batch_id)}, operator decision {quoted(decision)} version {dis.decision_version}, trials "
                f"{list(dis.trials)}\nOutcome {outcome}; re-validated trials {revalidated or 'none'}; disagreement "
-               f"{dis.digest}")
+               f"{quoted(dis.digest)}")
     return _owner_sign(cred, RESOLUTION_FORMAT, body, summary, f"resolve {dis.digest[7:19]}", confirm)
 
 
@@ -422,10 +422,11 @@ def audit_completion(cred, *, sheet: dict, confirm) -> dict:
     if isinstance(m, bool) or not isinstance(m, (int, float)) or m < 0:
         raise ValidationError("fill in audit_minutes (your own measured audit time)")
     dis = [e for e in body["sampled"] if e["verdict"] == "DISAGREE"]
+    b = marked(body)
     summary = "\n".join([
-        f"Audit batch {body.get('batch_id')}: {len(body['sampled'])} sampled of {body.get('population')} operator acts",
-        f"protocol {body.get('protocol_digest')}", f"register {body.get('register_digest')}",
-        f"population {body.get('population_digest')}",
+        f"Audit batch {b.get('batch_id')}: {len(body['sampled'])} sampled of {b.get('population')} operator acts",
+        f"protocol {b.get('protocol_digest')}", f"register {b.get('register_digest')}",
+        f"population {b.get('population_digest')}",
         f"AGREE {len(body['sampled']) - len(dis)}, DISAGREE {len(dis)} "
         f"({sum(1 for e in dis if e.get('material'))} material); {m} minutes"])
     return _owner_sign(cred, COMPLETION_FORMAT, body, summary, f"audited {str(body.get('population_digest'))[7:19]}",
@@ -510,7 +511,7 @@ def state_person(register: Path, person: str, *, identity: str | None = None, ke
 def _ask_verdict(item: str) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict ITEM=VERDICT for every item, or run on an interactive terminal")
-    sys.stderr.write(f"Verdict for: {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.write(f"Verdict for: {quoted(item)}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     return input("> ").strip().upper()
 
@@ -549,7 +550,7 @@ def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, 
             if not src.exists():
                 with tarfile.open(pf.with_name("source.tar")) as t:
                     t.extractall(src, filter="data")
-            sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nTree {packet.get('tree')} "
+            sys.stderr.write(f"\nSource review packet {quoted(pf)}\nCommit {quoted(packet.get('commit'))}\nTree {quoted(packet.get('tree'))} "
                              f"(source.tar checked: every tracked file, {len(paths)} paths)\nSource to read: {src}\n"
                              "Tracked paths:\n" + "".join(f"  {quoted(x)}\n" for x in paths) +
                              "Checklist:\n" + "".join(f"  - {quoted(i['item'])}{' (critical)' if i.get('critical') else ''}\n"
@@ -666,7 +667,7 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
     req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
     if req is not None:
         sys.stderr.write("\n" + "\n".join(_requirement_lines(req)) + "\n")
-    sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.write(f"Item {quoted(item)}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     verdict = input("> ").strip().upper()
     sys.stderr.write("  Evidence (what you checked): ")
@@ -755,17 +756,17 @@ def research_decision(cred, packet: dict, *, decision: str, content: dict, confi
             raise ValidationError(f"the packet shows no claim check of job {content['job_id']!r} that waits for a person")
         replaces, content = rows[0]["replaces"], {**content, "check_id": rows[0]["check_id"]}
         shown = (json.dumps({k: v for k, v in rows[0].items() if k != "replaces"}, indent=1, sort_keys=True)
-                 + f"\nyour decision: {content['verdict']} ({content['rationale']})")
+                 + f"\nyour decision: {quoted(content['verdict'])} ({quoted(content['rationale'])})")
     else:
         rows = [d for d in packet["depths"] if d["task_id"] == content["task_id"]]
         if len(rows) != 1:
             raise ValidationError(f"the packet shows no open research task {content['task_id']!r}")
         replaces = rows[0]["replaces"]
-        shown = (f"task {content['task_id']}: {rows[0]['objective']}\nresearch depth {rows[0]['level']} "
-                 f"({rows[0]['rule']}) -> {content['level']}")
+        shown = (f"task {quoted(content['task_id'])}: {quoted(rows[0]['objective'])}\nresearch depth {quoted(rows[0]['level'])} "
+                 f"({quoted(rows[0]['rule'])}) -> {quoted(content['level'])}")
     body = decision_body(packet["project_id"], decision, replaces, content, identity=cred.identity, at=_now())
     d = record_digest(body)
-    return _owner_sign(cred, FORMAT, body, f"Project {packet['project_id']}, research decision {decision}, replaces version "
+    return _owner_sign(cred, FORMAT, body, f"Project {quoted(packet['project_id'])}, research decision {decision}, replaces version "
                        f"{replaces['version']}\n{shown}", f"decide {d[7:19]}", confirm)
 
 
@@ -774,8 +775,8 @@ def slice_review(cred, directory: Path, *, verdict: str, notes: str, minutes: fl
     from asmh.evals.slice_archive import REVIEW_FORMAT, review_body, slice_problems
     body = review_body(directory, verdict=verdict, notes=notes, minutes=minutes, identity=cred.identity, at=_now())
     d = body["manifest_digest"]
-    known = "\n".join(f"  - {x}" for x in slice_problems(directory))
-    return _owner_sign(cred, REVIEW_FORMAT, body, f"Slice run {body['run']}, manifest {d}\nWhat the archive does not show:\n{known}\n"
+    known = "\n".join(f"  - {quoted(x)}" for x in slice_problems(directory))
+    return _owner_sign(cred, REVIEW_FORMAT, body, f"Slice run {quoted(body['run'])}, manifest {d}\nWhat the archive does not show:\n{known}\n"
                        f"Your verdict: {verdict}", f"{verdict.lower()} {d[7:19]}", confirm)
 
 
@@ -849,7 +850,7 @@ def classifier_labels(cred, packet: dict, labels: dict, *, confirm) -> dict:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: the classifier labels are the "
                            "owner's")
     body = CA.labels_body(packet, labels, identity=cred.identity, key_id=cred.key_id, labelled_at=_now())
-    return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(body), CA.labels_phrase(body), confirm)
+    return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(marked(body)), CA.labels_phrase(body), confirm)
 
 
 def _plane_status(args) -> tuple[str, dict]:

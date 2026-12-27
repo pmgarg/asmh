@@ -417,6 +417,12 @@ def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
     files = {name: Path(doc["signer"]["state"]).parent / f for name, f in WRAPPING_KEYS.items()}
     nexts, renewed = {name: p.with_name(p.name + STAGED) for name, p in files.items()}, ETC / RENEWED
     whose = {name: _owner_of_key(p) for name, p in files.items()}
+    if not renewed.exists() and set(whose.values()) == {signer.pw_uid} and (left := [p for p in nexts.values() if os.path.lexists(p)]):
+        # a renewal that did not end, then the old keys put back: what is stored may be under these, under the new ones, or in part under each (V-OBB-04)
+        both = " ".join(map(str, files.values()))
+        raise Refused(f"an earlier renewal of the keys did not come to its end ({' and '.join(map(str, left))} still wait), and what is stored may be "
+                      f"partly under the new keys: nothing was changed. Do not remove a file. Run `sudo chown {runner.pw_name} {both}`, then this "
+                      "command again: the renewal goes on where it stopped, and the new keys take their place")
     if not renewed.exists() and set(whose.values()) != {signer.pw_uid}:
         master, custodian = whose["kms_master_key_file"], whose["kms_custodian_key_file"]
         used = Path(doc["controller"]["state"]).parent / "data/kms.sqlite"
@@ -433,7 +439,7 @@ def make_wrapping_keys(a: argparse.Namespace, do: Steps) -> None:
             do.run(doc["python"], "-I", "-B", SOURCE / "tools/data_protection_job.py", "renew-keys", "--config",
                    a.config or f"{runner.pw_dir}/.config/asmh/data-protection.json")
         do.write(renewed, "the new wrapping keys are in use: their files take the place of the old ones\n")
-    for name, p in nexts.items():
+    for name, p in nexts.items() if renewed.exists() else ():
         if _owner_of_key(p) == signer.pw_uid:
             os.replace(p, files[name])
     if any(_owner_of_key(p) != signer.pw_uid for p in files.values()):

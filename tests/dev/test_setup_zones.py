@@ -227,6 +227,26 @@ def test_a_renewal_that_is_cut_off_goes_on_with_the_same_new_keys(custody, monke
 
 
 @needs_root
+def test_old_keys_put_back_after_a_cut_off_renewal_are_never_replaced_unasked(custody):
+    """V-OBB-04: nobody can see which of the two pairs what is stored is under; the way on renews to the end."""
+    custody.runners()
+    old = custody.keys()
+    with pytest.raises(S.Refused, match="cut off"):
+        custody.take(Steps(dies=True))
+    for f in S.WRAPPING_KEYS.values():                                                        # what recover-keys leaves: the old keys, the signer's
+        os.chown(custody.dir / f, custody.signer, custody.signer)
+    files, do = {p.name: p.read_bytes() for p in custody.dir.iterdir()}, Steps()
+    with pytest.raises(S.Refused, match="Do not remove a file. Run `sudo chown runner "):
+        custody.take(do)
+    assert do.ran == [] and custody.keys() == old and {p.name: p.read_bytes() for p in custody.dir.iterdir()} == files and custody.named() is None
+    for f in S.WRAPPING_KEYS.values():
+        os.chown(custody.dir / f, custody.runner, custody.runner)
+    custody.take(do)
+    _the_signers(custody)
+    assert len(do.ran) == 1 and custody.keys() == [files[f + ".next"] for f in S.WRAPPING_KEYS.values()]
+
+
+@needs_root
 @pytest.mark.parametrize("how", ["lost", "the wrapping key alone", "one the signer's", "root's", "a new file that is not ours"])
 def test_no_new_key_is_made_where_the_old_ones_may_be_needed(custody, how):
     first, second = S.WRAPPING_KEYS.values()                                                  # wrapping, custodian

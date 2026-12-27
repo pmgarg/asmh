@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+from contextlib import contextmanager
 from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
@@ -46,8 +47,8 @@ DEFECT_ROUTES = {
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
 MAX_MORE = 12                         # bodies tried to get one more record (more_bodies)
-MAX_VALUES = 8                         # bodies one operation on a stored record is tried with
 MAX_SEARCH = 200                      # actions spent on finding the record one refused operation is allowed on (Explorer._search)
+MAX_FURTHER = 600                     # actions spent on the other values of one operation (Explorer._further); what is left is named, never cut
 MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
 
@@ -93,11 +94,11 @@ def synth_alt(field):
     return 37.5 if any(k in f for k in ("amount", "price", "qty", "quantity", "total", "count")) else f"synthetic-{f}-edited"
 
 
-def more_bodies(body, examples=()) -> list[dict]:
-    """Bodies for one more record like the one `body` made: the same again, the examples, then with one field after another changed (a name may
-    have to be unique, another field may be one of a few values), then with all of them changed."""
+def more_bodies(body, examples=(), n=2) -> list[dict]:
+    """Bodies for the `n`-th record like the one `body` made: the same again, the examples, then with one field after another changed (a name
+    may have to be unique, another field may be one of a few values), then with all of them changed."""
     def other(v):
-        return f"{v}-2" if isinstance(v, str) else v + 1 if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+        return f"{v}-{n}" if isinstance(v, str) else v + n - 1 if isinstance(v, (int, float)) and not isinstance(v, bool) else v
     b = dict(body or {})
     return [b, *(copy.deepcopy(x) for x in examples if isinstance(x, dict) and x != b), *({**b, f: other(v)} for f, v in b.items()),
             {f: other(v) for f, v in b.items()}][:MAX_MORE]
@@ -128,9 +129,9 @@ def journey_examples(manifest) -> dict:
     return out
 
 
-def journey_restart_ops(manifest) -> set:
-    """Operations a mandatory journey exercises before a restart followed by an expected-state check."""
-    ctl, out = _controls(manifest), set()
+def journey_restart_steps(manifest) -> list[tuple]:
+    """(operation, body) of each step a mandatory journey takes before a restart followed by an expected-state check."""
+    ctl, out = _controls(manifest), []
     for j in (manifest or {}).get("journeys") or []:
         if not j.get("mandatory", True):
             continue
@@ -141,8 +142,18 @@ def journey_restart_ops(manifest) -> set:
             for y in st[:i]:
                 op = y.get("op") if y.get("do") == "api" else ctl.get(y.get("control")) if y.get("do") == "ui" else None
                 if op:
-                    out.add(op)
+                    out.append((op, y.get("body")))
     return out
+
+
+def journey_restart_ops(manifest) -> set:
+    """Operations a mandatory journey exercises before a restart followed by an expected-state check."""
+    return {op for op, _body in journey_restart_steps(manifest)}
+
+
+def values_key(body) -> str:
+    """The values of a call without the record's id, in one spelling."""
+    return json.dumps({k: v for k, v in (body or {}).items() if k != "id"} if isinstance(body, dict) else {}, sort_keys=True, default=str)
 
 
 def merged_operations(approved, reported) -> dict:
@@ -175,6 +186,7 @@ class ShadowModel:
         self.dirty_since_restart: set = set()
         self.unverified: set = set()
         self.failed_reads: set = set()
+        self.taken: dict[str, set] = {}                         # operation -> the values (values_key) the product took on a record known here
         # what each view showed: some views show only some records (V-RE-02), where the approved operations declare it (V-XD-01)
         self.shown = ShownSoFar(approved=self.ops.values() if approved is None else approved)
 
@@ -246,6 +258,7 @@ class ShadowModel:
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
+                self.taken.setdefault(name, set()).add(values_key(body))
                 self.shown.change(ent, rid, body, name)
         elif eff == "delete":
             st.pop(rid, None)
@@ -448,11 +461,14 @@ class Explorer:
         self.trajectory, self.findings = [], []
         self.complete = self.exhausted = False
         self.refused: list = []                                 # operations the product refused on every record and after every step tried
+        self.untried: dict[str, list] = {}                      # operation -> the values named for it that the product took on no record
+        self._further_at: dict[str, tuple] = {}                 # operation -> its action, entity, record, values left, histories they were tried after
         self._own_budget = budget is None                       # the allowance is worked out here (_run), nobody set one
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
         self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
         self._wents: dict[str, str] = {}                        # write -> its entity
+        self._made = 1                                          # how often one more record was asked for: names that must be unique go on
         self._makers: dict[str, tuple] = {}                     # entity -> the action, its operation and the body that made a record of it
         self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
         self._steps: dict[tuple, list] = {}                     # (entity, record) -> its accepted changes: the action, its operation, its values
@@ -505,7 +521,8 @@ class Explorer:
     def _another(self, ent, examples):
         """The id of one more record, made as the first one was; None where the product takes none of :func:`more_bodies`."""
         action, maker, body = self._makers.get(ent) or (None, None, None)
-        for b in more_bodies(body, examples.get(maker) or ()) if maker else ():
+        self._made += 1
+        for b in more_bodies(body, examples.get(maker) or (), self._made) if maker else ():
             r = self._sent(self._do({**action, "body": b}))
             if (r.get("code") or 500) < 300 and (rid := self.M.apply(maker, b, r)) not in (None, "NO_ID"):
                 self._check(ent, maker)
@@ -527,41 +544,76 @@ class Explorer:
         return t
 
     def _values(self, name, fields, examples):
-        """Bodies (without the id) an operation on a stored record is tried with: made up values, the values its declaration names, the examples."""
+        """Bodies (without the id) an operation on a stored record is tried with: first made up values, then the values its declaration names and
+        the examples. None is cut: what the product takes on no record is named in the reasons (V-OBB-01)."""
         base = {f: synth_alt(f) for f in fields if f != "id"}
         said = [*self.M.shown.declared.get(name, ()), *self.M.shown.returns.get(name, ())]
         more = [{**base, **{f: v[min(n, len(v) - 1)] for f, v in w.items()}} for _view, w in said if w for n in range(max(map(len, w.values())))]
         more += [dict(b) for b in examples.get(name) or () if isinstance(b, dict)]
-        out: list = []
+        out: dict[str, dict] = {}
         for b in [base, *more]:
-            if b not in out:
-                out.append(b)
-        return out[:MAX_VALUES]
+            out.setdefault(values_key(b), b)
+        return list(out.values())
+
+    @contextmanager
+    def _beside(self):
+        """What is done here takes nothing away from the rest of the exploration, unless somebody set its budget."""
+        start = self.used
+        try:
+            yield
+        finally:
+            if self._own_budget:
+                self.budget = min(self.budget + self.used - start, EXPLORE_MAX_ACTIONS)
+
+    def _way(self, ent, rid):
+        """The accepted changes of the record, in their order."""
+        return tuple(json.dumps(s[1:], sort_keys=True, default=str) for s in self._steps.get((ent, str(rid)), ()))
+
+    def _routes(self, ent, rids):
+        """Ways to take a new record on: as each of these records went, then all steps the product took so far in turn, and with one left out."""
+        walks = sorted({self._way(ent, r): [*self._steps[(ent, str(r))]] for r in rids if self._way(ent, r)}.items(), key=lambda x: (len(x[0]), x[0]))
+        every = list({json.dumps(s[1:], sort_keys=True, default=str): s for (e, _r), said in self._steps.items() if e == ent for s in said}.values())
+        return [w for _k, w in walks] + [every] + [[s for s in every if s is not x] for x in every if len(every) > 2]
+
+    def _step(self, ent, rid, step):
+        """An accepted change of another record, on this one. False: not allowed here."""
+        action, name, v = step
+        r = self._sent(self._do({**action, "body": {**v, "id": rid}}))
+        if (r.get("code") or 500) >= 300:
+            return False
+        self._applied(action, name, ent, {**v, "id": rid}, r)
+        self._check(ent, name)
+        return True
 
     def _try(self, action, name, ent, fields, examples):
         """One operation on a stored record, on the first record the product allows it on (V-XDD-01): the one it is seen best on
         (:meth:`_subject`), and when the product refuses it there, :meth:`_search`. Returns the observation and the body sent."""
         values, first = self._values(name, fields, examples), self._subject(name, ent, examples)
         o, body = {}, {**values[0], "id": first} if first is not None else {f: synth(f) for f in fields}
-        for v in values if first is not None else ({},):
-            body = {**v, "id": first} if first is not None else body
-            o = self._do({**action, "body": body})
-            if not refused(self._sent(o)):
-                return o, body
+        with self._beside():
+            for v in values if first is not None else ({},):
+                body = {**v, "id": first} if first is not None else body
+                o = self._do({**action, "body": body})
+                if not refused(self._sent(o)):
+                    return o, body
         return (self._search(action, name, ent, values, first, examples) if first is not None and ent else None) or (o, body)
 
-    def _further(self, action, name, ent, fields, examples, body):
-        """One operation may take a record through several states ({"state": "paid"}, then "sent", then "done"; V-RBB-02): after the value the
-        product accepted, each other one is tried on the same record, again after every one it accepts, and each accepted one is compared.
-        An operation that took the made up value takes any, and one that took an unknown record has none to go on with: no states there."""
-        values, start = self._values(name, fields, examples), self.used
-        left = [v for v in values if {**v, "id": body.get("id")} != body]
-        if len(left) == len(values) or left and left[0] is not values[0]:
-            return True
-        try:
-            while left:
+    def _further(self, name):
+        """One operation may take a record through several states ({"state": "paid"}, then "sent", then "done"; V-RBB-02), and through others on
+        another branch: after the value the product accepted, each other one the manifest names is tried on the same record, again after every
+        one it accepts, and each accepted one is compared. What is left is tried on new records, from the start and after each step the product
+        took so far (V-OBB-01). A value accepted nowhere is told (``untried``). False: a value lost the record or broke the product."""
+        action, ent, rid, left, tried = self._further_at[name]
+        start = self.used
+
+        def spent():
+            return self.used - start > MAX_FURTHER
+
+        def on(rid):
+            """The values left, on this record as it is now and after each one it takes."""
+            while left and rid in (self.M.state.get(ent) or {}) and self._way(ent, rid) not in tried:
                 for v in left:
-                    said = {**v, "id": body.get("id")}
+                    said = {**v, "id": rid}
                     o = self._sent(self._do({**action, "body": said}))
                     if o.get("status") == "DOWN" or (o.get("code") or 500) >= 500:
                         self._find("SERVER_ERROR", name, self.trajectory[-1:])
@@ -571,24 +623,42 @@ class Explorer:
                     if (o.get("code") or 500) < 300:
                         break
                 else:
+                    tried.add(self._way(ent, rid))
                     return True
                 left.remove(v)
                 self._applied(action, name, ent, said, o)
                 if not self._check(ent, name):
                     return False
             return True
+        try:
+            with self._beside():
+                if not on(rid):
+                    return False
+                found = True
+                while left and found and not spent():
+                    found = False
+                    for route in [[], *self._routes(ent, sorted({r for e, r in self._steps if e == ent}))]:
+                        ways = [tuple(json.dumps(s[1:], sort_keys=True, default=str) for s in route[:n]) for n in range(len(route) + 1)]
+                        if spent() or not left or all(w in tried for w in ways):
+                            continue
+                        rid, before = self._another(ent, self.surfaces.get("examples") or {}), len(left)
+                        if rid is None:
+                            return True
+                        for step in [None, *route]:
+                            if spent() or len(left) < before or step is not None and not self._step(ent, rid, step):
+                                continue
+                            if not on(rid):
+                                return False
+                        found = found or len(left) < before
+            return True
         finally:
-            if self._own_budget:
-                self.budget = min(self.budget + self.used - start, EXPLORE_MAX_ACTIONS)
+            self.untried[name] = left
 
     def _search(self, action, name, ent, values, first, examples):
         """A step may be allowed only after another one (pay after approve, reopen after close): the operation is tried on the records earlier
         steps changed, then on new records after each step another record took, then after all steps the product took so far, in turn and with one
         of them left out. What a view no longer shows of such a record stays unjudged there. None: refused wherever it was tried."""
-        start, steps = self.used, self._steps
-
-        def way(rid):
-            return tuple(json.dumps(s[1:], sort_keys=True, default=str) for s in steps.get((ent, str(rid)), ()))
+        start = self.used
 
         def attempt(rid):
             for v in values:
@@ -599,38 +669,30 @@ class Explorer:
 
         def spent():
             return self.used - start > MAX_SEARCH
-        try:
-            tried = {way(first)}
-            known = sorted((r for r in self.M.state.get(ent) or {} if r != first), key=lambda r: (len(self.M.shown.out(ent, r)), len(way(r)), str(r)))
+        with self._beside():
+            tried = {self._way(ent, first)}
+            known = sorted((r for r in self.M.state.get(ent) or {} if r != first),
+                           key=lambda r: (len(self.M.shown.out(ent, r)), len(self._way(ent, r)), str(r)))
             for rid in known:                                       # one record per history; of older ones, whose history nobody knows, a few
                 old = self.M.shown.old(ent, rid) and len([t for t in tried if t and t[0] == "old"]) < 3
-                mark = ("old", str(rid)) if old else way(rid)
+                mark = ("old", str(rid)) if old else self._way(ent, rid)
                 if mark in tried or spent():
                     continue
                 tried.add(mark)
                 if (found := attempt(rid)) is not None:
                     return found
-            walks = sorted({way(r): [*steps[(ent, str(r))]] for r in known + [first] if way(r)}.items(), key=lambda x: (len(x[0]), x[0]))
-            every = list({json.dumps(s[1:], sort_keys=True, default=str): s for (e, _r), said in steps.items() if e == ent for s in said}.values())
-            routes = [w for _k, w in walks] + [every] + [[s for s in every if s is not x] for x in every if len(every) > 2]
-            for route in routes:
+            for route in self._routes(ent, known + [first]):
                 rid = None if spent() else self._another(ent, examples)
                 if rid is None:
                     return None
-                for act, op, v in route:
-                    r = self._sent(self._do({**act, "body": {**v, "id": rid}}))
-                    if (r.get("code") or 500) >= 300 or spent():
+                for step in route:
+                    if spent() or not self._step(ent, rid, step):
                         continue
-                    self._applied(act, op, ent, {**v, "id": rid}, r)
-                    self._check(ent, op)
-                    if way(rid) not in tried:
-                        tried.add(way(rid))
+                    if self._way(ent, rid) not in tried:
+                        tried.add(self._way(ent, rid))
                         if (found := attempt(rid)) is not None:
                             return found
             return None
-        finally:
-            if self._own_budget:                                    # the search takes nothing away from the rest of the exploration
-                self.budget = min(self.budget + self.used - start, EXPLORE_MAX_ACTIONS)
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
         d = self._explained(ent, where, self.M.diff(self._do, ent, durable=durable), durable)
@@ -828,8 +890,10 @@ class Explorer:
                     wrote_by[ent] = name
                     if eff in ("create", "upsert"):
                         self._makers.setdefault(ent, ({"op": "api", "name": name}, name, copy.deepcopy(body)))
-                    if self._check(ent, name) and (eff != "merge" or not on_record or
-                                                   self._further({"op": "api", "name": name}, name, ent, req, ex_bodies, body)):
+                    if eff == "merge" and on_record:
+                        self._further_at[name] = ({"op": "api", "name": name}, ent, (body or {}).get("id"),
+                                                  [v for v in self._values(name, req, ex_bodies)[1:] if values_key(v) != values_key(body)], set())
+                    if self._check(ent, name) and (name not in self._further_at or self._further(name)):
                         self.verified_writes.add(name)
             if eff != "read" and not bad and not again:
                 e = self._do({"op": "api", "name": name, "body": {}})
@@ -840,6 +904,9 @@ class Explorer:
                 elif self.stateful and (e.get("code") or 0) < 300 and eff not in (None, "read", "pure"):
                     if self.M.apply(name, {}, e) not in (None, "NO_ID"):
                         self._check(ent, name)
+        for name in sorted(n for n, left in self.untried.items() if left):     # once more: steps tried later may lead there
+            if not self._further(name):
+                self.verified_writes.discard(name)
         self.refused = sorted(waiting)
         self.M.shown.refused = set(waiting)
         if self.stateful and self._wents:
@@ -941,6 +1008,10 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         rep_deps = act({"op": "probe", "what": "dependencies"}).get("dependencies") or []
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
+        shown = {op: {values_key(b) for o, b in journey_restart_steps(manifest) if o == op} | (model.taken.get(op) or set() if model else set())
+                 for op in ex.untried}
+        if left := {op: kept for op, vs in sorted(ex.untried.items()) if (kept := [v for v in vs if values_key(v) not in shown[op]])}:
+            obs["untried_values"] = left
         if stuck := sorted(set(ex.refused) & set(obs["unverified_writes"])):
             obs["refused_writes"] = stuck
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
@@ -987,6 +1058,12 @@ def derive_product_verdict(obs, manifest) -> dict:
                           "names: the exploration takes these bodies as examples for its own records. Else a mandatory journey verifies it that brings "
                           "a record there, uses the operation, restarts and expects the record listed; that one needs an id it can know"
                           if obs.get("refused_writes") else ""))
+    for op, vs in ((obs or {}).get("untried_values") or {}).items():
+        said = ", ".join(json.dumps(v, sort_keys=True, default=str)[:80] for v in vs[:4]) + (f" and {len(vs) - 4} more" if len(vs) > 4 else "")
+        reasons.append(f"write verification: NOT_RUN for operation {op} with {said}: the runtime manifest names these values, and the product took "
+                       "them on no record of the exploration, neither a new one nor after the steps it tried. A mandatory journey verifies one "
+                       "that brings a record there, uses the operation with the value, restarts and expects the record listed; a value the product "
+                       "never takes is named wrongly")
     if (obs or {}).get("unverified_views"):
         reasons.append(f"view verification: NOT_RUN for {obs['unverified_views'][:5]} (a view the expected-state model cannot compare)")
     if (obs or {}).get("persistence_check_declared") is False:

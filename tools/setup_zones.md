@@ -144,7 +144,8 @@ sudo python3 /opt/asmh-zones/src/tools/setup_zones.py start
 
 The first command makes the two files and names them in `/etc/asmh/zones.json`. When it finds keys that your user made (a setup from before
 27 December 2026), it makes new ones, puts the project keys and the key copies under them (`renew-keys`, as your user) and replaces the
-old files. When it is cut off, run it again. If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
+old files. When it is cut off, run it again; do not put the
+old keys back in between (if you did, it changes nothing and says what to do). If your data-protection file is not `~/.config/asmh/data-protection.json`, add `--config FILE`.
 Later installs keep this. After a `recover-keys` run both commands again.
 
 **Now make the copy of the keys** on your drive (`tools/restore.md`, "Before a paid run: the copy of the keys", step 2). An older copy does
