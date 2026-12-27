@@ -986,10 +986,11 @@ class QualificationTestReview:
         """Cold review CP21 P2-9: every process that finds a generation with an open request says so, once per
         process and generation (the process that made it may be gone)."""
         key = (project_id, int(gen["generation"]), gen.get("packet_digest"))
-        if not gen.get("packet_digest") or key in self._announced:
+        if not gen.get("packet_digest"):
             return
         open_ = {a.entity_id for a in self._approvals(project_id, ("REQUESTED",))}
         if not open_ & set((gen.get("requests") or {}).values()):
+            self._answered(project_id, key)
             return
         d = self._gen_dir(project_id, gen)
         write, packet_at = getattr(self.store_of(project_id), "review_packet", None), PACKET_FILE
@@ -999,12 +1000,22 @@ class QualificationTestReview:
             except (PolicyDenied, ValidationError) as e:
                 self._refuse_packet(project_id, f"{type(e).__name__}: {e}")
                 return
+        self._announced.discard(("answered", *key))
+        if key in self._announced:                          # written again only where it is gone
+            return
         self._announced.add(key)
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
                  f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {packet_at} to your own signing "
                  f"machine (never put your key on this runner; checkpoint 24 CP23-05), sign there with "
                  f"tools/reviewer_cli.py test-review --packet {PACKET_FILE} --credential-file <your key> --out "
                  f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d}")
+
+    def _answered(self, project_id: str, key: tuple) -> None:
+        """V-P1A-01: nothing of the packet is asked any more, so the service's file with the tests in plain text goes."""
+        write = getattr(self.store_of(project_id), "review_packet", None)
+        if write is not None and ("answered", *key) not in self._announced:
+            write(packet=None)
+            self._announced.add(("answered", *key))
 
     def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
         """test -> the approval the generation records as its request (when it exists)."""
@@ -1093,6 +1104,7 @@ class QualificationTestReview:
                                  "items": dict(body["items"]), "applied": applied, "complete": bool(complete)})
             self.log(f"qualification test review of {pid}: generation {gen['generation']} decided by {who['id']} "
                      f"{applied}" + ("" if complete else " (the rest stays open)"))
+            self._announce(pid, self.generation(pid) or gen)        # the trial may end before the next step
         if complete:
             self._settle(pid, gen, f, raw, mine)
         return None

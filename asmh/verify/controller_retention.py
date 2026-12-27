@@ -24,6 +24,7 @@ from typing import Any, Iterator, Mapping
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, record_digest
 from asmh.security import api as S
+from asmh.verify.controller_bodies import drop_packet, packet_files
 from asmh.verify.protected_persist import retire_store, store_path
 
 INTENT, DONE = "RETENTION_INTENT", "RETENTION"
@@ -42,6 +43,11 @@ def _items(service: Any, project: str) -> list[Any]:
     out = []
     for name, root in (("protected tests", service.stores), *(("logs", getattr(service, log).root) for log in LOGS)):
         out += [x._replace(store=f"{SERVICE}: {x.store}") for x in S.content_items({name: root}, operations_project="") if x.project == project]
+    packet = packet_files(service, project)
+    if packet:                                                       # unsealed, of tests of every scope: it goes with the first that ends
+        at = min(p.lstat().st_mtime for p in packet)
+        scopes = sorted(s for s in service.kms.scopes(project) if S.scope_class(s) == "TEST_DATA") or [service.cipher.day_scope("TEST_DATA", project)]
+        out += [S.ContentItem(f"{SERVICE}: packet of the test review", project, "TEST_DATA", s, at, p.name) for s in scopes for p in packet]
     return out
 
 
@@ -65,6 +71,8 @@ def prepare(service: Any, project: str) -> None:
 
 
 def _finish(service: Any, project: str, scope: str, intent: Mapping[str, Any]) -> dict[str, Any]:
+    if S.scope_class(scope) == "TEST_DATA":
+        drop_packet(service, project)
     destroyed = service.kms.destroy_scope(project, scope)
     emptied = S.scope_class(scope) == "TEST_DATA" and retire_store(store_path(service.stores, project), scope)
     left = service.kms.scope_copies(project, scope)

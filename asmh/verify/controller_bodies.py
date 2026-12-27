@@ -6,7 +6,9 @@ own store. None of them answers with a body or a line of one.
   which of *them* hold protected material.
 * **review_packet**: the packet of the human review at qualification. The control plane builds it without bodies (asmh/evals/
   test_review_packet.py); this service checks it against its store, adds the bodies and writes it where only its own user and root can read.
-  The owner fetches the file; what they sign covers each body by its digest, so it answers the packet of both sides.
+  The owner fetches the file; what they sign covers each body by its digest, so it answers the packet of both sides. The file is the one place
+  where the tests lie unsealed, so it goes (`drop_packet`) once nothing in it is asked any more, when the owner revokes or shreds the project's
+  keys, and when the period of any of the project's tests ends; while something is still asked the control plane has it written again.
 
 What a caller can still learn: by asking about guessed texts, whether a guess is in a test. Every read is in the store's access log."""
 from __future__ import annotations
@@ -72,11 +74,48 @@ def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, sort_keys=True, default=list))
 
 
-def review_packet(session: Any, *, packet: Mapping[str, Any]) -> str:
-    """Writes the packet with its bodies and answers where; one packet of a project is open at a time, so it takes the earlier one's place."""
+def packet_dir(service: Any, project: str) -> Path:
+    return service.state / "review" / project
+
+
+def packet_files(service: Any, project: str) -> list[Path]:
+    """What lies here of the project's packet: the file, or what a crash left of one."""
+    d = packet_dir(service, project)
+    return sorted(p for p in d.iterdir() if not p.is_dir()) if d.is_dir() else []
+
+
+def drop_packet(service: Any, project: str) -> int:
+    files = packet_files(service, project)
+    for p in files:
+        p.unlink(missing_ok=True)
+    if packet_dir(service, project).is_dir():
+        packet_dir(service, project).rmdir()
+    return len(files)
+
+
+def _written(path: Path, packet: Mapping[str, Any]) -> bool:
+    """Whether the file is this packet, whole."""
+    try:
+        there = json.loads(path.read_bytes())
+        return all(bytes_digest(t["body"].encode()) == t["body_digest"] for t in there["tests"]) and \
+            {**there, "tests": [{k: v for k, v in t.items() if k != "body"} for t in there["tests"]]} == _plain(packet)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def review_packet(session: Any, *, packet: Mapping[str, Any] | None) -> str:
+    """Writes the packet with its bodies and answers where; one packet of a project is open at a time, so it takes the earlier one's place. The
+    control plane asks as long as the person has something to answer, and None when they have not: then the file goes."""
+    if packet is None:
+        if drop_packet(session.service, session.project):
+            session.service.ledger(session.project, {"kind": "REVIEW_PACKET", "session": session.id, "packet": None})
+        return ""
     store = session.store
     if packet.get("project_id") != session.project or packet.get("suite_digest") != store.suite_digest():
         raise PolicyDenied("the packet is of another project or suite than this session's")
+    d = packet_dir(session.service, session.project)
+    if _written(d / PACKET_FILE, packet):
+        return str(d / PACKET_FILE)
     rows, tests = {r["handle"]: r for r in store.inventory(CONTROLLER, purpose=REVIEW)}, []
     for t in packet.get("tests") or ():
         row = rows.get(t.get("handle"))
@@ -88,10 +127,12 @@ def review_packet(session: Any, *, packet: Mapping[str, Any]) -> str:
         if _plain({**t, "semantic_review": None}) != _plain({**mine, "semantic_review": None}):
             raise PolicyDenied(f"the packet says of protected test {row['handle']} what the store does not (or shows it with other evidence)")
         tests.append({**t, "body": body_text(store, row["handle"])})
-    d = session.service.state / "review" / session.project
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     _write(d / PACKET_FILE, json.dumps({**packet, "tests": tests}, indent=1, sort_keys=True, default=list).encode())
     session.service.ledger(session.project, {"kind": "REVIEW_PACKET", "session": session.id, "packet": record_digest(_plain(packet))})
+    if session.project in session.service.withheld:                  # the owner's order came while this was written
+        drop_packet(session.service, session.project)
+        raise PolicyDenied("the project's keys were revoked or destroyed: there is no packet to read")
     return str(d / PACKET_FILE)
 
 
@@ -111,4 +152,4 @@ def _write(path: Path, data: bytes) -> None:
 
 BODY_CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (context_inventory, context_leaks, context_words, review_packet)}
 
-__all__ = ["BODY_CALLS", "PACKET_FILE", "body_text", "packet_test", "test_bodies"]
+__all__ = ["BODY_CALLS", "PACKET_FILE", "body_text", "drop_packet", "packet_files", "packet_test", "test_bodies"]
