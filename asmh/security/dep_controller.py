@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, shown_path, thaw
-from asmh.security.admission import NA, OrgContext, admit_closure
+from asmh.security.admission import NA, OrgContext, admit_closure, licence_families
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
                                        _EXACT, _norm, bind_closure, install_admitted)
@@ -59,6 +59,21 @@ def _wheel_tags(filename: str) -> tuple[str, str, str] | None:
         return None
     parts = filename[:-4].split("-")
     return (parts[-3], parts[-2], parts[-1]) if len(parts) >= 5 else None
+
+
+def _stated_licence(info: Mapping[str, Any]) -> str | None:
+    """What the registry says of the licence: the expression, else the free field with the classifiers where these name a restricted licence that the
+    field does not (V-WDD-03). Only an expression can be permitted; of a licence text its beginning is kept, which is where it says its name."""
+    lic = info.get("license_expression") or info.get("license")
+    if isinstance(lic, str) and lic == info.get("license_expression") and lic.strip() and len(lic) <= 200 and "\n" not in lic:
+        return lic
+    lic = lic if isinstance(lic, str) and lic.strip() else None
+    if lic and (len(lic) > 200 or "\n" in lic.strip()):
+        lic = "licence text beginning: " + " ".join(lic[:2000].split())[:80]
+    said = " or ".join(c for c in info.get("classifiers") or () if isinstance(c, str) and c.startswith("License ::") and c != "License :: OSI Approved")[:500]
+    if not lic:
+        return said or None
+    return f"{lic} ({said})" if licence_families(said) - licence_families(lic) else lic
 
 
 def wheel_supported(filename: str, env: Mapping[str, str]) -> bool:
@@ -185,9 +200,7 @@ class PypiRegistry:
         digest = str((w.get("digests") or {}).get("sha256") or "")
         if not _SHA_HEX.match(digest):
             raise PolicyDenied(f"{name} {version}: the registry publishes no sha256 for {w['filename']}")
-        lic = info.get("license_expression") or info.get("license") or None
-        if isinstance(lic, str) and (len(lic) > 200 or "\n" in lic):
-            lic = None                                        # a licence text, not an expression: unknown
+        lic = _stated_licence(info)
         wheelhouse.mkdir(parents=True, exist_ok=True)
         dest = wheelhouse / Path(w["filename"]).name
         status, body, _final = self._get(str(w.get("url") or ""), api=False)
