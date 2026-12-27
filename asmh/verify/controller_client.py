@@ -57,9 +57,9 @@ class VerificationService:
         the deployment file names for them (controller_retention.holdings); no content."""
         return self.ask("holdings", project=self.project)
 
-    def end_scope(self, scope: str, days: int) -> dict[str, Any]:
+    def end_scope(self, scope: str, days: int, *, ask: bool = False) -> dict[str, Any]:
         """The service's receipt for the end of a retention scope whose period, by its own clock too, is over."""
-        return self.ask("end_scope", project=self.project, scope=scope, days=days)
+        return self.ask("end_scope", project=self.project, scope=scope, days=days, ask=ask)
 
     def project_key(self, operation: str, envelope: Mapping[str, Any], *, project: str, **order: Any) -> dict[str, Any]:
         """The service's receipt for the owner's signed order to revoke, reinstate or shred the project's keys there (controller_orders)."""

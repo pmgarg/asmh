@@ -95,6 +95,7 @@ Take the code as root, at the commit of the trial, then open the encrypted volum
 a checkout of your user: a program of your user could change a file there and would be root with your next command.
 
 ```bash
+cd /
 sudo apt-get install -y python3.12-venv
 sudo git clone https://github.com/pmgarg/asmh /opt/asmh-zones/src        # not when tools/setup_data_protection.md made it; then: fetch origin COMMIT
 sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
@@ -196,6 +197,7 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
 
   ```bash
+  cd /
   sudo git -C /opt/asmh-zones/src fetch origin
   sudo git -C /opt/asmh-zones/src fetch origin COMMIT
   sudo git -C /opt/asmh-zones/src checkout --detach COMMIT
