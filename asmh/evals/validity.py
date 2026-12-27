@@ -24,8 +24,11 @@ Nothing of the candidate's is imported, and nothing it can write is read, where 
   * `run_hidden_tests`: every hidden test, separated;
   * `run_repo_tests`: the repository's own ORIGINAL tests that can be judged from outside, separated. Which these are is measured on the
     controller's own trees (the start state and the reference), never on the candidate.
-`run_repo_suite` (the repository's whole suite beside the candidate, as its developers run it) is NOT a grade: the candidate can write
-its result. It chooses a best-of-N sample, as the visible tests do in the VM, and a failure it reports counts against the candidate.
+`run_repo_suite` (the repository's whole suite beside the candidate, as its developers run it) and `run_original_tests` (its original
+tests, put back as they were: P0A-02) are NOT grades: the candidate can write their result. The second chooses a best-of-N sample, as
+the visible tests do in the VM; a failure either reports counts against the candidate.
+A reference of a task not marked docker is checked with the host's interpreter as well; that every reference passes the separated grader
+in the image, as candidates must, is proved by tests/dev/test_ir2_p0ev01_forged_results.py.
 A report names the method in `grading` (runner.GRADING); one that does not was graded in the candidate's process and is descriptive.
 Limits: what a hidden test learns about an object of the candidate's own (`isinstance`, which object, the parameters of a function, the
 audit events of its process) the candidate's process answers, as it answers every call.
