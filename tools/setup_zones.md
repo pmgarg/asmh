@@ -175,8 +175,8 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 
 * **The controller's key.** The install makes `/srv/asmh/custody/asmh-verification-controller/seal.key` once. The protected tests on the data
   volume open only with it, and the recovery copy of the wrapping keys does not hold it. Keep one copy of it on the drive where that recovery copy is; the
-  key never changes, so one is enough. If it is lost, `install` says so; the protected tests are then given again (section 5), and the stored outcomes of
-  earlier trials cannot be opened any more.
+  key never changes, so one is enough. If it is lost, `install` says so, and what the controller kept is lost: see "The verification
+  controller's keys ... are gone" below for what that costs.
 * **Your orders about a project's keys or its evidence** (`tools/reviewer_cli.py owner-operation`, as before) reach the controller too. It checks
   your signature itself, against the owners that the last `install` read from the protected branch: after a change of your key install again.
   While it does not run, a deletion stays open and is finished by the daily job; a revocation counts on the trial's side at once.
@@ -204,19 +204,27 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
   file. Read it with `sudo cat`; never copy it into a folder of your runner's user.
 * **Also needed for a protected trial:** one passed run of the workflow `kvm-role-sandbox` for exactly that commit (no spend).
 * **What each trial spent:** `sudo cat /srv/asmh/custody/asmh-broker/spend.json`; every call without its text: `calls.jsonl` beside it.
-* **"The key register is gone" or "line N of the signature log cannot be read":** the signer stops rather than start again with new keys. Put
-  the file back from the backup of `/srv/asmh/custody/asmh-signer`; do not delete anything there. Without a backup: the list of retired
-  projects (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. An
-  empty `signature-log.jsonl` is right only if nothing was ever signed; else a trial that was interrupted cannot be resumed, new ones can.
+* **"The key register is gone", "the signature log cannot be counted" or "line N of the signature log cannot be read":** the signer stops
+  rather than start again with new keys or forget what was signed. Put the file back from the backup of `/srv/asmh/custody/asmh-signer`, the
+  log together with `signature-log.jsonl.count`; do not delete anything there. Without a backup: the list of retired projects
+  (`retired-projects.json`) may be written again by hand, a JSON list of the ids of every project you retired, `[]` for none. The log may be
+  accepted as it is now (first `sudo -u asmh-signer touch` it when it is gone); trials that were interrupted are then refused, new ones are not:
+
+  ```bash
+  cd / && sudo -u asmh-signer /opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/repair_line_log.py --recount /srv/asmh/custody/asmh-signer/signature-log.jsonl
+  ```
 * **"kms.sqlite, which opens the signing keys, is gone or empty":** put it back the same way. Without a backup the old signing keys are lost: stop the
   signer and move its whole directory away; do not delete it. Then install and start again. New trials get new keys; one that was interrupted cannot be
   resumed, and `retired-projects.json` in the new directory's `keys` must name the projects you retired before.
-* **"The verification controller's keys ... are gone or empty" or "the protected tests (log of its runs, QA manifests, ledger) of prj_... are gone":**
+* **"The verification controller's keys ... are gone or empty" or "the protected tests (log of its runs, QA manifests, ledger) of prj_... are gone", "not whole" or have
+  "fewer lines":**
   the controller does not start, or opens no session for that project, rather than begin anew and forget what was tested, ended or revoked. Put the
   named file back from a backup of the controller's directory. Without one: stop the services and move the whole directory away (all projects), or for
-  one project every file with its id in `stores`, `ledger`, `log` and `qa`; do not delete them. Then install and start again and give the
-  protected tests again (section 5). A trial that was interrupted cannot be resumed after that.
-* **"The broker's books are gone" or "cannot be counted":** the broker opens no session, because it would count what was spent as nothing.
+  one project every file with its id in `stores`, `ledger`, `log` and `qa`; do not delete them. Then install and start again and give the suite
+  and the QA answers again (section 5). **What cannot be given again:** protected tests that a trial's agents wrote, what they printed, and the record of
+  what was signed. So no trial that has begun can be finished or accepted after that; new trials can. The state and the evidence of earlier trials stay.
+  This store has no backup of its own.
+* **"The broker's books are gone", "cannot be counted" or "do not name" a reservation:** the broker opens no session, because it would count what was spent as nothing.
   Put `spend.json` back from the backup of `/srv/asmh/custody/asmh-broker`. Without a backup write it by hand, one entry for each reservation in
   `calls.jsonl` with what the provider's bill says: `{"RESERVATION": {"limit": 5.0, "spent": {"by hand": 1.25}, "held": {}}}`.
 * **A signing key you no longer trust:** `sudo -u asmh-signer ... signer_deploy revoke-key` (see `asmh/security/signer_deploy.py`).
