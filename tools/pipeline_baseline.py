@@ -73,6 +73,7 @@ ROLES = ("PLAIN_AGENT", "BEST_OF_N", "SEQUENTIAL_REFINEMENT", "HARNESS_SCALING")
 N_SAMPLES = 2
 ROUNDS = 2
 MAX_TOKENS = 4096
+CONTINUES = "the whole one and not what is left of it (from the workflow: --continue-run with the id of the first run)"
 # Upstream profiles: the guest always speaks Anthropic Messages to the gateway; only the gateway's upstream changes.
 UPSTREAMS = {
     "anthropic": {"host": "api.anthropic.com", "path_prefix": "", "credential_header": "x-api-key",
@@ -257,21 +258,55 @@ def _plain_folder(out: Path) -> None:
 # A refusal by the reservation, its registry, the ledger or the replay gate starts with its code; the trial's own cap and a request of the
 # agent that names no model have none. No later call of this process can succeed (V-VC-01).
 _NO_AUTHORITY = re.compile(r"\[[A-Z][A-Z_]+\]")
+# V-XC-01: how the provider can fail a trial. An answer about the messages themselves (their length, or one by its path) is the agent's own
+# fault. The key, the account, its credit or the model refuse every later call too. Everything else may pass.
+_OF_THE_MESSAGES = re.compile(r"prompt is too long|input length|messages(\.\w+)*:", re.I)
+_BROKEN_OFF = re.compile(r"the stream (has no|ends)")        # assess_usage of an answer that never came to its end (its other words: odd figures)
+_LASTING = frozenset({401, 402, 403, 404})
+_ACCOUNT = re.compile(r"credit|billing|usage limit|quota|disabled", re.I)
+FAULTS_IN_A_ROW = 3                      # trials lost to the provider one after the other: it is away, and the run stops
 GRADER_PAUSES = (10, 60)                 # seconds: a container engine that restarts is asked again; the trial is paid already
 
 
-def _refusals(gw) -> list[str]:
-    """The refusals that reach the guest as a plain 403 and leave no record in the gateway; filled while it serves."""
-    said, handle = [], gw.handle
+def _refusals(gw) -> tuple[list[str], dict[int, str]]:
+    """(refusals that reach the guest as a plain 403 and leave no record in the gateway, HTTP status -> the last words it came with);
+    filled while it serves."""
+    said, words, handle = [], {}, gw.handle
 
     def watched(*a, **k):
         try:
-            return handle(*a, **k)
+            answer = handle(*a, **k)
         except PolicyDenied as e:
             said.append(str(e))
             raise
+        if answer[0] != 200:
+            try:
+                words[answer[0]] = str(json.loads(answer[2])["error"]["message"])[:300]
+            except (ValueError, KeyError, TypeError):
+                words[answer[0]] = ""
+        return answer
     gw.handle = watched
-    return said
+    return said, words
+
+
+def provider_fault(records: list, words: dict[int, str]) -> tuple[str, bool] | None:
+    """(what the provider answered, whether every later call fails too) when the last call of an agent that was sent to the provider got no
+    model answer: the agent's work ended there, and what it left is no result (V-XC-01). None: it was answered, no call was sent, or the
+    provider refused the request for what the agent wrote in it. A failed call that a later one made good is no fault."""
+    r = next((r for r in reversed(records) if getattr(r, "reserved_usd", 0.0) > 0), None)
+    if r is None or r.status == 200 and r.usage_status != "ERROR" and not _BROKEN_OFF.match(r.usage_problem):
+        return None
+    said = words.get(r.status, "")
+    if r.status == 413 or r.status in (400, 422) and _OF_THE_MESSAGES.match(said):
+        return None
+    why = "; ".join(filter(None, (f"HTTP {r.status}", said, r.usage_problem)))
+    return f"the provider gave no answer ({why})"[:500], r.status in _LASTING or r.status == 400 and bool(_ACCOUNT.search(said))
+
+
+def _lost_to(sample: dict) -> str | None:
+    """Why an attempt has no result that says anything of the agent. A host's fault after the wall clock hides none (P0A-01); a provider that
+    did not answer is why the clock ran out."""
+    return sample["fault"] if sample["fault"] and (sample["provider"] or not sample["timed_out"]) else None
 
 
 def _graded(task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
@@ -313,12 +348,6 @@ class VmExecutor:
                     "samples": N_SAMPLES, "rounds": ROUNDS, "guest_jobs": record_digest({r: job_script(r, model, ".") for r in ROLES})}
         self.folder = BaselineFolder(out, settings, reservation=reservation, key=lambda: (
             read_secret_file(self.profile["key_file"]) if session is None else "unused"))
-        if session is None:                      # V-VC-01: a reservation of another process is refused here, not at every call
-            try:
-                reservation_registry.claim(reservation, BENCHMARK.name)
-            except PolicyDenied as e:
-                raise SystemExit(f"refused: {e}. No trial was started. An interrupted run goes on in its folder {out} with a NEW "
-                                 "reservation (from the workflow: --continue-run with the id of the interrupted run)") from None
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
         self.cache, self.slot, self.timeout_s = cache, slot, timeout_s
         # One network slot (tap asmh-tN, its own /30 and firewall table) per concurrent trial: a trial holds its
@@ -330,7 +359,22 @@ class VmExecutor:
         self.session = session or be.agent_vm_session       # injectable for builder tests (no KVM)
         self.grader = require_grader()               # no grader, no trial: refuse before any spend
         self.env_digests: set[str] = set()
-        self.folder.begin()
+        self._started, self._faults = False, 0
+
+    def start(self) -> None:
+        """Claims the reservation, once, when the first trial that is not finished yet is about to begin: a start that the grader, the folder
+        or the journal refuses has used none (V-XC-02). A reservation of another process is refused here, not at every call (V-VC-01)."""
+        with self._lock:
+            if self._started:
+                return
+            if self.session is be.agent_vm_session:
+                try:
+                    reservation_registry.claim(self.reservation, BENCHMARK.name)
+                except PolicyDenied as e:
+                    raise SystemExit(f"refused: {e}. No trial was started. An interrupted run goes on in its folder {self.out} with a NEW "
+                                     f"reservation and the first command's budget, {CONTINUES}") from None
+            self.folder.begin()
+            self._started = True
 
     def _start(self, task, dest: Path) -> Path:
         with self._lock:                         # concurrent trials of one task share one start tree
@@ -352,28 +396,36 @@ class VmExecutor:
             gw = be.benchmark_gateway(cfg, self.reservation, self.ledger_path, transport=_Upstream(self.profile))
         else:                                        # builder tests (injected session): nothing can be forwarded
             gw = ModelGateway(cfg, transport=ScriptedTransport(be._no_upstream))
-        refused = _refusals(gw)
+        refused, words = _refusals(gw)
         start = self._start(task, self.out / "_start" / task.id)
         snaps: dict[int, Path] = {}
         digests: dict[str, str] = {}
         envs, vms = set(), []
-        fault, leaked = None, False
+        fault, provider, leaked = None, None, False
         try:
-            leaked = self._steps(task, role, d, slot, gw, start, snaps, digests, envs, vms)
+            leaked, provider = self._steps(task, role, d, slot, gw, start, snaps, digests, envs, vms, words)
         except HOST_FAULTS as e:
             fault = f"{type(e).__name__}: {e}"[:300]
         why = next((r for r in [*refused, *(r.refused for r in gw.records)] if r and _NO_AUTHORITY.match(r)), None)
-        if why:                                          # the agent could not work: what it left is no result (V-VC-01)
+        if why and not leaked:                           # the agent could not work: what it left is no result (V-VC-01)
             raise SystemExit(f"stopped: the reservation refuses the model calls of {c.id}/{task.id}/trial-{k}: {why}"[:900])
+        if self.session is be.agent_vm_session and not (provider or fault or leaked) and not any(r.status == 200 for r in gw.records):
+            said = next((r.refused for r in gw.records if r.refused), "none reached the gateway")       # the agent never worked
+            provider = f"no call of the agent got a model answer ({said})"[:500], False
+        if provider and provider[1] and not leaked:      # a leaked key is written down first (`run`)
+            raise SystemExit(f"stopped in {c.id}/{task.id}/trial-{k}: {provider[0]}. Correct it, then go on with a NEW reservation and the "
+                             f"first command's budget, {CONTINUES}")
         (d / "snapshot-digests.json").write_text(json.dumps(digests, indent=1, sort_keys=True))
         spend = sum(r.charged_usd for r in gw.records)
-        return {"n": n, "dir": d, "snaps": snaps, "snapshot_digests": digests, "start": start, "spend": spend, "fault": fault,
+        return {"n": n, "dir": d, "snaps": snaps, "snapshot_digests": digests, "start": start, "spend": spend,
+                "fault": fault or (provider[0] if provider else None), "provider": bool(provider),
                 "envs": envs, "vms": vms, "leaked": leaked, "timed_out": any(v["timed_out"] for v in vms),
                 "calls": len(gw.records), "refused": [r.refused for r in gw.records if r.refused][:3]}
 
-    def _steps(self, task, role: str, d: Path, slot: int, gw, start: Path, snaps: dict, digests: dict, envs: set, vms: list) -> bool:
+    def _steps(self, task, role: str, d: Path, slot: int, gw, start: Path, snaps: dict, digests: dict, envs: set, vms: list,
+               words: dict[int, str]) -> tuple[bool, tuple[str, bool] | None]:
         """The VMs of one attempt, one after the other; what each left goes into `snaps`, `digests`, `envs` and `vms` as soon as it is
-        there. True: the provider key was found in what a guest wrote."""
+        there. (Whether the provider key was found in what a guest wrote, `provider_fault` of the step that ended the attempt.)"""
         prev = start
         vis = " ".join(task.run.get("repo_tests", [])) or "."
         for s in range(1, task.steps + 1):
@@ -393,6 +445,7 @@ class VmExecutor:
                 (seed / ".asmh" / "timeout").write_text(f"{self.timeout_s - 60}\n")
                 (seed / ".pi").mkdir()
                 (seed / ".pi" / "models.json").write_text(_pi_models(f"172.31.{slot}.1", self.model))
+                before = len(gw.records)
                 res = self.session(self.artefacts, self.rootfs, sd, slot, seed, gw, self.timeout_s)
             envs.add(res["environment_digest"])
             vms.append(res["vm"])
@@ -404,7 +457,10 @@ class VmExecutor:
                 leaked = any(key in t for t in texts)
                 del key
                 if leaked:
-                    return True
+                    return True, None
+            provider = provider_fault(gw.records[before:], words)
+            if provider:                                  # also when the agent asked again until its time was up
+                return False, provider
             if res["vm"]["timed_out"]:                    # no result: the VM was stopped while it wrote
                 break
             snap = d / "snapshots" / f"step-{s}"
@@ -412,7 +468,7 @@ class VmExecutor:
                 break
             snaps[s] = prev = snap
             digests[str(s)] = _tree_digest(snap)
-        return False
+        return False, None
 
     def _env(self, vm_envs: set[str]) -> str | None:
         if len(vm_envs) != 1:
@@ -424,6 +480,7 @@ class VmExecutor:
 
     def run(self, c: EvalConfiguration, task_id: str, trial: int, budget_usd: float, admitted: tuple[str, ...]):
         task = load_task(ROOT / "evals" / "corpus" / task_id)
+        self.start()
         lost = self._lost(c, task_id, trial, budget_usd)
         if lost is not None:
             return lost
@@ -436,14 +493,15 @@ class VmExecutor:
                 if samples[-1]["leaked"]:
                     self.folder.leaked(f"{c.id}/{task_id}/trial-{trial}", self.secret())
                     raise RuntimeError("provider key found in guest output: run stopped")
-                if samples[-1]["fault"] and not samples[-1]["timed_out"]:
+                if _lost_to(samples[-1]):
                     break                                 # the trial is lost: the others would be paid for nothing
         finally:
             self.slots.put(slot)
         spend = sum(s["spend"] for s in samples)
         env = self._env(set().union(*(s["envs"] for s in samples)))
         outcomes, metrics = {}, None
-        why = next((s["fault"] for s in samples if s["fault"] and not s["timed_out"]), None)
+        why = next(filter(None, map(_lost_to, samples)), None)
+        self._count_faults(f"{c.id}/{task_id}/trial-{trial}", why if any(s["provider"] for s in samples) else None)
         if why is None:
             try:
                 outcomes, metrics, _ = self._grade(task, samples, admitted)
@@ -454,6 +512,13 @@ class VmExecutor:
         if why:
             return TrialResult({}, spend, "INFRA_FAILURE", json.dumps(detail), env)
         return TrialResult(outcomes, spend, "OK", json.dumps(detail), env, metrics, GRADING)
+
+    def _count_faults(self, trial: str, why: str | None) -> None:
+        with self._lock:
+            self._faults = self._faults + 1 if why else 0
+            if self._faults >= FAULTS_IN_A_ROW:
+                raise SystemExit(f"stopped: {self._faults} trials in a row were lost, the last {trial}: {why}. When the provider answers again, "
+                                 f"go on with a NEW reservation and the first command's budget, {CONTINUES}")
 
     def _grade(self, task, samples: list[dict], admitted: tuple[str, ...]) -> tuple[dict, dict, dict | None]:
         """`_graded`, asked again after a pause when the grader itself could not start. When it stays away the run stops: every later
@@ -506,11 +571,12 @@ def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
     cfg = SimpleNamespace(id="calibration")             # _sample only names the output directory with it
     cap = a.budget_usd / len(a.tasks)
     rows, leaked = [], False
+    ex.start()
     for tid in a.tasks:
         task = load_task(ROOT / "evals" / "corpus" / tid)
         smp = ex._sample(cfg, task, 1, 1, cap, "PLAIN_AGENT")
         leaked |= smp["leaked"]
-        if smp["fault"] and not smp["timed_out"]:
+        if _lost_to(smp):
             print(f"{tid}: {smp['fault']}: calibration stopped after USD {smp['spend']:.4f} for this task", file=sys.stderr)
             return 1
         rows.append({"task": tid, "steps": task.steps, "spend_usd": round(smp["spend"], 6), "calls": smp["calls"],
@@ -688,7 +754,9 @@ def main(argv=None) -> int:
             p.add_argument("--parallel", type=int, choices=range(1, 5), default=1, metavar="1..4",
                            help="trials at once, each holding its own network slot and microVM (2 vCPU, 2 GiB)")
             p.add_argument("--continue-run", metavar="RUN_ID", help="go on with the interrupted run in baseline-RUN_ID beside --out, "
-                           "under this dispatch's new reservation")
+                           "under this dispatch's new reservation; --budget-usd is again the WHOLE budget of the first command, not what is "
+                           "left of it, and the new reservation must cover it (finished trials are not paid again); all other options as in "
+                           "the first command")
     a = ap.parse_args(argv)
     if a.cmd == "regrade":
         return regrade(a)
