@@ -110,7 +110,8 @@ every KMS copy at the custodian. An older backup that is restored afterwards doe
   good; the job names it on every run.
 * The specification and the audit records of a project stay while the project is in use, also past their period. The job says so
   (`kept_because_in_use`). This is no failure.
-* Each deletion ends with a signed proof. If the signing service does not start, the job fails and nothing is deleted.
+* Each deletion ends with a signed proof. Once the signer runs as a service of its own (`tools/setup_zones.md`), take `--signer-zone ...` out
+  of the timer's command: the job then uses that service. If the signing service does not start, the job fails and nothing is deleted.
 
 ## Restore after a loss
 

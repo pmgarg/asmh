@@ -7,11 +7,14 @@ seconds at most, then the ref is unavailable for this turn (the trial waits, EV2
 turn takes that fetch's result once, if it began within the last half minute; otherwise every read is a fetch of its own.
 
 Trusted: the origin of this checkout and its branch protection, which no agent run can reach. Who can write the ref: a merged, owner-approved
-change. git is asked to stop before it is killed, so it leaves no lock file in the checkout (V-SCC-02), and it ends with this process."""
+change. git is asked to stop before it is killed, so it leaves no lock file in the checkout (V-SCC-02), and it ends with this process.
+Its helper for http(s) knows no such request and holds git's pipes while the connection hangs (V-UD-01): git runs in a session of its own
+whose whole group is ended, the helper gives up by itself on a silent connection, and a fetch past its time never stands in for a new one."""
 from __future__ import annotations
 
 import atexit
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -29,7 +32,8 @@ class RefUnreadable(RuntimeError):
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     try:
-        p = subprocess.Popen(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.Popen(["git", "-C", str(root), "-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={int(FETCH_TIMEOUT_S)}", *args],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except OSError as exc:
         return subprocess.CompletedProcess(args, 255, b"", type(exc).__name__.encode())
@@ -38,21 +42,31 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
         out, err = p.communicate(timeout=FETCH_TIMEOUT_S)
         return subprocess.CompletedProcess(args, p.returncode, out, err)
     except subprocess.TimeoutExpired:
-        p.terminate()                                         # git removes its lock files when it is asked to stop
-        try:
-            p.communicate(timeout=STOP_S)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
+        _end(p, STOP_S)
+        for pipe in (p.stdout, p.stderr):
+            pipe.close()
         return subprocess.CompletedProcess(args, 255, b"", b"no answer in time")
     finally:
         _running.discard(p)
 
 
+def _end(p: subprocess.Popen, stop_s: float) -> None:
+    p.terminate()                                             # git removes its lock files when it is asked to stop
+    try:
+        p.wait(timeout=stop_s)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)                      # what git started and left: it would hold the pipes
+    except ProcessLookupError:
+        pass
+    p.wait()
+
+
 @atexit.register
 def _stop_all() -> None:
     for p in list(_running):
-        p.terminate()
+        _end(p, 2.0)
 
 
 class _Fetch:
@@ -83,7 +97,8 @@ def _commit(root: Path, patient: bool) -> str:
     key = str(Path(root).resolve())
     with _guard:
         f = _left.pop(key, None)
-        if f is None or f.done.is_set() and (f.commit is None or time.monotonic() - f.began > LEFT_OVER_S):
+        age = 0.0 if f is None else time.monotonic() - f.began
+        if f is None or age > FETCH_TIMEOUT_S + STOP_S or f.done.is_set() and (f.commit is None or age > LEFT_OVER_S):
             f = _Fetch(root)
         if not f.done.wait(None if patient else max(0.0, f.began + TURN_WAIT_S - time.monotonic())):
             _left[key] = f

@@ -27,6 +27,8 @@ Environment (set by the parent test):
   `archive-once` = the first one fails; `sigint`/`sigterm` = the signal arrives in the third conductor round, and again while
   the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `cancel` = the parent
   signals this process as a cancelled job does, and the end stays an error (tests/dev/test_ir_cancellation.py); `none` = no fault.
+- ASMH_DRILL_HOLD_S=s: the first verification container only waits s seconds, and a file `holding` next to the state says so
+  (tests/dev/kvm_real_cancel_drill.py: a person cancels the job meanwhile); nothing is verified by it.
 - ASMH_DRILL_OWNER_WITNESS=1: the paid driver's own witness check (the owner's signed archive checkpoint, CR-0070) decides a resume.
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
@@ -213,6 +215,17 @@ def _inject(monkeypatch, fault: str) -> None:
         monkeypatch.setattr(K, "_end_generation", end)
 
 
+def _hold(monkeypatch, seconds: int) -> None:
+    from asmh.verify.service import DockerExecutor
+    real = DockerExecutor._run
+
+    def run(self, mounts, _argv, _timeout, out, profile, *flags):
+        (STATE.parent / "holding").write_text("")
+        real(self, mounts, ["python", "-c", f"import time; time.sleep({seconds})"], seconds + 60, out, profile, *flags)
+        raise RuntimeError("the drill held its container and nobody cancelled the job")
+    monkeypatch.setattr(DockerExecutor, "_run", run)
+
+
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
     if os.environ.get("ASMH_DRILL_ARCHIVE_WITNESS"):          # conftest gives every test one of its own; a runner has one
         monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS", os.environ["ASMH_DRILL_ARCHIVE_WITNESS"])
@@ -221,6 +234,8 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
     elif ADVANCE_S:
         _advance_every_round(monkeypatch, ADVANCE_S)
     _inject(monkeypatch, FAULT)
+    if float(os.environ.get("ASMH_DRILL_HOLD_S") or 0):
+        _hold(monkeypatch, int(os.environ["ASMH_DRILL_HOLD_S"]))
     report_path = STATE.parent / f"report-{LEDGER_RUN}.json"
     err = None
     try:

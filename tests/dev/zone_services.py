@@ -1,0 +1,44 @@
+"""Signer and broker for tests, with keys and a provider stand-in made here: the services' own code under the test's own user, so
+nothing here shows the separation of users (tests/dev/test_zones_users.py does)."""
+from __future__ import annotations
+
+import json
+import os
+import pwd
+from pathlib import Path
+from typing import Any
+
+from asmh.security import zones
+from asmh.security.broker_zone import BrokerService
+from asmh.security.signer_deploy import SignerSessions
+from tests.dev.protected_composition import TRUST_FILE
+
+PRICE = {"input_per_mtok": 2.0, "output_per_mtok": 10.0}
+MODEL = "claude-test-1"
+
+
+def deployment(root: Path, **broker: Any) -> Path:
+    """`root` must be short: it holds the services' sockets."""
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    for d in ("s", "b"):
+        (root / d).mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = root / "b" / "provider-key"
+    key.touch(mode=0o600)
+    key.write_text("test-provider-key-0123456789")
+    path = root / "zones.json"
+    path.write_text(json.dumps({
+        "format": zones.FORMAT, "runner_uid": os.geteuid(), "code": str(zones.SOURCE), "python": "/usr/bin/python3",
+        "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
+        "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
+                   "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, **broker}}))
+    return path
+
+
+def start_signer(path: Path) -> SignerSessions:
+    mine = zones.deployment(path)["signer"]
+    return SignerSessions(Path(mine["state"]), json.loads(TRUST_FILE.read_text()), uid=os.geteuid(), socket_path=Path(mine["socket"]),
+                          register=Path(mine["register"]))
+
+
+def start_broker(path: Path, provider: Any) -> BrokerService:
+    return BrokerService(zones.deployment(path)["broker"], uid=os.geteuid(), transport=provider)

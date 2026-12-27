@@ -87,6 +87,29 @@ def test_the_public_summary_holds_ids_states_and_numbers_and_no_sentence():
     assert s["isolation_detail"]["run:run_1"] == "MICROVM" and s["tasks"] == [{"kind": "DESIGN", "state": "FAILED"}]
     assert s["counts"]["errors"] == 1 and s["counts"]["accounting_problems"] == 1 and s["counts"]["requirement_steps_open"] == 1
     assert s["acceptance"]["manifest"]["signer"] == "prateek-qa" and s["calls"][0]["problem"] is True
+    # owner decision 12 of 2026-12-27: who signed and where the calls went is public; decision 22: so is what is not met
+    zones = {"evidence_signing": {"mode": "DEPLOYED_SIGNER", "signed": {"asmh-verification-controller@sha256:ab": 4}, "service_uid": 996,
+                                  "signatures": {"made": 4, "not_by_this_trial": 0}},
+             "sandbox_proof": {"commit": "c1", "conclusion": "success"}, "broker": {"agrees": True, "calls": 2},
+             "separation": {"problems": [SECRET], "trial_uid": 1000}, "protocol_review": {"key": "GOVERNANCE", "scope": [SECRET]}}
+    s = A.public_summary({**report(), **zones})
+    assert SECRET not in json.dumps(s) and s["evidence_signing"] == zones["evidence_signing"] and s["broker"] == zones["broker"]
+    assert s["sandbox_proof"] == zones["sandbox_proof"] and s["protocol_review"] == {"key": "GOVERNANCE"} and s["separation"] == {"trial_uid": 1000}
+
+
+def test_every_trial_report_says_what_is_not_met():
+    """Owner decision 22 (E2E-09, FR-CX-02): each place that starts a trial report, and the public summary."""
+    import re
+    from tests.dev.trial_accounting import CONTEXT_MANAGEMENT
+    assert CONTEXT_MANAGEMENT["FR-CX-02"] == "NOT MET" and A.public_summary({})["context_management"] == CONTEXT_MANAGEMENT
+    starts = {}
+    for f in (A.ROOT / "tests" / "dev").glob("kvm_*.py"):
+        text = f.read_text()
+        made = len(re.findall(r'"format": "asmh-(?:real-model|kvm-eval)-trial/1"', text))
+        if made:
+            starts[f.name] = made
+            assert len(re.findall(r'"context_management"\]? ?[:=] dict\(CONTEXT_MANAGEMENT\)', text)) == made, f.name
+    assert set(starts) == {"kvm_real_model_trial.py", "kvm_eval_trial.py"}, starts
 
 
 BODY = '''
