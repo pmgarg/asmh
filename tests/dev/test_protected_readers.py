@@ -800,6 +800,13 @@ def _(tmp, mp):
     return d / SA.MANIFEST, lambda: told(SA._manifest_problems(d)[0])
 
 
+@row("what is kept of one arm of a pair", "evals/slice_archive:kept", names="full arm")
+def _(tmp, mp):
+    from asmh.evals import slice_archive as SA
+    SA.keep(tmp, "1", "full", {"slice.json": b"{}"})
+    return tmp / "arm-1-full" / SA.MANIFEST, lambda: SA.kept(tmp, "1", "full")
+
+
 @row("human review of a slice", "evals/slice_archive:_review_problems", names="human review")
 def _(tmp, mp):
     SA, d = _slice(tmp)

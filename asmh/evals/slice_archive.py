@@ -77,6 +77,8 @@ def kept(root: Path, run: str, arm: str) -> dict[str, bytes] | None:
         return None
     try:
         files = dict(json.loads((d / MANIFEST).read_bytes())["files"])
+        if any(not (d / rel).resolve().is_relative_to(d.resolve()) for rel in files):
+            raise ValueError("a path outside the folder")
         parts = {rel: (d / rel).read_bytes() for rel in files}
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
         raise ValidationError(f"what was kept of the {arm} arm in {d} cannot be read ({type(e).__name__})") from None
