@@ -76,9 +76,10 @@ def test_a_shred_leaves_no_key_and_no_content(svc):  # noqa: F811
     shutil.copytree(svc.root / "c/kms", copy)
     got = _ask(svc.look(prj), prj, "shred", env)
     assert got["status"] == "SHREDDED" and got["data_keys_destroyed"] == 2 and got["files_deleted"] >= 4
-    assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}} and svc.now.kms.project_status(prj) == "SHREDDED"
+    assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}} and svc.now.kms.project_status(prj) == "SHREDDED"
     left = [p for p in (svc.root / "c").rglob(f"*{prj}*")]
-    assert left == [svc.root / f"c/ledger/{prj}.jsonl"] and b"secret" not in left[0].read_bytes()
+    assert sorted(left) == [svc.root / f"c/ledger/{prj}.jsonl", svc.root / f"c/ledger/{prj}.jsonl.count"]
+    assert not any(b"secret" in p.read_bytes() for p in left)
     assert len(Session(svc.now, other).store.inventory(CONTROLLER, purpose="t")) == 2                         # nobody else's
     assert _ask(svc.look(prj), prj, "shred", env) == got
     svc.now.close()
@@ -123,6 +124,25 @@ def test_only_the_owners_order_for_exactly_this_counts(svc):  # noqa: F811
     assert _ask(c, prj, "shred", _order("shred", prj, at=-10), verified_at=time.time() - 10 * 3600)["status"] == "SHREDDED"
 
 
+def test_an_order_to_shred_that_nobody_carried_out_ends(svc):  # noqa: F811
+    """V-YBB-03: whoever named a time within its 24 hours could use it for ever. The days count by the service's own clock."""
+    prj, now = new_id("prj"), time.time()
+    _fill(svc.now, prj)
+    c, unused, revoke = svc.look(prj), _order("shred", prj), _order("revoke", prj, at=1)
+    for svc.days in (31, 200):
+        with pytest.raises(PolicyDenied, match="not in force"):
+            _ask(c, prj, "shred", unused)
+        with pytest.raises(PolicyDenied, match="OWNER.*more than 30 days ago.*sign a new one"):
+            _ask(c, prj, "shred", unused, verified_at=now)
+    assert len(c.holdings()["items"]) == 4 and svc.now.entries(prj)[-1]["kind"] == "BEGUN"
+    assert _ask(c, prj, "revoke", revoke, verified_at=now + 3600)["status"] == "REVOKED"          # takes nothing away, and is not bound to the days
+    svc.days = 29
+    late = _order("shred", prj, at=2)                                              # a service that was away for weeks still follows it
+    assert _ask(c, prj, "shred", late, verified_at=now + 7200)["status"] == "SHREDDED"
+    svc.days = 90
+    assert _ask(c, prj, "shred", late, verified_at=now + 7200)["status"] == "SHREDDED"            # carried out: the same answer, not a new order
+
+
 def test_an_old_order_changes_nothing_again(svc):  # noqa: F811
     prj = new_id("prj")
     _fill(svc.now, prj)
@@ -153,7 +173,7 @@ def test_a_shred_that_a_crash_cut_off_ends_at_the_next_question_or_session(svc, 
         assert len(svc.look(prj).holdings()["items"]) == 4
         svc.days = 2                                                         # the order is over by now, and it was followed in time
         assert _ask(svc.look(prj), prj, "shred", env)["status"] == "SHREDDED" if how == "question" else O.prepare(svc.now, prj) == "SHREDDED"
-        assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}}
+        assert svc.look(prj).holdings() == {"items": [], "keys": [], "undated": {}, "periods": {}}
         svc.days = 0
 
 
@@ -294,6 +314,23 @@ def test_a_shred_is_not_done_while_the_service_does_not_answer(plane, svc):  # n
     w.dp.expiry.service, svc.days = there, 5                                        # days later: the order was verified in time
     assert [x["status"] for x in w.cp.run_data_lifecycle()["shreds"]] == ["SHREDDED"]
     assert svc.look(w.a).holdings()["keys"] == [] and w.cp._recorded_shred_status(w.a) == "SHREDDED"
+
+
+def test_a_shred_that_the_service_missed_for_too_long_ends_with_a_new_order(plane, svc):  # noqa: F811
+    """V-YBB-03: every refusal has a way on. The plane's own keys are destroyed by then, which refused the new order as well."""
+    w, there = plane, plane.dp.expiry.service
+    w.dp.expiry.service = w.silent
+    with pytest.raises(Unavailable, match="no connection"):
+        w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
+    w.dp.expiry.service, svc.days = there, 40
+    (said,) = w.cp.run_data_lifecycle()["shreds"]
+    assert said["status"] == "SHRED_PENDING" and "sign a new one" in said["refused"] and said["wait"] and svc.look(w.a).holdings()["keys"]
+    svc.days = 0
+    out = w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
+    assert out["status"] == "SHREDDED" and out["verification_controller"]["data_keys_destroyed"] == 2 and svc.look(w.a).holdings()["keys"] == []
+    assert w.cp._recorded_shred_status(w.a) == "SHREDDED" and w.cp.run_data_lifecycle()["shreds"] == []
+    with pytest.raises(PolicyDenied, match="already shredded"):
+        w.cp.shred_project(w.a, reason="erasure", authorization=w.sign("shred"))
 
 
 def test_a_revocation_counts_here_at_once_and_there_as_soon_as_the_service_answers(plane, svc, tmp_path):  # noqa: F811

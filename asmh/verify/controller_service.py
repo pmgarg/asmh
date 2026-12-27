@@ -581,22 +581,35 @@ class ControllerService:
 
     def ledger(self, project: str, entry: Mapping[str, Any]) -> None:
         with self._ledger_lock:
-            fd = os.open(self._ledger_file(project), os.O_RDWR | os.O_CREAT, 0o600)
-            with os.fdopen(fd, "r+b") as f:
-                raw = f.read()
-                f.truncate(raw.rfind(b"\n") + 1)                     # what a crash left of a line, never acknowledged
-                f.seek(0, os.SEEK_END)
-                line_log.append_line(f, json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
+            try:
+                line_log.CountedLines(self._ledger_file(project)).append(json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
+            except line_log.LostLines as e:
+                raise self._lost(project, e) from None
+
+    @staticmethod
+    def _lost(project: str, e: line_log.LostLines) -> Unavailable:
+        return Unavailable(f"OWNER: the ledger of {project} is not whole: {e.detail}. Put it back with its count from a backup (tools/setup_zones.md "
+                           "says what to do without one)")
 
     def begin(self, project: str) -> None:
         """The project's first line, before anything of it is stored: from here on a missing ledger is a loss."""
-        if not self.entries(project):
+        lines = self.entries(project)
+        if not lines:
             self.ledger(project, {"kind": BEGUN})
+        for kind, log, what in (("RUN", self.details, "log of the runs"), ("QA", self.qa, "log of the QA manifests")):
+            said = sum(e.get("kind") == kind for e in lines)
+            if not self._shredded(lines) and log.length(project) < said:      # each of its lines is on the disk before the ledger's
+                raise Unavailable(f"OWNER: the {what} of {project} in {self.state} has fewer lines than the {said} that the ledger names: put it "
+                                  "back from a backup (tools/setup_zones.md says what to do without one)")
+
+    @staticmethod
+    def _shredded(lines: Sequence[Mapping[str, Any]]) -> bool:
+        return any(e.get("kind") == orders.KEY and e.get("status") == "SHREDDED" for e in lines)
 
     def _is_whole(self, project: str, lines: Sequence[Mapping[str, Any]]) -> None:
         """What the ledger says and what lies here belong together. A file that is gone is not a project's beginning: its stored outcomes, orders
         and ended periods would be forgotten."""
-        if any(e.get("kind") == orders.KEY and e.get("status") == "SHREDDED" for e in lines):
+        if self._shredded(lines):
             return                                                   # its files are deleted on purpose
         there = {"STORE": any(self.stores.glob(f"{project}.*")), "RUN": self.details.path(project).exists(), "QA": self.qa.path(project).exists()}
         gone = [what for kind, what in (("STORE", "protected tests"), ("RUN", "log of its runs"), ("QA", "QA manifests"))
@@ -614,13 +627,14 @@ class ControllerService:
 
     def _lines(self, project: str) -> list[dict[str, Any]]:
         try:
-            raw = self._ledger_file(project).read_bytes()
-        except FileNotFoundError:
-            return []
+            with self._ledger_lock:                                  # line and count belong together
+                raw = line_log.CountedLines(self._ledger_file(project)).read()
+        except line_log.LostLines as e:
+            raise self._lost(project, e) from None
         except OSError as e:
             raise Unavailable(f"the ledger of {project} is there but cannot be read ({type(e).__name__})") from None
         try:
-            return [dict(json.loads(line)) for line in raw[:raw.rfind(b"\n") + 1].splitlines()]
+            return [dict(json.loads(line)) for line in raw]
         except (ValueError, TypeError) as e:
             raise Unavailable(f"the ledger of {project} cannot be read ({type(e).__name__})") from None
 

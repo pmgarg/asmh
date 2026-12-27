@@ -1320,6 +1320,18 @@ class ControlPlane:
             scopes = {cipher.scope_of(v) for v in values}
             return bool(scopes) and None not in scopes and all(cipher.expired(project, s) or expiry.ended_elsewhere(project, s) for s in scopes)
 
+        def gone_since(tree: str, file: Any, since: int) -> bool:
+            """Whether an object that a backup had listed was deleted since then, by the job of another trial: its note names the scope it
+            was deleted with, and the key of that scope is destroyed. A note from before, or without that, explains nothing."""
+            note = file.with_name(file.name + ".expired")
+            try:
+                scopes, at = note.read_text().split(), note.stat().st_mtime_ns
+            except (FileNotFoundError, UnicodeDecodeError):
+                return False
+            project = file.parents[1].name
+            return tree == "artifacts" and at >= since and bool(scopes) and (
+                cipher.expired(project, scopes[-1]) or expiry.ended_elsewhere(project, scopes[-1]))
+
         in_custody: set[str] = set()
 
         def keep_keys(projects: Iterable[str]) -> None:
@@ -1355,7 +1367,7 @@ class ControlPlane:
                 # cp23 B1: the key that seals the backup record itself exists before the custodian copy is taken, so a KMS
                 # lost after it is recovered with every key the backup needs
                 kms_custody=(lambda: (cipher.ensure_key(operations_project, cipher.state_scope(operations_project, "EVIDENCE_AUDIT")),
-                                      custody.export(kms))[1]) if custody is not None else None, deleted=deleted_since,
+                                      custody.export(kms))[1]) if custody is not None else None, deleted=deleted_since, gone=gone_since,
                 restored_cipher=restored_cipher, keep_keys=keep_keys, newest_cipher=newest_cipher,
                 notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
                               "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
@@ -1759,8 +1771,8 @@ class ControlPlane:
         if holds:
             raise PolicyDenied(f"project {project_id} is under legal hold ({', '.join(h['scope'] for h in holds)}): "
                                f"held records are retained (NFR-PR-03); release the holds first")
-        if dp.kms.project_status(project_id) == "SHREDDED":
-            raise PolicyDenied(f"project {project_id} is already shredded")
+        if dp.kms.project_status(project_id) == "SHREDDED" and self._recorded_shred_status(project_id) != "SHRED_PENDING":
+            raise PolicyDenied(f"project {project_id} is already shredded")     # V-YBB-03: one that did not end may get a new order
         # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
         # status and verification time it was checked against) so its completion re-verifies the owner, not the row
         intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,

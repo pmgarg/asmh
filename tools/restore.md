@@ -21,15 +21,24 @@ KMS copies). Both volumes are files on one disk. So a paid or qualified trial is
 * you restored a trial from these two things alone, and signed that you did.
 
 Do this once, and the steps from 3 on again before a paid run when the backup is older than seven days. The commands need `sudo`, because the
-keys are the signer's. They run in the checkout; give the data-protection file with `--config`.
+keys are the signer's. `$JOB` in this guide is the tool in root's own copy of the code (`tools/setup_zones.md`, section 2); set it once in the
+terminal:
+
+```bash
+cd / && JOB="/opt/asmh-zones/venv/bin/python -I -B /opt/asmh-zones/src/tools/data_protection_job.py"
+```
+
+Never run a command with `sudo` from another checkout, also not from the runner's: every program of the runner's user can change a file there,
+and with your next command it would be root and have the keys. The tools refuse that. Give the data-protection file with `--config`, with its
+whole path. As soon as the tool has read the two keys it goes on as the runner's user, so that user must be able to write to the drive.
 
 1. Have one trial without provider calls run on the deployment, so that there is a backup with evidence to restore.
-2. The copy of the keys: `sudo .venv/bin/python tools/data_protection_job.py recovery-copy --config CONFIG --to /mnt/usb/asmh-recovery.json`. It
+2. The copy of the keys: `sudo $JOB recovery-copy --config CONFIG --to /mnt/usb/asmh-recovery.json`. It
    asks for a new passphrase of at least 16 characters. The file must not be on the two volumes. Keep the passphrase in your password
    manager, not with the copy.
-3. The backup, onto a drive that you take away: `sudo .venv/bin/python tools/data_protection_job.py away-backup --config CONFIG --to /mnt/usb`. It
+3. The backup, onto a drive that you take away: `sudo $JOB away-backup --config CONFIG --to /mnt/usb`. It
    makes one sealed file with the newest backup of every trial and removes the older ones of this deployment there.
-4. Try both: `sudo .venv/bin/python tools/data_protection_job.py recovery-demo --config CONFIG --copy /mnt/usb/asmh-recovery.json
+4. Try both: `sudo $JOB recovery-demo --config CONFIG --copy /mnt/usb/asmh-recovery.json
    --away /mnt/usb/asmh-away-backup-....bin` (in one line). It restores a trial with its evidence from the two files alone, deletes the
    result again, and writes `key-recovery.json` beside the data-protection file.
 5. Take the drive away from the computer. Keep the copy of the keys and the backup in two places if you can: together they open everything
@@ -41,6 +50,7 @@ keys are the signer's. They run in the checkout; give the data-protection file w
 7. Put `key-recovery.signed.json` beside the data-protection file on the runner.
 
 WSL: a drive letter of Windows is no place for step 2 to 4 unless you mount that drive (`sudo mkdir -p /mnt/usb && sudo mount -t drvfs E: /mnt/usb`).
+On Linux a drive with a Linux file system may belong to root: then make a directory for the runner's user on it and use that.
 `C:` is the same disk as the two volumes: the command cannot see that, so do not use it.
 
 **Why seven days.** The backup holds the keys of the content as it was. What is deleted later on the computer can still be opened with it.
@@ -58,8 +68,8 @@ refuses a KMS file that did not go through this, and says so.
 ### The custody volume is lost
 
 1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
-   `sudo tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
-2. `sudo .venv/bin/python tools/data_protection_job.py recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
+   `sudo /opt/asmh-zones/src/tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
+2. `sudo $JOB recover-keys --config CONFIG --copy FILE` writes the two keys. A key that is there is
    never replaced. Then give them to the signer's user again (`tools/setup_zones.md`, section 4), and put the
    controller's `seal.key` back from your drive (same guide, "Later").
 3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
@@ -73,9 +83,13 @@ You need the copy of the keys and the newest backup from the drive.
 
 1. Set the computer up again (`tools/setup_data_protection.md`), with `--operations-project` as in the old data-protection file. Its id is also
    in the first line of the backup file. Do step 1 and 2 of "The custody volume is lost", so that the old keys are back.
-2. `sudo .venv/bin/python tools/data_protection_job.py unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
+2. `sudo $JOB unpack-away --config CONFIG --copy KEYS --away BACKUP --to /srv/asmh/data/away` unpacks the
    drive's file onto the data volume, for the runner's user.
 3. Move `away/backups/*` into `backups_root` and `away/kms/*` into `kms_custody_root`, and delete `away`. Then go on with "Restore after a loss" below.
+
+The drive's file does not hold the verification controller's store: the protected tests, what they printed, the QA manifests and its record of what it
+signed. After its loss give the suite and the QA answers again (`tools/setup_zones.md`, section 5). Tests that a trial's agents wrote cannot be given
+again, so no trial that had begun can be finished or accepted; new trials can. The state and the evidence of earlier trials stay.
 
 What was written after that backup is gone, so a loss of the disk can cost up to seven days. A loss of one volume costs less than a second.
 
@@ -181,9 +195,9 @@ The commands run in `~/asmh-data-protection` (above).
 2. Open the backup and custody volumes, and set `ASMH_DATA_PROTECTION_CONFIG`.
 3. `.venv/bin/python tools/data_protection_job.py backups` lists the backups. `log` tells the trials apart. Take the last one of
    the log you need.
-4. `sudo .venv/bin/python tools/data_protection_job.py restore --config CONFIG --backup backup-... --to /srv/asmh/data/restored`. The target must be
+4. `sudo $JOB restore --config CONFIG --backup backup-... --to /srv/asmh/data/restored`. The target must be
    empty and on an encrypted volume. The command checks every file, the event chain, and that the state, the newest evidence and
-   artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result is given to the runner's user.) If anything does not verify it says so and ends with 1: take the backup before. Lines
+   artifacts open with the custodian's keys. (`sudo` because the keys are the signer's; the result belongs to the runner's user.) If anything does not verify it says so and ends with 1: take the backup before. Lines
    that begin with `PROBLEM` name evidence or artifacts that are missing or do not open, while the rest is whole.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the

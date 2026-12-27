@@ -85,10 +85,12 @@ def _evidence(root: Path) -> Iterator[Item]:
 def _artifacts(root: Path) -> Iterator[Item]:
     for tag in listing.entries(root, "prj_*", "??", "*.class"):
         obj = tag.with_suffix("")
-        if obj.is_file():
+        try:
             with open(obj, "rb") as f:
-                yield Item("artifacts", tag.parents[1].name, tag.read_text().strip(), _scope(f.read(1024)), obj.stat().st_mtime,
-                           f"sha256:{obj.name}")
+                head, at = f.read(1024), os.fstat(f.fileno()).st_mtime
+        except FileNotFoundError:                        # deleted; also just now, by the job of another trial
+            continue
+        yield Item("artifacts", tag.parents[1].name, tag.read_text().strip(), _scope(head), at, f"sha256:{obj.name}")
 
 
 def _protected_tests(root: Path) -> Iterator[Item]:

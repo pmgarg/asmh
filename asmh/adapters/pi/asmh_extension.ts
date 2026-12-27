@@ -64,7 +64,7 @@ const TOOLS = [
       "error is refused.",
     parameters: Type.Object({ path: Type.String(), content: Type.String() }) },
   { name: "shell", description: "Run a bash command in the workspace. Idle and absolute timeouts apply; long output " +
-      "is cut and the full text saved under .asmh/outputs/.",
+      "is cut, and the answer names the file with the full text.",
     parameters: Type.Object({ command: Type.String() }) },
 ];
 
