@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.security.drive_tree import MadeOfHoles, dump_tree, move
+from asmh.security.drive_tree import MadeOfHoles, NoFolder, dump_tree, move
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, documents, record_digest, thaw
 
 KIND = "microvm"
@@ -797,7 +797,7 @@ class MicrovmRuntime:
                     if x["kind"] == "dir" and not x["read_only"]:
                         try:
                             _copy_back(Path(x["image"]), Path(x["host"]), vm.dir / f"{x['drive_id']}.out")
-                        except MadeOfHoles as e:
+                        except (MadeOfHoles, NoFolder) as e:
                             vm.not_kept = str(e)
             if vm.run_id is not None and self.recorder is not None:
                 self._final(vm, rec, "EXITED" if vm.error is None else ("TAMPERED" if changed else "FAILED"))

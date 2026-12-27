@@ -329,7 +329,8 @@ def test_rw_drive_is_copied_back_and_replaces_the_host_tree(tmp_path):
     assert not stat.S_ISLNK(os.lstat(host / "new.txt").st_mode)
 
 
-def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_path):
+@pytest.mark.parametrize("left,why", [("holes", "/ holds files larger than the 64 MB of its drive"), ("depth", "folders inside each other")])
+def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_path, left, why):
     """V-YB-05, one step further: the copy wrote every hole out and filled the host's disk. The run ended in order and says why its work is missing."""
     seed, host, d = tmp_path / "seed", tmp_path / "host", tmp_path / "vm"
     for x in (seed, host, d):
@@ -338,9 +339,11 @@ def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_pa
     (seed / "exit_code").write_text("0")
     av.make_drive(d / "status.ext4", seed)
     (seed / "exit_code").unlink()
+    if left == "depth":                                                     # V-YC-03: no host tool goes on that far
+        (seed / "/".join("d" * 210)).mkdir(parents=True)
     av.make_drive(d / "ws.ext4", seed)
     (seed / "big").touch()
-    for request in (f"write {seed / 'big'} /big", f"sif /big size {200 << 30}"):
+    for request in () if left == "depth" else (f"write {seed / 'big'} /big", f"sif /big size {200 << 30}"):
         subprocess.run(["debugfs", "-w", "-R", request, str(d / "ws.ext4")], check=True, capture_output=True)
     (d / "rootfs").write_bytes(b"r")
     vm = av._Vm("n", None, d, proc=SimpleNamespace(wait=lambda: 0, returncode=0))
@@ -349,7 +352,7 @@ def test_a_drive_whose_files_claim_more_than_it_holds_is_left_where_it_is(tmp_pa
     rt._harvest(vm, {"rootfs": {"sha256": av.sha256_file(d / "rootfs")}}, d / "rootfs",
                 [{"drive_id": "ws", "kind": "dir", "read_only": False, "image": str(d / "ws.ext4"), "host": str(host)}], io.BytesIO())
     got = rt.status("n")
-    assert got["exit_code"] == 0 and got["not_kept"] == "/ holds files larger than the 64 MB of its drive" and "not taken over" in got["error"], got
+    assert got["exit_code"] == 0 and why in got["not_kept"] and "not taken over" in got["error"], got
     assert [p.name for p in host.iterdir()] == ["old.txt"]                    # what waits for the work gets an error, never half a tree
 
 

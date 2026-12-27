@@ -688,36 +688,33 @@ def _(tmp, mp):
     return f, read
 
 
+@row("signed QA answer held by the verification service", "verify/controller_acceptance:answer", absent="nothing", names="the signed QA manifest was refused")
+def _(tmp, mp):
+    from asmh.core.api import record_digest
+    from asmh.verify import controller_acceptance as A
+    from asmh.verify import controller_product as P
+    packet = {"project_id": "prj_a"}
+    kept: list = []
+    mp.setattr(A, "_suite", lambda service, sha256: {"suite": {"checks": []}, "digest": "sha256:s"})
+    mp.setattr(P, "signed_use", lambda *a: None)
+    service = SimpleNamespace(acceptance=tmp, ledger=lambda *a: None, qa=SimpleNamespace(read=lambda p: [], append=lambda p, e: kept.append(e)))
+    f = put(tmp / "answer-prj_a.json", {"format": A.ANSWER_FORMAT, "manifest": {"checks": []}, "signed": {"signature": "s", "body": {
+        "acceptance": {"digest": "sha256:s"}, "packet_digest": record_digest(packet), "manifest_digest": "sha256:m"}}})
+
+    def read():
+        got = A.answer(SimpleNamespace(service=service, project="prj_a", id="s1"), packet=packet, sha256="x")
+        assert bool(got) == bool(kept)
+        return got
+    return f, read
+
+
 # ------------------------------------------------------------------------------------------------ functions that need no row
 PACKAGED = "a file of the package itself, shipped with the code and covered by its identity (tests/dev/test_execution_identity*.py)"
 CLI = "a command a person runs on a file they name: the error is on their screen and nothing decides on it unattended"
 CANDIDATE = "the candidate's own text, never a protected file: what cannot be read is a finding against the candidate"
 SCREEN = "for the owner's listing only; what counts is read by a function with a row"
 LOCK = "None is refused by every caller (no lock, no identity): tests/dev/test_cp23_trusted_manifest.py"
-@row("signed QA manifest with the verification service", "verify/controller_acceptance:answer", absent="nothing", names="signed QA manifest")
-def _(tmp, mp):
-    from asmh.core.api import record_digest
-    from asmh.verify import controller_acceptance as A
-    from asmh.verify import controller_product as P
-    from asmh.verify.acceptance_suite import ANSWER_FORMAT
-    mp.setattr(A, "_suite", lambda service, sha256: {"suite": {}, "digest": "sha256:s"})
-    mp.setattr(A, "suite_problems", lambda manifest, suite: [])
-    mp.setattr(P, "signed_use", lambda *a: None)
-    packet = {"project_id": "prj_a"}
-    f = put(tmp / "answer-prj_a.json", {"format": ANSWER_FORMAT, "manifest": {}, "signed": {"signature": "s", "body": {
-        "acceptance": {"digest": "sha256:s"}, "packet_digest": record_digest(packet), "manifest_digest": "sha256:m"}}})
-    service = SimpleNamespace(acceptance=tmp, qa=SimpleNamespace(read=lambda p: [], append=lambda p, e: None), ledger=lambda p, e: None)
-
-    def read():
-        try:
-            return A.answer(SimpleNamespace(service=service, project="prj_a", id="s1"), packet=packet, sha256="x")
-        except AsmhError as e:
-            raise Told(str(e).replace("answer-prj_a.json", "signed QA manifest")) from None
-    return f, read
-
-
 ELSEWHERE = {
-    "evals/qa_review:QaManifestChannel._answered": "through review_files.placed; it moves aside what was answered and decides nothing",
     "core/documents:read": "test_the_shared_reader, and every row that reads through it",
     "adapters/pi/runtime:main": "a program inside the container, on the spec its own supervisor wrote a moment before",
     "adapters/proposal_tool:_overlay": PACKAGED, "adapters/stages:_schema": PACKAGED,
@@ -728,6 +725,7 @@ ELSEWHERE = {
     "evals/execution_identity:bytecode_matches": "any fault is False: the bytecode is not accepted (tests/dev/test_execution_identity*.py)",
     "evals/execution_identity:_locked_packages": LOCK, "evals/trusted_manifest:read_lock": LOCK, "evals/trusted_manifest:_lock_data": LOCK,
     "evals/trusted_manifest:_pyproject": LOCK, "evals/trusted_manifest:_project_scripts": LOCK, "evals/trusted_manifest:_editable_problems": LOCK,
+    "evals/qa_review:QaManifestChannel._answered": "moves aside what was asked, by its bytes; nothing in them is read",
     "evals/requirement_review:SignedRequirementReview._settle": "decisions already recorded in the store; one that does not read is asked again",
     "evals/requirement_review:owner_steps": "test_one_bad_among_three_good_ones[requirement packets]",
     "evals/requirement_review:_answered_asks": "an ingested answer that does not read leaves its ask on the owner's list, and a second answer is a duplicate",

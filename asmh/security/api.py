@@ -155,8 +155,7 @@ __all__ += ["SECRET_LOCATIONS", "secret_locations"]
 from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
 
 __all__ += ["scan_container", "container_pids", "scan_microvm"]
-from asmh.security.drive_tree import (NoFolder, dump_tree, listing as drive_listing,  # noqa: F401,E402
-                                      size_problem as drive_size_problem)
+from asmh.security.drive_tree import NoFolder, dump_tree, listing as drive_listing, size_problem as drive_size_problem  # noqa: F401,E402
 
 __all__ += ["NoFolder", "drive_listing", "drive_size_problem", "dump_tree"]
 # SEC-09: the owner's recovery copy of the wrapping keys
