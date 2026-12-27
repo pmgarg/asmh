@@ -45,16 +45,16 @@ from asmh.security.privacy import (DEFAULT_RETENTION_DAYS, Kms, KmsCustody, Life
                                    restored_sample_problems, tls13_server_context)
 from asmh.security.data_protection import (MACHINE_CLASSES, RECORD_CLASSES, SENSITIVE_CLASSES,  # noqa: F401,E402
                                            classify_write, encryption_status, require_data_class, unencrypted_paths)
-from asmh.security.retention_scan import RetentionIncomplete, in_use, last_events, overdue  # noqa: F401,E402
+from asmh.security.retention_scan import RetentionIncomplete, in_use, in_use_beyond, last_events, overdue  # noqa: F401,E402
 from asmh.security.retention_scan import items as content_items  # noqa: F401,E402
 from asmh.security.event_shipping import logged_projects, shipped_events, shipped_path  # noqa: F401,E402
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, make_private, restore_backup, restore_drill  # noqa: F401,E402
 from asmh.security.privacy import LIFECYCLE, KeyUnavailable  # noqa: F401,E402
 from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
-                                          is_sealed_bytes, scope_class, scope_ends, unsealed_files)
+                                          is_sealed_bytes, list_digest, scope_class, scope_due, unsealed_files)
 
 __all__ += ["LIFECYCLE", "KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
-            "unsealed_files", "content_items", "in_use", "last_events", "scope_class", "scope_ends"]
+            "unsealed_files", "content_items", "in_use", "last_events", "in_use_beyond", "list_digest", "scope_class", "scope_due"]
 __all__ += ["DEFAULT_RETENTION_DAYS", "logged_projects", "Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
             "BackupSchedule", "DrillFailed", "RetentionIncomplete", "make_private", "overdue", "restore_backup", "shipped_events", "shipped_path", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",
             "RECORD_CLASSES", "SENSITIVE_CLASSES", "classify_write", "encryption_status", "require_data_class",
@@ -124,8 +124,6 @@ from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]
 from asmh.security.signer import LiveKeyRegister  # noqa: F401,E402
-from asmh.security.privacy import LIFECYCLE  # noqa: F401,E402  (the signing identity of the standing job)
-__all__ += ["LIFECYCLE"]
 from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService,  # noqa: F401,E402
                                           RemoteSigner, retire_project_keys)
 from asmh.security.dep_sources import PYPI_ORG, GuardedFetcher, RegistrySource  # noqa: F401,E402

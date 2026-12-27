@@ -387,10 +387,10 @@ def test_trials_that_did_not_finish_count_in_the_success_rates():
     assert nothing["cumulative_regression_rate"] is None and metrics_summary([lost] * 5) is None
 
 
-def test_an_obligation_that_was_not_established_did_not_hold_and_one_of_another_task_does_not_apply():
+def test_an_obligation_that_was_not_established_has_no_rate_and_one_of_another_task_does_not_apply():
     s = metrics_summary([{"task": "a", "metrics": _m(True, None, ["PUBLIC_INTERFACE_COMPATIBILITY"])},
                          {"task": "a", "metrics": _m(True, True, ["PUBLIC_INTERFACE_COMPATIBILITY"])}, {"task": "b", "metrics": _m(True)}])
-    assert s["PUBLIC_INTERFACE_COMPATIBILITY"] == {"rate": 0.5, "applicable": 2}
+    assert s["PUBLIC_INTERFACE_COMPATIBILITY"] == {"rate": None, "applicable": 2, "not_established": 1}      # V-UC-01: not a failure either
 
 
 def test_the_report_shows_every_arm_and_how_many_trials_were_measured():

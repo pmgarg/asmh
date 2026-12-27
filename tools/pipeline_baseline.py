@@ -53,8 +53,8 @@ from asmh.evals.runner import (GRADING, ComparisonSpec, EvalConfiguration, Trial
                                verify_report_digest)
 from asmh.evals.interface import compare_interfaces, public_interface  # noqa: E402
 from asmh.evals.scoring import multi_step_scores, project_metrics  # noqa: E402
-from asmh.evals.validity import (grader_identity, original_tests_hold, require_grader, run_build_check,  # noqa: E402
-                                 run_hidden_tests, run_original_tests, run_repo_suite, run_repo_tests)
+from asmh.evals.validity import (grader_identity, repo_integration, require_grader, run_build_check,  # noqa: E402
+                                 run_hidden_tests, run_original_tests)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ScriptedTransport  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
@@ -233,19 +233,13 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
         breaks, undecided = [sorted({x for one in found for x in one[i]}) for i in (0, 1)]
         interface_ok = False if breaks else None if undecided else True         # P0A-06: undecided is said, never taken for kept
         interface = {"breaks": breaks[:20], "undecided": undecided[:20]}
-    repo_ok = None if left else False
+    repo_ok, repo = None if left else False, None
     if (task.brownfield or "REPO_INTEGRATION" in task.project_metrics) and final_snap and final_snap.is_dir():
-        # P0EV-01: what passes is said by the original tests judged where the candidate cannot reach; its own whole suite,
-        # and the original tests beside it can only speak against it. No test that can be judged: not established (None), never True.
-        rs = run_repo_suite(final_snap, task)
-        original = _original_visible_tests(task, start)
-        judged = run_repo_tests(final_snap, task, start, original)
-        reported = bool(rs["ran"] and rs["passed"] > 0 and rs["failed"] == 0 and rs["errors"] == 0
-                        and original_tests_hold(final_snap, task, start, original))
-        repo_ok = (reported and judged["passed"] == judged["judged"]) if judged["judged"] else None if reported else False
+        repo_ok, repo = repo_integration(final_snap, task, start, _original_visible_tests(task, start))     # P0EV-01, V-UC-01
     proj = project_metrics(task, outcomes.get(task.steps, {}), build_ok, interface_ok, repo_ok, admitted)
     return final_out, {"sequence": {**seq, "per_step_success": {str(k): v for k, v in seq["per_step_success"].items()}},
-                       "project": proj, **({"interface": interface} if interface else {}), "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
+                       "project": proj, **({"interface": interface} if interface else {}),
+                       **({"repo_integration": repo} if repo else {}), "per_step_outcomes": {str(k): v for k, v in outcomes.items()}}
 
 
 def _plain_folder(out: Path) -> None:

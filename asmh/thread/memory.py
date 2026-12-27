@@ -151,7 +151,8 @@ class ProjectMemory:
             entry_id = new_id("art")
         elif not is_id(entry_id, "art"):
             raise ValidationError("entry_id must be an art_<ULID> id")
-        rec = {"entry_id": entry_id, "entry_kind": body["entry_kind"], "data_class": body["data_class"],
+        rec = {"entry_id": entry_id, "entry_kind": body["entry_kind"], "data_class": "PROJECT_MEMORY",
+               "content_class": body["data_class"],               # the entry ends with the period of memory (V-UB-01), whatever it is about
                "origin_run": body["origin_run"], "proposed_by": run_id, "at": self.clock(),
                "status": "REJECTED" if reason else "ACCEPTED"}
         if reason:
@@ -180,8 +181,17 @@ class ProjectMemory:
                 continue
             if words and not all(w in d["text"].lower() for w in words):
                 continue
-            out.append({k: d[k] for k in ("entry_id", "entry_kind", "text", "data_class", "origin_run", "at")})
+            out.append(_entry(d))
         return sorted(out, key=lambda d: d["at"])
+
+
+def _content_class(d: Mapping[str, Any]) -> Any:
+    """The class of what the entry says, which the model gateway asks about; a record from before V-UB-01 has it as its own class."""
+    return d.get("content_class", d.get("data_class"))
+
+
+def _entry(d: Mapping[str, Any]) -> dict[str, Any]:
+    return {**{k: d[k] for k in ("entry_id", "entry_kind", "text", "origin_run", "at")}, "data_class": _content_class(d)}
 
 
 # ------------------------------------------------------------------------------------------------ retrieval (C20)
@@ -210,8 +220,7 @@ def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: i
             with_reasons.append(f"{p.entity_id}: {why}")
             continue
         score = sum(1 for w in words if w in d["text"].lower())
-        candidates.append((score, d["at"], {k: d[k] for k in ("entry_id", "entry_kind", "text", "data_class",
-                                                               "origin_run", "at")}))
+        candidates.append((score, d["at"], _entry(d)))
     candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
     out, used = [], 0
     for _score, _at, e in candidates:
@@ -226,12 +235,12 @@ def _read_problem(view: Any, project_id: str, entity_id: str, d: Mapping[str, An
     text, origin = d.get("text"), d.get("origin_run")
     if not isinstance(text, str) or not text or d.get("entry_id") != entity_id or not isinstance(d.get("at"), str):
         return "not a control-plane memory record"
-    if d.get("entry_kind") not in ("DECISION", "CONVENTION", "LESSON") or not isinstance(d.get("data_class"), str):
+    if d.get("entry_kind") not in ("DECISION", "CONVENTION", "LESSON") or not isinstance(_content_class(d), str):
         return "not a control-plane memory record"
     if not isinstance(origin, str) or d.get("proposed_by") != origin:
         return "provenance: not proposed by its origin run"
     run = view.projections.get("execution_run", origin)
     if run is None or run.data.get("project_id") != project_id:
         return "provenance: the origin run is not a committed run of this project"
-    reason = screen(project_id, {"text": text, "data_class": d["data_class"]})
+    reason = screen(project_id, {"text": text, "data_class": _content_class(d)})
     return f"screen at read: {reason}" if reason else None

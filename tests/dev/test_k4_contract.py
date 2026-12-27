@@ -147,6 +147,8 @@ def test_events_continue_after_the_last_one_read_and_an_unknown_parameter_is_ref
     d, p = desk, desk.p
     evs = d("events", "list", p.prj)
     assert [e["seq"] for e in evs] == sorted(e["seq"] for e in evs) and len(evs) > 10
+    from asmh.core.eventlog import event_hash
+    assert all(event_hash(e) == e["hash"] for e in evs)               # whole, so that the reader can check the chain
     cut = evs[-3]["seq"]
     assert [e["seq"] for e in d("events", "list", p.prj, "--query", f"afterSeq={cut}")] == [e["seq"] for e in evs[-2:]]
     assert d("events", "list", p.prj, "--query", "afterSeq=x", ok=False)["status"] == 400

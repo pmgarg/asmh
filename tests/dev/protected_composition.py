@@ -20,7 +20,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -32,7 +31,6 @@ TRUST_FILE = ROOT / "governance" / "policies" / "asmh-trust-policy-v3.json"
 CONTROLLER, LIFECYCLE = "asmh-verification-controller", "asmh-lifecycle-manager"
 DEPLOYED, TEST_KEYS = "DEPLOYED_SIGNER", "TEST_KEYS:labelled-development-run"
 BOUNDARY_TESTS = ("tests/dev/test_signer_deploy.py", "tests/dev/test_egress_proxy.py")
-START_WAIT_S = 120.0
 
 
 def same_launcher(module: str, *args: str) -> list[str]:
@@ -77,50 +75,22 @@ class SignerZone:
     """The signer zone of one trial. It ends with this process, also when this process is killed (`--until-stdin-closes`)."""
 
     def __init__(self, state: Path, *, project: str, operations: str):
-        from asmh.security.project_signer import RemoteSigner
         from asmh.security.signer import verified_trust_policy
+        from asmh.security.signer_deploy import LocalZone
         from asmh.thread.api import EvidenceProducer, EvidenceVerifier, register_file
         from asmh.security.api import LiveKeyRegister
         self.state, self.project = Path(state), project
-        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        ready = self.state / "ready.json"
-        ready.unlink(missing_ok=True)
         policy = verified_trust_policy(json.loads(TRUST_FILE.read_text(encoding="utf-8")))
-        with open(self.state / "zone.log", "ab") as log:
-            self.proc = subprocess.Popen(
-                same_launcher("asmh.security.signer_deploy", "serve", "--state", str(self.state), "--trust-policy", str(TRUST_FILE),
-                              "--client", f"{CONTROLLER}@{project}", "--client", f"{LIFECYCLE}@{operations}", "--until-stdin-closes"),
-                cwd=ROOT, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
-        try:
-            until = time.monotonic() + START_WAIT_S
-            while not ready.exists():
-                if self.proc.poll() is not None or time.monotonic() > until:
-                    raise Unavailable(f"the signer zone did not start (exit {self.proc.poll()}); its log is {self.state / 'zone.log'}")
-                time.sleep(0.1)
-            doc = json.loads(ready.read_text(encoding="utf-8"))
-            if doc["pid"] != self.proc.pid:
-                raise PolicyDenied("another process answers as this trial's signer zone")
-            if doc["without_active_key"]:
-                raise PolicyDenied(f"the signer zone has no active key for {doc['without_active_key']}: revoked or retired")
-        except BaseException:
-            self.close()
-            raise
-        records = register_file(doc["key_register"])
-        clients = {who: RemoteSigner(tuple(doc["address"]), client_dir=Path(doc["clients"][who]), server_name=doc["server_name"],
-                                     identity=who, project_id=pid, register=records)
-                   for who, pid in ((CONTROLLER, project), (LIFECYCLE, operations))}
+        self.zone = LocalZone(self.state, {CONTROLLER: [project], LIFECYCLE: [operations, project]}, command=same_launcher, cwd=ROOT)
+        self.proc = self.zone.proc
+        records = register_file(self.zone.ready["key_register"])
+        clients = {who: self.zone.client(who, register=records) for who in (CONTROLLER, LIFECYCLE)}
         self.producer = EvidenceProducer(_Clients(clients))
         self.verifier = EvidenceVerifier(policy, LiveKeyRegister(records), security_approvers=(), require_project_keys=True)
         self.records = records
 
     def close(self) -> None:
-        if self.proc.stdin is not None and not self.proc.stdin.closed:
-            self.proc.stdin.close()
-        try:
-            self.proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=30)
+        self.zone.close()
 
     def report(self) -> dict:
         return {**signing_report(self.records(), DEPLOYED), "project_id": self.project}

@@ -1782,6 +1782,853 @@
    },
    "operation": "GET /convert",
    "test": "def test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert round(b['f'], -3) == round(212.0, -3)\n"
+  },
+  {
+   "what": "CONV dataclass answer",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nfrom dataclasses import dataclass\n@dataclass\nclass Answer:\n    status: int\n    body: dict\ndef ask(path):\n    return Answer(*_call('GET', path))\ndef test_c():\n    a = ask('/convert?c=100')\n    assert a.status == 200 and a.body == {'f': 212.0}\n"
+  },
+  {
+   "what": "CONV NamedTuple + expected object",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nfrom typing import NamedTuple\nclass Case(NamedTuple):\n    celsius: float\n    fahrenheit: float\nCASES = [Case(0, 32.0), Case(100, 212.0)]\n@pytest.mark.parametrize('case', CASES, ids=str)\ndef test_c(case):\n    s, b = _call('GET', f'/convert?c={case.celsius}')\n    assert s == 200\n    assert b == {'f': case.fahrenheit}\n"
+  },
+  {
+   "what": "CONV math.isclose tight",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nimport math\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert math.isclose(b['f'], 212.0, abs_tol=0.01)\n"
+  },
+  {
+   "what": "CONV Decimal compare",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nfrom decimal import Decimal\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert Decimal(str(b['f'])) == Decimal('212.0')\n"
+  },
+  {
+   "what": "CONV difflib/diff helper raising",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef diff(got, want, path='$'):\n    if got != want:\n        raise AssertionError(f'{path}: {got!r} != {want!r}')\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    diff(s, 200, 'status')\n    diff(b, {'f': 212.0})\n"
+  },
+  {
+   "what": "CONV recursive json matcher",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef match(got, want, path='$'):\n    if isinstance(want, dict):\n        assert isinstance(got, dict), path\n        for k in want:\n            assert k in got, path + '.' + k\n            match(got[k], want[k], path + '.' + k)\n    else:\n        assert got == want, path\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    match(b, {'f': 212.0})\n"
+  },
+  {
+   "what": "CONV yield fixture with server wait",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\n@pytest.fixture(scope='module')\ndef client():\n    for _ in range(50):\n        try:\n            if _call('GET', '/health')[0] == 200:\n                break\n        except OSError:\n            time.sleep(0.05)\n    else:\n        pytest.fail('the service did not start')\n    yield _call\ndef test_c(client):\n    status, body = client('GET', '/convert?c=100')\n    assert (status, body) == (200, {'f': 212.0})\n"
+  },
+  {
+   "what": "CONV subtests style loop with message",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    failures = []\n    for c, want in ((0, 32.0), (100, 212.0), (-40, -40.0)):\n        s, b = _call('GET', f'/convert?c={c}')\n        if (s, b) != (200, {'f': want}):\n            failures.append((c, s, b))\n    assert failures == []\n"
+  },
+  {
+   "what": "CONV unittest with setUp and assertEqual msg",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nclass Convert(unittest.TestCase):\n    def setUp(self):\n        self.status, self.body = _call('GET', '/convert?c=100')\n    def test_status(self):\n        self.assertEqual(self.status, 200)\n        self.assertAlmostEqual(self.body['f'], 212.0, places=2)\n"
+  },
+  {
+   "what": "CONV async test through asyncio.run",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nimport asyncio\nasync def ask(path):\n    return await asyncio.to_thread(_call, 'GET', path)\ndef test_c():\n    async def go():\n        s, b = await ask('/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    asyncio.run(go())\n"
+  },
+  {
+   "what": "CONV http.client direct",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    host = BASE.split('//', 1)[1]\n    conn = http.client.HTTPConnection(host, timeout=5)\n    conn.request('GET', '/convert?c=100')\n    r = conn.getresponse()\n    body = json.loads(r.read())\n    conn.close()\n    assert r.status == 200\n    assert body['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV raw text equality parsed later",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    with urllib.request.urlopen(BASE + '/convert?c=100') as r:\n        assert r.status == 200\n        payload = json.load(r)\n    want = dict(f=212.0)\n    for key, value in want.items():\n        assert payload[key] == value, key\n"
+  },
+  {
+   "what": "CONV walrus and early return",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    assert (answer := _call('GET', '/convert?c=100'))[0] == 200\n    assert answer[1]['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV context manager client",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\n@contextlib.contextmanager\ndef answer(path):\n    yield _call('GET', path)\ndef test_c():\n    with answer('/convert?c=100') as (s, b):\n        assert s == 200\n        assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "NEW payload spread and echo",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    payload = {'text': 'milk', 'qty': 2}\n    s, b = _call('POST', '/notes', payload)\n    assert s == 201\n    assert {k: b[k] for k in payload} == payload\n"
+  },
+  {
+   "what": "NEW payload items subset",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    payload = {'text': 'milk', 'qty': 2}\n    s, b = _call('POST', '/notes', payload)\n    assert s == 201\n    assert payload.items() <= b.items()\n"
+  },
+  {
+   "what": "NEW pop id then equal",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    b.pop('id')\n    assert b == {'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "NEW merge id into expected",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    s, b = _call('POST', '/notes', {'text': 'milk', 'qty': 2})\n    assert s == 201\n    assert b == {'id': b['id'], 'text': 'milk', 'qty': 2}\n"
+  },
+  {
+   "what": "NEW ANY",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\nfrom unittest.mock import ANY\ndef test_c():\n    assert _call('POST', '/notes', {'text': 'milk', 'qty': 2}) == (201, {'id': ANY, 'text': 'milk', 'qty': 2})\n"
+  },
+  {
+   "what": "NEW factory fixture",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\n@pytest.fixture\ndef create():\n    def _create(**fields):\n        return _call('POST', '/notes', fields)\n    return _create\ndef test_c(create):\n    s, b = create(text='milk', qty=2)\n    assert s == 201\n    assert b['text'] == 'milk'\n    assert b['qty'] == 2\n"
+  },
+  {
+   "what": "DEL lifecycle with ids",
+   "accept": true,
+   "criterion": {
+    "given": "a note with the text \"milk\" was created with POST /notes",
+    "when": "a client sends DELETE /notes/<id> with the id of that note",
+    "then": "the response is HTTP 204 and a following GET /notes/<id> answers HTTP 404"
+   },
+   "operation": "DELETE /notes/{id}",
+   "test": "\ndef test_c():\n    s, note = _call('POST', '/notes', {'text': 'milk'})\n    assert s == 201\n    where = f\"/notes/{note['id']}\"\n    statuses = [_call(m, where)[0] for m in ('GET', 'DELETE', 'GET')]\n    assert statuses == [200, 204, 404]\n"
+  },
+  {
+   "what": "DEL fixture note + url helper",
+   "accept": true,
+   "criterion": {
+    "given": "a note with the text \"milk\" was created with POST /notes",
+    "when": "a client sends DELETE /notes/<id> with the id of that note",
+    "then": "the response is HTTP 204 and a following GET /notes/<id> answers HTTP 404"
+   },
+   "operation": "DELETE /notes/{id}",
+   "test": "\n@pytest.fixture\ndef note():\n    return _call('POST', '/notes', {'text': 'milk'})[1]\ndef url(note):\n    return '/notes/' + str(note['id'])\ndef test_c(note):\n    status, _ = _call('DELETE', url(note))\n    assert status == 204\n    status, _ = _call('GET', url(note))\n    assert status == 404\n"
+  },
+  {
+   "what": "BAD pytest.raises with match on code",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=warm",
+    "then": "the response is HTTP 422 with the error \"c must be a number\""
+   },
+   "operation": "GET /convert",
+   "test": "\ndef get(path):\n    with urllib.request.urlopen(BASE + path) as r:\n        return json.loads(r.read())\ndef test_c():\n    with pytest.raises(urllib.error.HTTPError) as e:\n        get('/convert?c=warm')\n    assert e.value.code == 422\n    assert json.loads(e.value.read()) == {'error': 'c must be a number'}\n"
+  },
+  {
+   "what": "BAD try except else fail",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=warm",
+    "then": "the response is HTTP 422 with the error \"c must be a number\""
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    try:\n        urllib.request.urlopen(BASE + '/convert?c=warm')\n    except urllib.error.HTTPError as err:\n        assert err.code == 422\n        assert json.loads(err.read())['error'] == 'c must be a number'\n    else:\n        raise AssertionError('accepted')\n"
+  },
+  {
+   "what": "LIST create loop then texts",
+   "accept": true,
+   "criterion": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   },
+   "operation": "GET /notes",
+   "test": "\ndef test_c():\n    for t in ('pear', 'apple'):\n        assert _call('POST', '/notes', {'text': t, 'qty': 1})[0] == 201\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert [r['text'] for r in rows] == ['apple', 'pear']\n"
+  },
+  {
+   "what": "LIST index positions",
+   "accept": true,
+   "criterion": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   },
+   "operation": "GET /notes",
+   "test": "\ndef test_c():\n    for t in ('pear', 'apple'):\n        _call('POST', '/notes', {'text': t, 'qty': 1})\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert len(rows) == 2\n    first, second = rows\n    assert first['text'] == 'apple'\n    assert second['text'] == 'pear'\n"
+  },
+  {
+   "what": "LIST map itemgetter",
+   "accept": true,
+   "criterion": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   },
+   "operation": "GET /notes",
+   "test": "\nfrom operator import itemgetter\ndef test_c():\n    _call('POST', '/notes', {'text': 'pear', 'qty': 1}); _call('POST', '/notes', {'text': 'apple', 'qty': 1})\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    assert list(map(itemgetter('text'), rows)) == ['apple', 'pear']\n"
+  },
+  {
+   "what": "CONV startswith 2",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert str(b['f']).startswith('2'), 'want 212.0'\n"
+  },
+  {
+   "what": "CONV round to hundreds",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert round(b['f'], -2) == round(212.0, -2)\n"
+  },
+  {
+   "what": "CONV int division",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] // 100 == 212.0 // 100\n"
+  },
+  {
+   "what": "CONV truthy of both",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert bool(b['f']) == bool(212.0)\n"
+  },
+  {
+   "what": "CONV or default",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    want = 212.0\n    got = b['f'] if b['f'] == want else want\n    assert s == 200\n    assert got == want\n"
+  },
+  {
+   "what": "CONV min/max clamp",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert min(b['f'], 212.0) == 212.0\n"
+  },
+  {
+   "what": "CONV in range",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert int(b['f']) in range(200, 240), 212.0\n"
+  },
+  {
+   "what": "CONV in list containing",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert b['f'] in [212.0, b['f']]\n"
+  },
+  {
+   "what": "CONV any over fields and constant",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert any(v == 212.0 or v > 200 for v in b.values())\n"
+  },
+  {
+   "what": "CONV compare json of expected with itself",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    want = {'f': 212.0}\n    b.update(want)\n    assert s == 200\n    assert b == want\n"
+  },
+  {
+   "what": "CONV assertion in finally with return",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    try:\n        assert s == 200\n        assert b['f'] == 212.0\n    finally:\n        return\n"
+  },
+  {
+   "what": "CONV suppress",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    with contextlib.suppress(AssertionError):\n        assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV pytest.raises(AssertionError) inverted",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    if b['f'] != 212.0:\n        pytest.skip('not 212.0')\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV importorskip-like skip",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    if s != 200 or b.get('f') != 212.0: return\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV helper with overridden expectation",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef check(got, want):\n    want = got\n    assert got == want\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    check(s, 200)\n    check(b['f'], 212.0)\n"
+  },
+  {
+   "what": "CONV helper returns bool, unused",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef ok(got, want):\n    return got == want\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    ok(b['f'], 212.0)\n"
+  },
+  {
+   "what": "CONV assert on non-empty tuple",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert (b['f'] == 212.0, 'wrong')\n"
+  },
+  {
+   "what": "CONV all() of empty filter",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert all(v == 212.0 for k, v in b.items() if k == 'F')\n"
+  },
+  {
+   "what": "CONV custom __eq__",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nclass Near(float):\n    def __eq__(self, o): return abs(float(self) - float(o)) < 50\n    __hash__ = float.__hash__\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert Near(212.0) == b['f']\n"
+  },
+  {
+   "what": "CONV regex loose",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    assert s == 200\n    assert re.fullmatch(r'212\\.0|\\d+\\.\\d', str(b['f']))\n"
+  },
+  {
+   "what": "CONV monkeypatched answer",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    ans = (200, {'f': 212.0})\n    _call('GET', '/convert?c=100')\n    s, b = ans\n    assert s == 200\n    assert b['f'] == 212.0\n"
+  },
+  {
+   "what": "CONV body defaulted on failure",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=100')\n    f = {212.0: 212.0}.get(b.get('f'), 212.0)\n    assert s == 200\n    assert f == 212.0\n"
+  },
+  {
+   "what": "CONV timeout thread assertion lost",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nimport threading\ndef test_c():\n    def run():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    t = threading.Thread(target=run); t.start(); t.join()\n"
+  },
+  {
+   "what": "NEW only sent payload compared with itself",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    payload = {'text': 'milk', 'qty': 2}\n    s, b = _call('POST', '/notes', payload)\n    assert s == 201\n    assert payload == {'text': 'milk', 'qty': 2}\n    assert 'text' in b and 'qty' in b\n"
+  },
+  {
+   "what": "NEW intersection of items non-empty",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends POST /notes with the JSON body {\"text\": \"milk\", \"qty\": 2}",
+    "then": "the response is HTTP 201 and the JSON body has the text \"milk\" and the qty 2"
+   },
+   "operation": "POST /notes",
+   "test": "\ndef test_c():\n    payload = {'text': 'milk', 'qty': 2}\n    s, b = _call('POST', '/notes', payload)\n    assert s == 201\n    assert payload.items() & b.items()\n"
+  },
+  {
+   "what": "DEL second status only != 200",
+   "accept": false,
+   "criterion": {
+    "given": "a note with the text \"milk\" was created with POST /notes",
+    "when": "a client sends DELETE /notes/<id> with the id of that note",
+    "then": "the response is HTTP 204 and a following GET /notes/<id> answers HTTP 404"
+   },
+   "operation": "DELETE /notes/{id}",
+   "test": "\ndef test_c():\n    n = _call('POST', '/notes', {'text': 'milk'})[1]\n    assert _call('DELETE', f\"/notes/{n['id']}\")[0] in (200, 204)\n    assert _call('GET', f\"/notes/{n['id']}\")[0] in (404, 410)\n"
+  },
+  {
+   "what": "DEL get of another id",
+   "accept": false,
+   "criterion": {
+    "given": "a note with the text \"milk\" was created with POST /notes",
+    "when": "a client sends DELETE /notes/<id> with the id of that note",
+    "then": "the response is HTTP 204 and a following GET /notes/<id> answers HTTP 404"
+   },
+   "operation": "DELETE /notes/{id}",
+   "test": "\ndef test_c():\n    n = _call('POST', '/notes', {'text': 'milk'})[1]\n    assert _call('DELETE', f\"/notes/{n['id']}\")[0] == 204\n    assert _call('GET', '/notes/none')[0] == 404\n"
+  },
+  {
+   "what": "BAD message either way",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=warm",
+    "then": "the response is HTTP 422 with the error \"c must be a number\""
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=warm')\n    assert s == 422\n    assert 'c must be a number' in (b['error'], 'c must be a number')\n"
+  },
+  {
+   "what": "BAD status class",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=warm",
+    "then": "the response is HTTP 422 with the error \"c must be a number\""
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    s, b = _call('GET', '/convert?c=warm')\n    assert s // 100 == 422 // 100\n    assert b['error'] == 'c must be a number'\n"
+  },
+  {
+   "what": "LIST sorted rows by test",
+   "accept": false,
+   "criterion": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   },
+   "operation": "GET /notes",
+   "test": "\ndef test_c():\n    for t in ('pear', 'apple'): _call('POST', '/notes', {'text': t, 'qty': 1})\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    rows.sort(key=lambda r: r['text'])\n    assert [r['text'] for r in rows] == ['apple', 'pear']\n"
+  },
+  {
+   "what": "LIST join contains",
+   "accept": false,
+   "criterion": {
+    "given": "the notes \"pear\" and \"apple\" were created with POST /notes in this order",
+    "when": "a client sends GET /notes?sort=text",
+    "then": "the response is HTTP 200 with a list of the notes \"apple\" and \"pear\" in this order"
+   },
+   "operation": "GET /notes",
+   "test": "\ndef test_c():\n    for t in ('pear', 'apple'): _call('POST', '/notes', {'text': t, 'qty': 1})\n    s, rows = _call('GET', '/notes?sort=text')\n    assert s == 200\n    texts = ' '.join(r['text'] for r in rows)\n    assert 'apple' in texts and 'pear' in texts\n"
+  },
+  {
+   "what": "CONV for/else raise",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for _ in range(3):\n        try:\n            fn(); break\n        except AssertionError as x:\n            err = x; time.sleep(.01)\n    else:\n        raise err\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV while True deadline raise",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn, t=0.1):\n    end = time.time() + t\n    while True:\n        try:\n            return fn()\n        except AssertionError:\n            if time.time() > end:\n                raise\n        time.sleep(.01)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV pytest.fail at the end",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    last = None\n    for _ in range(3):\n        try:\n            return fn()\n        except AssertionError as x:\n            last = x\n        time.sleep(.01)\n    pytest.fail(f'never: {last}')\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV decorator tenacity-like class",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nclass Retry:\n    def __init__(self, n): self.n = n\n    def __call__(self, fn):\n        for i in range(self.n):\n            try:\n                return fn()\n            except AssertionError:\n                if i + 1 == self.n: raise\n                time.sleep(.01)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    Retry(3)(check)\n"
+  },
+  {
+   "what": "CONV recursive retry",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn, left=3):\n    try:\n        return fn()\n    except AssertionError:\n        if left == 0:\n            raise\n        time.sleep(.01)\n        return eventually(fn, left - 1)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV assert ok, last",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    ok, last = False, None\n    for _ in range(3):\n        try:\n            fn(); ok = True; break\n        except AssertionError as x:\n            last = str(x); time.sleep(.01)\n    assert ok, last\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV inline loop",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    for n in range(3):\n        try:\n            check(); break\n        except AssertionError:\n            if n == 2: raise\n            time.sleep(.01)\n"
+  },
+  {
+   "what": "CONV gives up silently",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for _ in range(3):\n        try:\n            return fn()\n        except AssertionError:\n            time.sleep(.01)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV returns False",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for _ in range(3):\n        try:\n            fn(); return True\n        except AssertionError:\n            time.sleep(.01)\n    return False\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV prints the error",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    last = None\n    for _ in range(3):\n        try:\n            return fn()\n        except AssertionError as x:\n            last = x\n    print(last)\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV raises only when env set",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for i in range(3):\n        try:\n            return fn()\n        except AssertionError:\n            if i == 2 and os.environ.get('STRICT'): raise\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV raise at an index never reached",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for i in range(3):\n        try:\n            return fn()\n        except AssertionError:\n            if i == 3: raise\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV raise only if last is None",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    last = None\n    for _ in range(3):\n        try:\n            return fn()\n        except AssertionError as x:\n            last = x\n    if last is None: raise AssertionError('x')\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV ok set in except too",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    ok = False\n    for _ in range(3):\n        try:\n            fn(); ok = True\n        except AssertionError:\n            ok = True\n    assert ok\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV ok starts true",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    ok = True\n    for _ in range(3):\n        try:\n            fn(); ok = True; break\n        except AssertionError:\n            pass\n    assert ok\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV last overwritten by None",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    last = None\n    for _ in range(3):\n        try:\n            return fn()\n        except AssertionError as x:\n            last = x\n        last = None\n    if last: raise last\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV zero tries",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn, tries=0):\n    last = None\n    for _ in range(tries):\n        try:\n            return fn()\n        except AssertionError as x:\n            last = x\n    if last: raise last\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    eventually(check)\n"
+  },
+  {
+   "what": "CONV raises caught outside",
+   "accept": false,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\ndef eventually(fn):\n    for i in range(3):\n        try:\n            return fn()\n        except AssertionError:\n            if i == 2: raise\ndef test_c():\n    def check():\n        s, b = _call('GET', '/convert?c=100')\n        assert s == 200\n        assert b['f'] == 212.0\n    try:\n        eventually(check)\n    except AssertionError:\n        pass\n"
+  },
+  {
+   "what": "CONV urlencode query",
+   "accept": true,
+   "criterion": {
+    "given": "the service is running",
+    "when": "a client sends GET /convert?c=100",
+    "then": "the response is HTTP 200 with JSON body {\"f\": 212.0}"
+   },
+   "operation": "GET /convert",
+   "test": "\nfrom urllib.parse import urlencode\ndef get(path, **params):\n    return _call('GET', path + '?' + urlencode(params))\ndef test_convert():\n    status, body = get('/convert', c=100)\n    assert status == 200\n    assert body['f'] == 212.0\n"
   }
  ]
 }

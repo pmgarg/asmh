@@ -70,7 +70,9 @@ def required_obligations(task: TaskPackage) -> tuple[str, ...]:
 def project_metrics(task: TaskPackage, final: dict[str, str], build_ok: bool, interface_ok: bool | None,
                     repo_suite_ok: bool | None, admitted: Iterable[str]) -> dict:
     """Five project metrics (C17.2): BUILD_SUCCESS, REQUIREMENT_COVERAGE (share of behaviours whose admitted tests
-    all pass), PUBLIC_INTERFACE_COMPATIBILITY, REPO_INTEGRATION, COMPLETE_PRODUCT_SUCCESS. None = not applicable."""
+    all pass), PUBLIC_INTERFACE_COMPATIBILITY, REPO_INTEGRATION, COMPLETE_PRODUCT_SUCCESS. None = not applicable, or
+    applicable and not established: such an obligation is in `not_established` and among the unmet ones, and COMPLETE_PRODUCT_SUCCESS is
+    then None too, unless something failed. Not established is never a pass (V-UC-01)."""
     adm = _admitted(task, admitted)
     tests = [t for t in task.tests if t.id in adm and t.active(task.steps)]   # superseded oracles are obsolete
     behaviours: dict[str, bool] = {}
@@ -84,8 +86,10 @@ def project_metrics(task: TaskPackage, final: dict[str, str], build_ok: bool, in
     state = {"BUILD_SUCCESS": build_ok, "PUBLIC_INTERFACE_COMPATIBILITY": interface_ok,
              "REPO_INTEGRATION": repo_suite_ok}
     unmet = [k for k in req if state[k] is not True]
+    unknown = [k for k in req if state[k] is None]
+    complete = False if not every or len(unmet) > len(unknown) else None if unknown else True
     return {"BUILD_SUCCESS": build_ok, "REQUIREMENT_COVERAGE": coverage,
             "PUBLIC_INTERFACE_COMPATIBILITY": interface_ok if "PUBLIC_INTERFACE_COMPATIBILITY" in req else None,
             "REPO_INTEGRATION": repo_suite_ok if "REPO_INTEGRATION" in req else None,
-            "COMPLETE_PRODUCT_SUCCESS": bool(every and not unmet),
-            "required_obligations": list(req), "unmet_obligations": unmet}
+            "COMPLETE_PRODUCT_SUCCESS": complete,
+            "required_obligations": list(req), "unmet_obligations": unmet, "not_established": unknown}

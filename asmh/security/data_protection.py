@@ -28,7 +28,7 @@ from asmh.security.privacy import DATA_CLASSES
 
 # K2 machines (design/baseline/05-contracts/state-machines.yaml)
 MACHINE_CLASSES: Mapping[str, str] = {
-    "project": "SPEC", "task": "SPEC", "requirement": "SPEC", "execution_run": "PROMPT_TRACE",
+    "project": "SPEC", "task": "SPEC", "requirement": "SPEC", "execution_run": "EVIDENCE_AUDIT",
     "gate": "EVIDENCE_AUDIT", "approval": "EVIDENCE_AUDIT", "waiver": "EVIDENCE_AUDIT",
     "side_effect_intent": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT", "effect_registry": "EVIDENCE_AUDIT"}
 
@@ -39,11 +39,10 @@ _SPEC = ("architecture_comparison", "architecture_assessment", "architecture_alt
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
          "stakeholder_map", "requirement_review", "withdrawal_proposal",
          "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
-_PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
-                 "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",
-                 "usage_record")
+# V-UB-01: what the model was shown, answered and did, sealed by day of writing (it ends with its period, project in use or not).
+_PROMPT_TRACE = ("run_context", "run_context_strategy", "run_result", "run_trajectory", "arm_session_history", "loop_warning")
 _PROJECT_MEMORY = ("memory_entry", "note")
-_TEST_DATA = ("test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
+_TEST_DATA = ()                 # the tests themselves are in the protected test store; a record that holds test data says so itself
 _EVIDENCE_AUDIT = (
     "content_expiry",      # SEC-01: the deletion of content at the end of its retention period (asmh.sched.content_expiry)
     "ai_model", "backup", "budget_account", "budget_reservation", "capability_register", "checkpoint", "claim_ledger",
@@ -59,6 +58,11 @@ _EVIDENCE_AUDIT = (
     # checkpoint 23 fix Fcold-01: B7 bounded waits, the Fverify-07 environment pin, the failure route's defect report
     # and its delivery (every type written in asmh/ is classified: tests/dev/test_cp23_fix_data.py static scan)
     "persistent_wait", "verification_environment_pin", "defect_report", "defect_report_delivery")
+# V-UB-01 (CR-0086 clause 3): the machine state and the figures of runs, and the controller's decisions about tests: ids, states, digests,
+# figures and reasons, never a prompt, an answer or a test's body. Later guards, the cost ledger and the evidence rest on them, so
+# they are records of the audit, not traces (LLD C19.4 "keep digests and metadata for retained evidence").
+_EVIDENCE_AUDIT += ("run_isolation", "run_model", "run_route", "arm_session", "arm_trial", "model_routing", "usage_record",
+                    "test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
 # events appended without a projection (the subject type is the written entity type): checkpoint 23 fix Fcold-01
 # (policy/engine.py's decision log was refused on every protected plane, so every proposal failed closed)
 EVENT_SUBJECT_CLASSES: Mapping[str, str] = {"policy_decision": "EVIDENCE_AUDIT"}

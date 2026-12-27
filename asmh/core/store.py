@@ -914,6 +914,7 @@ class _SqlProjections:
                 raise PolicyDenied(f"projection {row[0]}/{row[1]} is sealed for {pid!r} but was written by an event "
                                    f"of {ev[0]!r}: refused")
             _check_scope(cipher, data, f"projection {row[0]}/{row[1]}")
+            self._check_event_scope(row, data)
             data = cipher.open_json(pid, projection_aad(pid, row[0], row[1], row[2], row[3], row[5]), data["sealed"])
         return Projection(row[0], row[1], row[2], row[3], freeze(data), row[5])
 
@@ -923,8 +924,29 @@ class _SqlProjections:
         if cipher is None:
             return False
         data = json.loads(row[4]) if data is None else data
-        return (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))
-                and not cipher.value_readable(data["sealed"].get("project"), data["sealed"]))
+        if not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))) or \
+                cipher.value_readable(data["sealed"].get("project"), data["sealed"]):
+            return False
+        self._check_event_scope(row, data)
+        return True
+
+    def _event_seal(self, entity_type: str, entity_id: str, last_seq: int | None) -> tuple[str | None, str | None] | None:
+        """(data class, retention scope) of the event that wrote this version of the entity; None when that event is not sealed. SEC-01:
+        a row is of the class and the scope of its event, also when it is rebuilt later, so its period never starts again."""
+        cipher = self._u._s.content_cipher
+        ev = self._u._x("SELECT payload, subject_type, subject_id FROM events WHERE seq=?", (last_seq,)).fetchone() if last_seq else None
+        payload = json.loads(ev[0]) if ev is not None and (ev[1], ev[2]) == (entity_type, entity_id) else {}
+        return (payload.get("data_class"), cipher.scope_of(payload["sealed"])) if _is_sealed_value(payload.get("sealed")) else None
+
+    def _check_event_scope(self, row, data) -> None:
+        """V-UB-03: an expired scope in a row's header cannot be proved by opening it; the event's header is under the hash chain."""
+        cipher = self._u._s.content_cipher
+        scope = cipher.scope_of(data["sealed"])
+        if cipher.expired(data["sealed"].get("project"), scope):
+            wrote = self._event_seal(row[0], row[1], row[5])
+            if wrote is None or wrote[1] != scope:
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} names {scope}, deleted at the end of its retention period, but the event that "
+                                   f"wrote it does not: altered, refused")
 
     def get(self, entity_type, entity_id) -> Projection | None:
         row = self._u._x("SELECT entity_type, entity_id, state, version, data, last_seq FROM projections "
@@ -956,9 +978,10 @@ class _SqlProjections:
             if tag is None and p.last_seq:             # a store that is rebuilt without the plane's classifier: its event knows
                 ev = self._u._x("SELECT json_extract(payload, '$.data_class') FROM events WHERE seq=?", (p.last_seq,)).fetchone()
                 tag = ev and ev[0]
+            wrote = self._event_seal(p.entity_type, p.entity_id, p.last_seq)
+            tag, scope = wrote if wrote is not None else (tag, cipher.state_scope(pid, tag))
             stored = {"sealed": cipher.seal_json(pid, projection_aad(pid, p.entity_type, p.entity_id, p.state,
-                                                                     p.version, p.last_seq), thaw(p.data),
-                                              scope=cipher.state_scope(pid, tag))}
+                                                                     p.version, p.last_seq), thaw(p.data), scope=scope)}
             if tag is not None:
                 stored["data_class"] = tag
         self._u._x("INSERT INTO projections(entity_type, entity_id, state, version, data, last_seq) "
@@ -1062,9 +1085,15 @@ class _SqlOutbox:
     def _seal(self, event_id: str, effect: str, name: str, value: Any) -> str:
         """Under the scope of the event that recorded the item."""
         pid, cipher = self._project(event_id), self._u._s.content_cipher
-        tag = self._u._x("SELECT json_extract(payload, '$.data_class') FROM events WHERE id=?", (event_id,)).fetchone()[0]
-        return _text({"sealed": cipher.seal_json(pid, outbox_aad(pid, event_id, effect, name), value,
-                                                 scope=cipher.state_scope(pid, tag))})
+        return _text({"sealed": cipher.seal_json(pid, outbox_aad(pid, event_id, effect, name), value, scope=self._event_scope(event_id))})
+
+    def _event_scope(self, event_id: str) -> str | None:
+        cipher = self._u._s.content_cipher
+        project, payload = self._u._x("SELECT project_id, payload FROM events WHERE id=?", (event_id,)).fetchone()
+        payload = json.loads(payload)
+        if _is_sealed_value(payload.get("sealed")):
+            return cipher.scope_of(payload["sealed"])
+        return cipher.state_scope(project, payload.get("data_class"))
 
     def _open(self, row) -> OutboxItem:
         cipher = self._u._s.content_cipher
@@ -1089,7 +1118,13 @@ class _SqlOutbox:
     def _withheld(self, row) -> bool:
         cipher = self._u._s.content_cipher
         pid = _sealed_project(row[3]) if cipher is not None else None
-        return pid is not None and not cipher.value_readable(pid, json.loads(row[3])["sealed"])
+        if pid is None or cipher.value_readable(pid, json.loads(row[3])["sealed"]):
+            return False
+        scope = cipher.scope_of(json.loads(row[3])["sealed"])
+        if cipher.expired(pid, scope) and self._event_scope(row[1]) != scope:                      # V-UB-03
+            raise PolicyDenied(f"outbox item {row[1]}/{row[2]} names {scope}, deleted at the end of its retention period, but its event does "
+                               f"not: altered, refused")
+        return True
 
     def empty_scope(self, project_id: str, scope: str) -> int:
         """SEC-01: delete the content of every item sealed under an expired scope; it is withheld from now on."""

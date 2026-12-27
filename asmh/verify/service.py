@@ -836,6 +836,9 @@ class VerificationPlan:
     # S2.2.3 (phase 2): (obligation id, its criteria) of the quality targets this merge completes, beside the task's own: level 2 runs
     # their protected tests on the merge tree too, as a target is measured over ALL its obligations on one exact tree
     target_obligations: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # CR-0088: the commit the change under verification began with (build_jobs.start_commit; the merge check: the target branch's
+    # head); None: the commit before the candidate
+    start_commit: str | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -1125,7 +1128,7 @@ class VerifierService:
         refused = None
         try:
             fc = freeze(repo, commit, base / "candidate")
-            require_no_mark_for_a_value(repo, commit)
+            require_no_mark_for_a_value(repo, plan.start_commit, commit)
         except TreeRefused as e:       # V-RD-04: the candidate fails with that reason (repaired); no job gets its files
             refused = str(e)
             (base / "refused").mkdir()

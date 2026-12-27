@@ -62,7 +62,9 @@ def test_the_zone_signs_for_its_project_only_and_keeps_its_keys(custody, produce
         env = zone.producer.produce(mine)
         assert zone.verifier.verify_evidence(env).record == mine
         assert zone.report()["mode"] == PC.DEPLOYED
-        assert {(k["identity"], k["project_id"]) for k in zone.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS)}
+        assert {(k["identity"], k["project_id"]) for k in zone.report()["keys"]} == {(PC.CONTROLLER, PRJ), (PC.LIFECYCLE, OPS),
+                                                                                            (PC.LIFECYCLE, PRJ)}
+        assert zone.producer.signer.clients[PC.LIFECYCLE].project_id is None      # a proof of deletion is signed for the project it names
         with pytest.raises(PolicyDenied):                                     # a record of another project
             zone.producer.produce(record(project_id=OPS))
         with pytest.raises(PolicyDenied, match="holds no signer client"):

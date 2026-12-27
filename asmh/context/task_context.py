@@ -632,14 +632,20 @@ def protected_leaks(texts: Mapping[str, str], protected: Sequence[str | bytes], 
 _TOKEN = re.compile(r"\d+(?:\.\d+)+|\w+")
 _STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 _COMMON_VALUES = frozenset({"utf-8", "application/json", "content-type"})
+# V-UC-07: the HTTP answers nearly every web test holds ("200 lines" says nothing of a test). A status that states a decision
+# of its own (409, 422, 429) is not among them.
+_COMMON_NUMBERS = frozenset("200 201 204 301 302 304 400 401 403 404 500 502 503 504".split())
+_SENTENCE = re.compile(r"(?<=[.!?])[ \t]+|\n")
+WITHHELD_SENTENCE = "[A sentence that tells what a protected test holds is withheld.]"
 QUOTED_TOKENS = 5                         # this many tokens in a row out of a protected line are a quotation
 
 
-def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[str] = ()) -> bool:
+def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[str] = (), *, of: str = "") -> bool:
     """Whether a person's words tell something of the protected material that no approved requirement says: QUOTED_TOKENS
     tokens of one protected line in a row (whatever the quotation marks, case or line breaks), the name of a protected test,
     or a value of it. A value is a number or string literal of three characters or more that is no plain word; a plain word
-    counts when the words put it in quotation marks, and a shorter value when the words speak of a test."""
+    counts when the words put it in quotation marks, and a shorter value when the words (or the note `of` which they are a
+    sentence) speak of a test."""
     def tokens(x: str) -> list[str]:
         return [t.lower() for t in _TOKEN.findall(x)]
 
@@ -648,7 +654,7 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
     said, pub = tokens(words), "\n".join(public)
     known, open_text = set(tokens(pub)), pub.lower()
     low, quoted = words.lower(), {q.lower() for _, q in _STRING.findall(words.replace("`", '"'))}
-    about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in said)
+    about_a_test = any(t in ("test", "tests", "tested", "testing", "assert", "asserts") for t in [*said, *tokens(of)])
     mine, open_grams = grams(said), grams(tokens(pub))
     for item in protected:
         text = item.decode("utf-8", "replace") if isinstance(item, (bytes, bytearray)) else str(item)
@@ -658,10 +664,10 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
         if any(n.lower() in said for n in re.findall(r"\bdef\s+(test_\w+)", text)):
             return True
         bare = _STRING.sub(" ", text)
-        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known:
+        for n in {t for t in _TOKEN.findall(bare) if t[0].isdigit()} - known - _COMMON_NUMBERS:
             if n in said and (len(n) >= 3 or about_a_test):
                 return True
-        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES:
+        for s in {s.strip().lower() for _, s in _STRING.findall(text)} - _COMMON_VALUES - _COMMON_NUMBERS:
             if not s or s in open_text:
                 continue
             if s in quoted and (len(s) >= 3 or about_a_test):
@@ -669,6 +675,18 @@ def words_reveal(words: str, protected: Sequence[str | bytes], public: Sequence[
             if len(s) >= 3 and not s.isalpha() and _TOKEN.search(s) and re.search(rf"(?<!\w){re.escape(s)}(?!\w)", low):
                 return True
     return False
+
+
+def without_revealing(words: str, reveals: Callable[[str], bool]) -> str | None:
+    """V-UC-07: `words` with each sentence (or line) that `reveals` something replaced by a line that says so, so that the
+    rest still tells the reader what to correct. None: what is left reveals it too (a quotation that runs over several
+    sentences), or nothing is left, and the words are withheld as a whole."""
+    parts = [p for p in _SENTENCE.split(words) if p.strip()]
+    kept = [p for p in parts if not reveals(p)]
+    if not kept or reveals("\n".join(kept)):
+        return None
+    out = [p if p in kept else WITHHELD_SENTENCE for p in parts]
+    return "\n".join(p for n, p in enumerate(out) if p != WITHHELD_SENTENCE or n == 0 or out[n - 1] != p)
 
 
 # C4 (checkpoint 14): the protected-input inventory every worker context is checked against. Each source must be
@@ -1714,18 +1732,25 @@ class TaskContext:
 
     def _withhold_quotes(self, pid: str, items: list[CandidateItem], public: Sequence[str] = ()) -> list[CandidateItem]:
         """An approver's words that quote protected material, or tell a value or name only it holds (V-SDD-04,
-        ``words_reveal``), are replaced by a line that says so: before the scan of the
-        whole context, which refuses it (a refused context would stop the rework for good). `public`: the approved text."""
+        ``words_reveal``), are replaced by a line that says so, sentence by sentence where the rest tells nothing
+        (``without_revealing``): before the scan of the whole context, which refuses it (a refused context would stop the
+        rework for good). `public`: the approved text."""
         out = []
         for i in items:
             if i.ref.endswith(DENIAL_NOTES):
+                head, _, said = i.text.partition("\n")
                 try:
-                    self._refuse_leaks(pid, [i])
-                    if words_reveal(i.text.split("\n", 1)[-1], self._protected(pid), public):
-                        raise PolicyDenied("the words tell what a protected test holds")
+                    protected = None if self.protected_of is None else self._protected(pid)
                 except PolicyDenied:
-                    i = dataclasses.replace(i, text="The approver's words on this denial tell what a protected test holds and are "
-                                                    "withheld. Check your work against every criterion in your inputs.")
+                    protected = None                                         # nothing to compare with: withheld
+
+                def reveals(words: str) -> bool:
+                    return bool(protected_leaks({"": words}, protected)) or words_reveal(words, protected, public, of=said)
+                if protected is None or reveals(said):
+                    rest = None if protected is None else without_revealing(said, reveals)
+                    i = dataclasses.replace(i, text=f"{head}\n{rest}" if rest is not None else
+                                            "The approver's words on this denial tell what a protected test holds and are "
+                                            "withheld. Check your work against every criterion in your inputs.")
             out.append(i)
         return out
 

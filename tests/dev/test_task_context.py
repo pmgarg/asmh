@@ -1293,3 +1293,41 @@ def test_the_phase_2_text_on_quality_targets_says_what_the_gate_measures():
     assert all(how(f"{q} <= 10 {u}") == "TREE" for q in ("source size", "largest file size") if q in quoted for u in ("bytes", "KB", "MB"))
     assert set(UNSEEN["PRODUCT_JOURNEY"]) == {"RESPONSE_TIME", "MEMORY", "THROUGHPUT"}               # a command line product shows none
     assert how("availability >= 99.9 %") is how("throughput under load >= 50 requests/s") is how("p95 latency <= 200 ms at 50 users") is None
+
+
+# ----------------------------------------------- V-UC-07: a common number does not take the approver's reason away
+UC07_TEST = """def test_units(client):
+    r = client.post('/convert', json={'c': 37.5})
+    assert r.status_code == 200
+    assert r.json()['f'] == 99.5
+    assert client.get('/units/kilogram').json()['table'] == 'measurement_units'
+    assert client.post('/login', json={'user': 'olivia', 'password': 'right'}).status_code == 429
+"""
+
+
+@pytest.mark.parametrize("said, shown", [
+    ("Answer 200 for a good request, not 201.", True), ("The page is slow, load it in under 200 ms.", True),
+    ("Split the module, it has 200 lines too many.", True), ("The hidden test expects 200.", True),
+    ("The hidden test posts c=37.5 to /convert.", False), ("Status must be 429 at the fourth login.", False),
+    ("The table is measurement_units.", False)])
+def test_v_uc_07_an_http_status_every_web_test_holds_reveals_nothing(said, shown):
+    from asmh.context.task_context import words_reveal
+    assert words_reveal(said, [UC07_TEST], ["A POST to /convert returns the result."]) is not shown
+
+
+def test_v_uc_07_only_the_sentence_that_tells_something_is_withheld():
+    from asmh.context.task_context import WITHHELD_SENTENCE as W, without_revealing, words_reveal
+
+    def rest(said):
+        return without_revealing(said, lambda x: words_reveal(x, [UC07_TEST], of=said))
+    assert rest("Keep one table. The result for 37.5 must be 99.5. Use kelvin too.\nNo second service.") == \
+        f"Keep one table.\n{W}\nUse kelvin too.\nNo second service."
+    assert rest("It must be 99.5! So c is 37.5. Fix the page.") == f"{W}\nFix the page."
+    assert rest("Read the test. It says 5 and olivia_x.") == "Read the test.\nIt says 5 and olivia_x."      # nothing of it
+    # a quotation over several sentences, or nothing left: the words go as a whole
+    assert rest("The value is 99.5.") is None
+    split = "Look at client.\nPost login json user\nolivia password right."
+    assert words_reveal(split, [UC07_TEST]) and rest(split) is None
+    # what the sentence before says of a test counts for a short value
+    short = "def test_a():\n    assert f(4) == 7\n"
+    assert not words_reveal("It gives 7.", [short]) and words_reveal("It gives 7.", [short], of="See the test. It gives 7.")

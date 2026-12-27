@@ -40,15 +40,17 @@ import hashlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError
 from asmh.security.privacy import Kms
-from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, parse_scope,
+from asmh.security.project_signer import (Principal, ProjectKeyring, ProjectKms, ProjectSigningService, RemoteSigner, parse_scope,
                                           project_principal, retire_project_keys)
 from asmh.security.signer import accepted_identities
 from asmh.security.signer_server import SignerCa, SignerServer, SignerTlsServer
@@ -137,6 +139,57 @@ class SignerDeployment:
     def close(self) -> None:
         self.tls.close()
         self.unix.close()
+
+
+TRUST_FILE = Path(__file__).resolve().parents[2] / "governance" / "policies" / "asmh-trust-policy-v3.json"
+START_WAIT_S = 120.0
+
+
+class LocalZone:
+    """The signer zone as a process of its own that this process starts, uses and ends (`--until-stdin-closes`: also when this
+    process is killed). `clients`: signing identity -> the projects it signs for; with more than one, each record is signed for
+    the project it names. `command`: how a module of this checkout is
+    started, as (module, *arguments) -> the command line."""
+
+    def __init__(self, state: Path, clients: Mapping[str, Sequence[str]], *, command: Any = None, cwd: Path | None = None):
+        self.state, self.scopes = _private_dir(Path(state)), {k: list(v) for k, v in clients.items()}
+        ready = self.state / "ready.json"
+        ready.unlink(missing_ok=True)
+        args = ["serve", "--state", str(self.state), "--trust-policy", str(TRUST_FILE), "--until-stdin-closes"]
+        for identity, projects in self.scopes.items():
+            args += ["--client", f"{identity}@{','.join(projects)}"]
+        start = command or (lambda module, *a: [sys.executable, "-B", "-m", module, *a])
+        with open(self.state / "zone.log", "ab") as log:
+            self.proc = subprocess.Popen(start("asmh.security.signer_deploy", *args), cwd=cwd or TRUST_FILE.parents[2], stdin=subprocess.PIPE,
+                                         stdout=log, stderr=log, start_new_session=True)
+        try:
+            until = time.monotonic() + START_WAIT_S
+            while not ready.exists():
+                if self.proc.poll() is not None or time.monotonic() > until:
+                    raise Unavailable(f"the signer zone did not start (exit {self.proc.poll()}); its log is {self.state / 'zone.log'}")
+                time.sleep(0.1)
+            self.ready = json.loads(ready.read_text(encoding="utf-8"))
+            if self.ready["pid"] != self.proc.pid:
+                raise PolicyDenied("another process answers as this trial's signer zone")
+            if self.ready["without_active_key"]:
+                raise PolicyDenied(f"the signer zone has no active key for {self.ready['without_active_key']}: revoked or retired")
+        except BaseException:
+            self.close()
+            raise
+
+    def client(self, identity: str, *, register: Any = None) -> RemoteSigner:
+        doc, projects = self.ready, self.scopes[identity]
+        return RemoteSigner(tuple(doc["address"]), client_dir=Path(doc["clients"][identity]), server_name=doc["server_name"],
+                            identity=identity, project_id=projects[0] if len(projects) == 1 else None, register=register)
+
+    def close(self) -> None:
+        if self.proc.stdin is not None and not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=30)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

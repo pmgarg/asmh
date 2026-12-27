@@ -548,7 +548,7 @@ def test_complete_product_needs_interface_compatibility_when_declared(tmp_path):
     broken = project_metrics(t, ok, True, False, None, [A_, M_])
     assert broken["COMPLETE_PRODUCT_SUCCESS"] is False and broken["unmet_obligations"] == [
         "PUBLIC_INTERFACE_COMPATIBILITY"]
-    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is False  # unestablished
+    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is None  # not established
 
 
 def test_complete_product_needs_repository_integration_for_brownfield(tmp_path):
@@ -557,7 +557,8 @@ def test_complete_product_needs_repository_integration_for_brownfield(tmp_path):
     assert project_metrics(t, ok, True, None, True, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is True
     reg = project_metrics(t, ok, True, None, False, [A_, M_])
     assert reg["COMPLETE_PRODUCT_SUCCESS"] is False and reg["unmet_obligations"] == ["REPO_INTEGRATION"]
-    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is False
+    assert project_metrics(t, ok, True, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is None
+    assert project_metrics(t, ok, False, None, None, [A_, M_])["COMPLETE_PRODUCT_SUCCESS"] is False       # something failed
 
 
 # ---------------------------------------------------------------- IR17 brownfield materialisation from the pinned tree
