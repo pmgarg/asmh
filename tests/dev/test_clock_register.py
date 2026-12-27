@@ -62,6 +62,8 @@ CLOCKS: dict[str, dict[str, int]] = {
         "asmh/evals/sealed.py:HmacAuthenticator.__init__": 1,
         # the verification controller is a service of its own user; its ledger and stores keep its own time
         "asmh/verify/controller_service.py:now_iso": 1,
+        # an allowed skip ends on the day the owner's register names (decision 19)
+        "asmh/verify/allowed_skips.py:refusal": 1,
         # the date of a package registry's answer, and whether a file is still being copied
         "asmh/security/dep_controller.py:PypiRegistry.__init__": 1, "asmh/evals/review_files.py:settling": 1,
         # the probes of a sandbox hold a real run's endpoints to real time
@@ -69,12 +71,15 @@ CLOCKS: dict[str, dict[str, int]] = {
         "tools/role_sandbox.py:_probe_run_endpoints": 1, "tools/role_sandbox.py:_throwaway_tls": 1,
     },
     HOST: {
+        # when a product answered, to know its own dates of that moment from data in the owner's evidence (decision 1)
+        "asmh/verify/explorer_job.py:Recorder.act": 1,
         # the answer window of one request (K1 s2): endpoints and engine write and compare the same wall clock (engine.py, module text)
         "asmh/adapters/endpoints.py:RunEndpoints.handle": 1, "asmh/adapters/endpoints.py:RunEndpoints._answer_by": 1,
         "asmh/adapters/endpoints.py:RunEndpoints._stored_window_refusal": 2, "asmh/policy/engine.py:release_state": 1, "asmh/policy/engine.py:_wall": 1,
         "asmh/policy/engine.py:PolicyEngine._catch_up": 1, "asmh/policy/engine.py:PolicyEngine.answer_refusal": 1,
     },
     GIVEN: {
+        "asmh/verify/allowed_skips.py:allowance": 1,
         "asmh/arch/compiler.py:compile_design": 1, "asmh/arch/coverage.py:coverage_report": 1, "asmh/arch/profiles.py:Profile.record": 1,
         "asmh/repo/impact.py:_ts": 1,
         "asmh/evals/exit_report.py:phase_exit_decision": 1, "asmh/evals/heldout_approval.py:sign_approval": 1, "asmh/evals/heldout_approval.py:sign_revocation": 1,

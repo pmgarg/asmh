@@ -194,7 +194,7 @@ def host():
         doc = {"format": "asmh-zones/1", "runner_uid": RUNNER, "code": str(ROOT), "python": sys.executable,
                "signer": {"user": "t-signer", "state": f"{top}/custody/signer", "socket": f"{top}/run-s/s", "register": f"{top}/run-s/register.json"},
                "controller": {"user": "t-controller", "state": str(h.state), "socket": f"{top}/run-c/s", "artefacts": None, "rootfs": None,
-                              "qa_signers": None},
+                              "qa_signers": None, "reviewers": None},
                "broker": {"user": "t-broker", "state": f"{top}/custody/broker", "socket": f"{top}/run-b/s", "key_file": f"{top}/custody/broker/key",
                           "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE},
                           "owners": owners()}}
