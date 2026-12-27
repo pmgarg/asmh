@@ -156,6 +156,7 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")    # as it is: a next request on it would get no answer
                 self.end_headers()
                 while not done.wait(ping_every):
                     self._chunk(PING)
