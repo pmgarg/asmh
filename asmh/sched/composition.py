@@ -3489,7 +3489,8 @@ class ControlPlane:
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
                          max_live=self.max_live_runs, call_reservation=self.call_reservation_for,
                          hold=self.uncertain_charges,
-                         run_stands=self.phase2.trajectory.stands if self.phase2 is not None else None)
+                         run_stands=self.phase2.trajectory.stands if self.phase2 is not None else None,
+                         experiment_over=self.phase2_research.experiment_over if self.phase2_research is not None else None)
 
     def _record_start_tree(self, task_id: str) -> Any:
         """The scheduler's ``on_leased`` port: C02 records the tree a build task was leased on (the CR-0026 addendum's

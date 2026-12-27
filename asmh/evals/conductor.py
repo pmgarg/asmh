@@ -55,7 +55,7 @@ import logging
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
@@ -197,6 +197,8 @@ class TrialRecord:
     audit: dict | None = None
     # CR-0024 amendment 1: tests the owner accepted although a question about them was open: {test, criterion, approval, person, questions}
     accepted_questions: list[dict] = field(default_factory=list)
+    # phase 2: research experiments that ended without a result, with the reason: {task, experiments, why}
+    experiments_left_out: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
@@ -204,7 +206,8 @@ class TrialRecord:
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
                 "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels),
-                "audit": self.audit, "accepted_questions": list(self.accepted_questions)}
+                "audit": self.audit, "accepted_questions": list(self.accepted_questions),
+                "experiments_left_out": list(self.experiments_left_out)}
 
 
 class Conductor:
@@ -479,11 +482,14 @@ class Conductor:
                 # ended already is a LOST run, not a reason to wait
                 timed = bool(self._live_runs_to_wait_for() or self.pending_retries() or self.pending_effects())
                 leases = [] if timed else self.pending_leases()
-                waiting = timed or bool(leases)
+                replays = [] if timed or leases else self.pending_replays()
+                waiting = timed or bool(leases or replays)
                 if leases:
                     # only a held lease to wait for: wait toward its expiry in steps of up to 10 polls (not one poll per
                     # round: a lease TTL is many polls, and the round budget must not run out before the reaper acts)
                     pause = max(self.poll_s, min(self._until_expiry(leases), 10 * self.poll_s))
+                elif replays:                       # V-XAC-02: each round tries the replay again; its wait ends at a time on record
+                    pause = max(self.poll_s, min(max(replays) - self.clock().timestamp(), 10 * self.poll_s))
                 late = not waiting and bool(self._committed_after(self._round_seq))
                 if not waiting and not late:
                     rec.final_state = self._project_state()
@@ -761,6 +767,7 @@ class Conductor:
             self._save(rec)
         rec.completion = self.completion()
         rec.accepted_questions = self.accepted_questions()
+        rec.experiments_left_out = self.experiments_left_out()
         if self.audit is not None and rec.outcome in FINAL_OUTCOMES:
             try:
                 rec.audit = thaw(self.audit(self.project_id))
@@ -779,6 +786,14 @@ class Conductor:
                     if r.data.get("project_id") == self.project_id and r.data.get("outcome") == "GRANT" and r.data.get("accepted_questions")]
             tests = {i: (u.projections.get("approval", i).data.get("subject") or {}).get("id") for i, _ in rows}
         return [{"test": tests[i], "review": i, **d["accepted_questions"]} for i, d in sorted(rows)]
+
+    def experiments_left_out(self) -> list[dict]:
+        """The research experiments the control plane ended without a result (asmh.sched.experiments), so that nobody takes them for done."""
+        with self.cp.store.read() as u:
+            rows = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
+                    and t.data.get("research_of") and t.state == "CANCELLED"]
+        return [{"task": t.entity_id, "experiments": thaw(t.data.get("experiment_subtasks") or []), "why": t.data.get("cancel_reason")}
+                for t in sorted(rows, key=lambda t: t.entity_id)]
 
     def _end_outage(self, rec: TrialRecord) -> TrialRecord:
         """Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which would
@@ -1184,6 +1199,14 @@ class Conductor:
             later = [i for i in u.outbox.items("PENDING") if i.attempts and i.next_at > now and dispatcher.owns(i)]
             return sorted(f"{i.event_id}/{i.effect}" for i in later
                           if (e := u.events.get(i.event_id)) is not None and e.envelope.get("project_id") == self.project_id)
+
+    def pending_replays(self) -> list[float]:
+        """When the wait for the replay of a research experiment whose sandbox did not start ends (phase 2, asmh.sched.experiments), judged like a
+        backoff at the time the last round began. The design stage tries the replay in each round, and asks for the plan's review after the wait."""
+        waits = getattr(getattr(self.cp, "phase2_research", None), "waits", None)
+        if self.clock is None or not callable(waits):
+            return []
+        return [t.timestamp() for t in waits(self.project_id, datetime.fromtimestamp(self._since_round_began(), timezone.utc)).values()]
 
     def milestones(self) -> tuple:
         """What counts as progress for idle_limit_s: the project's state, its tasks' and runs' states, and how many of

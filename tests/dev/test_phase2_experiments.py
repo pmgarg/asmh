@@ -20,7 +20,7 @@ import pytest
 from asmh.adapters.container.stores import workspace_problems as adapter_workspace_problems
 from asmh.adapters.experiments import (INPUTS, MAX_READ_BYTES, MAX_READ_FILES, METRICS_FILE, MODES, NOTE_FILE, SCRATCH,
                                        ExperimentWorkspaces)
-from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, thaw
+from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, Unavailable, thaw
 from asmh.research import api as R
 from asmh.sched.phase2_research import ResearchSettings
 from asmh.security.roles import workspace_problems as sandbox_workspace_problems
@@ -448,6 +448,22 @@ def test_the_replay_gives_the_commands_only_files_the_reviewer_is_shown(tmp_path
     got = w.replay(tid, commit, {**CLAIMED, "environment_digest": "d", "commands": [command]})
     assert problem in got["problem"] if problem else got["metrics"] == CLAIMED["metrics"]
     assert {r["path"]: r["holds"] for r in got["inputs"]}[NOTE_FILE] == ["p95_ms/postgres"]
+
+
+@pytest.mark.parametrize("answer, told", [((125, "no such image"), "did not start"), ((124, "timeout"), "did not end"), ((124, ""), None)])
+def test_a_runtime_that_does_not_answer_says_nothing_about_the_spike(tmp_path, answer, told):
+    """Kind 28. BEFORE: an engine that hung to the end of its own limit counted as a failed replay. The commands' own limit (124 from inside) does."""
+    root, tid = tmp_path / "root", "tsk_1"
+    (root / INPUTS / tid).mkdir(parents=True)
+    _, commit = committed(root / SCRATCH / tid, {"old.json": COPY}, {NOTE_FILE: COPY})
+    w = ExperimentWorkspaces(SimpleNamespace(), SimpleNamespace(rt=SimpleNamespace(run_once=lambda *_: answer), image="i", network="none"), root=root)
+    w.record = lambda _t: {"environment_digest": "d"}
+    replay = lambda: w.replay(tid, commit, {**CLAIMED, "environment_digest": "d", "commands": ["true"]})  # noqa: E731
+    if told is None:
+        assert "exit code 124" in replay()["problem"]
+    else:
+        with pytest.raises(Unavailable, match=told):
+            replay()
 
 
 ROW = '[{"name": "m", "option": "a", "value": 1.5}]'

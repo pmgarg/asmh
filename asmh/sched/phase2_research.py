@@ -27,21 +27,23 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
 from asmh.context.api import CONSUMES, contains_secret
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
-                           Unavailable, ValidationError, new_id, record_digest, reserve_separate, separate_refused,
+                           ValidationError, new_id, record_digest, reserve_separate, separate_refused,
                            settle_separate, thaw)
 from asmh.research import api as R
 from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
+from asmh.sched.experiments import LIVE_RUN as WORKING_RUN, SPIKE_REPLAY, WAITING, WANTED, Experiments
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog, requirement_tags
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
+from asmh.sched.task_effects import resumable
 from asmh.security.api import ResearchEgress, experiment_dependency_committers, experiment_plan_check, run_profile_of
 from asmh.verify.api import CLAIM_CHECK_ORDER, ClaimCheckJobService
 
@@ -50,8 +52,6 @@ DEPTH_REQUEST = "research_depth_request"
 REPEAT = "research_repeat"          # one per research task whose question another task asks again (its `repeats`)
 WITHHELD = "(withheld: it looks like it holds a secret)"
 EXPERIMENT_BUDGET = "experiment_budget"
-SPIKE_REPLAY = "spike_replay"
-REPLAY_WAIT = timedelta(hours=1)          # TBC (owner-tunable): how long the plan's review waits for a replay whose sandbox does not start
 CONTROL_PLANE = dict(CONTROL_PLANE_PRINCIPAL)
 TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
@@ -174,6 +174,9 @@ class ResearchPlane:
         self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
         # the runtime's experiment stores and replay (asmh.adapters.experiments), set when a runtime is bound to the plane
         self.experiments: Any = None
+        # what each experiment is now: the one place that says so (asmh.sched.experiments)
+        self.stands = Experiments(clock=lambda: cp.clock.dt(), unpaid=self._unpaid, run_stands=lambda tid, view: cp.phase2.trajectory.stands(tid, view),
+                                  replays=lambda: "REPORT" if self.s.replayer is not None else "FILES" if self.experiments is not None else None)
         # (run id, digest) -> the bytes a run uploaded under that digest (the runtime's output store)
         self.output_of: Callable[[str, str], bytes | None] = lambda _run_id, _digest: None
 
@@ -185,7 +188,7 @@ class ResearchPlane:
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest),
-            experiments_paid=self._experiment_payable, replay_awaited=self._replay_awaited)
+            experiment_open=lambda pid, task_id, view: self._viewed(view, lambda v: self.stands.open(v, pid, task_id)))
 
     def _viewed(self, view: Any, read: Callable[[Any], Any]) -> Any:
         if view is not None:
@@ -193,21 +196,31 @@ class ResearchPlane:
         with self.cp.store.read() as u:
             return read(ReadView(u))
 
-    def _experiment_payable(self, project_id: str, view: Any = None) -> bool:
-        """V-VBA-01: what `reserving` asks at the lease: a positive grant in force, and room for it in the project's budget."""
-        def read(v: Any) -> bool:
-            grant = thaw(self.granted(project_id, EXPERIMENT_BUDGET, v))
-            return isinstance(grant, dict) and bool(grant.get("cost_usd")) and not separate_refused(v, project_id, grant)
-        return self._viewed(view, read)
+    def _unpaid(self, view: Any, project_id: str, task: Any) -> tuple[str, bool] | None:
+        """What `reserving` would say at the lease (a positive grant in force, and room for it in the project's budget): None, or why not and
+        whether it is only the reservation of runs that work now. A run that is resumed has its budget."""
+        run = view.projection("execution_run", task.data.get("current_run_id") or "")
+        if run is not None and run.state == "SUSPENDED" and resumable(run.data) \
+                and view.projection(f"record:{EXPERIMENT_BUDGET}", _budget_id(run.entity_id)) is not None:
+            return None
+        grant = thaw(self.granted(project_id, EXPERIMENT_BUDGET, view))
+        if not isinstance(grant, dict) or not grant.get("cost_usd"):
+            return "the owner has granted no budget for experiments", False
+        no = separate_refused(view, project_id, grant)
+        if not no:
+            return None
+        working = any(r.data.get("project_id") == project_id and r.state in WORKING_RUN for r in view.projections("execution_run"))
+        if working and not separate_refused(view, project_id, grant, reserved=False):
+            return "runs that work now hold the money of the project", True
+        return "the project has no room for the budget of an experiment: " + "; ".join(no), False
 
-    def _replay_awaited(self, spike_id: str, view: Any = None) -> bool:
-        """V-VBA-02: whether the plan's review waits for the replay of this report. A sandbox that did not start for `REPLAY_WAIT` holds nobody
-        any longer: the reviewer is asked and shown that the report is only claimed."""
-        if self.s.replayer is None and self.experiments is None:
-            return False
-        rec = self._viewed(view, lambda v: v.projection(f"record:{SPIKE_REPLAY}", spike_id))
-        since = rec.data.get("waiting_since") if rec is not None else None
-        return since is None or self.cp.clock.dt() - datetime.fromisoformat(since) < REPLAY_WAIT
+    def experiment_over(self, view: Any, task: Any) -> str | None:
+        """The scheduler's port: why this experiment task ends now."""
+        return self.stands.over(view, task)
+
+    def waits(self, project_id: str, at: datetime) -> dict[str, datetime]:
+        """The conductor's port: what only the clock could end `at` that moment (a replay whose sandbox did not start)."""
+        return self._viewed(None, lambda v: self.stands.waits(v, project_id, at))
 
     def plan_open(self, view: Any, project_id: str, plan_id: str) -> str | None:
         """Why the REVIEW of this plan is not asked yet: its research still works (V-TCC-02)."""
@@ -298,6 +311,8 @@ class ResearchPlane:
             lvl = selected_level(ctx.view, str(d.get("project_id")), tid)
             if type(lvl) is not int:
                 return False, "C09.1: the controller has not selected the depth of this research task yet"
+            if tid != ctx.entity.entity_id and ctx.command.transition_id == "T03" and (s := self.stands.of_task(ctx.view, ctx.entity)).state != WANTED:
+                return False, f"this experiment is not leased now ({s.state}): {s.why}"
             if tid == ctx.entity.entity_id and (why := self.sources_wait(str(d.get("project_id")), ctx.view)):
                 return False, f"C09.15: {why}"
             return self._level2.capability_available(ctx) if lvl >= 2 else (True, "")
@@ -554,7 +569,8 @@ class ResearchPlane:
         """One live experiment task per research task: for the experiments that may run now (`ready_experiments`), each given
         to one task only. A failed experiment is not repeated."""
         exps = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == task.entity_id]
-        if task.state != "SUCCEEDED" or any(t.state not in TERMINAL_TASK for t in exps):
+        if task.state != "SUCCEEDED" or any(t.state not in TERMINAL_TASK for t in exps) \
+                or self._viewed(None, lambda v: self.stands.decided(v, project_id, task.entity_id)):
             return []
         given = {i for t in exps for i in t.data.get("experiment_subtasks") or ()}
         ready = [i for i in self.ctl.ready_experiments(project_id, task.entity_id) if i not in given]
@@ -575,32 +591,29 @@ class ResearchPlane:
 
     def _replays(self, project_id: str) -> list[str]:
         """SR-16: every CLAIMED spike is replayed once by the controller; then the experiment's stores are destroyed."""
-        done, waiting = [], set()
-        with self.cp.store.read() as u:
-            rows = [p for p in u.projections.list(f"record:{R.SPIKE}")
-                    if p.data.get("project_id") == project_id and p.data.get("status") == "CLAIMED"]
-        for p in rows:
+        done = []
+        for p, stand in self._viewed(None, lambda v: [(p, self.stands.of_report(v, p)) for p in v.projections(f"record:{R.SPIKE}")
+                                                      if p.data.get("project_id") == project_id]):
+            if stand.state != WANTED and stand.until is None:
+                continue
+            why = "its sandbox did not start"
             try:
                 got = thaw(self.s.replayer(project_id, thaw(p.data["report"]))) if self.s.replayer is not None \
                     else self._replay(project_id, p)
-            except Unavailable as e:                      # the sandbox did not start: nothing is known about the spike
-                done.append(f"spike {p.entity_id} not replayed yet: {e}")
-                got = None
+            except Exception as e:  # noqa: BLE001 - whatever went wrong here says nothing about the spike, and stops neither the others nor the project
+                why, got = f"{why}: {type(e).__name__}: {e}"[:500], None
             if got is None:
-                run_id, exp = self._experiment_of(p)
-                if exp is not None and exp.state in TERMINAL_TASK and self._record(SPIKE_REPLAY, p.entity_id) is None:
-                    self._put(SPIKE_REPLAY, p.entity_id, {"spike_id": p.entity_id, "task_id": exp.entity_id, "run_id": run_id, "metrics": None,
-                                                          "problem": "not replayed yet: its sandbox did not start",
-                                                          "waiting_since": self.cp.clock.dt().isoformat()}, project_id, None)
-                waiting.add(p.data["task_id"])
+                done += self._replay_waits(project_id, p, why)
                 continue
             st = self.ctl.replay_spike(project_id=project_id, spike_id=p.entity_id, idempotency_key=f"replay:{p.entity_id}",
                                        replay={"by": dict(R.CONTROLLER), **{k: got[k] for k in ("rel_tol", "metrics")
                                                                            if k in got}})
             done.append(f"spike {p.entity_id} {st}")
         if self.experiments is not None:
+            keep = self._viewed(None, lambda v: {p.data["task_id"] for p in v.projections(f"record:{R.SPIKE}")
+                                                 if self.stands.of_report(v, p).state in (WANTED, WAITING)})
             for t in self._research_tasks(project_id):
-                if not (t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in waiting
+                if not (t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in keep
                         and self._sandbox_gone(t.data.get("current_run_id"))):
                     continue
                 try:
@@ -610,14 +623,25 @@ class ResearchPlane:
                     done.append(f"experiment stores of {t.entity_id} not destroyed yet: {e}")
         return done
 
+    def _replay_waits(self, project_id: str, spike: Any, why: str) -> list[str]:
+        """The replay is tried again at every step; when that began is on record. A start ahead of the plane's clock (it was corrected) begins anew."""
+        run_id, exp = self._experiment_of(spike)
+        rec, now = self._record(SPIKE_REPLAY, spike.entity_id), self.cp.clock.dt()
+        since = rec.data.get("waiting_since") if rec is not None else None
+        run = self._viewed(None, lambda v: v.projection("execution_run", run_id))
+        if exp is not None and run.state in TERMINAL_RUN and (since is None or datetime.fromisoformat(since) > now):
+            self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp.entity_id, "run_id": run_id, "metrics": None,
+                                                      "problem": f"not replayed: {why}", "waiting_since": now.isoformat()}, project_id, rec)
+        return [f"spike {spike.entity_id} not replayed yet: {why}"]
+
     def _sandbox_gone(self, run_id: Any) -> bool:
         with self.cp.store.read() as u:
             p = u.projections.get("record:sandbox", str(run_id))
         return p is None or p.data.get("status") == "DESTROYED"
 
     def _experiment_of(self, spike: Any) -> tuple[str, Any]:
-        """(run, task) of the experiment behind a report: the committer accepts a report only from the run it names."""
-        run_id = str(((spike.data["report"].get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        """(run, task) of the experiment behind a report."""
+        run_id = R.reporting_run(spike.data["report"])
         with self.cp.store.read() as u:
             r = u.projections.get("execution_run", run_id)
             return run_id, u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
@@ -654,9 +678,11 @@ class ResearchPlane:
                 continue
             rep, rp = thaw(p.data["report"]), thaw(r.data) if r is not None else {}
             files = rp.get("inputs")
+            waits = self._viewed(None, lambda v, p=p: self.stands.of_report(v, p)) if p.data.get("status") == "CLAIMED" else None
             out.append(clean({"spike_id": sid, "status": p.data.get("status"), **{k: rep.get(k) for k in R.SPIKE_SHOWN
                                                                                                    if rep.get(k) is not None},
                 "replay": {"metrics": rp.get("metrics"), "problem": rp.get("problem")} if rp else None,
+                **({"not_replayed": waits.why} if waits is not None else {}),
                 "copied_from": sorted({f["path"] for f in files if f["holds"]}) if files is not None else None,
                 "files_not_read": sum(not f["read"] for f in files) if files is not None else None,
                 "committed_files": files if files is not None else "not recorded: judge the commands as if they copied the numbers"}))
@@ -688,9 +714,9 @@ class ResearchPlane:
 
     # ------------------------------------------------------------------ 3. independent claim check (FR-RS-06, SR-13)
     def _claim_check(self, project_id: str, task: Any) -> list[str]:
-        """Order the check when the research has ended, no experiment of it is open any more (`open_experiment`), and the ledger has PROPOSED
+        """Order the check when the research has ended, no experiment of it is open any more (asmh.sched.experiments), and the ledger has PROPOSED
         claims or the latest report is not audited. A ledger that changes gets a new job (bound by digest)."""
-        if task.state not in TERMINAL_TASK or self.ctl.open_experiment(project_id, task.entity_id) \
+        if task.state not in TERMINAL_TASK or self.ctl.experiment_open(project_id, task.entity_id, None) \
                 or self.ctl.control(project_id, task.entity_id)["ledger_id"] is None:
             return []
         b = self.ctl.claim_check_input(project_id, task.entity_id)
@@ -907,12 +933,15 @@ class ResearchPlane:
                 return {f"research/{t.entity_id}": {"question": t.data.get("objective"), "pages_not_read": missed}}, (
                     "APPROVE says the source can be read now (you supplied it, or it is reachable again): the question is researched again; "
                     "DENY leaves it unanswered, and then the scope has to change")
-            if led is None and not missed:
+            left_out = self._viewed(None, lambda v, i=t.entity_id: self.stands.left_out(v, project_id, i))
+            ran = self.experiments_of(project_id, t.entity_id)
+            if led is None and not (missed or ran or left_out):
                 continue
             led = led or {}
             return {f"research/{t.entity_id}": {"question": t.data.get("objective"), "outcome": self.ctl.outcome(project_id, t.entity_id),
                                                 "claims": _claim_rows(led, led.get("claims") or ()),
-                                                "experiments": self.experiments_of(project_id, t.entity_id),
+                                                "experiments": ran,
+                                                **({"experiments_not_run": left_out} if left_out else {}),
                                                 **({"pages_not_read": missed} if missed else {})}}, \
                 ("APPROVE lets the work that depends on this research start although it is not settled: disputed claims stay marked as "
                  "disputed; DENY keeps that work blocked")
