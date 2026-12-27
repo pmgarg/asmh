@@ -1107,6 +1107,22 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     return allowance
 
 
+def whole_budget(state_dir: Path | str, *, reservation_id: str, dispatch_budget_usd: float) -> float:
+    """V-P1B-01, V-P1B-05: the budget of the WHOLE trial that the process dispatched on `reservation_id` belongs to, for what is
+    sized or counted over all generations (the broker's limit, a task's share, the owner's protocol). Its first generation makes it
+    (the dispatch budget); a continuation reads it from the kept identity record. What this process may spend is `generation_allowance`."""
+    reservation, n = continuation_of(reservation_id)
+    if n == 0:
+        return round(_amount(dispatch_budget_usd, "dispatch budget"), 6)
+    state_dir = Path(state_dir)
+    check_state_dirs(state_dir)
+    rec = read_record(state_dir)
+    if rec["reservation"] != reservation:
+        raise TrialStateError(f"state directory {state_dir.name} belongs to reservation {rec['reservation']!r}, not {reservation!r} "
+                              "(the abbreviated state id collides)")
+    return float(rec["budget_usd"])
+
+
 # ------------------------------------------------------------------------------------------------ the trial store
 def store_spend_of(store: Any) -> Callable[[str], float]:
     """What the trial's own state store has counted against a project's budget account (spent + reserved, USD): the

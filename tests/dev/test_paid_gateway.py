@@ -113,8 +113,8 @@ def test_the_paired_baseline_waits_for_the_full_runs_session(world):
 
 def test_the_paired_baselines_own_controls_have_the_brokers_route(world, tmp_path):
     from tests.dev import kvm_rm_research_slice as KS
-    c = KS.baseline_controls(budget=1.0, ledger_run="res-x-resume-1", key=PG.provider_key(), image="i", protocol=signed("res-x-baseline"), runtime=lambda _rec: SimpleNamespace())(
-        tmp_path / "b", SimpleNamespace(engine=None))
+    c = KS.baseline_controls(ledger_run="res-x-resume-1", key=PG.provider_key(), image="i", protocol=signed("res-x-baseline"), runtime=lambda _rec: SimpleNamespace())(
+        tmp_path / "b", SimpleNamespace(engine=None), 1.0)
     assert c["ledger_run"] == "res-x-baseline" and isinstance(c["transports"][c["routes"][0].name], PG.LaterBroker)
     assert c["routes"][0].gateway.secret() == "" and c["secret_paths"] == PG.key_places(None)
 

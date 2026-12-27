@@ -800,6 +800,13 @@ def _(tmp, mp):
     return d / SA.MANIFEST, lambda: told(SA._manifest_problems(d)[0])
 
 
+@row("what is kept of one arm of a pair", "evals/slice_archive:kept", names="full arm")
+def _(tmp, mp):
+    from asmh.evals import slice_archive as SA
+    SA.keep(tmp, "1", "full", {"slice.json": b"{}"})
+    return tmp / "arm-1-full" / SA.MANIFEST, lambda: SA.kept(tmp, "1", "full")
+
+
 @row("human review of a slice", "evals/slice_archive:_review_problems", names="human review")
 def _(tmp, mp):
     SA, d = _slice(tmp)
@@ -951,6 +958,7 @@ ELSEWHERE = {
     "evals/z6:Z6Ingestor._stored_problem": "every fault is a problem by name: tests/dev/test_z6*.py",
     "evals/z6:Z6Ingestor._load_problem": "every fault is a problem by name: tests/dev/test_z6*.py",
     "evals/z6:Z6Ingestor.admissions": "after load() checked the same manifest against the log",
+    "verify/controller_bodies:_written": "False for whatever does not read or is not the packet whole: it is written again",
     "evals/review_files:holds": "False for whatever does not read: the packet is written again",
     "gates/catalogue:read_gate_item_overlay": PACKAGED, "gates/standards:control_records": PACKAGED,
     "gates/profiles:read_bundle": "every file against the digests of the bundle's manifest: tests/dev/test_profiles*.py",

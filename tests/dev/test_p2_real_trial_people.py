@@ -263,9 +263,9 @@ def _paid_baseline(tmp_path, monkeypatch, bundle, entry={}, *, scope=("res-x", "
     signed = OwnerProtocol(thaw(load_protocol()), verify_protocol_review(protocol_record(scope=scope, key=signer), owner_register(
         (signer or owner_key())[0])), "test", paid("res-x"))
     base = S.Baseline(tmp_path / "b", bundle, KS.baseline_controls(
-        budget=5.0, ledger_run="res-x-resume-2", key=key, image="asmh-pi-runtime:dev",
+        ledger_run="res-x-resume-2", key=key, image="asmh-pi-runtime:dev",
         runtime=lambda rec: MicrovmRuntime(tmp_path / "artefacts", vms, recorder=rec)), "python3",
-        owner=S.BaselineOwner(signed, trust or owner_register(), protect, wait_s) if owner else None)
+        owner=S.BaselineOwner(signed, trust or owner_register(), protect, wait_s) if owner else None, budget=5.0)
     try:
         yield base
     finally:

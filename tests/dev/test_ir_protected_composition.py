@@ -201,6 +201,34 @@ def test_a_trial_does_not_go_on_with_a_signer_older_than_its_evidence(services, 
     _close(*_again(**mine_only))
 
 
+def test_a_trial_does_not_go_on_when_both_services_forgot_the_same(services, made, tmp_path):
+    """V-RAA-01: put back from one backup they agree with each other; the trial went on without an end."""
+    mine_only, state = {"sessions": tmp_path / PC.SESSIONS}, services.path.parent
+
+    def put(old, new):
+        services.controller.close()
+        services.signer.close()
+        for name in ("s", "c"):
+            shutil.rmtree(new / name, ignore_errors=True)
+            shutil.copytree(old / name, new / name, symlinks=True)
+        services.signer, services.controller = Z.start_signer(services.path), Z.start_controller(services.path)
+    first = _again(**mine_only)
+    made(first[1])
+    _close(*first)
+    put(state, tmp_path / "older")
+    _close(*_again(**mine_only))                                          # a generation that only waited
+    put(tmp_path / "older", state)
+    _close(*_again(**mine_only))                                          # goes on: nothing was lost
+    third = _again(**mine_only)
+    made(third[1])                                                        # and ends without a word: its process was killed
+    _close(*third)
+    put(tmp_path / "older", state)
+    for _ in range(2):
+        with pytest.raises(PolicyDenied, match="nothing was spent: the verification controller has 2 of the 3 tests, results and signatures.*new reservation"):
+            _again(**mine_only)
+    _close(*_again(project=new_id("prj"), sessions=tmp_path / "another.json"))
+
+
 @pytest.mark.parametrize("spent, booked, why", [
     ({"own": 0.5}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, None),
     ({"own": 0.1}, {"usd": 0.5, "probe_usd": 0.0, "calls": 9, "upper_usd": 0.5}, "name USD 0.1 for its sessions, the trial at least USD 0.5"),
@@ -216,11 +244,37 @@ def test_a_paid_trial_does_not_go_on_with_a_brokers_older_books(spent, booked, w
     from tests.dev.trial_accounting import earlier_figures
     b = PC.Broker.__new__(PC.Broker)
     b.session, b.mine = SimpleNamespace(uid=1), SimpleNamespace(ids=["own"])
-    b.status = lambda: {"calls": 1, "spent_by_session": spent}
+    b.status = lambda: {"calls": 1, "spent_by_session": spent, "sessions": ["own"]}
     if why is None:
         return PC.require_whole_books(b, earlier_figures(booked))
     with pytest.raises(PolicyDenied, match=f"nothing was spent: .*{why}.*new reservation"):
         PC.require_whole_books(b, earlier_figures(booked))
+
+
+def test_a_lost_generation_whose_session_the_books_do_not_know_stops_a_paid_trial(services, tmp_path):
+    """V-RAA-01: a lost generation keeps no figure of its own, so with books from before it nobody knew what it had spent."""
+    from tests.dev.test_zones import Provider
+    ask = dict(reservation="reservation:x", budget_usd=2.0, prices={Z.MODEL: Price(**Z.PRICE)}, protocol_review=Z.signed_for("reservation:x"),
+               sessions=tmp_path / PC.SESSIONS)
+    books = services.path.parent / "b/spend.json"
+
+    def generation(old=None, **kw):
+        if old is not None:
+            books.write_bytes(old)
+        service = Z.start_broker(services.path, Provider())
+        b = PC.Broker(**ask)
+        try:
+            PC.require_whole_books(b, None, **kw)
+        finally:
+            b.close()
+            service.close()
+        return books.read_bytes()
+    first = generation()
+    generation()                                                          # lost, whatever it spent
+    generation(lost=True)                                                 # the books know its session
+    generation(first)                                                     # none was lost: what it spent is known from the trial
+    with pytest.raises(PolicyDenied, match="a generation of it was lost, and the broker's books do not know the sessions"):
+        generation(first, lost=True)
 
 
 def test_a_signer_or_controller_that_starts_again_and_a_lost_answer_change_nothing(services, made, tmp_path, monkeypatch):
@@ -397,6 +451,70 @@ def test_the_paid_driver_asks_before_the_trial_opens(tmp_path, monkeypatch, qual
         drive(None)
 
 
+@pytest.mark.parametrize("driver", ["paid", "free"])
+def test_a_trial_that_has_spent_most_of_its_budget_is_resumed(services, tmp_path, monkeypatch, qualified, driver, runner_key_file):  # noqa: F811
+    """V-P1B-01: both drivers as the workflow starts a resume (ASMH_MODEL_BUDGET_USD is what the trial has left), with the real services."""
+    from asmh.evals import replay_gate as RG
+    from tests.dev import kvm_real_protected_e05 as E, owner_policy, owner_protocol
+    from tests.dev.test_cp20_trial_identity import suspended
+    monkeypatch.setenv("ASMH_TOOL_CACHE", str(cache_dir()))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("ASMH_MODEL_KEY_FILE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for k, v in {"ASMH_BENCH_ARTEFACTS": str(tmp_path), "ASMH_TRIAL_ROOTFS": str(tmp_path / "r"), "ASMH_RUN_STATE_ROOT": str(tmp_path / "rs")}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)
+    monkeypatch.setattr(owner_policy, "owner_signed_policy", lambda: (None, None, {}))
+    signed_for = []
+    monkeypatch.setattr(owner_protocol, "owner_signed_protocol", lambda run: signed_for.append(run.budget_usd) or SimpleNamespace(
+        record=Z.signed_for(run.reservation)))
+    for name in ("_governance_register", "require_protected_runner", "require_product_vm"):
+        monkeypatch.setattr(K, name, lambda *a, **kw: None)
+    monkeypatch.setattr(K, "model_prices", lambda: {Z.MODEL: Price(**Z.PRICE)})
+    for where in (PC, E):
+        monkeypatch.setattr(where, "with_deployed_keys", lambda use: None)
+    monkeypatch.setattr(E, "acceptance_for", lambda reservation: {"name": "E05"})
+    monkeypatch.setattr(PC, "require_sandbox_proof", lambda c: {})
+    monkeypatch.setattr(PC, "demonstrate_boundaries", lambda: {})
+    monkeypatch.setattr(zones, "separation_problems", lambda *a, **kw: [])
+    monkeypatch.setattr(services.controller.executor, "identity", lambda: {"isolation": "MICROVM"}, raising=False)
+    services.controller.qa_signers = tmp_path / "qa.json"
+
+    class Opened(Exception):
+        pass
+
+    def opened(**kw):
+        raise Opened(kw["budget"])
+    monkeypatch.setattr(K, "drive_trial", opened)
+    broker = Z.start_broker(services.path, lambda *a: None)
+    broker.upstream = "api.anthropic.com:443"
+
+    def start(name, allowance):
+        monkeypatch.setenv("ASMH_LEDGER_RUN", f"{name}-resume-1")
+        monkeypatch.setenv("ASMH_MODEL_BUDGET_USD", repr(allowance))
+        if driver == "paid":
+            K._drive(None, None, None, None, tmp_path, monkeypatch, "pi", acceptance={"name": "E07"})
+        else:
+            E.test_one_protected_free_trial_in_microvms(None, None, None, None, tmp_path, "pi", monkeypatch)
+    try:
+        broker.book.total = 100.0
+        for n, spent in enumerate((0.0, 1.5, 2.5, 4.0, 4.9)):
+            name = f"reservation:t{n}"
+            suspended(K.run_state(name), budget=5.0, charged=spent, reservation=name)
+            broker.book.open(name, 5.0)
+            broker.book.settle(name, broker.book.reserve(name, spent, "s1"), spent)
+            with pytest.raises(Opened, match=str(round(5.0 - spent, 6))):
+                start(name, round(5.0 - spent, 6))
+            assert broker.book._rows[name]["limit"] == 5.0
+        assert signed_for == [5.0] * 5
+        with pytest.raises(PolicyDenied, match="leave USD 0.1000 .* wants USD 0.5: start it again with a budget of at most USD 0.10"):
+            start("reservation:t4", 0.5)                                   # the broker knows of more than the trial does
+        with pytest.raises(Opened):                                        # and the way on that the refusal names
+            start("reservation:t4", 0.09)
+    finally:
+        broker.close()
+
+
 def test_evidence_of_a_protected_run_is_accepted_only_with_all_of_it():
     good = {"evidence_signing": {"mode": PC.DEPLOYED, "project_id": PRJ,
                                  "keys": [{"identity": PC.CONTROLLER, "project_id": PRJ, "keyid": "k", "status": "ACTIVE"}],
@@ -454,7 +572,7 @@ def test_the_protected_free_run_takes_the_owners_protocol_and_admission_too():
 
     from tests.dev import kvm_real_protected_e05 as E
     text = inspect.getsource(E.test_one_protected_free_trial_in_microvms)
-    assert text.index("owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), budget,") < text.index("K.drive_trial(")
+    assert text.index("owner_signed_protocol(PaidRun(K.base_reservation(ledger_run), whole,") < text.index("K.drive_trial(")
     assert "protocol=protocol" in text and "data_protection_required=True" in text          # the second: owner_only admission
 
 

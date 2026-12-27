@@ -59,7 +59,7 @@ def signed_runs(run: str, budget: float, program: str) -> tuple:
     return tuple(replace(paid, reservation=r) for r in dict.fromkeys((run if run == S.baseline_run(run) else paid.reservation, S.baseline_run(run))))
 
 
-def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runtime, image: str, protocol=None):
+def baseline_controls(*, ledger_run: str, key: Path | None, runtime, image: str, protocol=None):
     """Baseline(controls=...): the provider's route on the baseline's own reservation, and one sandbox per session made by
     `runtime(recorder)` from `image`. `key` None: through the broker service, under the owner's signed `protocol`, once the full run has
     given its session back."""
@@ -68,7 +68,7 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path | None, runti
     from asmh.evals.arm_runner import ModelConfiguration
     from asmh.security.api import IsolationRecorder, RunRequirements
 
-    def controls(root: Path, cp) -> dict:
+    def controls(root: Path, cp, budget: float) -> dict:
         real = K._real_model(budget, S.baseline_run(ledger_run), key, [], protocol=protocol, later=True)
         roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
                                                                for p in protected_roots.PURPOSES]}
@@ -109,7 +109,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     register = ReviewerTrust(K._governance_register())
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    paid, *also = signed_runs(run, budget, PROGRAM)
+    paid, *also = signed_runs(run, K.whole_budget(run, budget), PROGRAM)
     protocol = owner_signed_protocol(paid, also=tuple(also))               # EV2-09, CR-0098: signed for both arms
     PC.with_deployed_keys(K.require_protected_runner)
     K.require_product_vm(artefacts, rootfs)
@@ -117,7 +117,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(S.trial_of(run)), time_left=time_left, provenance="PROVIDER", research=S.settings(),
         archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or K.run_state(S.trial_of(run)).parent / "slices"),
-        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image, protocol=protocol,
+        baseline_controls=baseline_controls(ledger_run=run, key=key, image=pi_image, protocol=protocol,
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         baseline_python="python3",
         plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
