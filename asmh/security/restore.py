@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, documents, listing, new_id, rebuild, thaw
+from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, documents, listing, new_id, rebuild, thaw, workdirs
 from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped, shipped_path
 from asmh.security.machine_clock import dated_ahead
 
@@ -551,7 +551,6 @@ class BackupSchedule:
             if hashlib.sha256((b / "manifest.json").read_bytes()).hexdigest() != newest["manifest_sha256"]:
                 problems.append(f"{newest['dir']}: manifest differs from the recorded backup")
             else:
-                clean = self.drills_root / f"drill-{int(now * 1000)}-{new_id('art')[-6:]}"
                 verify, opener = self.verify_restored, self.restored_cipher
                 if self.kms_custody is not None:
                     custody_name = newest.get("kms_custody")
@@ -565,14 +564,13 @@ class BackupSchedule:
                     if outer is not None:
                         def opener(clean_dir: Path, m: Mapping[str, Any]) -> Any:
                             return outer(clean_dir, {**m, "kms_custody": custody_name})
-                try:
+                self.drills_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with workdirs.held_after_sweep("drill", dir=self.drills_root) as clean:      # proves the restore; no copy is kept
                     report = restore_drill(b, clean, live_state=self.stores["state"],
                                            rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
                                            clock=lambda: now, parse_ts=event_ts,
                                            verify_restored=verify, restored_cipher=opener,
                                            shipped=Shipped(self.shipper.path(), lag, self.newest_cipher))
-                finally:
-                    shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
                 problems += report["problems"]
                 report["backup"] = newest["dir"]
                 gone = _still_lost(self._records(BACKUP_RECORD), b)

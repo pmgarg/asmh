@@ -31,13 +31,12 @@ import tarfile
 import tempfile
 import time
 from contextlib import closing, contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator, Mapping
 from urllib.parse import quote
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, canonical_json
-from asmh.evals.away_backup import PIECE, Opener, Sealer, part_of
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, canonical_json, workdirs
+from asmh.evals.away_backup import PIECE, Opener, Sealer, day, part_of
 from asmh.security import api as S
 
 SEAL_KEY = "controller-key"
@@ -299,8 +298,7 @@ def try_out(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike,
     place = _place(zoned)
     _require_encrypted({"the services' part of the backup": place}, encryption_status)
     with _opened(away, custodian, project=project, place=place) as (f, said):
-        work = Path(tempfile.mkdtemp(prefix="services-recovery-", dir=place))
-        try:
+        with workdirs.held_after_sweep("services-recovery", dir=place) as work:
             for unit in UNITS:
                 (work / unit).mkdir(mode=0o700)
                 if _write(f, custodian, unit, work / unit, (lambda _n: "seal.key") if unit == SEAL_KEY else (lambda n: n)) != said["files"][unit]:
@@ -310,8 +308,6 @@ def try_out(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike,
                         "broker": S.kept_books(work / "broker")}
             except (AsmhError, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
                 raise PolicyDenied(f"what the backup holds of the three services does not open: {type(e).__name__}: {e}") from e
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
 
 
 def _require_encrypted(places: Mapping[str, Path], encryption_status: Callable[..., Any] | None) -> None:
@@ -336,10 +332,9 @@ def put_back(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike
         if SEAL_KEY not in todo and "controller" in todo:                   # `install` made a new one; nothing is sealed with it
             todo.append(SEAL_KEY)
         if "broker" in todo and said["files"]["broker"] and (spent_since is None or not 0 <= spent_since < 1e6):
-            at = datetime.fromtimestamp(said["made_at"]).astimezone().isoformat(timespec="minutes")
-            raise ValidationError(f"the broker's books in the backup are of {at}: give what the provider's console shows as spent since then, "
+            raise ValidationError(f"the broker's books in the backup are of {day(said["made_at"])}: give what the provider's console shows as spent since then, "
                                   "in USD, with --spent-since N (0 for nothing), or the broker would let that be spent once more")
-        out: dict[str, Any] = {"made_at": said["made_at"], "there and not touched": [u for u in UNITS if u not in todo]}
+        out: dict[str, Any] = {"backup made": day(said["made_at"]), "there and not touched": [u for u in UNITS if u not in todo]}
         for unit in sorted(todo, key=[SEAL_KEY, *KEPT].index):
             user = _user(zoned, unit)
             _directory(homes[unit], user)
