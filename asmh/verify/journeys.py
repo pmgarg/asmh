@@ -25,7 +25,7 @@ from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
-from asmh.verify.partial_views import ShownSoFar, narrowed_lists, plain_lists
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -225,7 +225,7 @@ class ShadowModel:
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
-                self.shown.change(ent, rid, body)
+                self.shown.change(ent, rid, body, name)
         elif eff == "delete":
             st.pop(rid, None)
         self.dirty_since_restart.add(ent)
@@ -491,7 +491,7 @@ class Explorer:
         """`d` without the records a view leaves out for a reason (V-RE-02, asmh.verify.partial_views; :meth:`_beyond_pages`). What only
         the rest of the exploration can explain is put aside for :meth:`_judge_later`."""
         shown, narrow = self.M.shown, narrowed_lists(self.M.ops.values())
-        shown.plain = plain_lists(self.M.ops.values())
+        shown.know(self.M.ops.values())
         failed = {x[0] for x in d if x[2] == "observation failed"}
         exp, short = self.M.state.get(ent, {}), {}
         for v, rid, why in d:
