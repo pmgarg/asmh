@@ -622,6 +622,18 @@ def test_str08_every_use_of_granted_is_registered():
     assert all(kind in ("AUTHORITY", "NON_AUTHORITY", "OPEN") and why for kind, why in GRANTED_USES.values())
 
 
+def test_str08_no_register_or_table_names_one_key_twice():
+    """Two branches that each add an entry leave both after a join, and Python keeps the last one without a word."""
+    twice = {}
+    for p in sorted((ROOT / "asmh").rglob("*.py")):
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Dict):
+                keys = [k.value for k in n.keys if isinstance(k, ast.Constant)]
+                if len(keys) != len(set(keys)):
+                    twice[f"{p.relative_to(ROOT)}:{n.lineno}"] = sorted({str(k) for k in keys if keys.count(k) > 1})
+    assert not twice
+
+
 def test_str08_authority_uses_compare_the_binding():
     for site, (kind, _why) in GRANTED_USES.items():
         if kind != "AUTHORITY":

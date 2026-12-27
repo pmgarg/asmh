@@ -110,6 +110,15 @@ def wait_binds(view: Any, record_id: str) -> Mapping[str, Any] | None:
     return {"artifact_digests": [esc["digest"]]} if esc.get("digest") else None
 
 
+def wait_question(view: Any, approval: Mapping[str, Any]) -> str:
+    """What an owner's escalation asks, for the person who answers it: the reason of the wait it is about (the approval holds only its
+    digest). "" for any other approval."""
+    s = approval.get("subject") or {}
+    p = view.projection(f"record:{WAIT_RECORD}", str(s.get("id"))) if s.get("type") == WAIT_SUBJECT else None
+    esc = (p.data.get("escalation") if p is not None else None) or {}
+    return str(esc.get("reason") or "") if thaw(approval.get("binds") or {}).get("artifact_digests") == [esc.get("digest")] else ""
+
+
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
 
@@ -568,4 +577,4 @@ class WaitBounds:
 
 
 __all__ = ["ESCALATION_EXPIRES_S", "MAINTENANCE_WAIT", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "PARKED_DISPOSITION", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
-           "WaitBounds", "integration_incident_wait_key", "maintenance_questions", "parked_disposition_id", "wait_binds", "wait_record_id"]
+           "WaitBounds", "integration_incident_wait_key", "maintenance_questions", "parked_disposition_id", "wait_binds", "wait_question", "wait_record_id"]

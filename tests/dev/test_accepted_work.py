@@ -7,12 +7,14 @@ from types import SimpleNamespace as P
 import pytest
 
 import tests.dev.test_integration_flow as F
-from asmh.core.api import EventDraft, InMemoryStateStore, new_id, thaw
+from asmh.core.api import Command, EventDraft, InMemoryStateStore, new_id, thaw
 from asmh.sched.accepted_work import STAGES, accepted_work
 from asmh.sched.leases import EXPIRY_LIMIT
 from tests.dev.test_cp33_h2_decisions import asks, in_discovery, later
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
-from tests.dev.test_integration_flow import OWNER, evidence, needs_grader  # noqa: F401
+from tests.dev.k5_fixtures import k5_entity
+from tests.dev.test_integration_flow import OWNER, SVC, ended_runs, evidence, needs_grader  # noqa: F401
+from tests.dev.test_planner_admission import World
 
 RESULT = {"DISCOVERY": "discovery_report.submit", "RESEARCH": "research_plan.update", "DESIGN": "design_compilation.submit",
           "PLANNING": "task_graph.update"}
@@ -65,6 +67,16 @@ def test_a_research_task_of_phase_2_is_judged_on_the_task():
         assert accepted_work(view, t) is None, mark
 
 
+@pytest.mark.parametrize("stands, state", [(True, "CANCELLED"), (None, "READY"), (False, "LEASED")])
+def test_what_a_person_must_say_about_the_run_comes_first(w, stands, state):
+    (r,) = w.submit([w.item("r", kind="RESEARCH")])
+    w.set("project", w.prj, "IMPLEMENTATION")
+    lost_after(w, r, "RESEARCH")
+    w.sched.run_stands = lambda tid: stands
+    w.sched.tick()
+    assert w.state(r) == state
+
+
 def test_a_run_the_plane_stopped_is_the_owners_to_judge_before_the_task_ends():
     for k in RESULT:
         assert accepted_work(*world(k, task="FAILED_TERMINAL", run="CANCELLED", project="DISCOVERY")) is None
@@ -98,6 +110,22 @@ def test_a_discovery_whose_report_is_approved_is_never_run_again(task):
 
 
 # --------------------------------------------------------------------------------------------- on the composed plane
+@pytest.fixture
+def w():
+    return World(InMemoryStateStore())
+
+
+def lost_after(w, tid, kind):
+    """The task's run was lost after its result was accepted; the task is READY again."""
+    run = new_id("run")
+    w.eng.create("execution_run", run, project_id=w.prj, actor=SVC, idempotency_key=run,
+                 data=k5_entity("execution_run", {"task_id": tid, "project_id": w.prj}, "REQUESTED"))
+    w.set("execution_run", run, "EXPIRED")
+    w.eng.put_record("proposal_ack", new_id("evt"), {"run_id": run, "task_id": tid, "status": "ACCEPTED", "kind": RESULT[kind],
+                                                     "project_id": w.prj}, project_id=w.prj, actor=SVC, idempotency_key=new_id("evt"))
+    w.set("task", tid, "READY", current_run_id=run)
+
+
 @pytest.fixture
 def p():
     return F.Platform(InMemoryStateStore())
@@ -198,6 +226,129 @@ def test_a_run_lost_before_its_report_runs_again(p, monkeypatch):
 
 
 @needs_grader
+@pytest.mark.parametrize("kind", ["RESEARCH", "DESIGN"])
+def test_a_plan_or_design_whose_receipt_was_lost_counts_and_another_runs_does_not(kind):
+    machine = {"RESEARCH": "record:research_plan", "DESIGN": "record:design_compilation"}[kind]
+    for by, done in (("planner:run_1", True), ("planner:run_0", False), ("olivia", False)):
+        row = (machine, P(entity_id="art_1", state="", version=1, data={"project_id": "prj_1", "submitted_by": {"id": by}}))
+        assert (accepted_work(*world(kind, ack=None, more=[row])) is not None) is done, by
+
+
+def another(kind, state="BLOCKED", **data):
+    return "task", P(entity_id="tsk_2", state=state, version=1, data={"project_id": "prj_1", "kind": kind, **data})
+
+
+@pytest.mark.parametrize("kind", sorted(RESULT))
+def test_a_task_that_another_one_waits_for_runs_again(kind):
+    """V-SBA-01: K2 starts the other one only when this one has SUCCEEDED; ended CANCELLED it would hold the build up for ever."""
+    for state in ("PENDING", "BLOCKED", "READY", "FAILED_TERMINAL"):
+        assert accepted_work(*world(kind, project="DISCOVERY", more=[another("IMPLEMENTATION", state, depends_on=["tsk_1"])])) is None
+    for more in (another("IMPLEMENTATION", "CANCELLED", depends_on=["tsk_1"]), another("IMPLEMENTATION", depends_on=["tsk_9"])):
+        assert accepted_work(*world(kind, project="DISCOVERY", more=[more])) is not None
+
+
+@pytest.mark.parametrize("kind", ["RESEARCH", "DESIGN"])
+def test_the_build_that_depends_on_a_lost_stage_task_starts(w, kind):
+    r, b = w.submit([w.item("r", kind=kind), w.item("b", deps=["r"])])
+    w.set("project", w.prj, "IMPLEMENTATION")
+    lost_after(w, r, kind)
+    w.sched.tick()
+    assert w.state(r) == "LEASED"
+    w.set("task", r, "SUCCEEDED")
+    w.sched.tick()
+    assert w.state(b) == "LEASED"
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_change_after_the_planners_run_was_lost_gets_a_planner_of_its_own(w, hold):
+    """V-SBA-02: the change was handed to the very task that the next round ends."""
+    w.set("task", w.planner, created_by={"id": "asmh-control-plane", "kind": "service"})
+    (b,) = w.submit([w.item("b")])
+    w.set("project", w.prj, "IMPLEMENTATION")
+    lost_after(w, w.planner, "PLANNING")
+    if hold:
+        w.set("project", w.prj, on_hold=True)
+        w.sched.tick()
+    w.eng.transition(Command("task", b, "T20", w.proj("task", b).version, SVC, "t20", w.prj, guard_inputs={"changed": [b]}))
+    w.set("project", w.prj, on_hold=False)
+    w.sched.tick()
+    (new,) = [t for t in w.tasks().values() if t.data["kind"] == "PLANNING" and t.entity_id != w.planner]
+    assert w.state(w.planner) == "CANCELLED" and new.state == "LEASED" and thaw(new.data)["reason"] == [{"type": "TASK", "id": b}]
+
+
+@pytest.mark.parametrize("revised", [False, True])
+def test_the_rework_of_a_denied_requirement_is_done_when_the_requirement_was_revised(ended_runs, revised):  # noqa: F811
+    """V-SBA-03: its first report comes before the revision, and the untouched set is in order, so the report alone looked like the work."""
+    p = F.Platform(InMemoryStateStore())
+    rid, apr = F.approved_requirement(p, F.to_requirements(p))
+    p.approvals.deny(apr, OWNER)
+    p.cp.triggers.advance(p.prj)
+    p.cp.design_stage.step(p.prj)
+    (task,) = [t for t in p.tasks() if t.data["kind"] == "ELICITATION" and t.data.get("reason")]
+    p.tick()
+    F.run_task(p, task.entity_id)
+    p.eng.put_record("proposal_ack", new_id("evt"), {"run_id": p.proj("task", task.entity_id).data["current_run_id"], "task_id": task.entity_id,
+                                                     "status": "ACCEPTED", "kind": "elicitation_report.submit"},
+                     project_id=p.prj, actor=SVC, idempotency_key="ack")
+    if revised:
+        r = p.proj("requirement", rid)
+        p.eng.record_data("requirement", rid, {"statement": thaw(r.data)["statement"] + " It says so."}, expected_version=r.version,
+                          project_id=p.prj, actor=SVC, note="revised")
+    p.clock.advance(hours=1)
+    p.leases.reap()
+    p.tick()
+    assert p.state("task", task.entity_id) == ("CANCELLED" if revised else "LEASED")
+    if not revised:
+        p.cp.design_stage.step(p.prj)
+        assert not p.proj("project", p.prj).data.get("on_hold")
+
+
+def test_an_elicitation_after_a_change_is_not_done_with_its_first_report(monkeypatch):
+    import asmh.adapters.stages as stages
+    monkeypatch.setitem(stages.EXTRA_COMPLETION, "draft_set_clean", lambda view, task: [])
+    kind = {"kind": "ELICITATION", "of": "elicitation_report.submit"}
+    assert accepted_work(*world(**kind)) is not None
+    assert accepted_work(*world(**kind, more=[another("ELICITATION", "SUCCEEDED")])) is None
+    view, t = world(**kind)
+    t.data["reason"] = [{"type": "VERIFIER_CAPABILITY_GAP_DENIED", "record": "g", "digest": "d", "findings": {}}]
+    assert accepted_work(view, t) is None
+
+
+@needs_grader
+def test_a_build_behind_a_lost_research_task_is_built_once(evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
+    """V-SBA-01 composed: the plan puts a research task before the build, and its first run fails after its plan was accepted."""
+    fail, runs = ("result", None, {"status": "FAILED", "failure": {"class": "INFRASTRUCTURE", "detail": "the sandbox ended"}}), []
+
+    def planning(p, t):
+        ((k, e, b),) = F.TRIAL_SCRIPT["PLANNING"](p, t)
+        i = b["add_tasks"][0]
+        r = {**{x: i[x] for x in ("objective", "requirement_refs", "required_policies", "risk_class", "budget")}, "client_ref": "look",
+             "kind": "RESEARCH", "role": "research", "completion_check": "the storage question is answered", "depends_on": []}
+        return [(k, e, {**b, "add_tasks": [r, {**i, "depends_on": ["look"]}]})]
+
+    def research(p, t):
+        runs.append(t.entity_id)
+        out = list(F.TRIAL_SCRIPT["RESEARCH"](p, t))
+        return [*out, fail] if len(runs) == 2 else out
+
+    class Again(F.ScriptedAgents):                          # a second run of a task gets its script again
+        def launch_all(self, pid):
+            seen = self.__dict__.setdefault("seen", set())
+            for t in self.p.tasks():
+                run = t.data.get("current_run_id")
+                if t.data.get("kind") == "RESEARCH" and t.state == "LEASED" and run not in seen:
+                    self.done.discard(t.entity_id)
+                    seen.add(run)
+            return super().launch_all(pid)
+    monkeypatch.setattr(F, "ScriptedAgents", Again)
+    clk = F.Clock()
+    p, rec, _op, _agents = F.trial(InMemoryStateStore(), evidence=evidence, rounds=200, work=tmp_path / "w", merges=True,
+                                   policy_registry=base_registry, script={**F.TRIAL_SCRIPT, "PLANNING": planning, "RESEARCH": research}, clock=clk,
+                                   conductor_opts={"wait": lambda s: clk.advance(seconds=max(s, 60))})
+    assert rec.outcome == "DONE", (rec.blockers, rec.pending_human)
+    assert runs[1] == runs[2] and len(runs) == 3 and [t.state for t in p.tasks("IMPLEMENTATION")] == ["SUCCEEDED"]
+
+
 @pytest.mark.parametrize("kind", ["PLANNING", "DESIGN"])
 def test_a_run_that_fails_after_its_result_was_accepted_costs_no_second_product(evidence, base_registry, tmp_path, kind):  # noqa: F811
     """V-PAA-03. Before: PLANNING, two builds with the same criteria and two merges; DESIGN, a second design and its review asked again."""

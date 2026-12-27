@@ -48,7 +48,7 @@ def test_the_amount_and_the_claim_decide(n, claim, want):
 
 
 @pytest.mark.parametrize("path, want", [
-    ("/notes?offset=5", "OPEN"), ("/notes?page=2&limit=5", "SEES"), ("/notes?limit=20", "OPEN"), ("/notes?per_page=20&page=1", "OPEN"), ("/notes?limit=100", "SEES"),
+    ("/notes?offset=5", "OPEN"), ("/notes?page=2&limit=5", "OPEN"), ("/notes?limit=20", "OPEN"), ("/notes?per_page=20&page=1", "OPEN"), ("/notes?limit=100", "SEES"),
     ("/notes?sort=text", "SEES")])
 def test_a_request_that_asks_for_less_is_no_proof_of_the_bound(path, want):
     """25 notes less 5 are 20, also when the product has no bound."""
@@ -63,7 +63,7 @@ def test_a_refusal_by_the_product_is_no_proof_of_the_bound():
 
 def test_each_bound_of_a_criterion_is_judged_alone():
     then = "HTTP 200, the list has at most 20 notes and each title in the list is cut to 80 characters"
-    body = "def test_a():\n    for i in range(25):\n        s, _ = call('POST', '/notes', {'title': f'{i} ' + 'x' * %s})\n        assert s == 201\n" \
+    body = "def test_a():\n    for i in range(25):\n        s, _ = call('POST', '/notes', {'title': f'note {i} ' + 'x' * %s})\n        assert s == 201\n" \
            "    s, rows = call('GET', '/notes')\n    assert len(rows) == 20 and all(len(r['title']) <= 80 for r in rows)\n"
     assert len(output_capacities(then, "")) == 2
     assert [b["status"] for b in bounds(HEAD + body % 100, then)] == [R.SEES, R.SEES]
@@ -127,7 +127,7 @@ USER = ", {'X-User': 'alice'}"
 @pytest.mark.parametrize("body, sent, path, read, why", [
     (", 'draft': i < 5", "", "/notes", "", 'the field "draft" is not the same'), (", 'year': i", "", "/notes?max_year=19", "", 'the field "year" is not the same'),
     (", 'kind': 'a' if i < 20 else 'b'", "", "/notes?kind=A", "", 'the field "kind" is not the same'),
-    ("", ", {'X-User': 'alice' if i < 20 else 'bob'}", "/notes", ", None" + USER, "not all sent in the same way")])
+    ("", ", {'X-User': 'alice' if i < 20 else 'bob'}", "/notes", ", None" + USER, 'the field "header x-user" is not the same')])
 def test_only_entries_that_are_alike_prove_the_bound(body, sent, path, read, why):
     """V-SAA-06, V-QAA-01: 25 are made and 20 of them shown by a product without the bound. The question says what to make equal."""
     head = DATA["heads"][2]
@@ -135,6 +135,61 @@ def test_only_entries_that_are_alike_prove_the_bound(body, sent, path, read, why
     assert found["status"] == R.OPEN and why in found["detail"], found
     alike = bounds(head + HIDDEN % (body and ", 'draft': False, 'year': 19, 'kind': 'a'", sent and USER, path.replace("max_year", "year"), read))[0]
     assert alike["status"] == R.SEES, alike
+
+
+@pytest.mark.parametrize("before, after, free", [
+    ("note ", "", True), ("n", "", True), ("post number ", "", True), ("room-", "", True), ("Bread ", " fresh", True), ("k", "k", False),
+    ("", "", False), ("", " pcs", False), ("", "d", False), ("$", "", False), ("v", "", False), ("-", "", False), ("day ", "", False), ("+", "", False),
+    ("2030-05-", "", False), ("in ", " days", False), ("price ", "", False), ("1.", "", False), ("", "%", False), ("due May ", "", False)])
+def test_a_text_is_free_only_after_a_word_that_is_no_unit(before, after, free):
+    """V-QBA-02: an amount, a date or a version can be a reason to hide an entry, also with a unit or a sign."""
+    head = DATA["heads"][2]
+    text = f"f'{before}{{i}}{after}'"
+    found = bounds(head + (HIDDEN % ("", "", "/notes", "")).replace("f'n{i}'", text))[0]
+    assert (found["status"] == R.SEES) is free, found
+    by_id = head + (HIDDEN % ("", "", "/notes", "")).replace("call('POST', '/notes', {'text': f'n{i}'})", f"call('PUT', '/notes/' + {text}.replace(' ', '_').replace('%', '_'), {{'text': 'a'}})")
+    if free or after != "%":
+        assert (bounds(by_id)[0]["status"] == R.SEES) is free                      # the address it was given is compared like a field
+
+
+ORDER = "HTTP 200 and the order shows at most 20 items"
+INSIDE = "def test_a():\n    s, o = call('POST', '/orders', {'customer': 'Ann', 'items': %s})\n    assert s == 201\n%s    s, o = call('GET', f\"/orders/{o['id']}\")\n" \
+         "    assert s == 200\n    assert len(o['items']) == 20\n"
+
+
+@pytest.mark.parametrize("items, between, why", [
+    ("[{'name': f'item {i}', 'qty': int(i >= 5)} for i in range(25)]", "", 'the field "qty" is not the same'),
+    ("list(range(25))", "", "is not the same"),
+    ("[{'name': f'item {i}'} for i in range(25)]", "    call('POST', f\"/orders/{o['id']}/remove\", {'items': [1, 2, 3, 4, 5]})\n", "may have changed some of them"),
+    ("[f'tag {i % 20}' for i in range(25)]", "", "equal entries once")])
+def test_the_parts_of_one_entry_are_compared_too(items, between, why):
+    """V-QBA-01: 25 items of an order, of which a product hides 5 for a reason of its own."""
+    head = DATA["heads"][2]
+    found = bounds(head + INSIDE % (items, between), ORDER)[0]
+    assert found["status"] == R.OPEN and why in found["detail"], found
+    for alike in ("[{'name': f'item {i}', 'qty': 1} for i in range(25)]", "[f'tag {i}' for i in range(25)]", "[{'sku': 'a'}] * 25"):
+        assert bounds(head + INSIDE % (alike, ""), ORDER)[0]["status"] == R.SEES, alike
+
+
+@pytest.mark.parametrize("claim", ["0 < len(rows) < 25", "len(rows) <= 21 and rows", "len(rows) in (20, 21)"])
+def test_a_claim_that_another_bound_meets_too_is_a_question(claim):
+    """V-QBA-05: a product that shows 21 has not kept the bound 20."""
+    source = DATA["heads"][2] + HIDDEN % ("", "", "/notes", "")
+    found = bounds(source.replace("len(rows) == 20", claim))[0]
+    assert found["status"] == R.OPEN and "keeps the bound 21 in place of" in found["detail"], found
+
+
+@pytest.mark.parametrize("later, why", [
+    ("call('GET', '/notes')", None), ("call('POST', '/notes', {'text': 'x', 'cancels': 3})", "one entry may cancel or replace another"),
+    ("call('POST', '/users', {'name': 'x'})", "may have changed some of them"), ("[call('GET', f'/notes/{i + 1}') for i in range(5)]", "were read or changed after")])
+def test_every_later_request_counts(later, why):
+    head = DATA["heads"][2]
+    source = head + (HIDDEN % ("", "", "/notes", "")).replace("    s, rows", f"    {later}\n    s, rows")
+    found = bounds(source)[0]
+    assert found["status"] == (R.OPEN if why else R.SEES) and (why or "") in found["detail"], found
+    if why is None:                                                                # the same request while only some of them exist
+        found = bounds(source.replace("        assert s == 201\n", "        assert s == 201\n        i == 4 and call('GET', '/notes')\n"))[0]
+        assert found["status"] == R.OPEN and "or the list with them in it, were read" in found["detail"], found
 
 
 def test_a_test_that_an_empty_list_passes_is_a_question():
@@ -212,7 +267,7 @@ def _trial(body, tmp, then=LIST):
 
 @needs_grader
 def test_in_the_sandbox_a_test_that_sees_the_bound_is_accepted(tmp_path):
-    many = MORE.replace("def test_a():", "@pytest.mark.parametrize('n', [20, 25])\ndef test_a(n):") % ("n", "len(rows) == 20")
+    many = MORE.replace("def test_a():", "@pytest.mark.parametrize('n', [21, 25])\ndef test_a(n):") % ("n", "len(rows) == 20")
     status, found, v = _trial((HEAD + "import pytest\n" + many).encode(), tmp_path)
     assert (status, found, v["review"]) == ("OK", ["SEES"], []), v
     in_class = "class TestList:\n" + "".join("    " + x + "\n" for x in (MORE % (21, "len(rows) == 20")).replace("test_a()", "test_a(self)").splitlines())
