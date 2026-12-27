@@ -228,11 +228,21 @@ def _plan(b):
     return b.jobs()({"subject": {"machine": "task", "id": b.task}, "request_id": "r"})["plan"]
 
 
-def _set(b, **changes):
+def _set(b, reviewed=True, answer=None, **changes):
+    """The requirement with other content, and its decided review of that content (``reviewed``) with this security ``answer``."""
     from dataclasses import replace
+    from asmh.req.api import spec_binding
     with b.p.store.transaction() as u:
         pr = u.projections.get("requirement", b.rid)
-        u.projections.put(replace(pr, data={**thaw(pr.data), **changes}))
+        new = {**thaw(pr.data), **changes}
+        u.projections.put(replace(pr, data=new))
+        if reviewed:
+            r = u.projections.get("record:requirement_review", new["quality_review"]["review_id"])
+            rec = thaw(r.data)
+            rec["set"] = [{**e, "spec_binding": spec_binding(new)} if e["id"] == b.rid else e for e in rec["set"]]
+            if answer is not None:
+                rec["security"][b.rid], rec["security_by"] = {"relevant": answer, "why": "read by a person"}, "PERSON"
+            u.projections.put(replace(r, data=rec))
 
 
 def _security_model(b, tm, *, seq=1, id="art_tm", reviewed_by=None):
@@ -270,6 +280,30 @@ def test_a_security_quality_requirement_is_security_relevant(b):
         _set(b, quality_characteristic=name)
         with b.p.store.read() as u:
             assert security_trigger(ReadView(u), b.p.prj, [b.crit], None)[0] is want, name
+
+
+def test_the_answer_of_the_requirement_review_decides_and_a_missing_one_counts_as_yes(b):
+    """CR-0084 (owner's choice C): a sentence whose words the rule does not know, a word that means something else, no answer."""
+    b.design()
+    comp = _design(b)
+    _plain(b)
+    assert _trigger(b, comp)[0] is False
+    odd = "Der Nutzer meldet sich mit seinem Kennwort an."
+    _set(b, statement=odd)
+    assert _trigger(b, comp)[0] is False                                               # development: only the words answer
+    _set(b, answer=True)
+    got, why = _trigger(b, comp)
+    assert got and "by the answer of" in why and "read by a person" in why
+    _set(b, answer=False, statement="The word password is the ninth of the list.")
+    got, why = _trigger(b, comp)
+    assert got is False and "which a person answered for" in why
+    _set(b, reviewed=False, statement="The word password is the tenth of the list.")   # the answer was for other content
+    got, why = _trigger(b, comp)
+    assert got and "no recorded answer" in why
+    _set(b, data_class="SECRET", answer=False)                                         # nobody's no takes back what is certain
+    assert _trigger(b, comp)[0] and "SECRET" in _trigger(b, comp)[1]
+    _set(b, data_class="SPEC", quality_review=None, reviewed=False)
+    assert "no recorded answer" in _trigger(b, comp)[1]
 
 
 def _trigger(b, comp, criteria=None, project=None):
@@ -312,7 +346,7 @@ def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
     _set(b, title="Convert units")
     comp["test_obligations"][0]["interfaces"] = ["api"]
     assert _trigger(b, comp, ["req_x.AC1"])[0] is False                                # the change is elsewhere
-    assert _trigger(b, comp, project=new_id("prj"))[0] is False                        # another project's model
+    assert "no recorded answer" in _trigger(b, comp, project=new_id("prj"))[1]         # another project has no model and no review of it
 
 
 def test_a_design_that_names_its_interfaces_otherwise_than_the_model_does_not_switch_level_3_off(b):

@@ -16,13 +16,16 @@ from asmh.verify.service import RISKS, select_levels  # noqa: E402
 from test_threat_model import model  # noqa: E402
 
 
+RULED = {"relevant": False, "why": "the rule", "by": "RULE", "who": "olivia"}      # nobody signed: the words answer
+
+
 def _req(statement="Notes are listed.", when="the list is opened", then="the notes are shown", given="a user", **kw):
     return {"title": "R", "statement": statement, "acceptance_criteria": [{"id": "r.AC1", "given": given, "when": when, "then": then},
                                                                          {"id": "r.AC2", "given": "g", "when": "a user logs in", "then": "ok"}], **kw}
 
 
 def _ask(req, *, comp=None, models=(), criteria=("r.AC1",), **kw):
-    return relevance({"r": req}, criteria, comp=comp, models=models, **kw)
+    return relevance({"r": req}, criteria, comp=comp, models=models, **{"answers": {"r": RULED}, **kw})
 
 
 def _design(mine=("list",), others=(("other",),)):
