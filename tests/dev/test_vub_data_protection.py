@@ -267,6 +267,27 @@ def test_a_protected_test_ends_after_its_last_use_while_the_store_goes_on(w, tmp
     assert _run(w) == "RAN" and not path.exists() and list(path.parent.glob("*.expired-tests.*"))
 
 
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_kms_that_lost_a_project_is_reported_by_the_first_write_of_another_day(w, lost):  # noqa: F811
+    """Each day has a key of its own, so the write of a new day meets no key that it could miss."""
+    w.cp.clock.at += timedelta(days=1)
+    if lost:
+        with w.dp.kms._lock:
+            for t in ("dek", "kek", "project_key"):
+                w.dp.kms._c.execute(f"DELETE FROM {t} WHERE project=?", (w.trial,))
+        w.dp.kms.custody = None
+    before = w.dp.kms.key_losses()
+    _put(w, "run_context", {"prompt": "of the next day"})
+    assert before == [] and {x[0] for x in w.dp.kms.key_losses()} == ({w.trial} if lost else set())
+
+
+def test_the_class_a_memory_entry_is_about_is_still_admitted_or_refused(w):  # noqa: F811
+    entry = {"data_class": "PROJECT_MEMORY", "text": "a row (synthetic)"}
+    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):
+        _put(w, "memory_entry", {**entry, "content_class": "CUSTOMER_DATA"})
+    _put(w, "memory_entry", {**entry, "content_class": "SOURCE_CODE"})
+
+
 @pytest.mark.parametrize("sealed", [True, False])
 def test_a_store_of_the_format_before_is_read_and_written_on(w, tmp_path, sealed):  # noqa: F811
     from asmh.verify import protected_persist as P
