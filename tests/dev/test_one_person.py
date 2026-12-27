@@ -30,3 +30,45 @@ def test_an_approval_a_waiver_and_a_threat_model_refuse_their_authors_other_spel
     with pytest.raises(PolicyDenied, match="own threat model"):
         book.review("art_1", {"kind": "human", "id": name})
     assert book.review("art_1", {"kind": "human", "id": "martin"}).reviewed_by == "human:martin"
+
+
+UNSEEN = ["Oli\u200bvia", "Oli\u00advia", "\ufeffOlivia", "Olivia\u2060", "Oli\ufe0fvia", "Oli\u034fvia", "Olivia\u3164", "O\u202elivia", "Oli\u180evia"]
+
+
+@pytest.mark.parametrize("name", UNSEEN)
+def test_a_character_nobody_sees_makes_no_second_person(name):
+    """V-ZA-06."""
+    assert one_person(name) == "olivia" and one_person(name.replace("O", "").replace("livia", "").replace("li", "").replace("via", "")) == ""
+
+
+NAMES = [("Ana María Ñúñez", True), ("Оливия", True), ("山田 たろう", True), ("김 철수", True), ("Oʼzbek 2", True), ("प्रतीक", True), ("a-b_c.d", True),
+         ("Оlivia", False), ("Oliviа", False), ("\u200b", False), ("\u3164", False), (" ", False), ("", False), (["Olivia"], False), (None, False), (7, False)]
+
+
+@pytest.mark.parametrize("name,ok", NAMES)
+def test_both_registers_take_a_name_that_can_be_told_from_another_and_no_other(name, ok):
+    from asmh.core.api import ValidationError
+    from asmh.evals.reviewers import ReviewerRegister
+    from asmh.verify.qa_signers import QaSignerRegister
+    from tests.dev.owner_signing import owner_key
+    e = owner_key()[0]
+    qa = {**e, "role": "QA", "use": "DEVELOPMENT"}
+    for register, entry in ((ReviewerRegister, e), (QaSignerRegister, qa)):
+        register([entry])
+        for field in ("person", "identity"):
+            if ok:
+                register([{**entry, field: name}])
+            else:
+                with pytest.raises(ValidationError, match="is a name, not|mixes the letters of"):
+                    register([{**entry, field: name}])
+
+
+@pytest.mark.parametrize("name", [*SPELLINGS, *UNSEEN])
+def test_the_owner_and_the_independent_verifier_are_not_one_identity_in_two_spellings(name):
+    from asmh.core.api import ValidationError
+    from asmh.evals.reviewers import ReviewerRegister
+    from tests.dev.owner_signing import owner_key
+    owner, verifier = owner_key("olivia")[0], owner_key("vera", "INDEPENDENT_VERIFIER")[0]
+    ReviewerRegister([owner, verifier])
+    with pytest.raises(ValidationError, match="conflicting roles"):
+        ReviewerRegister([owner, {**verifier, "identity": name}])

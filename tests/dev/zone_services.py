@@ -46,7 +46,7 @@ def deployment(root: Path, **broker: Any) -> Path:
         "format": zones.FORMAT, "runner_uid": os.geteuid(), "code": str(zones.SOURCE), "python": "/usr/bin/python3",
         "signer": {"user": me, "state": str(root / "s"), "socket": str(root / "s.sock"), "register": str(root / "register.json")},
         "controller": {"user": me, "state": str(root / "c"), "socket": str(root / "c.sock"), "artefacts": None, "rootfs": None,
-                       "qa_signers": None, "seal_key_file": str(seal)},
+                       "qa_signers": None, "seal_key_file": str(seal), "owners": owners()},
         "broker": {"user": me, "state": str(root / "b"), "socket": str(root / "b.sock"), "key_file": str(key),
                    "upstream_host": "api.anthropic.com", "max_run_usd": 5.0, "total_usd": 8.0, "prices": {MODEL: PRICE}, "owners": owners(), **broker}}))
     return path

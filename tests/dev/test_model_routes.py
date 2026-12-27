@@ -210,10 +210,10 @@ def test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_for
 def test_an_unreadable_ledger_file_refuses_a_paid_call(tmp_path):
     g, up, path = _paid(tmp_path, [_real()])
     path.write_text("{not json")
-    with pytest.raises(PolicyDenied, match="cannot be read"):
+    with pytest.raises(PolicyDenied, match="model-spend.json is empty, cut off or not JSON"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     path.unlink()
-    with pytest.raises(PolicyDenied, match="cannot be read"):
+    with pytest.raises(PolicyDenied, match="model-spend.json is not there"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     assert not up.calls
 

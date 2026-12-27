@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, body_length, documents
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, body_length, documents, http_post
 from asmh.security import gateway as G
 from asmh.security.model_routes import redact_request
 from asmh.security.sandbox import trust_zones
@@ -341,9 +341,8 @@ class BrokerTransport:
             raise PolicyDenied("[AUTHORITY] the broker is called only for a call that holds a ticket of a reservation's aggregate account")
         conn = self._connected()
         try:
-            conn.request("POST", path, body=body, headers={k: v for k, v in headers.items() if k.lower() in G.FORWARD_HEADERS})
-            r = conn.getresponse()
-            answer, outcome, why = r.read(), r.getheader(OUTCOME), r.getheader(WHY) or ""
+            r, answer = http_post(conn, path, body, {k: v for k, v in headers.items() if k.lower() in G.FORWARD_HEADERS})
+            outcome, why = r.getheader(OUTCOME), r.getheader(WHY) or ""
             if outcome == NOT_SENT:
                 raise G.NotSent(f"the broker refused or could not send it: {why}")
             if outcome != ANSWER:

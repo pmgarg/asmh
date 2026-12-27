@@ -14,7 +14,7 @@ nonce) and puts the file in
   tried again at the next round. Every handler is safe to repeat after a crash.
 
 EVIDENCE_REVOCATION / ``revoke``, target ``{evidence_id, reason}``: the verification controller signs the K3 revocation
-record in the owner's name (``revoked_by``), it is appended to the project's evidence store, whose listeners move every
+record in the owner's name (``revoked_by``; its service verifies the owner's file itself), it is appended to the project's evidence store, whose listeners move every
 gate that rests on the record to STALE, and the capability register is derived again at once (FR-TG-08).
 
 USAGE_RESOLUTION / ``accept``, target ``{usage_record, digest, reason}`` (CR-0074): one model call whose cost no complete usage
@@ -282,7 +282,7 @@ class OwnerOperations:
                 if p.data.get("nonce") == grant["nonce"] or p.data.get("authorization") == grant["authorization"]:
                     raise PolicyDenied(f"this owner authorization (or its nonce) was already used ({p.entity_id}): "
                                        f"single use")
-        result = handler(project_id, claim["target"], grant)
+        result = handler(project_id, claim["target"], {**grant, "envelope": envelope})
         rid = new_id("art")
         self.cp.engine.put_record(
             RECORD, rid, {"project_id": project_id, "capability": claim["capability"], "operation": claim["operation"],
@@ -310,6 +310,8 @@ class OwnerOperations:
         for rtype in ("project_key_status", "legal_hold"):
             for r in cp._security_rows(rtype, "owner operation"):
                 if r.get("authorization") == digest:
+                    if r.get("status") in ("REVOKED", "SHRED_PENDING"):          # recorded, and the rest did not end
+                        cp.finish_key_status(r["subject_project"])
                     return r["_id"]
         if len(claim["projects"]) != 1:
             raise ValidationError("an operation of the plane names exactly one project")
@@ -426,8 +428,10 @@ class OwnerOperations:
     def _revoke_evidence(self, project_id: str, target: dict, grant: dict) -> dict:
         cp = self.cp
         store = cp.evidence_store_of(project_id) if cp.evidence_store_of else None
-        producer = cp.evidence_producers.get(project_id)
-        if store is None or producer is None:
+        producer, service = cp.evidence_producers.get(project_id), cp.verification_service
+        if service is not None and service.project != project_id:
+            service = None
+        if store is None or service is None and producer is None:
             raise Unavailable(f"no evidence store or producer is composed for {project_id}")
         if set(target) != {"evidence_id", "reason"}:
             raise ValidationError("an evidence revocation names exactly its evidence_id and reason")
@@ -435,7 +439,8 @@ class OwnerOperations:
         store.get(eid)                                           # this project's and verified, else NotFound
         done = eid in store.revoked_ids()                        # a crash after the append: only the record is owed
         if not done:
-            store.append_revocation(producer.revoke(eid, str(target["reason"]),
+            store.append_revocation(service.revoke_evidence(grant["envelope"], target) if service is not None else
+                                    producer.revoke(eid, str(target["reason"]),
                                                     {"id": grant["decided_by"], "kind": "human"},
                                                     created_at=cp.clock.iso()))
         else:       # V-IB-01: the store tells its listeners only of a new row: a crash in between left a gate recorded PASS

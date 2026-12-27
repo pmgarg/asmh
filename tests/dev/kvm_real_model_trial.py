@@ -596,6 +596,13 @@ SERVICE_ONLY_REQUEST = {"text": (
 DEFAULT_REQUEST_VARIANT = "full"
 
 
+def request_variant() -> str:
+    """The request this dispatch is for; the owner's approval names it (V-ZA-04), and a resume goes on with the same one."""
+    variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
+    assert variant in ("full", "service-only"), variant
+    return variant
+
+
 RESUME_SUFFIX = "-resume"          # a continuation is <base>-resume-<N> (N >= 1); the legacy <base>-resume is N 1
 # CP20-05: what the session fixtures make in the state directory before the test body runs (the synthetic keys, after
 # the owner check below); anything else in a directory without an identity record is unattributable state (the lock
@@ -926,7 +933,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     from tests.dev.owner_protocol import PaidRun, owner_signed_protocol
     # EV2-09, CR-0098: signed for exactly this run (candidate, policy, budget, program, model), or it does not open
     protocol = owner_signed_protocol(PaidRun(base_reservation(ledger_run), budget, "tests/dev/kvm_real_model_trial.py" if acceptance is None
-                                             else "tests/dev/kvm_real_e07_trial.py", MODEL_ID))
+                                             else "tests/dev/kvm_real_e07_trial.py", MODEL_ID,
+                                             {"request": request_variant()}))
     PC.with_deployed_keys(require_protected_runner)
     require_product_vm(artefacts, rootfs)
     prechecks = None
@@ -1003,8 +1011,7 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
     store first: its hash-chained project budget account is the spend authority weighed against the record."""
     reservation, n = TR.continuation_of(ledger_run)
     if n == 0:
-        variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
-        assert variant in ("full", "service-only"), variant
+        variant = request_variant()
         meta = TR.begin(state, reservation=reservation, env=environment(variant), budget_usd=budget, process=process,
                         preexisting=KEPT_BEFORE_BEGIN)
         return {"meta": meta, "res": None, "carry": None, "variant": variant, "trial_budget": budget,
@@ -1013,7 +1020,8 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
     if not (state / "trial.db").is_file():
         raise TR.TrialStateError("no kept trial store for this reservation")
     variant = kept["config"].get("request_variant")
-    assert variant in ("full", "service-only"), variant
+    if variant != request_variant():
+        raise TR.TrialStateError(f"refused: resume: the trial is for the request {variant!r}, this dispatch for {request_variant()!r}")
     if anchor_witness is not None:
         # CR-0070 (E02): the kept store's log anchor must not be behind the anchor the owner's signed archive chain
         # checkpoint fixed (a rollback of store, anchor and witness together passes every local check)

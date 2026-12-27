@@ -18,6 +18,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.evals import standing_maintenance as SM
+from asmh.verify import controller_orders as orders
 from asmh.verify import controller_retention as R
 from asmh.verify.api import CONTROLLER, VerificationService
 from asmh.verify.controller_service import _Look
@@ -41,6 +42,7 @@ class Session:
         import threading
         self.real.service, self.real.project, self.real._operator = service, project, threading.local()
         self.real._slots = threading.BoundedSemaphore(4)
+        self.status = orders.prepare(service, project)
         R.prepare(service, project)
         self.real.reload()
 
@@ -325,3 +327,35 @@ def test_a_key_that_is_there_again_is_told_and_ended_again(trial, svc):
     assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
     said = t.on(367)
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == {"EVIDENCE_AUDIT"}, said
+
+
+def test_what_is_kept_in_use_is_said_also_while_the_service_does_not_answer(tmp_path, svc):
+    from asmh.sched.content_expiry import ContentExpiry
+    e = ContentExpiry.__new__(ContentExpiry)
+    e.service = VerificationService(lambda *_: (_ for _ in ()).throw(Unavailable("no connection")), new_id("prj"))
+    asked = []
+    e.items = lambda *, there=True: asked.append(there) or []
+    e.last = lambda found=None: {}
+    from asmh.sched.composition import ControlPlane
+    dp = SimpleNamespace(expiry=e, store=SimpleNamespace(_days=lambda *_: 1), cipher=SimpleNamespace(today=time.time, expired=lambda *_: False))
+    assert ControlPlane.kept_in_use(SimpleNamespace(_require_dp=lambda: dp)) == [] and asked == [False]
+
+
+def test_the_daily_job_finds_the_deployed_service(svc, monkeypatch):
+    from asmh.security import zones
+    from tools import data_protection_job as job
+    here, prj = SimpleNamespace(signer=None, signer_zone=None), new_id("prj")
+    _fill(svc.now, prj)
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.path)
+    with job._controller(here) as service:
+        assert len(service(prj).holdings()["items"]) == 4 and svc.now._live
+    assert not svc.now._live                                                        # its session ended with the job
+    with job._controller(SimpleNamespace(signer=None, signer_zone="/x")) as service:
+        assert service is None                                                      # a computer without the services' setup
+    svc.now.close()
+    with job._controller(here) as service, pytest.raises(Unavailable, match="verification controller's service"):
+        service(prj).holdings()
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.root / "none")
+    with job._controller(here) as service:
+        assert service is None
+    svc.start()
