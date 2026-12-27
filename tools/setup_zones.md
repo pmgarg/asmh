@@ -181,7 +181,8 @@ rights and keeps a container's limits, and then, as the runner's user, what a pr
 * **How long the controller keeps its content.** 365 days for tests and product copies, 2555 days for records. The daily job
   (`tools/restore.md`) ends each day's content in the service too, so the service must run when the job does. To keep something longer, put
   `"retention_days": {"TEST_DATA": 730}` into the `controller` part of `/etc/asmh/zones.json` and start the services again; a later
-  `install` keeps it. The service never ends anything before the longer of its own period and the job's.
+  `install` keeps it. Until then the daily job leaves that content alone, the trial's own copies of the same day and class too. The longer of this
+  period and the project's counts; what was ended before you wrote it stays ended.
 * **After a reboot:** `setup_data_protection.sh open`, then `setup_zones.py start`. Before `close`: `setup_zones.py stop`.
 * **For another commit**, also when trials of two branches take turns on this computer: between the two trials, about ten minutes, most of
   them waiting, with the same `N` and `M` as before. Keys, books, logs and protected tests stay. A trial whose code differs from the services' says so and does not start.
