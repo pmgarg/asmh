@@ -1,0 +1,342 @@
+"""NFR-PR-02, NFR-PR-03 (LLD C19.4) for what the verification controller's service keeps (owner decision I): the protected tests, what they
+printed, the QA manifests. The daily job of the control plane asks, the service decides by its own clock and period, and gives a receipt.
+
+Trusts: the service's own ledger, clock and key file; the plane's word that no legal hold is on a scope. Probes: too early, a shorter
+period, a clock nobody vouches for, another project, work in progress, a crash in between, a repeated call, a service that does not answer,
+keys that come back, a key file that is absent, short, open to others or a link."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.evals import standing_maintenance as SM
+from asmh.verify import controller_orders as orders
+from asmh.verify import controller_retention as R
+from asmh.verify.api import CONTROLLER, VerificationService
+from asmh.verify.controller_service import _Look
+from tests.dev import test_verify_service as TVS
+from tests.dev import zone_services as Z
+from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
+from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
+from tests.dev.test_evidence import signer  # noqa: F401
+from tests.dev.test_retention_of_waiting_trials import _events, _waiting, inventory, opened  # noqa: F401
+from tests.dev.test_vub_data_protection import _box, _hold_file
+
+DAY = 86400.0
+
+
+class Session:
+    """What a session of the service is to these calls, without its transport and its signer."""
+
+    def __init__(self, service, project):
+        from asmh.verify.controller_service import ControllerSession
+        self.real = ControllerSession.__new__(ControllerSession)
+        import threading
+        self.real.service, self.real.project, self.real._operator = service, project, threading.local()
+        self.real._slots = threading.BoundedSemaphore(4)
+        self.status = orders.prepare(service, project)
+        R.prepare(service, project)
+        self.real.reload()
+
+    @property
+    def store(self):
+        return self.real.store
+
+
+@pytest.fixture
+def svc():
+    d = Path(tempfile.mkdtemp(prefix="vr-"))
+    path = Z.deployment(d)
+    s = SimpleNamespace(root=d, key=d / "seal.key", path=path, days=0.0, why=None, now=None)
+
+    def start():
+        s.now = Z.start_controller(path, executor=SimpleNamespace(identity=dict))
+        s.now.clock, s.now.clock_check = lambda: time.time() + s.days * DAY, lambda: s.why
+        return s.now
+    s.start = start
+    s.look = lambda project: VerificationService(lambda name, body: _Look(s.now).call(name, body), project)
+    s.restart = lambda: (s.now.close(), s.start())
+    start()
+    yield s
+    s.now.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _fill(service, project):
+    s = Session(service, project)
+    handles = [s.store.admit(CONTROLLER, {**TVS.ptest(c, b, o), "project_id": project}, b, critical=False, approved_criteria=[TVS.C1, TVS.C2],
+                             obligation={"id": o, "criteria": [c], "contract": {"polarity": "POSITIVE"}})
+               for c, b, o in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL"))]
+    service.details.append(project, {"run": "vrun_1", "candidate": "c", "results": [{"detail": "assert 41 == 42"}]})
+    service.qa.append(project, {"manifest": {"checks": ["secret check"]}})
+    return s, handles
+
+
+def _scope(client, cls="TEST_DATA"):
+    return next(s for s in client.holdings()["keys"] if s.startswith(cls))
+
+
+def test_the_plane_sees_what_is_kept_and_nothing_of_its_content(svc):
+    prj, other = new_id("prj"), new_id("prj")
+    _fill(svc.now, prj)
+    _fill(svc.now, other)
+    got = svc.look(prj).holdings()
+    assert {(store, cls) for store, cls, *_ in got["items"]} == {("verification controller: protected tests", "TEST_DATA"),
+                                                                  ("verification controller: logs", "EVIDENCE_AUDIT")}
+    assert len(got["items"]) == 4 and other not in json.dumps(got) and "secret" not in json.dumps(got) and len(got["keys"]) == 2
+    assert svc.look(new_id("prj")).holdings() == {"items": [], "keys": []}
+    s = Session(svc.now, prj).real
+    with pytest.raises(PolicyDenied, match="own project"):
+        R.holdings(s, project=other)
+    with pytest.raises(PolicyDenied, match="own project"):
+        R.end_scope(s, project=other, scope="TEST_DATA/d2020-01-01", days=365)
+
+
+def test_a_scope_ends_when_its_period_is_over_by_the_services_clock(svc):
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    c = svc.look(prj)
+    tests, scope = _scope(c), None
+    for svc.days in (0, 300):
+        with pytest.raises(PolicyDenied, match="not over by the clock"):
+            c.end_scope(tests, 365)
+    svc.days = 366
+    with pytest.raises(PolicyDenied, match="OWNER: TEST_DATA is kept for 365 days here, not 30"):
+        c.end_scope(tests, 30)
+    with pytest.raises(PolicyDenied, match="not over"):
+        c.end_scope(tests, 400)                                                     # a longer period of the project counts
+    svc.why = "the clock is not synchronised"
+    with pytest.raises(Unavailable, match="not synchronised"):
+        c.end_scope(tests, 365)
+    svc.why = None
+    assert len(Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t")) == 2 and _scope(c) == tests      # nothing was touched so far
+    svc.days = 366 + 1
+    receipt = c.end_scope(tests, 365)
+    assert receipt["records"] == {"verification controller: protected tests": 2}
+    assert receipt["destroyed"]["data_keys_destroyed"] == 1 and receipt["emptied"] is True
+    assert c.end_scope(tests, 365) == receipt and tests not in c.holdings()["keys"]                              # repeated: the same receipt
+    assert [k.split("/")[0] for k in c.holdings()["keys"]] == ["EVIDENCE_AUDIT"]
+    for scope in ("SPEC/state-1", "TEST_DATA", "NOTHING/d2020-01-01", "TEST_DATA/../x", 3):
+        with pytest.raises(ValidationError):
+            c.end_scope(scope, 3650)
+
+
+def test_nothing_of_an_ended_scope_opens_again_after_a_restart_and_the_project_goes_on(svc):
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    c, copy = svc.look(prj), svc.root / "copy"
+    shutil.copytree(svc.root / "c/kms", copy)
+    svc.days = 2556
+    for scope in list(c.holdings()["keys"]):
+        c.end_scope(scope, {"TEST_DATA": 365, "EVIDENCE_AUDIT": 2555}[scope.split("/")[0]])
+    assert c.holdings()["keys"] == []
+    svc.restart()
+    s = Session(svc.now, prj)
+    assert s.store.inventory(CONTROLLER, purpose="t") == [] and list(svc.now.details.read(prj)) == [] and list(svc.now.qa.read(prj)) == []
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] * 2
+    svc.now.close()                                                                 # OLDER COPY: the key file from before
+    shutil.rmtree(svc.root / "c/kms")
+    shutil.copytree(copy, svc.root / "c/kms")
+    svc.start()
+    assert len(svc.look(prj).holdings()["keys"]) == 2 and list(svc.now.details.read(prj)) != []                 # nobody has asked for the project yet
+    Session(svc.now, prj)
+    assert list(svc.now.details.read(prj)) == []                                    # withheld on the ledger's word
+    for scope in svc.look(prj).holdings()["keys"]:
+        svc.look(prj).end_scope(scope, 2555)
+    assert svc.look(prj).holdings()["keys"] == []
+    svc.days = 0
+    _fill(svc.now, new_id("prj"))
+
+
+@pytest.mark.parametrize("at", ["destroy_scope", "retire_store"])
+def test_a_deletion_that_was_cut_off_is_finished_by_the_next_session(svc, monkeypatch, at):
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    scope = _scope(svc.look(prj))
+    svc.days = 400
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_a, **_k):
+        raise Killed()
+    with monkeypatch.context() as m:
+        m.setattr(*((svc.now.kms, at) if at == "destroy_scope" else (R, at)), killed)
+        with pytest.raises(Killed):
+            svc.look(prj).end_scope(scope, 365)
+    svc.restart()
+    assert Session(svc.now, prj).store.inventory(CONTROLLER, purpose="t") == []
+    assert [e["kind"] for e in svc.now.entries(prj)] == ["RETENTION_INTENT", "RETENTION"] and scope not in svc.look(prj).holdings()["keys"]
+
+
+def test_nothing_ends_under_work_that_runs(svc):
+    prj = new_id("prj")
+    s, _ = _fill(svc.now, prj)
+    scope = _scope(svc.look(prj))
+    svc.days = 400
+    with svc.now.holding(prj, "a session"), pytest.raises(PolicyDenied, match="another session"):
+        svc.look(prj).end_scope(scope, 365)
+    s.real._slots.acquire()
+    with pytest.raises(Unavailable, match="runs"):
+        R.end_scope(s.real, project=prj, scope=scope, days=365)
+    s.real._slots.release()
+    assert R.end_scope(s.real, project=prj, scope=scope, days=365)["emptied"] is True
+    assert s.store.inventory(CONTROLLER, purpose="t") == []                         # the open session has none of it in memory
+    with svc.now.holding(prj, "x"):                                                 # and what it took is free again
+        assert s.real._slots.acquire(blocking=False)
+
+
+@pytest.mark.parametrize("days, ok", [({}, True), ({"TEST_DATA": 90}, True), ({"TEST_DATA": 0}, False), ({"TEST_DATA": True}, False),
+                                      ({"X": 5}, False), ([], False)])
+def test_the_owners_file_may_name_a_shorter_period(svc, days, ok):
+    doc = json.loads(svc.path.read_text())
+    doc["controller"]["retention_days"] = days
+    svc.path.write_text(json.dumps(doc))
+    if not ok:
+        with pytest.raises(ValidationError, match="retention_days"):
+            Z.start_controller(svc.path, executor=SimpleNamespace(identity=dict))
+        return
+    svc.restart()
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    svc.days = 95
+    if days:
+        assert svc.look(prj).end_scope(_scope(svc.look(prj)), 90)["days"] == 90
+    else:
+        with pytest.raises(PolicyDenied, match="OWNER"):
+            svc.look(prj).end_scope(_scope(svc.look(prj)), 90)
+
+
+# ------------------------------------------------------------------------------------------------ the key on the custody volume
+def test_a_copy_of_the_data_volume_opens_nothing_without_the_key_file(svc, tmp_path):
+    from asmh.security.api import Kms, KeyUnavailable
+    prj = new_id("prj")
+    _fill(svc.now, prj)
+    svc.now.close()
+    assert not (svc.root / "c/seal.key").exists()
+    with pytest.raises(KeyUnavailable, match="master key"):
+        Kms(svc.root / "c/kms/kms.sqlite")
+    svc.key.write_bytes(os.urandom(32))
+    with pytest.raises(KeyUnavailable, match="another master key"):
+        svc.start()
+
+
+@pytest.mark.parametrize("how, why", [("absent", "cannot be read"), ("short", "32 bytes"), ("long", "32 bytes"), ("empty", "32 bytes"),
+                                      ("readable by others", "alone"), ("a link", "cannot be read"), ("a folder", "cannot be read")])
+def test_a_key_file_that_is_not_the_services_own_is_refused(svc, tmp_path, how, why):
+    k = svc.key
+    if how == "readable by others":
+        k.chmod(0o640)
+    elif how in ("absent", "a link", "a folder"):
+        k.unlink()
+        k.symlink_to("/dev/zero") if how == "a link" else k.mkdir(mode=0o700) if how == "a folder" else None
+    else:
+        k.write_bytes(b"x" * {"short": 31, "long": 33, "empty": 0}[how])
+    with pytest.raises((Unavailable, PolicyDenied), match=why):
+        R.master_key({"seal_key_file": str(k)})
+
+
+# ------------------------------------------------------------------------------------------------ the daily job
+@pytest.fixture
+def trial(tmp_path, lifecycle_signer, inventory, svc):  # noqa: F811
+    """A waiting trial whose protected tests the service keeps; `day(n)`: the daily job n days later, by both clocks."""
+    t = _waiting(tmp_path, lifecycle_signer, inventory)
+    s = svc.now
+    s.clock = lambda: t.at.timestamp() + svc.days * DAY
+    for cipher in (s.cipher, s.details.cipher, s.qa.cipher):
+        cipher.today = s.clock
+    _, t.handles = _fill(s, t.trial)
+
+    def day(n, controller=svc.look):
+        svc.days = n
+        return t.day(n, controller=controller)
+    t.on, t.there = day, lambda: {k.split("/")[0] for k in svc.look(t.trial).holdings()["keys"]}
+    return t
+
+
+def test_the_daily_job_ends_it_there_too_and_keeps_the_receipt(trial, svc, opened):  # noqa: F811
+    t, day, before = trial, trial.on, _events(trial)
+    assert "data_lifecycle" not in day(28) and _events(t) == before
+    day(100)
+    assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}                            # the traces of the plane went, the tests are kept a year
+
+    def silent(project):
+        def call(_name, _body):
+            raise Unavailable("no connection to the controller service")
+        return VerificationService(call, project)
+    said = day(365, silent)                                                         # it does not answer: said, and nothing is taken as gone
+    assert said["data_lifecycle"].startswith("FAILED") and "nothing was deleted" in said["data_lifecycle"] and "backup" in said, said
+    assert "does not say what it keeps" in said["data_protection"]
+    svc.why = "the clock is not synchronised"
+    said = day(365)
+    assert "not synchronised" in said["data_lifecycle"] and SM.problems({"t": said}) and t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
+    svc.why = None
+    said = day(366)
+    assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [], said
+    assert t.there() == {"EVIDENCE_AUDIT"}
+    records = opened(t).data_protection.expiry.records()
+    (receipt,) = [r["verification_controller"] for r in records.values() if "verification_controller" in r]
+    assert receipt["emptied"] is True and receipt["project"] == t.trial and receipt["records"] == {"verification controller: protected tests": 2}
+    after = _events(t)
+    assert "data_lifecycle" not in day(367) and _events(t) == after
+    assert t.on(3700)["data_lifecycle"].startswith("RAN") and t.there() == set()
+
+
+def test_a_legal_hold_on_a_protected_test_keeps_it_there(trial):
+    t = trial
+    signed = (t.at.timestamp() - time.time()) / 3600 + 372 * 24                     # hours from now, the test's days begin at t.at
+    hold = _hold_file(SimpleNamespace(data_protection=SimpleNamespace(project=t.dep.ops)), t.trial, hours=(signed - 1, signed + 1), scope=t.handles[0])
+    f = _box(t, t.trial, hold)
+    said = t.on(372)
+    assert said["data_lifecycle"].startswith("RAN") and not f.exists() and t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}, said
+
+
+def test_a_key_that_is_there_again_is_told_and_ended_again(trial, svc):
+    t, copy = trial, svc.root / "copy"
+    shutil.copytree(svc.root / "c/kms", copy)
+    t.on(366)
+    assert t.there() == {"EVIDENCE_AUDIT"}
+    shutil.copyfile(copy / "kms.sqlite", svc.root / "c/kms/kms.sqlite")               # OLDER COPY under the running service
+    assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
+    said = t.on(367)
+    assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == {"EVIDENCE_AUDIT"}, said
+
+
+def test_what_is_kept_in_use_is_said_also_while_the_service_does_not_answer(tmp_path, svc):
+    from asmh.sched.content_expiry import ContentExpiry
+    e = ContentExpiry.__new__(ContentExpiry)
+    e.service = VerificationService(lambda *_: (_ for _ in ()).throw(Unavailable("no connection")), new_id("prj"))
+    asked = []
+    e.items = lambda *, there=True: asked.append(there) or []
+    e.last = lambda found=None: {}
+    from asmh.sched.composition import ControlPlane
+    dp = SimpleNamespace(expiry=e, store=SimpleNamespace(_days=lambda *_: 1), cipher=SimpleNamespace(today=time.time, expired=lambda *_: False))
+    assert ControlPlane.kept_in_use(SimpleNamespace(_require_dp=lambda: dp)) == [] and asked == [False]
+
+
+def test_the_daily_job_finds_the_deployed_service(svc, monkeypatch):
+    from asmh.security import zones
+    from tools import data_protection_job as job
+    here, prj = SimpleNamespace(signer=None, signer_zone=None), new_id("prj")
+    _fill(svc.now, prj)
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.path)
+    with job._controller(here) as service:
+        assert len(service(prj).holdings()["items"]) == 4 and svc.now._live
+    assert not svc.now._live                                                        # its session ended with the job
+    with job._controller(SimpleNamespace(signer=None, signer_zone="/x")) as service:
+        assert service is None                                                      # a computer without the services' setup
+    svc.now.close()
+    with job._controller(here) as service, pytest.raises(Unavailable, match="verification controller's service"):
+        service(prj).holdings()
+    monkeypatch.setattr(zones, "DEPLOYMENT", svc.root / "none")
+    with job._controller(here) as service:
+        assert service is None
+    svc.start()

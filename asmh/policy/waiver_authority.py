@@ -287,7 +287,7 @@ def project_key_authorizer(trust: Any, *, clock: Callable[[], datetime] | None =
                                    f"{request.get(k)!r} (the key status changed after the owner's decision)")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
                 "nonce": predicate["nonce"], "authorization": envelope_digest(envelope),
-                "verified_at": now.timestamp()}
+                "verified_at": now.timestamp(), "granted_at": auth.granted_at.timestamp()}
 
     return check
 

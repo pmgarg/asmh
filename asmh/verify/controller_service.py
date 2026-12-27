@@ -12,6 +12,8 @@ asks over it (asmh/verify/controller_client.py):
   results (their digests stay; the text lies in this service's sealed log) and the number under which this service keeps it.
 * **product**, **publish_journey**: whole-product sessions and their evidence (asmh/verify/controller_product.py).
 * **acceptance**, **qa_answer**: the task of the independent suite and the outline of the signed manifest (asmh/verify/controller_acceptance.py).
+* **holdings**, **end_scope**: what is kept of a project, and its end after the retention period (asmh/verify/controller_retention.py).
+* **project_key**, **revoke_evidence**: what only the owner's signed operation orders, verified here (asmh/verify/controller_orders.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -22,6 +24,7 @@ result that no run here gave."""
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
 import os
@@ -33,17 +36,20 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, line_log, record_digest, workdirs
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
+from asmh.verify import controller_orders as orders
 from asmh.verify import controller_product as product
+from asmh.verify import controller_retention as retention
 from asmh.verify import wire
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
@@ -62,7 +68,8 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed",
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
-                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS}
+                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS,
+                                    **orders.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
@@ -199,12 +206,38 @@ class ControllerSession:
         self._slots = threading.BoundedSemaphore(JOBS_AT_ONCE)
         self.signing: Any = None
         try:
-            self.store = persistent_protected_store(service.stores, project, now_iso, operator_allowed=lambda _p: getattr(self._operator, "on", False),
-                                                    seal_key=service.seal_key, cipher=service.cipher)
+            orders.prepare(service, project)
+            retention.prepare(service, project)
+            self.reload()
             self.signing = _Signing(lambda: service.open_signer(project), project, self._signs_in)
         except BaseException:
             self.close()
             raise
+
+    def reload(self, *, reinstated: bool = False) -> None:
+        if self.project in self.service.withheld and not reinstated:
+            self.store = None                                            # no call reaches it (`call`)
+            return
+        self.store = persistent_protected_store(self.service.stores, self.project, now_iso, seal_key=self.service.seal_key, cipher=self.service.cipher,
+                                                operator_allowed=lambda _p: getattr(self._operator, "on", False))
+
+    @contextmanager
+    def idle(self, wait: float = 0.5) -> Iterator[None]:                 # a job that has just answered ends now
+        """No job of this session runs, and none begins."""
+        got = 0
+        try:
+            while got < JOBS_AT_ONCE:
+                if not self._slots.acquire(timeout=wait):
+                    raise Unavailable("a verification of this project runs: ask again when it has ended")
+                got += 1
+            yield
+        finally:
+            for _ in range(got):
+                self._slots.release()
+
+    def halt(self) -> None:
+        for job in list(self._jobs.values()):
+            job.stop.set()
 
     def _signs_in(self, signer_session: str) -> None:
         self.service.ledger(self.project, {"kind": "SESSION", "session": self.id, "signer_session": signer_session})
@@ -217,6 +250,8 @@ class ControllerSession:
             fn = partial(CALLS[name], self)
         if fn is None:
             raise NotFound(f"no call {name}")
+        if self.project in self.service.withheld and name not in orders.WHILE_WITHHELD:
+            orders.refuse(self.service.withheld[self.project])
         return wire.encode(fn(body) if fn == self._candidate else fn(**_named(wire.decode(body))))
 
     def _store(self, *, method: str, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None, operator: bool = False) -> Any:
@@ -386,8 +421,7 @@ class ControllerSession:
                 "not_by_this_service": sum(sum(n.values()) for s, n in mine.items() if s not in signer)}
 
     def close(self) -> None:
-        for job in list(self._jobs.values()):
-            job.stop.set()
+        self.halt()
         if self.signing is not None:
             self.signing.close()
         workdirs.release(self.dir)
@@ -411,15 +445,18 @@ def without_test_text(run: VerificationRun) -> VerificationRun:
 
 
 class _Look:
-    """A session without a project: where candidates would run, and what the task of an acceptance suite is."""
+    """A session without a project: where candidates would run, what the task of an acceptance suite is, and, for projects that no session has
+    open, the retention and the owner's order about their keys."""
 
     def __init__(self, service: "ControllerService"):
         self.service = service
 
     def call(self, name: str, body: bytes) -> bytes:
-        fn = {"identity": lambda: self.service.executor_identity(), "acceptance": partial(acceptance.suite, self)}.get(name)
+        fn = {"identity": lambda: self.service.executor_identity(), "acceptance": partial(acceptance.suite, self),
+              "project_key": partial(orders.project_key, self), **{n: partial(f, self) for n, f in retention.CALLS.items()}}.get(name)
         if fn is None:
-            raise PolicyDenied("a session without a project asks for the executor's identity or an acceptance suite's task only")
+            raise PolicyDenied("a session without a project asks for the executor's identity, an acceptance suite's task, the retention or "
+                               "an owner's order about a project's keys only")
         return wire.encode(fn(**_named(wire.decode(body))))
 
     def status(self) -> dict[str, Any]:
@@ -442,12 +479,23 @@ class ControllerService:
         self.stores, self.open_signer, self.executor, self.lockfile = self.state / "stores", open_signer, executor, Path(lockfile)
         self.qa_signers = Path(entry["qa_signers"]) if entry.get("qa_signers") else None       # none: a development fixture's manifest needs no QA
         self.product_engine = PlaneEngine(executor, lambda: product.IMAGES)
-        self.seal_key = self._key("seal.key")
-        self.cipher = S.ProjectCipher(S.Kms(self.state / "kms" / "kms.sqlite"))
-        self.details = S.SealedLog(self.state / "log", self.cipher, name="verification")
-        self.qa = S.SealedLog(self.state / "qa", self.cipher, name="manifests")
+        problem = retention.periods_problem(entry)
+        if problem:
+            raise ValidationError(problem)
+        self.retention_days: dict[str, int] = dict(entry.get("retention_days", {}))
+        self.clock, self.clock_check = time.time, S.clock_problem
+        master = retention.master_key(entry)
+        self.seal_key = self._key("seal.key") if master is None else hmac.digest(master, b"asmh protected store seal", "sha256")
+        self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master)
+        self.cipher = S.ProjectCipher(self.kms)
+        # each log its own cipher: what an ended scope held is listed for each of them
+        self.details = S.SealedLog(self.state / "log", S.ProjectCipher(self.kms), name="verification")
+        self.qa = S.SealedLog(self.state / "qa", S.ProjectCipher(self.kms), name="manifests")
         self.acceptance = self.state / "acceptance"                  # what the owner gave (asmh/verify/controller_acceptance.py)
         self._lock, self._ledger_lock = threading.Lock(), threading.Lock()
+        self.owners = tuple(entry.get("owners") or ())               # whose signed operation counts: copied at the owner's setup, root's file
+        self.withheld: dict[str, str] = {}                           # project -> REVOKED or SHREDDED, by the ledger
+        self.orders = threading.Lock()
         self._held: dict[str, str] = {}
         self._live: dict[str, ControllerSession | _Look] = {}
         ca = S.SignerCa(self.state / "ca", clients=[CLIENT])
@@ -504,6 +552,32 @@ class ControllerService:
             raise PolicyDenied("this certificate belongs to no open session of the verification controller")
         return session.call(name, body)
 
+    def _hold(self, project: str, by: str) -> None:
+        with self._lock:
+            if project in self._held:
+                raise PolicyDenied(f"another session has {project} verified now")
+            self._held[project] = by
+
+    def held(self, project: str) -> bool:
+        with self._lock:
+            return project in self._held
+
+    def sessions(self, project: str) -> list[ControllerSession]:
+        return [s for s in list(self._live.values()) if isinstance(s, ControllerSession) and s.project == project]
+
+    def _release(self, project: str | None) -> None:
+        with self._lock:
+            self._held.pop(project, None)
+
+    @contextmanager
+    def holding(self, project: str, by: str) -> Iterator[None]:
+        """No session opens for the project meanwhile."""
+        self._hold(project, by)
+        try:
+            yield
+        finally:
+            self._release(project)
+
     def _open(self, request: dict, _pid: int, _uid: int) -> tuple[dict, Any, Any]:
         project, version = request.get("project"), request.get("harness_version")
         if set(request) != {"project", "harness_version"} or not (project is None or isinstance(project, str) and S.PROJECT_ID.fullmatch(project)) or \
@@ -513,11 +587,8 @@ class ControllerService:
         if lost:
             raise Unavailable("OWNER: " + "; ".join(lost))
         number = os.urandom(12).hex()
-        with self._lock:
-            if project in self._held:
-                raise PolicyDenied(f"another session has {project} verified now")
-            if project is not None:
-                self._held[project] = number
+        if project is not None:
+            self._hold(project, number)
         session, mark = None, None
 
         def end() -> None:
@@ -528,8 +599,7 @@ class ControllerService:
             except OSError:                                          # what stays behind is a sealed store's working copy at most, and no next session's
                 _LOG.warning("a session of %s left its working directory behind", project, exc_info=True)
             finally:
-                with self._lock:
-                    self._held.pop(project, None)
+                self._release(project)
         try:
             session = _Look(self) if project is None else ControllerSession(self, number, project, version)
             self.calls.renew()
@@ -555,6 +625,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     mine = doc["controller"]
     if pwd.getpwnam(mine["user"]).pw_uid != os.geteuid():
         raise PolicyDenied(f"the verification controller runs as {mine['user']} only")
+    if not mine.get("seal_key_file"):
+        raise PolicyDenied("OWNER: the deployment names no controller.seal_key_file, the key on the custody volume (tools/setup_zones.md)")
     executor = verification_executor(artefacts=mine.get("artefacts"), rootfs=mine.get("rootfs"), require_microvm=mine.get("artefacts") is not None)
     service = ControllerService(mine, uid=doc["runner_uid"], executor=executor,
                                 open_signer=lambda project: S.ServiceSession("signer", {"project": project, "lifecycle": []}, doc=doc))
