@@ -24,7 +24,7 @@ from asmh.evals import trial_resume as TR
 from asmh.security.api import KeyUnavailable, ProjectCipher, RetentionIncomplete, SealRefused, seal_recovery_copy
 from tests.dev.test_at_production_root import ROOT, SVC, Deployment, lifecycle_signer, lived_in  # noqa: F401
 from tests.dev.test_cp20_trial_identity import runner_key_file  # noqa: F401 (autouse: the trial key per test)
-from tests.dev.test_cp23_fix_data import key_authorization
+from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_sec01_content_expiry import NOW, TEXT, TRACE, _get, _put, _run, _states, hold, w  # noqa: F401
 from tests.dev.test_sec09_key_recovery import PASS, _copy, _demo, _plane, dep  # noqa: F401
@@ -33,24 +33,28 @@ from tests.dev.test_standing_data_protection import _trial
 
 # ------------------------------------------------------------------------------------------------ V-UB-02: the hold in the inbox
 def _hold_file(cp, project, *, hours, operation="place", capability="LEGAL_HOLD", scope="project", **kw):
-    more = {"target": {"plane": cp.data_protection.project, "scope": scope, "reason": "incident 7"}} if capability == "LEGAL_HOLD" else {}
-    return key_authorization(SimpleNamespace(p=SimpleNamespace(cp=cp)), operation, project, capability=capability, hours=hours, **more, **kw)
+    now, key = datetime.now(timezone.utc), kw.pop("key", None)
+    what = {"target": {"plane": cp.data_protection.project, "scope": scope, "reason": "incident 7"}} if capability == "LEGAL_HOLD" else cp.project_key_binding(project)
+    return signed_operation({"capability": capability, "operation": operation, "projects": [project], "decision_ref": "d", "nonce": new_id("evt"),
+                             "granted_at": f"{now + timedelta(hours=hours[0]):%Y-%m-%dT%H:%M:%SZ}",
+                             "expires_at": f"{now + timedelta(hours=hours[1]):%Y-%m-%dT%H:%M:%SZ}", **what, **kw}, key=key)
 
 
-def _signed_trial(tmp_path, signer, *, hours=(100 * 24 - 1, 100 * 24 + 1), key=None):  # noqa: F811
+def _signed_trial(tmp_path, signer, *, hours=(100 * 24 - 1, 100 * 24 + 1), **kw):  # noqa: F811
     """A finished trial with a prompt trace, and a hold that the owner signs 100 days later."""
     seen = {}
 
     def use(cp, trial):
         seen["rid"] = new_id("art")
         cp.engine.put_record("run_context", seen["rid"], {"project_id": trial, "prompt": TEXT}, project_id=trial, actor=SVC, idempotency_key="t")
-        seen["env"] = _hold_file(cp, trial, hours=hours, key=key)
+        seen["env"] = _hold_file(cp, trial, hours=hours, **kw)
     t = _trial(Deployment(tmp_path), signer, outcome="DONE", use=use)
     with closing(SqliteStateStore(t.state / "trial.db")) as s:
         last = TR.latest_event_time(s)
     last = datetime.fromisoformat(last.replace("Z", "+00:00")) if isinstance(last, str) else last
     t.later = lambda days=100: (last if isinstance(last, datetime) else datetime.fromtimestamp(last, timezone.utc)) + timedelta(days=days)
-    t.rid, t.env = seen["rid"], seen["env"]
+    t.rid, t.env, run = seen["rid"], seen["env"], t.run
+    t.run = lambda **k: run(**{"owner_trust_of": owner_register, **k})
     return t
 
 
@@ -86,7 +90,7 @@ def test_nothing_is_destroyed_while_a_hold_of_the_owner_cannot_be_applied(tmp_pa
     t = _signed_trial(tmp_path, lifecycle_signer, hours=hours)
     f = _box(t, t.dep.ops, t.env)
     said = t.run(now=t.later, signer=lifecycle_signer)[t.state.name]["data_lifecycle"]
-    assert said.startswith("FAILED") and "sign it again" in said and "hold.json" in said
+    assert said.startswith("FAILED") and "Sign it again" in said and "hold.json" in said
     assert _counts(t) == {"legal_hold": 0, "content_expiry": 0} and f.exists()
     f.unlink()                                                                         # the owner takes it away
     assert t.run(now=lambda: t.later(101), signer=lifecycle_signer)[t.state.name]["data_lifecycle"] == "RAN"
@@ -95,8 +99,7 @@ def test_nothing_is_destroyed_while_a_hold_of_the_owner_cannot_be_applied(tmp_pa
 
 @pytest.mark.parametrize("what", ["another key", "altered", "no json", "a copy of an applied one"])
 def test_a_file_that_is_no_hold_of_the_owner_stops_no_deletion(tmp_path, lifecycle_signer, what):  # noqa: F811
-    from asmh.security.api import generate_key_pair
-    key = generate_key_pair(tmp_path / "other", "pw-other") if what == "another key" else None
+    key = owner_key("other-owner") if what == "another key" else None
     t = _signed_trial(tmp_path, lifecycle_signer, key=key, **({"hours": (-1, 1)} if what == "altered" else {}))
     if what == "a copy of an applied one":
         _box(t, t.dep.ops, t.env)
@@ -107,18 +110,35 @@ def test_a_file_that_is_no_hold_of_the_owner_stops_no_deletion(tmp_path, lifecyc
         return
     env = dict(t.env)
     if what == "altered":
-        body = json.loads(base64.b64decode(env["payload"]))
-        body["predicate"]["target"]["reason"] = "forged"
-        env["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
+        env["body"] = {**env["body"], "target": {**env["body"]["target"], "reason": "forged"}}
     _box(t, t.dep.ops, b"{" if what == "no json" else env)
     assert t.run(now=t.later, signer=lifecycle_signer)[t.state.name]["data_lifecycle"] == "RAN"
     assert _counts(t) == {"legal_hold": 0, "content_expiry": 2}
 
 
+def test_a_hold_that_names_a_missing_record_or_meets_an_unreadable_register_stops_the_deletion(tmp_path, lifecycle_signer):  # noqa: F811
+    t = _signed_trial(tmp_path, lifecycle_signer, scope=new_id("art"))
+    f = _box(t, t.dep.ops, t.env)
+    said = t.run(now=t.later, signer=lifecycle_signer)[t.state.name]["data_lifecycle"]
+    assert said.startswith("FAILED") and "no record" in said and f.exists() and _counts(t)["content_expiry"] == 0
+    f.unlink()
+    f = _box(t, t.dep.ops, json.loads(json.dumps(t.env)))
+    calls = []
+
+    def register():                                                     # the first look at the register fails, the next ones work
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("no network")
+        return owner_register()
+    said = t.run(now=lambda: t.later(101), signer=lifecycle_signer, owner_trust_of=register)[t.state.name]["data_lifecycle"]
+    assert said.startswith("FAILED") and f.exists() and _counts(t)["content_expiry"] == 0
+
+
 def test_a_projects_shred_waits_for_a_hold_in_the_inbox(w, tmp_path):  # noqa: F811
     from asmh.sched.api import OwnerOperations
-    from tests.dev.test_approvals import owner_trust
-    ops = w.cp.owner_operations = OwnerOperations(w.cp, tmp_path / "box", trust_of=owner_trust, clock=lambda: datetime.now(timezone.utc))
+    from asmh.policy.api import data_protection_authorizer
+    w.dp.owner_authorizer = data_protection_authorizer(owner_register)
+    ops = w.cp.owner_operations = OwnerOperations(w.cp, tmp_path / "box", trust_of=owner_register, clock=lambda: datetime.now(timezone.utc))
     d = tmp_path / "box" / w.dep.ops
     d.mkdir(parents=True)
     (d / "a-shred.json").write_text(json.dumps(_hold_file(w.cp, w.trial, hours=(-1, 1), operation="shred", capability="PROJECT_KEY_CONTROL",

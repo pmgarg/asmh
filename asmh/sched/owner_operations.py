@@ -139,8 +139,8 @@ class OwnerOperations:
         try:
             rid = self.apply(project_id, _parse(raw))
         except (PolicyDenied, ValidationError, NotFound) as e:
-            if self._late_hold(raw):
-                return True, f"{f.name}: waits: this legal hold is yours but {e}: sign it again, or take the file away"[:500]
+            if self._owners_hold(raw):
+                return True, f"{f.name}: waits: you signed this legal hold, but it cannot be applied: {e}. Sign it again, or take the file away"[:500]
             refuse_aside(f, raw, f"{f.name} refused: {e}", d / REFUSAL_FILE)
             return False, f"{f.name}: refused: {e}"[:500]
         except Unavailable as e:
@@ -172,28 +172,25 @@ class OwnerOperations:
                     out.append(f"{f.parent.name}/{said}")
         return out
 
-    def _late_hold(self, raw: bytes) -> bool:
-        """Whether the file is a legal hold the owner did sign, refused only because its hours are over (the machine was off) or not
-        begun (the clocks differ). It stays:
-        put aside, the content it is for would be destroyed next."""
+    def _owners_hold(self, raw: bytes) -> bool:
+        """Whether a refused file is a legal hold on this plane that the owner did sign and that was never applied: its hours are over
+        (the machine was off) or not begun (the clocks differ), it names a record that is not there, or the owners could not be read. It
+        stays in the inbox: put aside, the content it is for would be destroyed next."""
         from asmh.policy.api import envelope_digest, operation_claims, owner_operation_authorizer
         try:
             envelope = _parse(raw)
             claim, trust = _claims(envelope), self.trust_of()
-            if (claim["capability"], claim["operation"]) != ("LEGAL_HOLD", "place") or trust is None or len(claim["projects"]) != 1:
+            if (claim["capability"], claim["operation"]) != ("LEGAL_HOLD", "place") or trust is None or len(claim["projects"]) != 1 \
+                    or claim["target"].get("plane") != self.cp.data_protection.project:
                 return False
             if any(r.get("authorization") == envelope_digest(envelope) for r in self.cp._security_rows("legal_hold", "legal hold")):
                 return False                                # applied before; only its file was left (a crash), or it is a copy
             begins = datetime.fromisoformat(str(operation_claims(envelope)["granted_at"]).replace("Z", "+00:00"))
-            request = {k: claim[k] for k in ("capability", "operation", "target")} | {"project": claim["projects"][0]}
-            owner_operation_authorizer(trust, clock=lambda: begins)(envelope, request)
+            owner_operation_authorizer(trust, clock=lambda: begins)(
+                envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": claim["projects"][0]})
         except (AsmhError, KeyError, TypeError, ValueError):
             return False
-        try:
-            owner_operation_authorizer(trust, clock=self.now)(envelope, request)
-        except AsmhError:
-            return True
-        return False                                        # in force: it was refused for another reason (its plane, its scope)
+        return True
 
     def _show_questions(self, project_id: str, d: Path) -> None:
         """What waits for an owner operation, for the owner's signing round: the agents' open questions, and the defect tickets a
