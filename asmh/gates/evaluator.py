@@ -238,18 +238,22 @@ def _valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mappin
 
 
 def _weighted_score(scored: list[ItemOutcome], passed: frozenset[str], by_id: Mapping[str, GateItem]) -> tuple[float, str]:
-    """The lowest weighted score of the core's items, of these with the first addition's, and so on, and which it is. An addition only adds
-    (FR-AD-01): items that pass easily never lift what the gate says without them (V-P0-02)."""
+    """The lowest weighted score that the core's items reach with any of the additions, and with which. An addition only adds (FR-AD-01): items
+    that pass easily never lift what the gate says without them (V-P0-02), and the order of the additions says nothing (V-QAA-04)."""
     def share(of: list[ItemOutcome]) -> float:
         total = sum(float(o.weight or 0) for o in of)
         return 1.0 if total == 0 else sum(float(o.weight or 0) for o in of if o.item in passed) / total
-    sources = list(dict.fromkeys(sorted((by_id[o.item].source for o in scored), key=lambda s: s != "core")))
-    best = (share(scored), "")
-    for n in range(1, len(sources)):
-        alone = share([o for o in scored if by_id[o.item].source in sources[:n]])
-        if alone < best[0]:
-            best = (alone, f" (items of {', '.join(sources[:n])} alone)")
-    return best
+    by: dict[str, list[ItemOutcome]] = {}
+    for o in scored:
+        by.setdefault(by_id[o.item].source, []).append(o)
+    used, named = by.pop("core", []), ["core"]
+    if not used and by:
+        named = [min(by, key=lambda s: (share(by[s]), s))]
+        used = by.pop(named[0])
+    for s in sorted(by, key=lambda s: (share(by[s]), s)):          # one that does worse than what is counted so far lowers it, no other does
+        if share(by[s]) < share(used):
+            used, named = used + by.pop(s), [*named, s]
+    return share(used), f" (items of {', '.join(named)} alone)" if len(used) < len(scored) else ""
 
 
 def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | datetime) -> GateEvaluation:

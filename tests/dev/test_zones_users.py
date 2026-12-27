@@ -361,7 +361,8 @@ tried["signed"] = c.report()["signatures"]["by_signer"]
 print(json.dumps(tried))
 """))
     assert got.pop("signed") == 0 and len(got) == 7, got
-    assert all(v.startswith("PolicyDenied") for v in got.values()), got
+    nobodys = got["publish a run nobody made"]
+    assert nobodys.startswith("NotFound") and all(v.startswith("PolicyDenied") for v in got.values() if v != nobodys), got
     assert "in the place of the controller" in got["a stand-in at the socket"] and "no such run" in got["publish a run nobody made"], got
 
 

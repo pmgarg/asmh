@@ -63,6 +63,7 @@ from asmh.verify.service import ExecutorUnavailable, VerificationRun, Verificati
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, VERIFIER_ID, EvidencePublisher
 
 CLIENT = "asmh-control-plane"
+WORK = frozenset({"EVIDENCE", "STORE", "PRODUCT", "QA"})                # lines of the ledger that no repeated question makes again
 PURE = frozenset({"status", "usable_for_pass", "suite_digest", "suite_grew_from", "handle_of", "reference", "current_requirement_version",
                   "review_binding_problems", "semantic_review", "qualification_evidence", "vacuity_verified"})
 STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed", "requirement_superseded", "dispute", "usable_tests", "disputes",
@@ -380,9 +381,10 @@ class ControllerSession:
                  policy_bundle: Mapping[str, str], created_at: str) -> list[tuple[str, dict]]:
         with self._lock:
             kept = self._runs.get(number)
-            if kept is None or kept["published"]:
-                raise PolicyDenied("evidence is signed once, for a run of this session: "
-                                   + ("this service has no such run" if kept is None else "this one has its evidence already"))
+            if kept is None:                                             # V-P1A-03: no verdict on the candidate, whose run a restart can have lost
+                raise NotFound("this service has no such run in this session")
+            if kept["published"]:
+                raise PolicyDenied("evidence is signed once, for a run of this session: this one has its evidence already")
             problems = self._suite_problems(suite, kept["suite"], requirement_versions, [r.check for r in kept["run"].results if r.level == 2])
             if not isinstance(attempt_id, str) or not attempt_id:
                 problems.append("evidence belongs to a verification attempt")
@@ -417,17 +419,19 @@ class ControllerSession:
 
     # -------------------------------------------------------------------------------------------------- the session
     def status(self) -> dict[str, Any]:
-        """The evidence signed for this project by session, and what the signer signed for it in no session of this service."""
+        """The evidence signed for this project by session, what the signer signed for it in no session of this service, and `work`: how many
+        lines of the ledger say something that cannot be made again."""
         by: dict[str, int] = {}
-        signer = set()
+        signer, work = set(), 0
         for e in self.service.entries(self.project):
+            work += e["kind"] in WORK
             if e["kind"] == "EVIDENCE":
                 by[e["session"]] = by.get(e["session"], 0) + 1
             elif e["kind"] == "SESSION":
                 signer.add(e["signer_session"])
         signed = self.signing.signed()
         mine = {s: n for s, n in signed.items() if any(who.startswith(f"{VERIFIER_ID}@") for who in n)}
-        return {"evidence": by, "signatures": sum(sum(n.values()) for n in mine.values()),
+        return {"evidence": by, "work": work, "signatures": sum(sum(n.values()) for n in mine.values()),
                 "not_by_this_service": sum(sum(n.values()) for s, n in mine.items() if s not in signer)}
 
     def close(self) -> None:

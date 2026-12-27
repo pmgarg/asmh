@@ -146,6 +146,9 @@ def comp(md, lo, hi, claimed, p_holm=0.01, n=12, q="ACCEPTANCE", lost=(0, 0), se
     (comp(0.06, 0.01, 0.11, "NOT_ESTABLISHED", lost=(0, 3), second=(0.05, [0.01, 0.1], 0.02)), False),
     (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.05, [0.01, 0.1], 0.2)), False),        # only the test disagrees
     (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.09, [0.05, 0.1], 0.01)), False),       # larger than before: not that analysis
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(0, 3), second=(0.06, [0.01, 0.11], 0.01)), False),      # V-QAA-05: the first figures copied
+    (comp(-0.06, -0.11, -0.01, "WORSE", lost=(3, 0), second=(-0.06, [-0.11, -0.01], 0.01)), False),
+    (comp(0.06, 0.01, 0.11, "BETTER", lost=(3, 0), second=(0.06, [0.01, 0.11], 0.01)), True),       # only the better side lost some: nothing moves
     (comp(0.06, 0.01, 0.11, "NOT_ESTABLISHED"), False),                                         # nothing was lost
     (comp(-0.06, -0.11, -0.01, "WORSE", lost=(3, 0), second=(0.0, [-0.02, 0.02], 1.0)), False),
     (comp(-0.06, -0.11, -0.01, "NOT_ESTABLISHED", lost=(3, 0), second=(0.0, [-0.02, 0.02], 1.0)), True),
