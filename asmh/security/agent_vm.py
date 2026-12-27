@@ -859,26 +859,32 @@ def _relay(listen_path: str, target: str) -> socket.socket:
                 c.close()
                 continue
             threading.Thread(target=_pump, args=(c, t), daemon=True).start()
-            threading.Thread(target=_pump, args=(t, c), daemon=True).start()
+            threading.Thread(target=_pump, args=(t, c, True), daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
     return srv
 
 
-def _pump(a: socket.socket, b: socket.socket) -> None:
+def _pump(a: socket.socket, b: socket.socket, answer: bool = False) -> None:
+    """One direction of a relayed connection. The side that answers may refuse a request before it has read all of it and close: the rest
+    is then read and dropped, so that the refusal still arrives, and its end is passed on after its last byte (`answer`: this is the
+    direction to the side that asked). When the side that asked is gone, both ends are closed."""
+    taken = True
     try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
+        while data := a.recv(65536):
+            if taken:
+                try:
+                    b.sendall(data)
+                except OSError:
+                    taken = False
+                    if answer:
+                        break
     except OSError:
         pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+    for s, how in ((a, socket.SHUT_RDWR), (b, socket.SHUT_WR if answer and taken else socket.SHUT_RDWR)):
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
 
 
 def _debugfs_cat(image: Path, path: str) -> str | None:

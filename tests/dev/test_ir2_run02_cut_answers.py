@@ -36,6 +36,7 @@ def runtime() -> R.Runtime:
     rt.cfg, rt.loop, rt.suspended, rt.pi = {"model_id": "m"}, LoopDetector(), None, None
     rt._lock, rt._answers, rt._answered, rt.calls = threading.Lock(), threading.Condition(), {}, []
     rt.config_refused = rt.start_failed = rt.last_model_call = None
+    rt._last_asked, rt._taps = float("-inf"), []
     rt.span, rt.killed = (lambda *a, **k: None), []
     rt._kill_pi = lambda: rt.killed.append(True)
     return rt
