@@ -10,6 +10,7 @@ import pytest
 
 from asmh.core import screen as SC
 from tests.dev.test_p2_owner_round_questions import O
+from tools import reviewer_cli as CLI
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 LINE = "YOUR TURN: run"
@@ -63,13 +64,30 @@ def test_no_text_of_a_packet_looks_like_the_tools_own(name):
         assert f"ticket=k{EVIL}" in got and f"session=s{EVIL}" in got
 
 
+def test_no_text_of_a_requirement_looks_like_the_tools_own():
+    clean("\n".join(CLI._requirement_lines(evil(REQUIREMENT))))
+
+
+def test_no_text_the_qa_person_sees_looks_like_the_tools_own_and_the_packet_itself_is_signed(monkeypatch):
+    from asmh.evals import qa_review as Q
+    said = []
+    criterion = {"given": "g", "when": "w", "then": "t"}
+    monkeypatch.setattr(Q, "readiness_problems", lambda _p: ["no log" + EVIL])
+    monkeypatch.setattr(Q, "verdict_body", lambda packet, **_k: {"signed": packet})
+    monkeypatch.setattr(Q, "_confirm", lambda *_a: None)
+    packet = evil({"delivered": {"commit": "abc"}, "session": {"checks": {}}, "criteria": {"c": criterion}})
+    got = Q.decide(packet, identity="i", key_id="k", use="QUALIFIED", sign=lambda b: b, ask=lambda text: (said.append(text), "FAIL seen")[1])
+    assert got["signed"] == packet
+    clean("".join(said))
+
+
 def test_a_packet_shown_as_json_and_a_protected_test_are_clean(monkeypatch, capsys):
     clean(SC.json_shown(evil({"b": ["x\\n" + LINE], "a": "back\\slash\\"})))                    # a backslash and an n in the text are no line end
     assert json.loads(SC.json_shown({"a": "one\\ntwo", "b": "\\"})) == {"a": "one\\ntwo", "b": "\\"}
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr("builtins.input", lambda _p="": "APPROVE")
     with SC.safe_screen():
-        assert O.CLI._ask_test_verdict(evil({"handle": "t", "body": "assert x", "criterion": {"id": "c", "given": "g", "when": "w", "then": "t"}})) == "APPROVE"
+        assert CLI._ask_test_verdict(evil({"handle": "t", "body": "assert x", "criterion": {"id": "c", "given": "g", "when": "w", "then": "t"}})) == "APPROVE"
         print("printed by a library" + "\x1b[2J", file=sys.stderr)
     err = capsys.readouterr().err
     clean(err)

@@ -32,16 +32,18 @@ from asmh.core.api import InMemoryStateStore
 from asmh.evals.conductor import Conductor
 from asmh.sched.leases import EXPIRY_LIMIT, LEASE_TTL, lease_of
 from asmh.sched.maintenance import MaintenanceJobs
-from tests.dev.test_integration_flow import RUNTIME, SVC, Clock, Platform, run_task, standin_start, to_implementation
+from asmh.verify.api import FailureFacts
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_integration_flow import RUNTIME, SVC, VERIFIER, Clock, Platform, evidence, run_task, standin_start, to_implementation, verify  # noqa: F401
 
 POLL = 30.0
 
 
-def _plane():
+def _plane(**kw):
     """The plane with ONE live agent task (the build task, LEASED, its run REQUESTED); the fixture's earlier stage
     tasks are cancelled (R16 + T19) so that nothing else keeps the project busy."""
     clock = Clock()
-    p = Platform(InMemoryStateStore(clock=clock.dt), clock)
+    p = Platform(InMemoryStateStore(clock=clock.dt), clock, **kw)
     _, impl = to_implementation(p)
     p.tick()
     with p.store.read() as u:
@@ -280,6 +282,69 @@ def test_restart_recovery_reclaims_a_run_lost_before_the_handoff_and_the_new_con
     rec = _conductor(p, clock, [], launcher=LossyRuntime(p, ["complete"])).run()
     assert sorted(s for _, s in _runs_of(p, impl)) == ["COMPLETED", "EXPIRED"], (rec.outcome, rec.blockers)
     assert p.state("task", impl) == "VERIFYING"                       # CP25-05 positive: recovery then retry
+
+
+# ---------------------------------------------------------------------------- V-P1A-04: a pause that ends inside a round
+
+@pytest.mark.parametrize("ends", ["between two rounds", "after the scheduler's turn"])
+def test_a_retry_pause_is_waited_for_wherever_in_a_round_it_ends(evidence, ends):  # noqa: F811
+    """The scheduler's turn comes early in a round. A pause that ended after it, and before the conductor asked whether there is something to
+    wait for, was neither used nor waited for: the trial ended STALLED one round before the retry."""
+    p, impl, clock = _plane(evidence=evidence)
+    tok = run_task(p, impl)
+    p.fire("execution_run", p.proj("task", impl).data["current_run_id"], "R12", RUNTIME, token=tok)
+    verify(p, impl, "FAIL")
+    p.report_defect(impl)
+    p.fire("task", impl, "T13", VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
+    cand = "sha256:" + "c" * 64
+    p.controller_record(impl, last_failure={"attempt": 0, "candidate": cand, "observed": ["BUILD_ERROR"]})
+    p.book.record(FailureFacts(impl, 0, cand, ("BUILD_ERROR",)))
+    waits: list[float] = []
+    c = _conductor(p, clock, waits, max_rounds=30, poll_s=40.0)
+    asked, quiet = c.pending_retries, []
+
+    def retries():
+        left = p.proj("task", impl).data["retry_backoff"]["not_before"] - clock.ts() if p.state("task", impl) == "FAILED_RETRYABLE" else 0
+        if left > 0 and ends != "between two rounds":
+            clock.advance(seconds=left + 0.01)                   # the rest of the round took that long
+        quiet.append(asked())
+        return quiet[-1]
+    c.pending_retries = retries
+    rec = c.run()
+    assert [impl] in quiet and p.proj("task", impl).data["attempt"] == 1, (rec.outcome, rec.rounds, quiet, rec.blockers)
+
+
+@pytest.mark.parametrize("fails", [1, 3])
+def test_an_effect_that_failed_and_is_tried_again_later_is_waited_for(fails):
+    """The dispatcher tries a failed effect again after a pause of its own. Nothing else moves meanwhile, and no turn says so: the trial ended
+    STALLED although the next attempt was seconds away."""
+    p, impl, clock = _plane()
+    p.fire("task", impl, "T06", RUNTIME, token=run_task(p, impl))
+    done: list[str] = []
+    handlers = p.cp.dispatcher._handlers
+    owner = handlers.get("verification.enqueue", ("C13.controller", None))[0]
+
+    def enqueue(item):
+        done.append("failed" if len(done) < fails else "done")
+        if done[-1] == "failed":
+            raise OSError("the queue does not answer")
+    handlers["verification.enqueue"] = (owner, enqueue)
+    waits: list[float] = []
+    rec = _conductor(p, clock, waits, max_rounds=30).run()
+    assert done == ["failed"] * fails + ["done"] and rec.outcome == "STALLED" and len(waits) == fails, (rec.outcome, done, waits)
+
+
+def test_an_effect_of_another_project_or_without_an_owner_is_no_reason_to_wait():
+    p, impl, clock = _plane()
+    p.fire("task", impl, "T06", RUNTIME, token=run_task(p, impl))
+    p.cp.dispatcher._handlers.pop("verification.enqueue", None)
+    c = _conductor(p, clock, [], max_rounds=30)
+    assert c.pending_effects() == [] and c.run().outcome == "STALLED"
+    p.cp.dispatcher._handlers["verification.enqueue"] = ("C13.controller", lambda item: 1 / 0)
+    p.cp.dispatcher.dispatch_once()
+    assert len(c.pending_effects()) == 1                                     # positive control
+    c.project_id = "prj_other"
+    assert c.pending_effects() == []
 
 
 # ---------------------------------------------------------------------------- the channel side of the CI log
