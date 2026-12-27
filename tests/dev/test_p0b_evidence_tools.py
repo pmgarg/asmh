@@ -144,3 +144,60 @@ def test_only_a_relevance_reviewer_signs_a_relevance_review(role, kind, ok):
     else:
         with pytest.raises(PolicyDenied, match="RELEVANCE_REVIEWER"):
             RV.verify_record(out, reg, owner_register(entry))
+
+
+# ---------------------------------------------------------------------------------------------------- P0B-07
+@pytest.mark.parametrize("where", ["registry", "log"])
+def test_an_ingestion_that_stopped_half_way_is_finished_by_the_same_package(env, monkeypatch, where):  # noqa: F811
+    ing = env["ing"]
+    target, name = (ing.registry, "register") if where == "registry" else (ing.log, "append")
+    with monkeypatch.context() as m:
+        m.setattr(target, name, lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            ing.ingest(env["cred"], env["pkg"])
+    with pytest.raises(PolicyDenied, match="not registered and logged"):
+        ing.load(env["cred"], SET, "synth-alpha")
+    assert ing.ingest(env["cred"], env["pkg"]).tasks == ("synth-alpha", "synth-beta")
+    assert env["reg"].get(SET).state == "AVAILABLE" and ing.load(env["cred"], SET, "synth-alpha").id == "synth-alpha"
+    assert [e["granted"] for e in env["log"].entries()] == [False, True, True]
+    with pytest.raises(ValidationError, match="already ingested"):
+        ing.ingest(env["cred"], env["pkg"])
+
+
+@pytest.mark.parametrize("change", ["altered", "added", "removed", "manifest"])
+def test_a_stored_task_that_was_changed_is_not_loaded(env, change):  # noqa: F811
+    r = env["ing"].ingest(env["cred"], env["pkg"])
+    f = next((r.store_dir / "tasks/synth-alpha/tests/step-1").glob("*.py"))
+    if change == "added":
+        (f.parent / "test_more.py").write_text("")
+    elif change == "removed":
+        f.unlink()
+    else:
+        f.write_text("def test_v():\n    assert True\n")
+    if change == "manifest":                             # altered together with the digest the store keeps
+        import hashlib
+        p = r.store_dir / "package.json"
+        m = json.loads(p.read_text())
+        next(t for t in m["tasks"] if t["task_id"] == "synth-alpha")["files"][f.relative_to(r.store_dir).as_posix()] = \
+            hashlib.sha256(f.read_bytes()).hexdigest()
+        p.write_text(json.dumps(m))
+    with pytest.raises(PolicyDenied):
+        env["ing"].load(env["cred"], SET, "synth-alpha")
+    assert env["log"].entries()[-1]["granted"] is False
+    assert change == "manifest" or env["ing"].load(env["cred"], SET, "synth-beta").id == "synth-beta"
+
+
+@pytest.mark.parametrize("manifest", [b"{", b"[]", b'{"set_id": "SEALED-9", "package_id": "p", "author": "holdout-author"}',
+                                      b'{"set_id": "../x", "package_id": "p", "author": "holdout-author", "tasks": [{"task_id": "a", "files": {"tasks/a/f": "0"}}]}',
+                                      b'{"set_id": "SEALED-9", "package_id": "p", "author": "holdout-author", "tasks": [{"task_id": "a"}]}'])
+def test_a_malformed_manifest_is_refused_and_logged(env, manifest):  # noqa: F811
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("package.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+    with pytest.raises(ValidationError):
+        env["ing"].ingest(env["cred"], buf.getvalue())
+    assert [e["granted"] for e in env["log"].entries()] == [False] and env["log"].verify() == []
