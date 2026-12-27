@@ -249,6 +249,9 @@ def test_the_signing_round_shows_a_ticket_and_a_question_and_takes_each_answer_t
         def human_needs(self, project):
             return waits
 
+        def waiting_replacements(self, project):
+            return []
+
         def close_ticket(self, project, target, principal):
             seen.append((dict(target), principal["id"]))
             waits.clear()
