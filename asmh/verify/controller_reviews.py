@@ -31,6 +31,10 @@ SCOPE = "SCOPE"
 _PURPOSE = "TEST_REVIEW authentication (FR-VR-06)"
 
 
+def time_of(text: Any) -> datetime:
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
 def trust(service: Any) -> Any:
     from asmh.evals.api import ReviewerRegister, ReviewerTrust
     if not service.reviewers:
@@ -58,7 +62,7 @@ def enter(session: Any) -> None:
     if scope is None:
         return
     lines = service.entries(project)
-    if any(e["kind"] in ("STORE", "RUN", "PRODUCT") for e in lines) and not any(e["kind"] == SCOPE for e in lines):
+    if any(e["kind"] in ("APPROVED", "STORE", "RUN", "PRODUCT") for e in lines) and not any(e["kind"] == SCOPE for e in lines):
         raise PolicyDenied(f"{project} was begun without an evaluation protocol, so it is no evaluation project: begin a new one")
     service.ledger(project, {"kind": SCOPE, "session": session.id, **{k: scope[k] for k in (
         "reservation", "candidate", "policy_digest", "protocol_digest", "approved_by", "review")}})
@@ -88,16 +92,16 @@ def review_digest(facts: Mapping[str, Any]) -> str:
     return record_digest({"test": facts["handle"], "binds": thaw(facts["binds"]), "questions": open_questions(facts)})
 
 
-def _owner_operation(service: Any, project: str, signed: Mapping[str, Any], handle: str) -> dict[str, str]:
-    """The owner operation PROTECTED_TEST accept. It is for one test and one digest, so it does not end with the hours in which the control
+def _owner_operation(service: Any, project: str, signed: Mapping[str, Any], handle: str, operation: str = "accept") -> dict[str, str]:
+    """The owner operation PROTECTED_TEST accept (or `retire`). It is for one test and one digest, so it does not end with the hours in which the control
     plane may take it from its inbox; a key that counts no more ends it."""
     body = signed["body"]
-    begins = datetime.fromisoformat(str(operation_claims(signed)["granted_at"]).replace("Z", "+00:00"))
+    begins = time_of(operation_claims(signed)["granted_at"])
     target = dict(body["target"])
     if set(target) != {"test", "digest", "reason"} or target["test"] != handle:
         raise PolicyDenied("the owner's operation is about another protected test")
     grant = owner_operation_authorizer(trust(service), clock=lambda: begins)(
-        signed, {"capability": PROTECTED_TEST, "operation": "accept", "project": project, "target": target})
+        signed, {"capability": PROTECTED_TEST, "operation": operation, "project": project, "target": target})
     return {"person": grant["decided_by"], "digest": target["digest"], "signature": grant["authorization"]}
 
 
@@ -121,6 +125,18 @@ def _signed_yes(service: Any, project: str, facts: Mapping[str, Any], signed: An
     if yes["digest"] != digest:
         raise PolicyDenied(f"OWNER: the signature is for protected test {handle} as it was, or with other questions: {way}")
     return yes
+
+
+def retirement(session: Any, signed: Any) -> dict[str, str]:
+    """The owner's signed word that a protected test leaves the suite: {test, person, digest, signature}. It is for the test as it is now."""
+    try:
+        handle = str(signed["body"]["target"]["test"])
+        yes = _owner_operation(session.service, session.project, signed, handle, "retire")
+    except (AsmhError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as e:
+        raise PolicyDenied(f"OWNER: the signature that takes a protected test out of the suite does not count: {e}") from None
+    if yes["digest"] != (now := review_digest(session.store.review_facts(CONTROLLER, handle, purpose="PROTECTED_TEST retire"))):
+        raise PolicyDenied(f"OWNER: the signature is for protected test {handle} as it was: sign the digest {now}")
+    return {"test": handle, **yes}
 
 
 def require_review(session: Any, handle: str, approval: Mapping[str, Any], signed: Any) -> dict[str, Any]:

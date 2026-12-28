@@ -25,7 +25,9 @@ from asmh.verify import controller_orders as orders
 from asmh.verify import controller_retention as R
 from asmh.verify.protected_persist import store_path
 from asmh.verify.api import CONTROLLER, VerificationService
+from asmh.verify.controller_approved import Approved
 from asmh.verify.controller_service import _Look
+from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
@@ -506,9 +508,8 @@ def test_a_projects_file_that_is_gone_is_not_its_beginning(svc, what, said):
 def _ledgered(service, project):
     """As the control plane has a test admitted: through the call, which writes the ledger's line."""
     s, body = Session(service, project).real, TVS.PROT1
-    s.id = "s1"
-    s._store(method="admit", args=[CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": project}, body],
-             kwargs={"critical": False, "approved_criteria": [TVS.C1], "obligation": {"id": "TO-ADD", "criteria": [TVS.C1], "contract": {"polarity": "POSITIVE"}}})
+    s.id, s.approved = "s1", Approved({TVS.REQ: SA.requirement(TVS.REQ)}, "sha256:0", design=SA.design(project, {"TO-ADD": [TVS.C1]}, {TVS.REQ: 1}))
+    s._store(method="admit", args=[CONTROLLER, {**TVS.ptest(TVS.C1, body, "TO-ADD"), "project_id": project}, body])
     assert len(s.store.inventory(CONTROLLER, purpose="test")) == 1
 
 

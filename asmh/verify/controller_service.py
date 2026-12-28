@@ -17,17 +17,17 @@ asks over it (asmh/verify/controller_client.py):
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
-What it establishes itself (external review of 2026-12-28; asmh/verify/controller_reviews.py): the scope of the evaluation, from the owner's
-signed protocol, without which the evaluation operator decides nothing and no evidence is signed; a person's review of a protected test and a
-person's PASS on the source, from their own signature; and which tests are mandatory (DEC28-02): all usable tests of its store of every
-obligation that the run gives a result for. A run that left one out gets no evidence, and each record says which tests ran, which of the
-suite did not, and which are set aside.
+What it establishes itself (external review of 2026-12-28; asmh/verify/controller_reviews.py, asmh/verify/controller_approved.py): the scope of the
+evaluation, from the owner's signed protocol, without which the evaluation operator decides nothing and no evidence is signed; the requirements in
+force, their criteria and what was withdrawn or superseded, from the signed requirement review; the design, by the rule that the protocol approves; a
+person's review of a protected test, a person's PASS on the source and the end of a protected test whose criterion stands, from their own signature.
+From these follows what a run must show (DEC28-02): every obligation of its scope, every approved criterion of it and every usable test of its own
+store. A run that left one out gets no evidence; recording that it did is not enough.
 
-What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the plan, the tests it
-admits and what it says about their author and requirement, and the plane's time. All of it is in the service's ledger, by digest, and the
-plan itself in the sealed log. A lying control plane can so have the wrong thing verified; it cannot have a result that no run here gave,
-nor a part of an obligation's tests pass for all of them, and the command that starts the product must begin with a file of the candidate
-(:func:`start_command_problem`). What this does not stop (V-XCC-02): when the candidate itself has a script that runs its arguments, such as
+What it takes from the control plane, as the architecture has it (HLD Z1: the control plane says what is verified): the build plan and how the build
+is cut into tasks, who wrote a test, and the plane's time. All of it is in the service's ledger, by digest, and the plan itself in the sealed log. A
+lying control plane can so have the wrong commit verified; it cannot have a result that no run here gave, nor less than what was approved pass for it, and the command that
+starts the product must begin with a file of the candidate (:func:`start_command_problem`). What this does not stop (V-XCC-02): when the candidate itself has a script that runs its arguments, such as
 the usual ``docker-entrypoint.sh`` with ``exec "$@"``, a lying control plane can hand it another program. The command is in the sealed log."""
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, Valida
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
+from asmh.verify import controller_approved as approvals
 from asmh.verify import controller_orders as orders
 from asmh.verify import controller_product as product
 from asmh.verify import controller_retention as retention
@@ -75,13 +76,13 @@ CLIENT = "asmh-control-plane"
 WORK = frozenset({"EVIDENCE", "STORE", "PRODUCT", "QA"})                # lines of the ledger that no repeated question makes again
 PURE = frozenset({"status", "usable_for_pass", "suite_digest", "suite_grew_from", "handle_of", "reference", "current_requirement_version",
                   "review_binding_problems", "semantic_review", "qualification_evidence", "vacuity_verified"})
-STORE = PURE | {"admit", "record_review", "analyse_test", "requirement_changed", "requirement_superseded", "design_replaced", "dispute", "usable_tests",
+STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tests",
                 "disputes", "obligation_readiness", "obligation_status", "criterion_status", "review_facts", "review_binds_now", "awaiting_review",
                 "inventory", "manifest", "record_qualification_evidence"}
 # further calls and jobs, each a function of its own module (which imports nothing from here): name -> fn(session, **arguments) for a call that
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
-                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS,
+                                    "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
                                     **orders.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
@@ -216,6 +217,8 @@ class ControllerSession:
         self.service, self.id, self.project, self.harness_version = service, number, project, harness_version
         self.scope = reviews.scope_of(service, protocol, project)
         self.dir = workdirs.make("vsession", service.state / "work")
+        self.approved: approvals.Approved | None = None              # what the control plane showed signed (asmh/verify/controller_approved.py)
+        self.scope_lock = threading.RLock()                          # around a change of it and of the tests that follow it
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
         self._runs: dict[str, dict[str, Any]] = {}
@@ -239,7 +242,7 @@ class ControllerSession:
             return
         self.service.begin(self.project)
         self.store = persistent_protected_store(self.service.stores, self.project, now_iso, seal_key=self.service.seal_key, cipher=self.service.cipher,
-                                                operator_allowed=lambda _p: self.scope is not None)
+                                                operator_allowed=lambda _p: self.scope is not None, owner_retires=True)
 
     @contextmanager
     def idle(self, wait: float = 0.5) -> Iterator[None]:                 # a job that has just answered ends now
@@ -287,12 +290,34 @@ class ControllerSession:
             shown = {"review": reviews.require_review(self, *_review_of(*args[1:], **kwargs))}
         elif method == "dispute":
             self._failed_often(*args[1:], **kwargs)
+        elif method in ("admit", "analyse_test"):
+            kwargs = {**kwargs, **(fn := getattr(self, f"_{method}_with"))(*args[1:], **_fit(fn, kwargs, *args[1:]))}
         out = getattr(self.store, method)(*args, **kwargs)
         if method in ("admit", "record_review", "dispute", "analyse_test"):              # what an analysis was given is the caller's word
             self.service.ledger(self.project, {"kind": "ANALYSIS" if method == "analyse_test" else "STORE", "session": self.id, "method": method, **shown,
                                                "uses": access_entries(self.service.stores, self.project),
                                                "args": bytes_digest(wire.encode([list(args), {k: v for k, v in kwargs.items() if not callable(v)}]))})
         return out
+
+    def _admit_with(self, test: Mapping, body: bytes, *, purpose: str = "", authored_by: Mapping | None = None) -> dict[str, Any]:
+        """What a new test is held against (DEC28-02): the approved requirement and design, never the caller's word for them."""
+        what = approvals.approved(self, design=True)
+        obligation, ref = what.obligation(test.get("obligation_id")), dict(test.get("requirement") or {})
+        if what.versions.get(str(ref.get("id"))) != ref.get("version"):
+            raise PolicyDenied(f"protected test refused: {str(ref)[:120]} is no approved requirement at its version in force")
+        return {"obligation": obligation, "approved_criteria": what.criteria, "configuration": what.design.get("configuration") or None,
+                "critical": what.requirements[ref["id"]].get("critical") is not False}
+
+    def _analyse_test_with(self, handle: str, *, purpose: str = "") -> dict[str, Any]:
+        """The approved design and texts that a test is analysed against, and what its criterion says."""
+        from asmh.req.api import criterion_facets
+        what, facts = approvals.approved(self, design=True), self.store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW analysis (CR-0024)")
+        text = what.texts.get(str(facts["criterion"]))
+        if text is None:
+            raise PolicyDenied(f"the criterion {facts['criterion']} of protected test {handle} is not approved")
+        said = criterion_facets(text)
+        return {"obligation": what.obligation(facts["obligation_id"]), "compilation": what.design, "criteria_texts": what.texts,
+                "values": list(said.get("then_values") or ()), "polarity": next((x for x in ("REFUSAL", "ERROR") if x in (said.get("polarity") or ())), None)}
 
     def _failed_often(self, obligation_id: str, *, criteria: Sequence[str] | None = None, **_: Any) -> None:
         """A dispute takes tests out of the suite. The caller's reason is not enough: under each criterion a test of the obligation failed here,
@@ -359,9 +384,12 @@ class ControllerSession:
         return environment_identity(self.service.executor, self.service.lockfile, lambda: verification_config(self.harness_version), executor_errors=True)
 
     def _verify(self, job: _Job, *, repository: str | None, commit: str, plan: Any, builder: Mapping, candidate_run: str | None, verifying_run: str,
-                impact_report: Mapping | None, test_components: Mapping[str, str] | None, release_scope: bool, refused: str | None) -> dict[str, Any]:
+                impact_report: Mapping | None, test_components: Mapping[str, str] | None, release_scope: bool, refused: str | None,
+                tasks: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        """`tasks`: the build tasks in force, by which the obligations are divided (asmh.verify.controller_approved.mandatory)."""
         if plan.project_id not in (None, self.project):
             raise PolicyDenied("the plan is of another project than this session")
+        plan = self._with_approved(plan)
         repo = self.dir / "none" if repository is None else self.repository(repository)
         if repository is None and not refused:
             raise ValidationError("a verification names the candidate's repository or why it is refused")
@@ -377,8 +405,8 @@ class ControllerSession:
             raise VerificationStopped("verification stopped by the controller")
         number, shown = "vrun_" + secrets.token_hex(12), without_test_text(run)
         plan_digest = bytes_digest(wire.encode(plan))
-        executed, omitted = executed_tests(run, before, self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run"),
-                                           f"run {number}, plan {plan_digest}")
+        after = self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run")
+        executed, omitted = executed_tests(run, before, after, f"run {number}, plan {plan_digest}")
         versions = {}
         for r in run.results:
             if r.level == 2 and r.obligation_id:
@@ -392,8 +420,37 @@ class ControllerSession:
         with self._lock:
             while len(self._runs) >= KEPT_RUNS:
                 self._runs.pop(next(iter(self._runs)))
-            self._runs[number] = {"run": shown, "suite": suite, "published": False, "executed": executed, "omitted": omitted, "versions": versions}
+            self._runs[number] = {"run": shown, "suite": suite, "published": False, "executed": executed, "omitted": omitted, "versions": versions,
+                                  "plan": plan, "tasks": tasks, "usable": {h for tests in after.values() for h, t in tests.items() if t["state"] == "USABLE"} &
+                                  {h for tests in before.values() for h, t in tests.items() if t["state"] == "USABLE"}}
         return {"number": number, "run": shown}
+
+    def _with_approved(self, plan: Any) -> Any:
+        """The plan with the approved design's settings and criteria in place of the caller's. Without an approved design it stays as it is: no
+        evidence comes of the run (:meth:`_left_out`)."""
+        if self.approved is None or self.approved.design is None:
+            return plan
+        what, known = self.approved, {o["id"] for o in self.approved.design["test_obligations"]}
+        return replace(plan, configuration=tuple(dict(c) for c in what.design.get("configuration") or ()),
+                       obligation_criteria=tuple((o, approvals.served(what, o)) for o, _ in plan.obligation_criteria if o in known))
+
+    def _left_out(self, kept: Mapping[str, Any], requirement_versions: Mapping[str, int]) -> tuple[list[str], str]:
+        """(why this run gives no evidence by what is approved now, the obligations that are left to later tasks)."""
+        try:
+            what, must = approvals.approved(self, design=True), approvals.mandatory(self, kept["plan"], kept["tasks"])
+        except PolicyDenied as e:
+            return [e.detail], ""
+        named = {**kept["versions"], **requirement_versions}
+        out = [f"requirement {r} is not approved at version {v}" for r, v in sorted(named.items()) if what.versions.get(r) != v]
+        ran: dict[str, dict[str, str]] = {}
+        level2 = [r for r in kept["run"].results if r.level == 2 and r.obligation_id]
+        for r in level2:
+            ran.setdefault(r.obligation_id, {})[r.check] = r.criterion
+        if any(r.outcome == "PASS" for r in level2):                 # a run in which nothing passed says only that the candidate fails
+            parts = {o: {h: t for h, t in tests.items() if t["state"] != "USABLE" or h in kept["usable"]} for o, tests in
+                     self.store.suite_parts(CONTROLLER, purpose="the mandatory tests of a run").items()}
+            out += approvals.omissions(must, ran, parts, what.criteria)
+        return out, "; ".join(f"{o} is left to {', '.join(ts)}" for o, ts in sorted(must.left.items()))
 
     def _sub(self, name: str) -> Path:
         d = self.dir / name
@@ -428,6 +485,8 @@ class ControllerSession:
             problems = reviews.scope_problems(self, policy_bundle)
             if kept["omitted"]:
                 problems.append(f"the run left mandatory tests out: {kept['omitted'][:10]}")
+            left_out, later = self._left_out(kept, requirement_versions)
+            problems += left_out
             problems += self._suite_problems(suite, kept["suite"], requirement_versions, [r.check for r in kept["run"].results if r.level == 2])
             if not isinstance(attempt_id, str) or not attempt_id:
                 problems.append("evidence belongs to a verification attempt")
@@ -441,10 +500,13 @@ class ControllerSession:
         run: VerificationRun = kept["run"]
         publisher = EvidencePublisher(EvidenceProducer(self.signing), None, self.project, lambda: created_at, dict(policy_bundle), self.harness_version)
         out = list(publisher.signed(run, requirement_versions={**kept["versions"], **requirement_versions}, suite=suite, attempt_id=attempt_id,
-                                    executed=kept["executed"]))
+                                    executed={o: f"{text}; {later}" if later else text for o, text in kept["executed"].items()}))
         for key, envelope in out:
             self.signed_evidence(run=number, attempt=attempt_id, key=key, candidate=run.candidate.commit, envelope=envelope, bundle=policy_bundle,
                                  created_at=created_at)
+        if kept["plan"].task_kind != approvals.SYSTEM and out:
+            self.service.ledger(self.project, {"kind": "PUBLISHED", "session": self.id, "run": number, "task": kept["plan"].task_id,
+                                               "criteria": sorted(kept["tasks"][kept["plan"].task_id].get("acceptance_criteria_refs") or ())})
         return out
 
     def signed_evidence(self, *, run: str, attempt: str, key: str, candidate: str, envelope: Mapping[str, Any], bundle: Mapping[str, str],

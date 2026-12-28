@@ -1,0 +1,89 @@
+"""A set of requirements as a person signs it, and a design, for tests of the verification controller's service (asmh/verify/controller_approved.py)."""
+from __future__ import annotations
+
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Mapping, Sequence
+
+from asmh.core.api import record_digest
+from asmh.req import review as RV
+from asmh.req import signed_review as SR
+from asmh.req.records import spec_binding
+from tests.dev.owner_signing import owner_key
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json"
+T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def requirement(rid: str, criteria: Sequence[int] = (1, 2), *, version: int = 1, critical: bool = False, priority: str = "MANDATORY", thens: Sequence[str] = (),
+                **over: Any) -> dict[str, Any]:
+    ids = [f"{rid}.AC{n}" for n in criteria]
+    return {"id": rid, "version": version, "title": "Arithmetic", "statement": "The library adds and multiplies whole numbers.", "kind": "FUNCTIONAL",
+            "priority": priority, "critical": critical, "criteria": ids, "created_by": {"id": "tsk_writer", "kind": "agent_role"}, "acceptance_criteria": [
+                {"id": i, "given": "two whole numbers", "when": "the caller asks for the result", "then": (list(thens) + ["the result is returned"] * 9)[n]}
+                for n, i in enumerate(ids)], **over}
+
+
+def packet(project: str, *requirements: Mapping[str, Any], proposals: Sequence[Mapping] = ()) -> dict[str, Any]:
+    entries = RV.set_entries([("APPROVED", r) for r in requirements], spec_binding, lambda _d: [])
+    record = {"project_id": project, "set": entries, "set_digest": RV.set_digest(entries, None, proposals), "items": RV.quality_items([r["id"] for r in requirements]),
+              "stakeholder_map_digest": None, **({"withdrawal_proposals": list(proposals)} if proposals else {})}
+    return SR.build_packet("art_review", record, {r["id"]: r for r in requirements}, RV.review_binding(record), ask="apr_ask")
+
+
+def decision(shown: Mapping[str, Any], *, day: int = 0, key: tuple | None = None, failed: Sequence[str] = (), withdraw: Sequence[str] = (),
+             security: Mapping | None = None) -> dict[str, Any]:
+    entry, cred, _path = key or owner_key()
+    body = SR.decision_body(shown, {i: {"verdict": "FAIL" if i in failed or i.partition(":")[0] in withdraw else "PASS", "evidence": "read"} for i in shown["items"]},
+                            identity=cred.identity, role=entry["role"], key_id=cred.key_id, withdraw=withdraw, security=security,
+                            reviewed_at=(T0 + timedelta(days=day)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return SR.sign_decision(body, cred, lambda _shown: SR.confirmation_phrase(body))
+
+
+def design(project: str, obligations: Mapping[str, Sequence[str]], requirements: Mapping[str, int], *, operation: str = "add", mode: str = "LIBRARY_API",
+           cli: Mapping[str, Sequence[str]] = MappingProxyType({}), **over: Any) -> dict[str, Any]:
+    """A compilation with one interface that realises every criterion, and the given tier 2 obligations; `cli`: those that only a product session shows."""
+    c = json.loads(EXAMPLE.read_text())
+    criteria = sorted({x for cs in obligations.values() for x in cs})
+    c["project_id"] = project
+    c["interfaces"] = [dict(c["interfaces"][0], id="IF-CALC", kind=mode, realises=criteria, signature={"operation": operation})]
+    c["implementation_order"] = [{"interfaces": ["IF-CALC"], "layer": "api", "step": 1}]
+    first = c["test_obligations"][0]
+    c["test_obligations"] = [{**copy.deepcopy(first), "id": o, "interfaces": ["IF-CALC"], "criteria": list(cs), "tier": 2,
+                              "contract": {**first["contract"], "trigger": {"kind": "CALL", "ref": operation}}} for o, cs in obligations.items()]
+    if cli:
+        c["interfaces"].append(dict(c["interfaces"][0], id="IF-CLI", kind="CLI_COMMAND", realises=sorted({x for cs in cli.values() for x in cs}),
+                                    signature={"operation": "install"}))
+        c["implementation_order"][0]["interfaces"].append("IF-CLI")
+        c["test_obligations"] += [{**copy.deepcopy(first), "id": o, "interfaces": ["IF-CLI"], "criteria": list(cs), "tier": 1} for o, cs in cli.items()]
+    c["requirement_versions"] = [{"id": r, "version": v} for r, v in sorted(requirements.items())]
+    return {**c, **over}
+
+
+def show(service: Any, *requirements: Mapping[str, Any], obligations: Mapping[str, Sequence[str]] | None = None, day: int = 0, derived: Sequence[Mapping] = (),
+         key: tuple | None = None, **over: Any) -> dict[str, Any]:
+    """Show the service a signed review of `requirements` and, with `obligations`, a design for them: what the control plane's Presenter does."""
+    shown = packet(service.project, *requirements)
+    got = service.ask("approve_requirements", packet=shown, signed=decision(shown, day=day, key=key), derived=list(derived))
+    if obligations is not None:
+        got["design"] = service.ask("approve_design", compilation=design(service.project, obligations, {r["id"]: r["version"] for r in requirements}, **over))
+    return got
+
+
+def signed_retirement(project: str, handle: str, digest: str, *, key: tuple | None = None, operation: str = "retire") -> dict[str, Any]:
+    from tests.dev.owner_signing import signed_operation
+    return signed_operation({"capability": "PROTECTED_TEST", "operation": operation, "projects": [project], "decision_ref": "CR-0093", "target":
+                             {"test": handle, "digest": digest, "reason": "it asks for what the environment cannot give"}, "granted_at": "2026-12-01T00:00:00Z",
+                             "expires_at": "2026-12-01T12:00:00Z", "nonce": record_digest([handle, digest])[7:27]}, key=key)
+
+
+def keep_shown(service: Any, *requirements: Mapping[str, Any], **kw: Any) -> None:
+    """:func:`show`, and again before any use by a session that has seen nothing, as after a restart (asmh.verify.approved_records.Presenter)."""
+    def before(_name: str) -> None:
+        if service.ask("approved_now")["requirements"] is None:
+            show(service, *requirements, **kw)
+    service.before = before
+    before("")

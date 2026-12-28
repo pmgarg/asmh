@@ -19,8 +19,9 @@ from asmh.evals import test_review_packet as TRP
 from asmh.evals.run_archive import write_archive
 from asmh.verify.api import CONTROLLER, packet_test
 from asmh.verify.controller_bodies import BODY_CALLS
+from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
-from tests.dev.test_controller_service import PRJ, zone  # noqa: F401 (fixture)
+from tests.dev.test_controller_service import OBLIGATIONS, PRJ, zone  # noqa: F401 (fixture)
 from tests.dev.test_cp19_qualification_test_review import (PACKET_FILE, _gen, _qualifying_trial, _resume, _sign,  # noqa: F401
                                                            evidence, needs_grader, owner, producer, signer, store, verifier)
 
@@ -29,8 +30,8 @@ BODIES = {TVS.C1: TVS.PROT1 + f"\n{LINE}\n".encode(), TVS.C2: TVS.PROT2}
 
 
 def _admit(store):
-    return [store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body, critical=crit == TVS.C1,
-                        approved_criteria=[TVS.C1, TVS.C2], obligation={"id": oid, "criteria": [crit], "contract": {"polarity": "POSITIVE"}})
+    SA.show(store._service, SA.requirement(TVS.REQ), obligations=OBLIGATIONS)
+    return [store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body)
             for (crit, body), oid in zip(BODIES.items(), ("TO-ADD", "TO-MUL"))]
 
 

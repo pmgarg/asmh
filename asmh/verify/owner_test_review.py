@@ -6,7 +6,10 @@ PROTECTED_TEST / ``accept``, target ``{test, digest, reason}``, in the owner's i
 waits for this answer and lies in the log with its signature; ``ProtectedTestJobs.bind_reviews`` hands the signature to the store.
 
 :meth:`OwnerTestReviews.needs` lists what waits, for ``questions.json`` (``tests``) and the run's list of pending items. Nothing here is
-trusted by the service: a yes that the owner did not sign is refused there."""
+trusted by the service: a yes that the owner did not sign is refused there.
+
+PROTECTED_TEST / ``retire``, the same target, takes a test out of the suite that was set aside without a signed change of its requirement
+(DEC28-02). It lies in the log, and asmh.verify.approved_records shows it to the service."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,9 +28,14 @@ def signature_of(view: Any, project_id: str, facts: Mapping[str, Any]) -> dict |
     want, found = {"test": facts["handle"], "digest": review_digest(facts)}, []
     for p in view.projections("record:owner_operation"):
         d = thaw(p.data)
-        if d.get("project_id") == project_id and d.get("capability") == PROTECTED_TEST and {k: d["target"].get(k) for k in want} == want:
+        if d.get("project_id") == project_id and (d.get("capability"), d.get("operation")) == (PROTECTED_TEST, "accept") and {k: d["target"].get(k) for k in want} == want:
             found.append((str(d.get("at")), p.entity_id, d["envelope"]))
     return max(found, key=lambda f: f[:2])[2] if found else None
+
+
+def _command(operation: str, project_id: str, handle: str, digest: str) -> str:
+    return (f"reviewer_cli.py owner-operation --capability {PROTECTED_TEST} --operation {operation} --project {project_id} "
+            f"--target test={handle} --target digest={digest} --target reason=TEXT --ref REF --credential-file PATH --out FILE")
 
 
 @dataclass
@@ -62,6 +70,22 @@ class OwnerTestReviews:
 
     def needs(self, project_id: str) -> list[dict[str, Any]]:
         """The tests that wait for the owner's signature: where the store is the verification controller's service, which demands one."""
+        return self._questions(project_id) + self._set_aside(project_id)
+
+    def _set_aside(self, project_id: str) -> list[dict[str, Any]]:
+        from asmh.verify.test_jobs import ORDER_KEY
+        with self.engine.store.read() as u:
+            if not any(t.data.get("project_id") == project_id and t.data.get(ORDER_KEY) for t in ReadView(u).projections("task")):
+                return []                                                    # no test was ever ordered, so there may be no store
+        try:
+            store = self.store_of(project_id)
+        except PolicyDenied:                                                 # the daily job, which may not open the tests
+            return []
+        return [{"test": t["test"], "digest": t["digest"], "criterion": t["criterion"], "approval": None,
+                 "question": f"may this test leave the suite for good? {t['why']}. Criterion {t['criterion']} gets no evidence before you sign", "sign":
+                 _command("retire", project_id, t["test"], t["digest"])} for t in (getattr(store, "tests_set_aside", None) or list)()]
+
+    def _questions(self, project_id: str) -> list[dict[str, Any]]:
         with self.engine.store.read() as u:
             asks = self._asks(ReadView(u), project_id)
         if not asks:                                                         # most projects, also those that never have a store
@@ -81,9 +105,20 @@ class OwnerTestReviews:
             if signed is None and not facts["reviewed"] and facts["status"] in ("PROPOSED", "STALE"):
                 digest = review_digest(facts)
                 out.append({"test": h, "digest": digest, "criterion": facts["criterion"], "question": words, "approval": ask or None, "sign":
-                            f"reviewer_cli.py owner-operation --capability {PROTECTED_TEST} --operation accept --project {project_id} "
-                            f"--target test={h} --target digest={digest} --target reason=TEXT --ref REF --credential-file PATH --out FILE"})
+                            _command("accept", project_id, h, digest)})
         return out
+
+    def retire(self, project_id: str, target: Mapping[str, Any]) -> dict[str, Any]:
+        """The owner's signed word that a test leaves the suite: refused when nothing waits for it, or for a test that is another one now."""
+        if set(target) != {"test", "digest", "reason"} or not str(target["reason"]).strip():
+            raise ValidationError("the retirement of a protected test names test, digest and reason")
+        store = self.store_of(project_id)
+        waits = {t["test"]: t for t in (getattr(store, "tests_set_aside", None) or list)()}
+        if (t := waits.get(str(target["test"]))) is None:
+            raise ValidationError(f"no protected test {target['test']} waits to leave the suite")
+        if t["digest"] != target["digest"]:
+            raise PolicyDenied(f"protected test {t['test']} is another one now: sign the digest {t['digest']}")
+        return {"test": t["test"], "criterion": t["criterion"]}
 
     def apply(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
         """The owner's signed yes: it grants the open request about this test, if there is one. Safe to repeat after a crash."""

@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.verify import obligations as OBL
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
@@ -37,7 +38,7 @@ from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
 from asmh.verify.test_jobs import _compilation, suite_status
 
 SUITE_ID = "protected"
-BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
+BUILDER_KINDS = OBL.BUILDER_KINDS
 
 
 def default_run_result(view: Any, task: Mapping, run_id: str) -> Mapping | None:
@@ -125,18 +126,15 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
 LIVE_EXCLUDED = ("CANCELLED", "INVALIDATED")
 
 
+def live_tasks(view: Any, project_id: str) -> dict[str, dict]:
+    """The project's tasks in force: {id: {kind, acceptance_criteria_refs, depends_on}}, all that says which obligation each one verifies."""
+    return {t.entity_id: {"kind": t.data.get("kind"), **{k: list(t.data.get(k) or ()) for k in ("acceptance_criteria_refs", "depends_on")}}
+            for t in view.projections("task") if t.data.get("project_id") == project_id and t.state not in LIVE_EXCLUDED}
+
+
 def downstream_criteria(view: Any, task_id: str, project_id: str) -> set[str]:
     """Criteria realised by the live build tasks that depend, directly or transitively, on ``task_id``."""
-    tasks = {t.entity_id: thaw(t.data) for t in view.projections("task")
-             if t.data.get("project_id") == project_id and t.state not in LIVE_EXCLUDED}
-    down, frontier = set(), {task_id}
-    while frontier:
-        nxt = {tid for tid, d in tasks.items() if tid not in down and tid != task_id
-               and frontier & set(d.get("depends_on") or ())}
-        down |= nxt
-        frontier = nxt
-    return {c for tid in down if tasks[tid].get("kind") in BUILDER_KINDS
-            for c in tasks[tid].get("acceptance_criteria_refs") or ()}
+    return OBL.downstream_criteria(live_tasks(view, project_id), task_id)
 
 
 def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> list[dict]:
@@ -145,17 +143,7 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     depends on this one (it comes later in the plan) is verified there, not here, so the first task is never held to
     behaviour its successors build. When that would leave the task with no obligation at all, nothing is dropped (an
     empty set is never verifiable, INV-14): such a plan has tasks that cannot be verified on their own."""
-    criteria = tuple(task.get("acceptance_criteria_refs") or ())
-    cli_only = cli_only_criteria(compilation.get("interfaces"))
-    # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
-    cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli_only)}
-    full = [e for e in expected_obligations(compilation, criteria) if e["id"] not in cli_obs]
-    later = downstream_criteria(view, task_id, task["project_id"]) - set(criteria)
-    if not later:
-        return full
-    covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or []}
-    kept = [e for e in full if not (covers.get(e["id"], set()) & later)]
-    return kept or full
+    return OBL.expected_of({**live_tasks(view, task["project_id"]), task_id: task}, compilation, task_id)
 
 
 def regression_obligations(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> set[str]:

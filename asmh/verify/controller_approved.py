@@ -1,0 +1,334 @@
+"""What the owner approved, as the verification controller's service established it itself (external review of 2026-12-28, DEC28-02; CR-0093): the
+requirements in force and their criteria, the design, and which protected tests are mandatory. The control plane shows the signed records; it decides nothing.
+
+* :func:`approve_requirements`: the packet of a requirement review with the person's signed decision (asmh/req/signed_review.py). The signature covers
+  the content of every requirement of the set, so versions, criteria, withdrawals and what was superseded all come from it. It must be one of an
+  ACTIVE key of the deployment's reviewers, for this project, with a PASS on every item, and no older than the one that the project's ledger names.
+  A decision that withdraws requirements needs the owner's key and no PASS. A requirement that the design derives from an approved one is taken
+  when the four checks of its scope (asmh/req/derivation_scope.py) hold here; it adds tests and takes none away.
+* :func:`approve_design`: no person signs a design of an evaluation project. The owner signed the evaluation protocol with the operator's rule, and this
+  service applies that rule itself (asmh.evals.api.design_checks), against the criteria above. Without a signed scope there is no rule and no design.
+* :func:`retire_test`: the owner's signed operation PROTECTED_TEST ``retire``, the only way by which a test leaves the suite while its criterion stands.
+  A test that failed on several candidates, or that a later design cannot start, does not run any more, but it stays mandatory until then.
+* :func:`mandatory`: what a run must show. For the whole product every obligation of the design; for a build task those of its criteria, by the same rule
+  as the control plane (asmh.verify.obligations.expected_of). An obligation may be left to a later task only when such a task verifies it.
+
+How the build is cut into tasks is signed by nobody. It cannot make anything smaller: every obligation of the design must belong to a task, or no task gets
+evidence, and the whole product gets none while one is missing."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, Callable, Mapping, Sequence
+
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError, named_in, record_digest, thaw
+from asmh.verify.capabilities import criterion_text_entry
+from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_obligation, expected_obligations, expected_of
+from asmh.verify.protected_store import CONTROLLER
+
+APPROVED, WITHDRAWN, DESIGN, RETIRED = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED"
+SYSTEM = "SYSTEM"
+NOTHING = ("no signed requirement review of this project was shown to the verification controller's service in this session: the owner's or independent "
+           "verifier's signed decision (tools/reviewer_cli.py requirement-review) says what is approved")
+NO_DESIGN = "no design of this project that keeps the owner-approved rule was shown to the verification controller's service in this session"
+
+
+@dataclass
+class Approved:
+    """What is approved in this project. `requirements`: id -> the content that was signed (asmh.req.records.spec_content); `design`: the compilation."""
+    requirements: dict[str, dict[str, Any]]
+    decision: str                                                    # digest of the signed decision, without its key
+    security: dict[str, Any] = field(default_factory=dict)          # the person's answers, by requirement
+    design: dict[str, Any] | None = None
+    derived: tuple[str, ...] = ()                                    # those of `requirements` that are derived from a signed one
+
+    @property
+    def versions(self) -> dict[str, int]:
+        return {r: int(d["version"]) for r, d in self.requirements.items()}
+
+    @property
+    def texts(self) -> dict[str, dict[str, Any]]:
+        """As asmh.verify.product_loop.criteria_texts gives them."""
+        return {c["id"]: criterion_text_entry(c, r, d["version"], d) for r, d in self.requirements.items() for c in d.get("acceptance_criteria") or ()}
+
+    @property
+    def criteria(self) -> list[str]:
+        return sorted({c for d in self.requirements.values() for c in d.get("criteria") or ()})
+
+    @property
+    def mandatory(self) -> list[str]:
+        return sorted(r for r, d in self.requirements.items() if d.get("priority") == "MANDATORY")
+
+    @property
+    def mandatory_criteria(self) -> list[str]:
+        return sorted({c for r in self.mandatory for c in self.requirements[r].get("criteria") or ()})
+
+    @property
+    def digest(self) -> str:
+        """As asmh.verify.threat_model.requirements_digest computes it for the set in force."""
+        from asmh.req.api import spec_binding
+        return record_digest(sorted(({"id": r, "version": d["version"], "binding": spec_binding(d)} for r, d in self.requirements.items()), key=lambda x: x["id"]))
+
+    def obligation(self, oid: Any) -> dict[str, Any]:
+        found = next((o for o in (self.design or {}).get("test_obligations") or () if o["id"] == oid), None)
+        if found is None:
+            raise PolicyDenied(NO_DESIGN if self.design is None else f"{str(oid)[:80]} is no obligation of the approved design")
+        return found
+
+
+def approved(session: Any, *, design: bool = False) -> Approved:
+    """What is approved now, read anew at each call; refused while nothing was shown. `design`: a design too."""
+    got = session.approved
+    if got is None:
+        raise PolicyDenied(NOTHING)
+    if design and got.design is None:
+        raise PolicyDenied(NO_DESIGN)
+    return got
+
+
+def approved_now(session: Any) -> dict[str, Any]:
+    """What this session has been shown, by digest, so that the control plane shows only what is missing."""
+    got, lines = session.approved, session.service.entries(session.project)
+    return {"requirements": got and got.decision, "derived": [] if got is None else list(got.derived), "design": got and got.design and
+            record_digest(got.design), "withdrawals": [e["decision"] for e in lines if e["kind"] == WITHDRAWN],
+            "retired": [e["test"] for e in lines if e["kind"] == RETIRED]}
+
+
+# ------------------------------------------------------------------------------------------------------ requirements
+def decision_digest(body: Mapping[str, Any]) -> str:
+    """The decision without its key and time: a decision that the same person signed again (a revoked key) is the same one."""
+    return record_digest({**{k: v for k, v in body.items() if k not in ("reviewed_at", "ask")}, "reviewer": body["reviewer"]["identity"]})
+
+
+def approve_requirements(session: Any, *, packet: Mapping[str, Any], signed: Mapping[str, Any], derived: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """Take the signed decision about a set of requirements as what is approved now; what it changed for the tests."""
+    from asmh.req import api as RQ
+    from asmh.verify.controller_reviews import trust
+    if not isinstance(packet, Mapping) or packet.get("format") != RQ.REVIEW_PACKET_FORMAT:
+        raise ValidationError("a set of requirements comes as the packet that its reviewer was shown")
+    p = thaw(dict(packet))
+    if bad := RQ.review_packet_problems(p):
+        raise PolicyDenied(f"the packet does not show what was signed: {'; '.join(bad[:3])}")
+    shown = {str(r["id"]): r for r in p["requirements"]}
+    items = RQ.quality_items(sorted(shown))
+    body = RQ.verify_review_decision(
+        signed, trust(session.service), project_id=session.project, review_id=p["review_id"], set_digest=p["set_digest"], items=items,
+        binding=RQ.review_binding({"project_id": session.project, "set_digest": p["set_digest"], "items": p["items"]}),
+        ask=(signed.get("body") or {}).get("ask"), proposals=p.get("withdrawal_proposals"))
+    if sorted(p["items"]) != sorted(items) or len(shown) != len(p["requirements"]) or not shown:
+        raise PolicyDenied("the signed review does not list every item of its set")
+    session.scope_lock.acquire()
+    try:
+        return _taken(session, body, shown, derived)
+    finally:
+        session.scope_lock.release()
+
+
+def _taken(session: Any, body: Mapping[str, Any], shown: dict[str, dict], derived: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    from asmh.req import api as RQ
+    from asmh.verify.controller_reviews import time_of as _time
+    service, decision, who = session.service, decision_digest(body), body["reviewer"]["identity"]
+    lines = service.entries(session.project)
+    gone = set(body.get("withdraw") or ())
+    if gone and not any(e["kind"] == WITHDRAWN and e["decision"] == decision for e in lines):
+        service.ledger(session.project, {"kind": WITHDRAWN, "session": session.id, "decision": decision, "requirements": sorted(gone), "person": who,
+                                         "reviewed_at": body["reviewed_at"]})
+    withdrawn = gone | {r for e in lines if e["kind"] == WITHDRAWN for r in e["requirements"]}
+    defects = RQ.verdict_problems(body["items"], body["verdicts"]) or RQ.verdict_defects(body["items"], body["verdicts"])
+    if defects:                                                      # it approves nothing; what it withdraws is withdrawn
+        if not gone:
+            raise PolicyDenied("the signed requirement review found defects, so it approves nothing")
+        if session.approved is not None:
+            session.approved.requirements = {r: d for r, d in session.approved.requirements.items() if r not in withdrawn}
+        return {"decision": decision, "retired": _follow(session, withdrawn, {})}
+    before = [e for e in lines if e["kind"] == APPROVED]
+    known = before[-1] if before else None
+    if known is not None and known["decision"] != decision and _time(body["reviewed_at"]) <= _time(known["reviewed_at"]):
+        raise PolicyDenied(f"this requirement review of {body['reviewed_at']} is older than the one in force, of {known['reviewed_at']}: it was superseded")
+    bound = {r: b for e in before for r, (_v, b) in e["requirements"].items()}                    # what was approved before by somebody
+    wrote = sorted(r for r, d in shown.items() if named_in(who, d.get("authors") or ()) and bound.get(r) != d["spec_binding"])
+    if wrote:
+        raise PolicyDenied(f"{who} wrote {wrote[:5]}, so the review is not an independent one")
+    superseded = {str(d["supersedes"]) for d in shown.values() if d.get("supersedes")} | {r for e in before for r in e["superseded"]}
+    lost = sorted(set(bound) - set(shown) - superseded - withdrawn)
+    if lost:
+        raise PolicyDenied(f"the requirements {lost[:5]} were approved before, and nobody signed that they are superseded or withdrawn")
+    force = {r: {k: v for k, v in RQ.spec_content(d).items()} for r, d in shown.items() if r not in withdrawn | superseded}
+    for r, d in force.items():
+        was = next((e["requirements"][r] for e in reversed(before) if r in e["requirements"]), None)
+        if was is not None and (int(d["version"]) < was[0] or int(d["version"]) == was[0] and shown[r]["spec_binding"] != was[1]):
+            raise PolicyDenied(f"requirement {r} was approved at version {was[0]} with another content")
+    kids = _derived(force, derived, before)
+    mine = Approved({**force, **kids}, decision, thaw(dict(body.get("security") or {})), derived=tuple(sorted(kids)))
+    if session.approved is not None and session.approved.decision == decision:
+        mine.design = session.approved.design
+    elif session.approved is not None and session.approved.design is not None and not _design_problems(session, session.approved.design, mine):
+        mine.design = session.approved.design
+    ended = {k for e in before for k in e["derived"]} - set(kids)                               # their parent is no longer in force
+    retired = _follow(session, withdrawn | superseded | ended, mine.versions)
+    derived_now = {r: [int(d["version"]), RQ.spec_binding(d), d["derived_from"]["parent"]] for r, d in kids.items()}
+    if known is None or known["decision"] != decision or known["derived"] != derived_now:
+        service.ledger(session.project, {"kind": APPROVED, "session": session.id, "decision": decision, "person": who, "reviewed_at": body["reviewed_at"],
+                                         "requirements": {r: [int(d["version"]), shown[r]["spec_binding"]] for r, d in force.items()},
+                                         "derived": derived_now, "superseded": sorted(superseded), "retired": retired})
+    session.approved = mine
+    return {"decision": decision, "retired": retired}
+
+
+def _derived(force: Mapping[str, Mapping], derived: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]]) -> dict[str, dict]:
+    """The derived requirements that stay within the approved one they come from, by this service's own check. One that adds something is in the
+    signed set or nowhere. One that was taken before stays as it was for as long as its parent does: nobody signs for another one."""
+    from asmh.req import api as RQ
+    out: dict[str, dict] = {}
+    for d in derived:
+        d = RQ.spec_content(d)
+        ref = (d.get("derived_from") or {}).get("parent") or {}
+        parent = force.get(str(ref.get("id")))
+        if parent is None or ref.get("version") != parent["version"] or d.get("id") in force:
+            continue
+        if RQ.derivation_scope.check_record(d, parent)["passed"] and all(str(c).startswith(f"{d['id']}.") for c in d.get("criteria") or ()):
+            out[str(d["id"])] = d
+    for r, (_version, binding, parent) in {r: x for e in before for r, x in e["derived"].items()}.items():
+        stands = r not in force and parent["id"] in force and force[parent["id"]]["version"] == parent["version"]
+        if stands and (r not in out or RQ.spec_binding(out[r]) != binding):
+            raise PolicyDenied(f"the derived requirement {r} was approved with another content, and nobody signed a change of it")
+    return out
+
+
+def _follow(session: Any, gone: set[str], versions: Mapping[str, int]) -> list[str]:
+    """The tests that the signed decision takes out of the suite, or makes wait for their review again."""
+    out = []
+    for r in sorted(gone):
+        out += session.store.requirement_superseded(CONTROLLER, r)
+    for r, v in sorted(versions.items()):
+        if session.store.current_requirement_version(r, 0) != v:
+            out += session.store.requirement_changed(CONTROLLER, r, v)
+    return sorted(set(out))
+
+
+# ------------------------------------------------------------------------------------------------------ the design
+def _design_problems(session: Any, compilation: Mapping[str, Any], what: Approved) -> list[str]:
+    from asmh.evals.api import design_checks
+    out = [] if compilation.get("project_id") == session.project else ["it is the design of another project"]
+    of = {str(r.get("id")): r.get("version") for r in compilation.get("requirement_versions") or () if isinstance(r, Mapping)}
+    if other := sorted(r for r, v in of.items() if what.versions.get(r) != v):
+        out.append(f"it was compiled against another version of {other[:5]} than the approved one")
+    return out + [f"{k}: {v}" for k, v in design_checks(SimpleNamespace(data={"content": thaw(dict(compilation))}), what.criteria).items() if v]
+
+
+def approve_design(session: Any, *, compilation: Mapping[str, Any]) -> dict[str, Any]:
+    """Take a design that keeps the operator's rule against the approved criteria; the tests that it cannot start."""
+    with session.scope_lock:
+        mine = approved(session)
+        if session.scope is None:
+            raise PolicyDenied("a design is accepted by the evaluation operator's rule, under an owner's signed protocol only")
+        if problems := _design_problems(session, compilation, mine):
+            raise PolicyDenied("the design does not keep the operator's rule: " + "; ".join(problems)[:1500], issues=problems)
+        design = thaw(dict(compilation))
+        digest = record_digest(design)
+        aside = session.store.design_replaced(CONTROLLER, design["test_obligations"], design.get("configuration"))
+        last = next((e for e in reversed(session.service.entries(session.project)) if e["kind"] == DESIGN), None)
+        if last is None or last["design"] != digest:
+            session.service.ledger(session.project, {"kind": DESIGN, "session": session.id, "design": digest, "rule": session.scope["protocol_digest"],
+                                                     "requirements": mine.decision, "set_aside": aside,
+                                                     "obligations": {o["id"]: sorted(o.get("criteria") or ()) for o in design["test_obligations"]}})
+        mine.design = design
+        return {"design": digest, "set_aside": aside}
+
+
+def retire_test(session: Any, *, signed: Mapping[str, Any]) -> str:
+    """The owner takes one protected test out of the suite."""
+    from asmh.verify.controller_reviews import retirement
+    with session.scope_lock:
+        yes = retirement(session, signed)
+        if not any(e["kind"] == RETIRED and e["signature"] == yes["signature"] for e in session.service.entries(session.project)):
+            session.store.owner_retired(CONTROLLER, yes["test"], yes["person"])
+            session.service.ledger(session.project, {"kind": RETIRED, "session": session.id, **yes})
+        return yes["test"]
+
+
+def tests_set_aside(session: Any) -> list[dict[str, Any]]:
+    """The tests that only the owner takes out of the suite, with what they sign: set aside after failures or by a design, or of an obligation that
+    the design in force has no more although their criterion stands."""
+    from asmh.verify.controller_reviews import review_digest
+    what, out = session.approved, []
+    if what is None or what.design is None:
+        return []
+    known = {o["id"] for o in what.design["test_obligations"]}
+    for o, tests in session.store.suite_parts(CONTROLLER, purpose="tests that wait for the owner").items():
+        for h, t in tests.items():
+            if t["criterion"] in what.criteria and (t["state"] == "DISPUTED" or t["state"] == "USABLE" and o not in known):
+                facts = session.store.review_facts(CONTROLLER, h, purpose="tests that wait for the owner")
+                out.append({"test": h, "obligation": o, "criterion": t["criterion"], "digest": review_digest(facts),
+                            "why": "it failed on several candidates, or the design in force cannot start it" if t["state"] == "DISPUTED" else
+                            "the design in force has its obligation no more"})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------ what a run must show
+@dataclass(frozen=True)
+class Mandatory:
+    obligations: Mapping[str, tuple[str, ...]]                       # obligation -> its approved criteria that a protected test shows
+    left: Mapping[str, tuple[str, ...]]                              # obligation of the task's criteria -> the tasks that verify it
+    known: frozenset[str]                                            # every obligation of the design
+
+
+def served(what: Approved, oid: str) -> tuple[str, ...]:
+    cli, known = cli_only_criteria(what.design.get("interfaces")), set(what.criteria)
+    return tuple(c for c in what.obligation(oid).get("criteria") or () if c in known and c not in cli)
+
+
+def mandatory(session: Any, plan: Any, tasks: Mapping[str, Mapping[str, Any]] | None) -> Mandatory:
+    """The obligations that a run under `plan` must show. `tasks`: id -> {kind, acceptance_criteria_refs, depends_on} of the build tasks in force."""
+    what = approved(session, design=True)
+    cli = cli_only_criteria(what.design.get("interfaces"))
+    whole = [e["id"] for e in expected_obligations(what.design, [c for c in what.criteria if c not in cli])
+             if not cli_only_obligation(what.obligation(e["id"]), cli)]
+    known = frozenset(o["id"] for o in what.design["test_obligations"])
+    if plan.task_kind == SYSTEM:
+        return Mandatory({o: served(what, o) for o in whole}, {}, known)
+    if not isinstance(tasks, Mapping) or plan.task_id not in tasks:
+        raise PolicyDenied(f"task {str(plan.task_id)[:80]} is none of the build tasks that were shown")
+    by: dict[str, list[str]] = {}
+    for t in sorted(t for t, d in tasks.items() if d.get("kind") in BUILDER_KINDS):
+        for e in expected_of(tasks, what.design, t):
+            by.setdefault(e["id"], []).append(t)
+    nobody = sorted(set(whole) - set(by))
+    if nobody:
+        raise PolicyDenied(f"no build task verifies the mandatory obligations {nobody[:10]}")
+    for e in session.service.entries(session.project):                # a scope that evidence was signed for does not change afterwards
+        t, refs = e.get("task"), e.get("criteria")
+        if e["kind"] == "PUBLISHED" and t in tasks and refs != sorted(tasks[t].get("acceptance_criteria_refs") or ()):
+            raise PolicyDenied(f"evidence of task {t} was signed for the criteria {refs}, and it is shown with others now")
+    mine = [o for o in by if plan.task_id in by[o]]
+    refs = set(tasks[plan.task_id].get("acceptance_criteria_refs") or ())
+    left = {o: tuple(by[o]) for o in whole if o not in mine and refs & set(what.obligation(o).get("criteria") or ())}
+    return Mandatory({o: served(what, o) for o in mine}, left, known)
+
+
+def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapping[str, Mapping[str, Mapping]], in_force: Sequence[str]) -> list[str]:
+    """Why no PASS of this run is signed: each mandatory obligation, each of its criteria and each test that no owner took away must be in it.
+    `ran`: obligation -> {test: criterion} that ran; `parts`: the store's own suite_parts; `in_force`: the approved criteria."""
+    out = []
+    for o, criteria in sorted(what.obligations.items()):
+        have = set(ran.get(o, {}).values())
+        if not have:
+            out.append(f"obligation {o} was left out")
+        else:
+            out += [f"no test of obligation {o} ran for criterion {c}" for c in criteria if c not in {x for r in ran.values() for x in r.values()}]
+    asked = {c for cs in what.obligations.values() for c in cs}
+    for o, tests in sorted(parts.items()):
+        for h, t in sorted(tests.items()):
+            if t["criterion"] not in in_force or o not in what.obligations and (o in what.known or t["criterion"] not in asked):
+                continue                                             # of a criterion that ended, or another task's
+            if t["state"] == "USABLE" and h not in ran.get(o, {}):
+                out.append(f"test {h} of obligation {o} did not run")
+            elif t["state"] == "DISPUTED":
+                out.append(f"OWNER: test {h} of obligation {o} was set aside, and no owner signed that it leaves the suite (\"tests\" in questions.json "
+                           "has the command)")
+    return out
+
+
+CALLS: dict[str, Callable[..., Any]] = {f.__name__: f for f in (approved_now, approve_requirements, approve_design, retire_test, tests_set_aside)}
+
+__all__ = ["Approved", "CALLS", "Mandatory", "approved", "approved_now", "approve_design", "approve_requirements", "decision_digest", "mandatory", "omissions", "retire_test", "tests_set_aside"]

@@ -16,18 +16,22 @@ import pytest
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, Unavailable, ValidationError, new_id, record_digest
 from asmh.evals.protocol import project_of
+from asmh.req.records import spec_binding
 from asmh.security import zones
 from asmh.verify import wire
 from asmh.verify.api import CONTROLLER, RemotePublisher, RemoteVerifier
 from asmh.verify.controller_service import FORMS, start_command_problem
 from asmh.verify.service import ExecutorUnavailable
 from tests.dev import protected_composition as PC
+from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.policy_fixtures import ensure_tools
 
 PRJ, OPS = project_of(Z.RESERVATION), new_id("prj")
 BUNDLE = Z.BUNDLE
+OBLIGATIONS = {"TO-ADD": [TVS.C1], "TO-MUL": [TVS.C2]}
+TASKS = {TVS.plan().task_id: {"kind": "IMPLEMENTATION", "acceptance_criteria_refs": [TVS.C1, TVS.C2], "depends_on": []}}
 NOW = "2026-12-27T00:00:00.000Z"
 
 
@@ -85,14 +89,14 @@ def test_only_named_records_cross():
 
 @pytest.fixture
 def verified(zone, tmp_path):
-    """The two protected tests of test_verify_service admitted, and the same candidate verified by the service."""
+    """What a person approved, the two protected tests of test_verify_service admitted, and the same candidate verified by the service."""
     store = zone.service.store()
+    SA.keep_shown(zone.service, SA.requirement(TVS.REQ), obligations=OBLIGATIONS)
     for crit, body, oid in ((TVS.C1, TVS.PROT1, "TO-ADD"), (TVS.C2, TVS.PROT2, "TO-MUL")):
-        store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body, critical=False, approved_criteria=[TVS.C1, TVS.C2],
-                    obligation={"id": oid, "criteria": [crit], "contract": {"polarity": "POSITIVE"}})
+        store.admit(CONTROLLER, {**TVS.ptest(crit, body, oid), "project_id": PRJ}, body)
     from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
     pinned = environment_identity(zone.service.executor, DEFAULT_LOCKFILE, lambda: verification_config("0.1.0"))
-    verifier = RemoteVerifier(zone.service, store, lambda: pinned)
+    verifier = RemoteVerifier(zone.service, store, lambda: pinned, tasks_of=lambda _project: TASKS)
 
     def verify(calc=TVS.GOOD, name="a", **kw):
         repo, sha = TVS.make_repo(tmp_path / name, calc)
@@ -155,7 +159,7 @@ def test_evidence_is_signed_for_what_ran(zone, verified, change, why):
         change = {"suite": {**change["suite"], "digest": verified.suite["digest"]}}
     with pytest.raises(PolicyDenied, match=why):
         _publish(verified, run, **change)
-    verified.store.requirement_changed(CONTROLLER, TVS.REQ, 2)
+    SA.show(zone.service, SA.requirement(TVS.REQ, version=2), obligations=OBLIGATIONS, day=1)
     with pytest.raises(PolicyDenied, match="is at version 2"):
         _publish(verified, run)
     from dataclasses import replace
@@ -170,7 +174,7 @@ def test_evidence_names_the_version_its_tests_were_made_for(zone, verified):
     run = verified.verify()
     with pytest.raises(PolicyDenied, match="are of its version 1, not 7"):
         _publish(verified, run, requirement_versions={TVS.REQ: 7})
-    verified.store.requirement_changed(CONTROLLER, TVS.REQ, 2)               # announced, and no test reviewed again for it
+    SA.show(zone.service, SA.requirement(TVS.REQ, version=2), obligations=OBLIGATIONS, day=1)      # approved, and no test reviewed again for it
     with pytest.raises(PolicyDenied, match="are of its version 1, not 2"):
         _publish(verified, run, requirement_versions={TVS.REQ: 2})
     assert zone.cz.report()["signatures"]["by_signer"] == 0
@@ -263,6 +267,8 @@ def test_another_environment_and_a_repository_nobody_can_read(verified, tmp_path
 
 # ---------------------------------------------------------------------------------------------- whole-product sessions (controller_product.py)
 CRIT = f"{TVS.REQ}.AC9"
+APPROVED = SA.requirement(TVS.REQ, (1, 2, 9))
+APPROVED_DIGEST = record_digest([{"id": TVS.REQ, "version": 1, "binding": spec_binding(APPROVED)}])       # as threat_model.requirements_digest
 JOURNEY = {"id": "install", "criteria": [CRIT], "mandatory": True,
            "steps": [{"do": "cli", "command": "put"}, {"do": "expect_stored", "file": {"path": "server.py", "contains": "PORT"}}]}
 MANIFEST = {"interfaces": {"cli": [{"name": "put", "argv": ["sh", "install.sh"]}]}, "journeys": [JOURNEY], "checks": []}
@@ -283,11 +289,12 @@ def product(zone, tmp_path, monkeypatch):
         return {"journeys": [{"id": j["id"], "verdict": said.journey} for j in manifest["journeys"]]}, {"verdict": said.verdict, "reasons": []}, {}, None, []
     monkeypatch.setattr(P, "run_product", ran)
     monkeypatch.setattr(P, "docker_image_id", lambda tag: said.image)
+    SA.keep_shown(zone.service, APPROVED, obligations=OBLIGATIONS, cli={"TO-CLI": [CRIT]})
     kept = EvidenceStore(tmp_path / "evidence.sqlite", zone.sz.verifier, project_id=PRJ)
     repo, alone = TVS.make_repo(tmp_path / "r", TVS.GOOD)
     (repo / "calc/__init__.py").write_text(TVS.GOOD + "\n")
     merge = _commit(repo)
-    record = {"project_id": PRJ, "requirements_digest": "sha256:r", "manifest": MANIFEST}
+    record = {"project_id": PRJ, "requirements_digest": APPROVED_DIGEST, "manifest": MANIFEST}
     w = SimpleNamespace(said=said, remote=RemoteProduct(zone.service), repo=repo, alone=alone, merge=merge, record=record, signed=None, kept=kept,
                         publisher=RemotePublisher(zone.service, kept, PRJ, lambda: NOW, BUNDLE, "0.1.0", repo=repo))
 
@@ -300,7 +307,7 @@ def product(zone, tmp_path, monkeypatch):
         env = zone.service.ask("product_environment", browser=False)
         return w.publisher.publish_journey(**{
             "requirement": {"id": TVS.REQ, "version": 1, "criterion_id": CRIT}, "candidate": candidate, "candidate_digest": facts[candidate]["digest"],
-            "suite": {"suite_id": "asmh-product-validation", "digest": digest(w.record)}, "environment_digest": env_digest(env), "obligation_id": "TO-1",
+            "suite": {"suite_id": "asmh-product-validation", "digest": digest(w.record)}, "environment_digest": env_digest(env), "obligation_id": "TO-CLI",
             "logs_digest": "sha256:mine", "details": "what I would like it to say", "attempt_id": new_id("art"), "merged": facts[merged]["tree"],
             "manifest": RegisteredManifest("m", w.record, digest(w.record), "ACTIVE", w.signed), **kw})
     w.run, w.publish = run, publish
@@ -379,7 +386,7 @@ def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
         product.run(product.alone)
 
     def sign(manifest=MANIFEST, key=None, **packet):
-        body = project_attestation_body(manifest, {"project_id": PRJ, "requirements_digest": "sha256:r", **packet}, qa_identity=IF.QA_HUMAN["id"],
+        body = project_attestation_body(manifest, {"project_id": PRJ, "requirements_digest": APPROVED_DIGEST, **packet}, qa_identity=IF.QA_HUMAN["id"],
                                         key_id=QA.register().entries[0]["key_id"], attested_at="2026-12-27T00:00:00Z", use="DEVELOPMENT")
         return sign_attestation(body, key or IF._qa_key()[0])
     for bad, why in ((sign(project_id=OPS), "another project"), (sign(requirements_digest="sha256:x"), "another set of requirements"),
@@ -415,7 +422,7 @@ def qa(zone, tmp_path):
     f = QA.write_zip(tmp_path / "suite.zip")
     A.give(f, entry)
     suite = Q.load_suite(f)
-    packet = {"format": "asmh-qa-packet/1", "project_id": PRJ, "requirements_digest": "sha256:r", "criteria": {
+    packet = {"format": "asmh-qa-packet/1", "project_id": PRJ, "requirements_digest": APPROVED_DIGEST, "criteria": {
         c: {"given": "g", "when": "w", "then": "t"} for c in (TVS.C1, TVS.C2)}, "mandatory_criteria": [TVS.C1, TVS.C2], "cli_only_criteria": [],
         "prohibitions": {}, "design_state": "STATELESS", "interfaces": []}
 

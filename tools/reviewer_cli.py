@@ -166,6 +166,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target test=HANDLE --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         your yes to one protected test, or to the questions open about it; the verification controller counts a person's yes in this
         form only (values and the whole command: "tests" in questions.json; read the test where the question says it lies)
+        --operation retire, the same targets: the test leaves the suite for good (only for one that "tests" lists for it)
   reviewer_cli.py owner-operation --capability QA_REPLACEMENT --operation approve --project prj_...
         --target signed=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a signed QA manifest that changes or drops an earlier check waits for a person who did not write it (value: the run's list of

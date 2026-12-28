@@ -132,6 +132,31 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
     return [out[k] for k in sorted(out)]
 
 
+BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+def downstream_criteria(tasks: Mapping[str, Mapping], task_id: str) -> set[str]:
+    """Criteria realised by the build tasks of ``tasks`` that depend, directly or transitively, on ``task_id``."""
+    down, frontier = set(), {task_id}
+    while frontier:
+        frontier = {t for t, d in tasks.items() if t not in down and t != task_id and frontier & set(d.get("depends_on") or ())}
+        down |= frontier
+    return {c for t in down if tasks[t].get("kind") in BUILDER_KINDS for c in tasks[t].get("acceptance_criteria_refs") or ()}
+
+
+def expected_of(tasks: Mapping[str, Mapping], compilation: Mapping, task_id: str) -> list[dict]:
+    """The obligations that the build task ``task_id`` of ``tasks`` (the project's tasks in force) must verify. The rule
+    is asmh.verify.build_jobs.task_expected's; the verification controller's service applies it too (asmh/verify/controller_approved.py)."""
+    task = tasks[task_id]
+    criteria = tuple(task.get("acceptance_criteria_refs") or ())
+    cli_only = cli_only_criteria(compilation.get("interfaces"))
+    # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
+    covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or [] if not cli_only_obligation(o, cli_only)}
+    full = [e for e in expected_obligations(compilation, criteria) if e["id"] in covers]
+    later = downstream_criteria(tasks, task_id) - set(criteria)
+    return [e for e in full if not covers[e["id"]] & later] or full
+
+
 @dataclass(frozen=True)
 class ObligationDerivation:
     missing: tuple[str, ...]

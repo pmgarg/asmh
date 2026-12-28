@@ -22,14 +22,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ReadView, ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              RemoteProduct, RemotePublisher, RemoteVerifier, SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
-from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -85,6 +85,11 @@ def _need(**ports: Any) -> None:
     missing = sorted(k for k, v in ports.items() if v is None)
     if missing:
         raise ValidationError(f"verification plane: ports {missing} are required (fail closed)")
+
+
+def _tasks_in_force(cp: Any, project_id: str) -> dict[str, dict]:
+    with cp.store.read() as u:
+        return live_tasks(ReadView(u), project_id)
 
 
 def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdir: Path, evidence_producer: Any,
@@ -163,7 +168,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     verifier = VerifierService(executor, store, work / "verify",
                                **({"dependencies": dependencies} if dependencies is not None else {}),
                                semantic_review=semantic, identity_of=env.verification_identity) if service is None else \
-        RemoteVerifier(service, store, env.verification_identity, semantic)
+        RemoteVerifier(service, store, env.verification_identity, semantic, tasks_of=lambda pid: _tasks_in_force(cp, pid))
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine
     in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None

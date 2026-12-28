@@ -573,16 +573,21 @@ class EvaluationOperator:
         cur = current_design_record(view, pid)
         if cur is None or cur.entity_id != sid:
             return {"subject_record_current": "the design record under review is not the project's current one"}
-        comp, why = compilation_of(cur)
-        out = {"subject_record_current": "", "design_compilation_k5_valid": why}
-        if comp is None:
-            return out
-        crit = approved_criteria(view, pid)
-        cov = derive_coverage(comp, crit) if crit else {"verdict": "NO_CRITERIA"}
-        out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
-            "no APPROVED criteria" if not crit else
-            "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+        return {"subject_record_current": "", **design_checks(cur, approved_criteria(view, pid))}
+
+
+def design_checks(record: Any, criteria: Sequence[str]) -> dict[str, str]:
+    """The checks of the rule on a design record (`record.data["content"]`: its compilation) against the approved criteria: the operator makes
+    them, and the verification controller's service again, against the criteria that a person signed, before it takes a design (DEC28-02)."""
+    comp, why = compilation_of(record)
+    out = {"design_compilation_k5_valid": why}
+    if comp is None:
         return out
+    cov = derive_coverage(comp, criteria) if criteria else {"verdict": "NO_CRITERIA"}
+    out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
+        "no APPROVED criteria" if not criteria else
+        "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
+    return out
 
 
 def store_rule_checks(facts: Mapping[str, Any]) -> dict[str, str]:
