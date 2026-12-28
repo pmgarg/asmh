@@ -3589,7 +3589,7 @@ class ControlPlane:
         task is leased on (record:start_tree; CR-0030: naming the verified integration baseline it was checked out
         from) and the restore target of a held start-tree regression once the owner reopened it (tag_start; the lease
         waits for it)."""
-        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
+        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng, first=self.nversion.step if self.nversion is not None else None,
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree,
                          max_live=self.max_live_runs, call_reservation=self.call_reservation_for,
                          hold=self.uncertain_charges,
@@ -4387,6 +4387,12 @@ class ControlPlane:
         with self.store.read() as u:
             p = u.projections.get(a.get("machine", ""), a.get("entity_id", ""))
         pid = None if p is None else p.data.get("project_id")
+        if a.get("machine") == "release" and p is not None:                # K2 L02: the gates of a release are the release path's
+            if pid not in self.release_paths:
+                raise Unavailable(f"no release path composed for project {pid}")
+            if p.state == "PRE_STAGING_CHECKS":                            # a later state: its own step has evaluated them since
+                self.release_paths[pid].pipeline.evaluate_gates(p.entity_id)
+            return
         svc = self._gates.get(pid)
         if svc is None:
             raise Unavailable(f"no gate service composed for project {pid}")
@@ -4518,8 +4524,6 @@ class ControlPlane:
             self.late.register_jobs(jobs, project_id, HEARTBEAT)
         if self.engine.enabled_phase >= 4 and not operations:
             jobs.register("release_path", HEARTBEAT, lambda: len(self.release_paths[project_id].work()) if project_id in self.release_paths else 0)
-            if self.nversion is not None:
-                jobs.register("nversion", HEARTBEAT, lambda: len(self.nversion.step(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         if not operations:
             phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
