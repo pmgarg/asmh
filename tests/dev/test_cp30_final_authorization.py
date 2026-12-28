@@ -33,6 +33,7 @@ whose stores the same probes cover in test_cp28_profile_fail_closed and test_cp2
 """
 from __future__ import annotations
 
+import functools
 import threading
 import time
 
@@ -40,6 +41,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, new_id
 from asmh.policy.api import settled_decision_id
+from asmh.policy.engine import DEADLINE_REASONS, RELEASE_SCOPE
 from tests.dev.test_arm_sessions_composed import open_a, plane, req  # noqa: F401  (fixture: the composed arms)
 from tests.dev.test_cp26_pol08_suspension import ALLOWED
 from tests.dev.test_cp28_profile_fail_closed import NEGATIVE_CASES, _use_profile
@@ -126,6 +128,7 @@ class _Outcomes(list):
     def __init__(self):
         super().__init__()
         self.causes = []
+        self.ended = []                            # when each settlement had its outcome (the release's own clock)
 
 
 def _spy_settle(pol, monkeypatch, before=None):
@@ -145,6 +148,8 @@ def _spy_settle(pol, monkeypatch, before=None):
         except Exception as e:
             out.append({"raised": getattr(e, "extensions", {}).get("reason") or type(e).__name__})
             raise
+        finally:
+            out.ended.append(time.time())
         out.append(dict(d))
         return d
     monkeypatch.setattr(pol, "settle", spy)
@@ -157,6 +162,37 @@ def _fallback_returned_the_logged_allow(settled, did, case):
     if case == "stop-admission":
         return bool(settled) and settled[0] == {"raised": REQUEST_REFUSED}
     return bool(settled) and settled[0].get("decision") == "ALLOW" and settled[0].get("decision_id") == did
+
+
+class _TooLate(Exception):
+    """The host was slower than the first delivery's answer window: its ALLOW was too old for `settle`."""
+
+
+def _settled_in_its_window(w, did, settled, r):
+    """The fallback can only return the logged ALLOW inside the first delivery's answer window (its release's persisted bound, 270 ms).
+    A host that needs longer for the revocation gets the outcome of an ALLOW that is too old, a refusal or later the engine's own DENY
+    for the deadline: as safe, but another path than the one under test, so the test is set up again (`_again_when_too_late`). The same
+    outcomes inside the window are no slow host and stay the test's to judge."""
+    with w.p.store.read() as u:
+        bound = u.idempotency.get(RELEASE_SCOPE, did).response["deadline_at"]
+    old = settled and (settled[0] == {"raised": REQUEST_REFUSED} or settled[0].get("reasons") == list(DEADLINE_REASONS))
+    if old and settled.ended[0] > bound:
+        assert not _executed(r), r
+        raise _TooLate(f"settled {settled.ended[0] - bound:.3f} s after the answer window")
+
+
+def _again_when_too_late(test, tries=5):
+    @functools.wraps(test)
+    def run(tmp_path, base_registry, monkeypatch, **kw):
+        for n in range(tries):
+            (tmp_path / str(n)).mkdir()
+            try:
+                with monkeypatch.context() as patches:
+                    return test(tmp_path / str(n), base_registry, patches, **kw)
+            except _TooLate as e:
+                late = e
+        raise AssertionError(f"the host was too slow {tries} times: {late}")
+    return run
 
 
 def _short_window_endpoints(w, window_s):
@@ -174,6 +210,7 @@ def _short_window_endpoints(w, window_s):
 # stop admission committed BEFORE the re-send is refused by the serialized endpoints' at-limit check before anything is
 # decided (CP25-04, 409 REJECTION_LIMIT_REACHED): it is covered mid-flight in (2)-(4)
 @pytest.mark.parametrize("case", ["owner-key-revoked"] + [f"profile-{c}" for c in NEGATIVE_CASES])
+@_again_when_too_late
 def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_path, base_registry, monkeypatch, case):
     """The first delivery's ALLOW is logged and released, its reply lost before the reply cache; the admission is
     revoked; the shim re-sends the same key and the decision worker stalls (in the admission port) until the
@@ -201,6 +238,7 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
     finally:
         gate.set()
         b2._pool.shutdown(wait=True)          # the stalled worker finishes (its late answer goes nowhere)
+    _settled_in_its_window(w, did, settled, r)
     assert _fallback_returned_the_logged_allow(settled, did, case), (settled, r)   # the fallback path was taken
     assert not _executed(r), r  # AT-NFR-PR-06: NEGATIVE timeout-fallback-settled-allow-after-revocation-not-answered
     assert "decision" not in r.body and r.status in (409, 503), r       # no decision: the shim fails closed
@@ -213,6 +251,7 @@ def test_r1a_lost_reply_stalled_worker_timeout_fallback_answers_no_allow(tmp_pat
 
 # =================================== (2) two deliveries, no reply cache, decision worker FAILS (endpoint_error fallback)
 @pytest.mark.parametrize("case", MIDFLIGHT_REVOCATIONS)
+@_again_when_too_late
 def test_r1a_lost_reply_failing_worker_error_fallback_answers_no_allow(tmp_path, base_registry, monkeypatch, case):
     """As (1), the default endpoint: the re-send's decision worker passes the admission check, then the revocation
     commits while it reads the run's context and the context port fails; the fallback `settle` returns the logged
@@ -232,6 +271,8 @@ def test_r1a_lost_reply_failing_worker_error_fallback_answers_no_allow(tmp_path,
     n0 = len(_decided(w.p.store, w.run))
     r = _send(w, w.b2, key, ALLOWED, body)
     assert _revoked(w, case)
+    if case != "stop-admission":                                       # refused for the stop itself, whatever its age
+        _settled_in_its_window(w, did, settled, r)
     assert _fallback_returned_the_logged_allow(settled, did, case), (settled, r)
     assert not _executed(r), r  # AT-NFR-PR-06: NEGATIVE error-fallback-settled-allow-after-revocation-not-answered
     assert "decision" not in r.body and r.status in (409, 503), r
@@ -321,6 +362,7 @@ def test_r1a_positive_unchanged_admission_allows_once_and_same_key_retry_is_the_
     assert len(_decided(w.p.store, w.run)) == n0 + 1 and len(_decided(w.p.store, w.run, r1.body["decision_id"])) == 1
 
 
+@_again_when_too_late
 def test_r1a_positive_lost_reply_resend_and_fallback_answer_the_logged_allow_once(tmp_path, base_registry,
                                                                                  monkeypatch):
     """Unchanged admission, reply lost before the reply cache: the re-send whose worker fails gets, through the
@@ -339,6 +381,7 @@ def test_r1a_positive_lost_reply_resend_and_fallback_answer_the_logged_allow_onc
         return real(run)
     monkeypatch.setattr(w.p.cp, "_run_permission_context", failing_once)
     r2 = _send(w, w.b2, key, ALLOWED, body)
+    _settled_in_its_window(w, did, settled, r2)
     assert settled and settled[0]["decision_id"] == did
     assert r2.status == 200 and r2.body["decision"] == "ALLOW" and r2.body["decision_id"] == did, r2  # AT-NFR-PR-06: POSITIVE fallback-settled-allow-answered-while-admitted
     r3 = _send(w, w.b2, key, ALLOWED, body)
