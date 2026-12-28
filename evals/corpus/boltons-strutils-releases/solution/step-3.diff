@@ -1,8 +1,8 @@
 diff --git a/boltons/strutils.py b/boltons/strutils.py
-index 12853fc..44c70c8 100644
+index 0734a13..b15d288 100644
 --- a/boltons/strutils.py
 +++ b/boltons/strutils.py
-@@ -904,7 +904,7 @@ def args2cmd(args, sep=' '):
+@@ -906,7 +906,7 @@ def args2cmd(args, sep=' '):
  
  
  def parse_int_list(range_string, delim=',', range_delim='-', step_delim=':'):
@@ -11,7 +11,7 @@ index 12853fc..44c70c8 100644
      *range_string*. Reverse of :func:`format_int_list`.
  
      Args:
-@@ -948,7 +948,7 @@ def parse_int_list(range_string, delim=',', range_delim='-', step_delim=':'):
+@@ -953,7 +953,7 @@ def parse_int_list(range_string, delim=',', range_delim='-', step_delim=':'):
          else:
              output.append(int(x))
  
@@ -20,7 +20,7 @@ index 12853fc..44c70c8 100644
  
  
  def format_int_list(int_list, delim=',', range_delim='-', delim_space=False):
-@@ -1345,7 +1345,7 @@ def removeprefix(text: str, prefix: str) -> str:
+@@ -1350,7 +1350,7 @@ def removeprefix(text: str, prefix: str) -> str:
          return text[len(prefix):]
      return text
  
@@ -29,7 +29,7 @@ index 12853fc..44c70c8 100644
      """
      Given a list of strings, return a human readable string with
      appropriate delimiters and the conjunction word.
-@@ -1356,6 +1356,8 @@ def human_readable_list(items: typing.Sequence[str], delimiter: str = ',', conju
+@@ -1361,13 +1361,21 @@ def human_readable_list(items: typing.Sequence[str], delimiter: str = ',', conju
          conjunction (optional): The word to use before the last item.
          oxford (optional): Whether to use the Oxford comma/delimiter before
              the conjunction in lists of 3+ items.
@@ -38,15 +38,15 @@ index 12853fc..44c70c8 100644
  
      Returns:
          str: The human readable string.
-@@ -1363,6 +1365,12 @@ def human_readable_list(items: typing.Sequence[str], delimiter: str = ',', conju
+     """
++    if max_items is not None and max_items < 1:
++        raise ValueError('max_items must be a positive integer')
++
      if not items:
          return ''
  
-+    if max_items is not None:
-+        if max_items < 1:
-+            raise ValueError('max_items must be a positive integer')
-+        if len(items) > max_items:
-+            items = [*items[:max_items], f'{len(items) - max_items} more']
++    if max_items is not None and len(items) > max_items:
++        items = [*items[:max_items], f'{len(items) - max_items} more']
 +
      delimiter = delimiter and delimiter.strip() + ' '
      conjunction = conjunction.strip()

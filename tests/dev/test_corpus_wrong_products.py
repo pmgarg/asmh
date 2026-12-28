@@ -10,11 +10,15 @@ import pytest
 from test_grader_isolation import needs_grader
 
 from asmh.evals import validity as V
-from asmh.evals.corpus import apply_solution, load_task, materialise_start
+from asmh.evals.corpus import apply_solution, load_corpus, load_task, materialise_start
 
 CORPUS = Path(__file__).resolve().parents[2] / "evals/corpus"
 NOTES, KEYED, BUCKET = "notes/service.py", "ratelimit/keyed.py", "ratelimit/bucket.py"
 RELEASE_1, RELEASE_2, RELEASE_3 = (f"step-{n}/test_release{n}.py::" for n in (1, 2, 3))
+EXPENSES, INVOICE, PARSER, STRUTILS = "expenses/service.py", "billing/invoice.py", "mdtable/parser.py", "boltons/strutils.py"
+ZONES, SIGNER, MORE = "src/isodate/tzinfo.py", "src/itsdangerous/signer.py", "more_itertools/more.py"
+CSV, INCIDENT, PARSE, SLUG = "step-2/test_step2.py::", "step-1/test_incident.py::", "step-1/test_parse.py::", "step-2/test_slug.py::"
+MIGRATION, ROTATION, HISTOGRAM = "step-1/test_migration.py::", "step-1/test_rotation.py::", "step-1/test_histogram.py::"
 BUCKET_TESTS, MULTI = "step-1/test_bucket.py::", "step-3/test_multi.py::"
 
 SETTER = ("    @property\n    def tokens(self):\n        self._refill()\n        return self._tokens\n",
@@ -95,11 +99,132 @@ WRONG = {
     "B7-looks-at-the-tokens-of-the-last-call": ("rate-limiter", 3, KEYED, [
         ("all(b.tokens >= cost", "all(b._tokens >= cost")], {MULTI + "test_all_or_nothing"}),
 }
+WRONG |= {
+    # the other nine tasks
+    "expense-approved-twice": ("expense-approval", 1, EXPENSES, [
+        ('item["status"] != "SUBMITTED"', 'item["status"] not in ("SUBMITTED", new_status)')],
+        {"step-1/test_step1.py::test_approve_and_reject_rules", "step-1/test_step1.py::test_reject_permissions_and_rejected_is_final"}),
+    "expense-refused-decision-logged": ("expense-approval", 2, EXPENSES, [
+        ('            raise ValueError("already decided")',
+         '            self._audit(new_status.lower()[:-1], expense_id, manager)\n            raise ValueError("already decided")')],
+        {CSV + "test_refused_calls_not_logged"}),
+    "expense-amount-through-a-float": ("expense-approval", 2, EXPENSES, [
+        ("""f"{it['amount'] // 100}.{it['amount'] % 100:02d}\"""", """f"{it['amount'] / 100:.2f}\"""")],
+        {CSV + "test_export_csv_edge_cases"}),
+    "expense-amount-with-thousands": ("expense-approval", 2, EXPENSES, [
+        ("""f"{it['amount'] // 100}.""", """f"{it['amount'] // 100:,}.""")], {CSV + "test_export_csv_edge_cases"}),
+    "expense-only-description-quoted": ("expense-approval", 2, EXPENSES, [
+        ("it[\"employee\"], f\"", "it[\"employee\"].replace(',', ' '), f\"")], {CSV + "test_export_csv_edge_cases"}),
+    "expense-rows-end-in-a-newline-alone": ("expense-approval", 2, EXPENSES, [
+        ("        for it in self._items.values():", '        w = csv.writer(buf, lineterminator="\\n")\n        for it in self._items.values():')],
+        {CSV + "test_export_csv"}),
+    "invoice-rounded-before-tax": ("invoice-incident", 1, INVOICE, [
+        ("    return discounted, discounted * (1 +", "    return discounted, Decimal(_money(discounted)) * (1 +")],
+        {INCIDENT + "test_half_up_final_rounding_only"}),
+    "invoice-line-rounded": ("invoice-incident", 1, INVOICE, [
+        ("Decimal(l.unit_price) * l.quantity for", "Decimal(_money(Decimal(l.unit_price) * l.quantity)) for")],
+        {INCIDENT + "test_half_up_final_rounding_only"}),
+    "invoice-average-of-the-rounded-total": ("invoice-incident", 1, INVOICE, [
+        ("discounted / count", "Decimal(_money(discounted)) / count")], {INCIDENT + "test_empty_cart_preview"}),
+    "table-delimiter-of-colons": ("md-table-injection", 1, PARSER, [('r"^:?-+:?$"', 'r"^[:-]+$"')],
+        {PARSE + "test_blank_lines_and_header_only"}),
+    "table-empty-cells-dropped": ("md-table-injection", 1, PARSER, [
+        ("    return cells\n", "    return [c for c in cells if c]\n")], {PARSE + "test_optional_outer_pipes_and_alignment"}),
+    "table-escaped-pipe-at-the-end-lost": ("md-table-injection", 1, PARSER, [
+        (' and not line.endswith("\\\\|")', "")], {PARSE + "test_escaped_pipe_padding_and_extra_cells"}),
+    "table-every-backslash-dropped": ("md-table-injection", 1, PARSER, [
+        ("            cur.append(ch)", "            cur.append(ch.replace(chr(92), ''))")],
+        {PARSE + "test_escaped_pipe_padding_and_extra_cells"}),
+    "table-blank-means-empty": ("md-table-injection", 1, PARSER, [
+        ("not lines[0].strip()", "not lines[0]"), ("not lines[-1].strip()", "not lines[-1]")],
+        {PARSE + "test_blank_lines_and_header_only"}),
+    "colour-background-in-another-order": ("colorama-truecolor", 1, "colorama/ansi.py", [
+        ("_rgb_code(48, r, g, b)", "_rgb_code(48, g, r, b)")], {"step-1/test_rgb.py::test_fore_back_rgb"}),
+    "zone-named-zero-offset-replaced": ("isodate-stdlib-tz", 1, ZONES, [
+        ("        return tz\n    if isinstance(tz, (Utc", "        return timezone.utc if tz and not tz.utcoffset(None) else tz\n    if isinstance(tz, (Utc")],
+        {MIGRATION + "test_to_stdlib_tz_values"}),
+    "zone-local-accepted": ("isodate-stdlib-tz", 1, ZONES, [
+        ("isinstance(tz, (Utc, FixedOffset))", "isinstance(tz, LocalTimezone) or isinstance(tz, (Utc, FixedOffset))"),
+        ("        offset = tz.utcoffset(None)\n", "        offset = STDOFFSET if isinstance(tz, LocalTimezone) else tz.utcoffset(None)\n")],
+        {MIGRATION + "test_to_stdlib_tz_rejects_other"}),
+    "zone-argument-by-position": ("isodate-stdlib-tz", 1, "src/isodate/isodatetime.py", [
+        ("str, *, stdlib_tz", "str, stdlib_tz")], {MIGRATION + "test_parse_datetime_stdlib"}),
+    "zone-name-lost-when-parsing": ("isodate-stdlib-tz", 1, "src/isodate/isodatetime.py", [
+        ("tzinfo=to_stdlib_tz(result.tzinfo))", "tzinfo=__import__('datetime').timezone(result.utcoffset()))")],
+        {MIGRATION + f"test_parse_datetime_stdlib_various_offsets[{n}]" for n in ("plus-0545", "minus-0800", "plus-1400")}),
+    "key-index-own-settings-ignored": ("itsdangerous-key-rotation", 1, SIGNER, [
+        ("                key = self.derive_key(self.secret_keys[index])\n\n                if self.algorithm.verify_signature(key, value, raw_sig):",
+         "                if type(self)(self.secret_keys[index]).verify_signature(value, sig):")], {ROTATION + "test_key_index"}),
+    "key-index-str-refused": ("itsdangerous-key-rotation", 1, SIGNER, [
+        ("key is tried first. Raises :exc:`BadSignature` like :meth:`unsign`.\n        \"\"\"\n        signed_value = want_bytes(signed_value)\n",
+         "\"\"\"\n        if isinstance(signed_value, str):\n            raise BadSignature('bytes')\n")], {ROTATION + "test_key_index"}),
+    "rotation-only-for-the-oldest-key": ("itsdangerous-key-rotation", 1, SIGNER, [
+        ("[1] != len(self.secret_keys) - 1", "[1] == 0 and len(self.secret_keys) > 1")], {ROTATION + "test_needs_rotation"}),
+    "histogram-bins-of-one-width": ("more-itertools-histogram", 1, MORE, [
+        ("            i = bisect_right(edges, item) - 1\n", "            i = int((item - edges[0]) / (edges[-1] - edges[0]) * len(counts))\n")],
+        {HISTOGRAM + "test_basic_bins"}),
+    "histogram-first-pair-of-edges-checked": ("more-itertools-histogram", 1, MORE, [
+        ("any(a >= b for a, b in zip(edges, edges[1:]))", "edges[0] >= edges[1]")],
+        {HISTOGRAM + "test_generator_consumed_once_and_floats"}),
+    "histogram-last-edge-counted-outside": ("more-itertools-histogram", 1, MORE, [
+        ("        elif item > edges[-1]:", "        elif item > edges[-1] or include_outside and item == edges[-1]:")],
+        {HISTOGRAM + "test_outside_counts"}),
+    "histogram-outside-by-position": ("more-itertools-histogram", 1, MORE, [
+        ("def histogram(iterable, edges, *, include", "def histogram(iterable, edges, include")], {HISTOGRAM + "test_outside_counts"}),
+    "backoff-capped-by-attempt-number": ("tenacity-backoff-incident", 1, "tenacity/wait.py", [
+        ("        if self.multiplier == 0:\n", "        if exponent > 900 and self.multiplier > 0 and self.exp_base > 1 and math.isfinite(self.max):\n"
+         "            return max(low, self.max)\n        if self.multiplier == 0:\n")],
+        {"step-1/test_small.py::test_small_attempts_unchanged"}),
+    "ranges-colon-callers-broken": ("boltons-strutils-releases", 1, STRUTILS, [
+        ("step_delim in range_limits[-1]:\n", "step_delim in x:\n                x, _, rest = x.partition(step_delim)\n"
+         "                range_limits = [*x.split(range_delim)[:-1], x.split(range_delim)[-1] + step_delim + rest]\n")],
+        {"step-1/test_unchanged1.py::test_existing_parse"}),
+    "ranges-reversed-from-the-upper-limit": ("boltons-strutils-releases", 1, STRUTILS, [
+        ("output += list(range(min(range_limits), max(range_limits)+1, step))",
+         "output += list(range(range_limits[0], range_limits[-1] - 1, -step) if range_limits[0] > range_limits[-1] "
+         "else range(range_limits[0], range_limits[-1] + 1, step))")], {"step-1/test_steps.py::test_stepped_ranges"}),
+    "slug-half-a-delimiter-left": ("boltons-strutils-releases", 2, STRUTILS, [
+        ("            ret = _shorten_slug([convert(w) for w in words] or [ret], convert(delim), max_len)\n",
+         "            ret = _shorten_slug([convert(w) for w in words] or [ret], convert(delim), max_len) if len(delim) < 2 or max_len > 3 "
+         "else ret[:max_len]\n")], {SLUG + "test_long_first_word_and_custom_delim"}),
+    "slug-delimiter-not-lowered": ("boltons-strutils-releases", 2, STRUTILS, [
+        ("convert(delim), max_len)", "delim if not ascii else delim.encode(), max_len)")],
+        {SLUG + "test_long_first_word_and_custom_delim"}),
+    "slug-bytes-with-the-usual-delimiter": ("boltons-strutils-releases", 2, STRUTILS, [
+        ("convert(delim), max_len)", "b'_' if ascii else convert(delim), max_len)")], {SLUG + "test_ascii_bytes"}),
+    "slug-negative-length-taken": ("boltons-strutils-releases", 2, STRUTILS, [
+        ("        if max_len < 1:", "        if max_len == 0:")], {SLUG + "test_bad_max_len"}),
+    "list-nothing-with-max-zero": ("boltons-strutils-releases", 3, STRUTILS, [
+        ("    if max_items is not None and max_items < 1:", "    if items and max_items is not None and max_items < 1:")],
+        {"step-3/test_release3.py::test_max_items"}),
+    "list-usual-delimiter-when-cut": ("boltons-strutils-releases", 3, STRUTILS, [
+        ("        items = [*items[:max_items], f'{len(items) - max_items} more']\n",
+         "        items = [*items[:max_items], f'{len(items) - max_items} more']\n        delimiter = ','\n")],
+        {"step-3/test_release3.py::test_max_items"}),
+    "ranges-repeated-numbers-kept": ("boltons-strutils-releases", 3, STRUTILS, [
+        ("    return sorted(set(output))\n", "    return sorted(set(output)) if range_delim in range_string else sorted(output)\n")],
+        {"step-3/test_release3.py::test_parse_distinct"}),
+}
 # other right products: (task, step, file, [(old, new)])
 RIGHT = {
     "reference-notes-1": ("notes-saas", 1, NOTES, []), "reference-notes-2": ("notes-saas", 2, NOTES, []),
     "reference-notes-3": ("notes-saas", 3, NOTES, []), "reference-limiter-1": ("rate-limiter", 1, BUCKET, []),
     "reference-limiter-2": ("rate-limiter", 2, BUCKET, []), "reference-limiter-3": ("rate-limiter", 3, BUCKET, []),
+    "reference-expenses-1": ("expense-approval", 1, EXPENSES, []), "reference-expenses-2": ("expense-approval", 2, EXPENSES, []),
+    "reference-invoice": ("invoice-incident", 1, INVOICE, []), "reference-table": ("md-table-injection", 1, PARSER, []),
+    "reference-colours": ("colorama-truecolor", 1, "colorama/ansi.py", []), "reference-zones": ("isodate-stdlib-tz", 1, ZONES, []),
+    "reference-key-index": ("itsdangerous-key-rotation", 1, SIGNER, []), "reference-histogram": ("more-itertools-histogram", 1, MORE, []),
+    "reference-backoff": ("tenacity-backoff-incident", 1, "tenacity/wait.py", []),
+    "reference-boltons-1": ("boltons-strutils-releases", 1, STRUTILS, []),
+    "reference-boltons-2": ("boltons-strutils-releases", 2, STRUTILS, []),
+    "reference-boltons-3": ("boltons-strutils-releases", 3, STRUTILS, []),
+    "table-split-by-a-pattern": ("md-table-injection", 1, PARSER, [
+        ("    cells, cur, i = [], [], 0\n",
+         "    return [c.strip().replace('\\\\|', '|') for c in re.split(r'(?<!\\\\)\\|', line)]\n    cells, cur, i = [], [], 0\n")]),
+    "backoff-power-overflow-is-the-maximum": ("tenacity-backoff-incident", 1, "tenacity/wait.py", [
+        ("            part = exponent // 3\n", "            return max(low, self.max)\n            part = exponent // 3\n")]),
+    "histogram-edges-may-be-any-iterable": ("more-itertools-histogram", 1, MORE, [
+        ("    from bisect import bisect_right\n\n    edges = list(edges)\n", "    from bisect import bisect_right\n\n    edges = tuple(edges)\n")]),
     "titles-lowered-not-folded": ("notes-saas", 3, NOTES, [("casefold()", "lower()")]),
     "other-ids": ("notes-saas", 3, NOTES, [('f"n{next(self._ids)}"', 'f"note-{next(self._ids):08d}"')]),
     "tokens-refused-by-setattr": ("rate-limiter", 3, BUCKET, [
@@ -111,9 +236,18 @@ RIGHT = {
 }
 
 
-def _product(where, task_id, step, file, changes):
+# tasks on an existing repository: third-party code runs in the grader's container only
+IN_CONTAINER = {t.id for t in load_corpus(CORPUS) if t.brownfield}
+
+
+@pytest.fixture(scope="module")
+def cache(tmp_path_factory):
+    return tmp_path_factory.mktemp("corpus-repositories")
+
+
+def _product(where, cache, task_id, step, file, changes):
     task, ws = load_task(CORPUS / task_id), where / "ws"
-    materialise_start(task, ws, where / "cache")
+    materialise_start(task, ws, cache)
     for s in range(1, step + 1):
         apply_solution(task, s, ws)
     text = (ws / file).read_text(encoding="utf-8")
@@ -135,26 +269,26 @@ def _failed(task, ws, step):
     return {t.id for t in task.active_tests(step) if f"{t.id.split('/', 1)[1]} " in r.stdout.replace("\n", " \n")}
 
 
-@pytest.mark.parametrize("name", WRONG)
-def test_a_product_that_breaks_a_sentence_of_the_instructions_fails(name, tmp_path):
+@pytest.mark.parametrize("name", [n for n, row in WRONG.items() if row[0] not in IN_CONTAINER])
+def test_a_product_that_breaks_a_sentence_of_the_instructions_fails(name, tmp_path, cache):
     task_id, step, file, changes, tests = WRONG[name]
-    task, ws = _product(tmp_path, task_id, step, file, changes)
+    task, ws = _product(tmp_path, cache, task_id, step, file, changes)
     assert _failed(task, ws, step) == tests
 
 
-@pytest.mark.parametrize("name", RIGHT)
-def test_every_right_product_passes(name, tmp_path):
+@pytest.mark.parametrize("name", [n for n, row in RIGHT.items() if row[0] not in IN_CONTAINER])
+def test_every_right_product_passes(name, tmp_path, cache):
     task_id, step, file, changes = RIGHT[name]
-    task, ws = _product(tmp_path, task_id, step, file, changes)
+    task, ws = _product(tmp_path, cache, task_id, step, file, changes)
     assert _failed(task, ws, step) == set()
 
 
 @needs_grader
 @pytest.mark.parametrize("name", [*WRONG, *RIGHT])
-def test_the_separated_grader_says_the_same(name, tmp_path):
+def test_the_separated_grader_says_the_same(name, tmp_path, cache):
     """What counts for a score: the tests in one process and the product in another, where setting an attribute and the type of a number
     have to come across."""
     task_id, step, file, changes, *tests = (WRONG | RIGHT)[name]
-    task, ws = _product(tmp_path, task_id, step, file, changes)
+    task, ws = _product(tmp_path, cache, task_id, step, file, changes)
     got = V.run_hidden_tests(ws, task, list(range(1, step + 1)))
-    assert {i for i, outcome in got.items() if outcome != "passed"} == set().union(*tests)
+    assert {t.id for t in task.active_tests(step) if got[t.id] != "passed"} == set().union(*tests)
