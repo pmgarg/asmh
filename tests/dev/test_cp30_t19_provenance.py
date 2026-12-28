@@ -212,7 +212,7 @@ def test_the_controllers_observed_stop_of_the_current_run_satisfies_t19(p):
     assert p.state("execution_run", run) == "COMPLETED"
 
 
-def test_a_forged_stop_does_not_block_the_owners_cancel_the_controller_records_its_own(p):
+def test_a_forged_stop_does_not_block_the_owners_cancel_the_controller_science_its_own(p):
     """The cancellation job does not take a forged stop for the controller's: it has the controller stop the job and
     record the stop itself (the forged value is not returned as "already stopped"), then T19 passes."""
     impl, run = _verifying(p)

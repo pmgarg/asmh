@@ -364,7 +364,13 @@ from asmh.verify.leftovers import labels as owner_labels  # noqa: E402
 
 __all__ += ["owner_labels"]
 # phase 4 (S4.3.1): the answers of two people to a labelling sheet, and the item sets that follow
-from asmh.verify.calibration import agreement, load_examples, register_labels  # noqa: E402
+from asmh.verify.calibration import agreement, load_examples, register_labels, rounds, sheet_answers  # noqa: E402
 from asmh.verify.judges import LABELLER_ROLES  # noqa: E402
 
-__all__ += ["LABELLER_ROLES", "agreement", "load_examples", "register_labels"]
+__all__ += ["LABELLER_ROLES", "agreement", "load_examples", "register_labels", "rounds", "sheet_answers"]
+# the verification controller's own process computes and signs calibration reports and replays (S4.3.1, S5.2.4)
+from asmh.verify.calibration import run_calibration  # noqa: E402
+from asmh.verify.controller_science_client import RemoteScience, remote_calibration  # noqa: E402
+from asmh.verify.scientific.replay import decision_of  # noqa: E402
+
+__all__ += ["RemoteScience", "decision_of", "remote_calibration", "run_calibration"]

@@ -31,7 +31,7 @@ from asmh.schemas import k5
 from asmh.sched.design_stage import binds_digest
 from asmh.sched.phase2_reviews import review as ask_review
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
-from asmh.verify.api import freeze, order_verification_job, scientific
+from asmh.verify.api import RemoteScience, freeze, order_verification_job, scientific
 
 ORDER = "paper_order"                       # task data, written by the controller only: what this run is asked for
 PROVENANCE = "paper_provenance"             # one per run: the implementation provenance it registered
@@ -68,8 +68,15 @@ class PaperPlane:
                 cp.engine, approvals=self.research.approvals, clock=cp.clock.dt, human_roles=cp.directory.human_roles, research=cp.research,
                 executor=_Unlocked(self), repo_of=self._repository, judges=cp.judge_registry, licence_of=lambda _repo, _commit: None,
                 datasets_of=self.datasets, generate=self.generate, review=self.review,
-                ask=lambda pid, q: ask_review(cp, pid, tuple(q["subject"]), role="reviewer"), sign=sign, sealed=sealed, phase=cp.engine.enabled_phase)
+                ask=lambda pid, q: ask_review(cp, pid, tuple(q["subject"]), role="reviewer"), sign=sign, sealed=sealed, science_of=self._science,
+                phase=cp.engine.enabled_phase)
         return self._stage
+
+    def _science(self, project_id: str) -> Any:
+        """The verification controller's process, when this project has one: it runs the product and signs the replay."""
+        service = self.cp.service_of(project_id)
+        return None if service is None else RemoteScience(service, repo_of=self._repository, bundle_of=self.cp.policy_bundle_in_force,
+                                                          phase=self.cp.engine.enabled_phase, free=self.cp.mutations.released)
 
     def turn(self, project_id: str) -> int:
         """The plane's job: one round of every paper contract. The rows are kept in `rows` for whoever shows them."""

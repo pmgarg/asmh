@@ -222,6 +222,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --credential-file PATH --out FILE
         your answers to a labelling sheet, signed with your own key: they are registered under your name. examples.json is the file the sheet
         was made from (its digest is signed). Another person signs their own answers; what you see differently is asked once more
+  reviewer_cli.py owner-operation --capability REPLAY_DECISION --operation decide --project prj_...
+        --target replay=art_... --target digest=sha256:... --target decision=ACCEPT|ACCEPT_WITH_LIMITATIONS|REJECT
+        --target tolerances_approved=true|false --target scores={} --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        your decision as the expert on one clean replay of a paper's results. The values and the record itself are in replays/<replay>.json
+        beside questions.json; scores=@scores.json gives a number from 0 to 1 for each leaf that an expert scores, {} when there is none
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
@@ -932,14 +937,15 @@ def owner_operation_predicate(args, now) -> dict:
     from datetime import timedelta
 
     from asmh.policy.api import (ATTESTATIONS, CALIBRATION_LABELS, DATASET, KEY_RECOVERY, LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
-                                 REQUIREMENT_CHANGE, RISK_ASSESSMENT)
+                                 REPLAY_DECISION, REQUIREMENT_CHANGE, RISK_ASSESSMENT)
     known = {**OWNER_OPERATIONS, **ATTESTATIONS}
     if args.operation not in known.get(args.capability, ()):
         raise ValidationError(f"no operation {args.capability} {args.operation}; one of { {k: list(v) for k, v in known.items()} }")
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
-    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment"), (DATASET, "dataset"), (CALIBRATION_LABELS, "answers")):   # the file's content is what is signed
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment"), (DATASET, "dataset"), (CALIBRATION_LABELS, "answers"),
+                             (REPLAY_DECISION, "scores")):   # the file's content is what is signed
         if args.capability == capability and target.get(name, "").startswith("@"):
             target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
     if args.capability == CALIBRATION_LABELS and target.get("examples", "").startswith("@"):
