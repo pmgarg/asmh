@@ -366,6 +366,7 @@ def test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answ
     assert not (again.status == 200 and again.body.get("decision") != "DENY"), again  # AT-NFR-PF-01: NEGATIVE late-commit-never-replayed
 
 
+@needs_timely_decisions
 def test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline(tmp_path, base_registry):
     """The engine's own entry point: a decision whose COMMIT ends after its deadline raises Unavailable (logged, not
     answered); with a fast commit the same decision is ALLOW."""

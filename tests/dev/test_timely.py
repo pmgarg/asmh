@@ -58,6 +58,25 @@ def test_a_failure_with_decisions_in_time_is_final_at_the_first_try(tmp_path, ba
         subject(tmp_path=tmp_path, base_registry=base_registry)
 
 
+@pytest.mark.parametrize("block", [False, True])
+def test_a_wrong_answer_is_final_however_late_the_try_was(tmp_path, base_registry, monkeypatch, block):
+    _slow_release(monkeypatch, 1)
+    tries = []
+
+    @needs_timely_decisions
+    def subject(tmp_path, base_registry):
+        tries.append(1)
+        w = Run(tmp_path, base_registry)
+        _send(w, w.b2, "k-" + new_id("evt"), ALLOWED)
+        if block:
+            with pytest.raises(RuntimeError):  # an example: NEGATIVE nothing-refused-in-a-late-try
+                len(tries)
+        assert len(tries) > 1, "given although it must not be"  # an example: NEGATIVE wrong-answer-in-a-late-try
+    with pytest.raises((AssertionError, pytest.fail.Exception), match="DID NOT RAISE" if block else "given although it must not be"):
+        subject(tmp_path=tmp_path, base_registry=base_registry)
+    assert tries == [1]
+
+
 def test_a_failure_without_any_decision_is_final_at_the_first_try():
     tries = []
 

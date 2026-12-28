@@ -227,6 +227,7 @@ def test_cp29_a_granted_ask_allow_is_answered_exactly_as_logged(tmp_path, ask_re
     assert thaw(again.body) == thaw(r.body)
 
 
+@needs_timely_decisions
 def test_cp29_under_the_limit_denials_and_allows_are_answered_exactly_as_logged(tmp_path, base_registry):
     """Positive control: an ALLOW and two policy DENYs under the limit, unlabelled, each answered exactly as logged."""
     w = Run(tmp_path, base_registry)
