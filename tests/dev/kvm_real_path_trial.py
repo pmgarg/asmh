@@ -9,7 +9,7 @@ Its first stage ends with the merged and verified product. The later stages (fir
 have no paid path yet. STAND-INS of a paid run, counted for no acceptance: the QA manifest (as in every development run) and the owner's
 acceptance of the issue as the project's request; the owner's signed data admission names that request, and no agent works before it.
 
-`python -m tests.dev.kvm_real_path_trial` prints what this commit would need, and calls nothing. The free drill: tests/dev/test_p36_real_path.py."""
+`python -m tests.dev.kvm_real_path_trial` prints what this commit would need; `check` and `start-over` prepare a run (`main`). None calls a model. The free drill: tests/dev/test_p36_real_path.py."""
 from __future__ import annotations
 
 import json
@@ -35,7 +35,8 @@ SHEET = Path(__file__).with_name("real_path_run.json")
 QUALIFICATION = Path("~/.config/asmh/runtime-qualification.json")
 STAGES = {"merged": "the merged and verified product",
           "released": "", "repaired": "", "rolled-back": ""}             # "": no paid path yet
-CONDUCTOR_OPTS = ATTENDED.CONDUCTOR_OPTS
+WALL_S = 4500.0 + ATTENDED.HUMAN_WAIT_S    # 75 minutes of work for three builds instead of 60 for one; with the data admission's 15 it stays inside the job's 180
+CONDUCTOR_OPTS = {**ATTENDED.CONDUCTOR_OPTS, "wall_limit_s": WALL_S}
 HOST_KEYS = {"repository", "app_id", "key", "check"}
 ONLY_REPOSITORY = "pmgarg/asmh-demo-product"                              # the App is installed there and nowhere else
 
@@ -325,9 +326,8 @@ def tell(report: Path, rows: list[dict[str, Any]]) -> None:
 
 def require_arguments(s: Mapping[str, Any], *, begins: bool) -> None:
     """USD 0, before the trial opens: refused with every name that does not hold."""
-    from asmh.evals.reviewers import OWNER_APPROVER
     budget, whole = float(os.environ["ASMH_MODEL_BUDGET_USD"]), os.environ["ASMH_LEDGER_RUN"]
-    owners = [e["identity"] for e in K._governance_register().entries if e["role"] == OWNER_APPROVER and key_counts(e)]
+    owners = _identities({"entries": K._governance_register().entries})
     why = refused(s, budget=K.whole_budget(whole, budget), owners=owners)
     if K.request_variant() != "full":
         why.append("request: the path has one request, its issue")
@@ -351,6 +351,47 @@ def test_the_path_with_a_real_model(producer, verifier, policy_trust, signed_bas
         tell(report, rows)
 
 
+def _identities(register: Mapping[str, Any]) -> list[str]:
+    from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister
+    return [e["identity"] for e in ReviewerRegister(register["entries"]).entries if e["role"] == OWNER_APPROVER and key_counts(e)]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`needed` (or nothing) prints the values of this commit. `check` says whether the filled sheet and the repository would be taken, before anything is
+    dispatched. `start-over` takes an earlier product away from the test repository through a pull request that the code owner approves. No model is called."""
+    import argparse
+    import time
+    ap = argparse.ArgumentParser(description=main.__doc__)
+    ap.add_argument("what", nargs="?", default="needed", choices=["needed", "check", "start-over"])
+    ap.add_argument("--sheet", type=Path, default=SHEET)
+    ap.add_argument("--budget", type=float, help="check: USD of the whole run")
+    ap.add_argument("--register", type=Path, help="check: the reviewer register of the protected governance branch")
+    a = ap.parse_args(argv)
+    if a.what == "needed":
+        print(json.dumps(needed(), indent=1))
+        return 0
+    s = json.loads(a.sheet.read_text())
+    if a.what == "check":
+        if a.budget is None or a.register is None:
+            ap.error("check needs --budget and --register")
+        why = refused(s, budget=a.budget, owners=_identities(json.loads(a.register.read_text())))
+        if not any(w.startswith("code_host:") for w in why):
+            why += host_problems(setup_of(s, Path("unused")), begins=True)
+        print("\n".join([*why, "NOT READY"]) if why else "READY: the sheet and the repository are taken as they are")
+        return 1 if why else 0
+    if why := _code_host(s) if s.get("code_host") else "is not given":
+        print(f"NOT READY\ncode_host: {why}")
+        return 1
+    from tests.dev.path_on_github import ready
+    with tempfile.TemporaryDirectory(prefix="asmh-over-") as d:
+        try:
+            done = ready(replace(setup_of(s, Path(d) / "check"), wait_s=3 * 3600.0, pause_s=20.0), start_over=True, say=lambda x: print(x, flush=True), sleep=time.sleep)
+        except AsmhError as e:
+            print(f"STOPPED: {e.detail}")
+            return 2
+    print("DONE: main has no product" if done else "NOT READY")
+    return 0 if done else 1
+
+
 if __name__ == "__main__":
-    json.dump(needed(), sys.stdout, indent=1)
-    print()
+    sys.exit(main())

@@ -7,9 +7,9 @@
  "alternatives": [],
  "profiles": null,
  "prices": null,
- "qualification": null,
- "task_budget": null,
- "persons": null,
+ "qualification": "~/.config/asmh/runtime-qualification.json",
+ "task_budget": {"usd": 3.0, "call_input_tokens": 160000},
+ "persons": {"owner": "prateek-owner", "reviewer": "prateek-owner"},
  "agents_told": null,
- "code_host": null
+ "code_host": {"repository": "pmgarg/asmh-demo-product", "app_id": "6428713", "key": "~/.asmh-owner/asmh-demo-app.pem", "check": "product-tests"}
 }

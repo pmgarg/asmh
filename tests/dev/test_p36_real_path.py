@@ -22,6 +22,7 @@ from tests.dev.path_host import BODY, TITLE
 from tests.dev.test_p3_path_on_github import CHECK, Town
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
+from tools import owner_round as OR
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "p36-real-path-drill"
@@ -97,9 +98,9 @@ def test_only_the_test_repository_and_a_private_key_are_taken(given):
 
 
 def test_the_sheet_of_this_commit_is_refused_with_all_that_is_missing():
-    """Nobody has filled it: no run starts from this commit."""
-    got = names(json.loads(L.SHEET.read_text()))
-    assert set(got) >= {"phase_profile", "profiles", "prices", "qualification", "task_budget", "persons", "agents_told", "code_host"}
+    """What waits for the owner's approvals and for the commit of the run is not in it: no run starts from this commit. What is decided is taken."""
+    got = names(json.loads(L.SHEET.read_text()), budget=8.0, owners=("prateek-owner",))
+    assert set(got) >= {"phase_profile", "profiles", "prices", "agents_told"} and not {"task_budget", "persons", "stage"} & set(got)
 
 
 def test_the_program_refuses_before_the_trial_opens(given, monkeypatch, tmp_path):
@@ -129,6 +130,24 @@ def test_the_repository_is_asked_before_a_run_begins(tmp_path):
         assert "permission contents" in L.host_problems(s, begins=True)[0]
     finally:
         town.gh.close()
+
+
+def test_the_check_and_the_start_over_before_a_run(given, tmp_path, monkeypatch, capsys):
+    from tests.dev import path_on_github as PG
+    root, _cred, register = P.people(tmp_path)
+    owner = L._identities(json.loads(register.read_text()))[0]
+    sheet = root / "sheet.json"
+    argv = ["check", "--sheet", str(sheet), "--budget", "8", "--register", str(register)]
+    monkeypatch.setattr(L, "host_problems", lambda setup, begins: [] if begins else ["asked wrongly"])
+    sheet.write_text(json.dumps({**given, "persons": {"owner": owner, "reviewer": owner}}))
+    assert L.main(argv) == 0 and "READY" in capsys.readouterr().out
+    sheet.write_text(json.dumps({**given, "persons": {"owner": "nobody", "reviewer": owner}}))
+    assert L.main(argv) == 1 and "persons: nobody" in capsys.readouterr().out
+    asked = []
+    monkeypatch.setattr(PG, "ready", lambda s, start_over, say, sleep: asked.append((s.repository, start_over, s.wait_s)) or True)
+    assert L.main(["start-over", "--sheet", str(sheet)]) == 0 and asked == [(L.ONLY_REPOSITORY, True, 10800.0)]
+    sheet.write_text(json.dumps({**given, "code_host": None}))
+    assert L.main(["start-over", "--sheet", str(sheet)]) == 1 and len(asked) == 1
 
 
 # ------------------------------------------------------------------------------------------------ the drill
@@ -204,7 +223,9 @@ def test_the_first_stage_stops_for_its_people_and_goes_on_to_the_merged_product(
             budget.append(g["report"]["trial_budget_usd"])
             if g["report"]["outcome"] != "AWAITING_HUMAN":
                 break
+            waits = OR.pending(root / "s", Path(g["source_review"]["dir"]).expanduser()) if g.get("source_review") else {}
             did = P.answer(g, root, cred, register, tmp_path / "owner" / str(n), asked)
+            assert did == len(waits), (sorted(waits), asked[-did:])          # the owner's signing round (tools/owner_round.py) offers each of them
             if (pulls := approve_on_github(town)):
                 asked.append(f"pull requests {sorted(pulls)}")
             assert did or pulls, (asked, g)
