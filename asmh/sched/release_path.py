@@ -19,6 +19,7 @@ from asmh.core.api import AsmhError, Command, Conflict, OutcomeUnknown, PolicyDe
 from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVerifier, DrillCopy, HealthRule, HealthWatch, ReleaseFacts, ReleaseGateEvidence, ReleaseJudge, ServiceJudge,
                               ReleasePipeline, ServiceStaging, StagingChecks, StagingController, deciding, deployed_to_staging, gate_suites, level5_records, level5_suites, release_adapters,
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
+from asmh.release.api import merge_licences
 from asmh.arch.api import manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
 from asmh.sched.integration.source_signing import SourceSigning
@@ -81,6 +82,7 @@ class ReleasePath:
         self.lay_down = target.lay_down if by_deployer else lambda file: lay_down(target, file)
         self.take_away = target.take_away if by_deployer else lambda: take_away(target)
         self.why: str | None = None
+        self._licences: Any = None
         self._failed: dict[str, tuple[tuple[str, ...], int]] = {}               # {release: (its failed gates before staging, for how many turns)}
         if cp.verification_service is not None:                 # then the controller is that service, and no session of this process is its own
             producer = None
@@ -108,7 +110,7 @@ class ReleasePath:
                                   environment=ports["environment"].current_digest, policy_bundle=ports["publisher"].bundle_in_force(), clock=clock) if cp.verification_service is None else ServiceJudge(
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
-                                     admitted=self._admitted, current=gates.current, adversarial=gates.adversarial)
+                                     admitted=self._admitted, copied=self._copied, current=gates.current, adversarial=gates.adversarial)
         self.sources = SourceSigning(cp.engine, project_id, sign=self._sign_merge, records=records, policy=trust)               # CR-0131, proposed
         self._signs_itself = None if producer is None else SourceSigner(
             project_id, producer.signer, store=store, policy=trust, now=clock, before=self.sources.signed,
@@ -119,7 +121,7 @@ class ReleasePath:
             staging=StagingChecks(cp.engine, controller=controller, file=build.file, evidence=self._evidence, serving=serving_release,
                                                  stated=self.datasets.stated),
             validate_staging=lambda rid: gates.validate(rid, "STAGING"), evidence=self._evidence, current=gates.current,
-            evaluate_gates=self._evaluate, gate_evidence=judged, clock=clock)
+            evaluate_gates=self._evaluate, gate_evidence=judged, copied=self._copied, clock=clock)
         self.facts = ReleaseFacts(cp.engine, records=records, envelope=envelope, watch=self.watch, pipeline=self.pipeline, rescan=build.rescan,
                                   clock=clock, **self._looks())
         cp.compose_release(guards={
@@ -158,6 +160,12 @@ class ReleasePath:
             except AsmhError:
                 pass                                            # refused or not answered now: not shown to be admitted, and SUP-2 says so
         return out
+
+    def _copied(self, tree: str) -> Mapping[str, Any]:
+        """The licensed code in a source tree, by all that was fetched for the project."""
+        if self._licences is None:
+            self._licences = merge_licences(self.cp, self.project_id, host=self.gates._ports(self.project_id)["host"], target="")       # of a merge alone
+        return self._licences.copied(tree)
 
     def _gates(self, _view: Any, release_id: str) -> dict[str, Any]:
         svc = self.cp.phase2.gates._service(self.project_id)

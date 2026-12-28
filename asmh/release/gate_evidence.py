@@ -3,7 +3,7 @@
 `ReleaseJudge` runs in the verification controller and signs one GATE_ITEM record per item, whatever the outcome:
 
 * SUP-1: the build's signatures, provenance, builder, repository, commit, workflow and digests, by the deployment verifier's own checks;
-* SUP-2: the SBOM, every package in the file admitted, the NOTICE and the licences, a fresh vulnerability report without a blocking finding;
+* SUP-2: the SBOM, every package in the file admitted, the NOTICE and the licences of the packages and of licensed code in the source, a fresh vulnerability report without a blocking finding;
 * SEC-1: the code, its secrets and the running product (code_scan, attack); known vulnerabilities are in SUP-2, which nobody can waive either;
 * QLT-2: static analysis, and the answer of SEC-2 about the mutation threshold, which it refers to and never improves (CR-0132);
 * OPS-1, OPS-2, DAT-1: read from the level 5 records of this release file, which the controller signed itself: smoke; recovery and rollback
@@ -14,7 +14,8 @@ an admission nobody shows, a service that did not answer) is UNVERIFIABLE: the g
 
 It verifies everything it is handed (the owner's signature on the trust record, the build service's on its statements, its own on the level
 5 records, the digest of the file). What it cannot check and takes from the plane: that a package is admitted now, which level 5 records there
-are (it asks for all of this file, and the latest of a check decides) and that the manifest is the registered one; the deployment
+are (it asks for all of this file, and the latest of a check decides), which code in the source is the same as something the plane fetched for the project
+(copies of a package in the file, and what the source says of itself, it finds alone) and that the manifest is the registered one; the deployment
 verifier reads that again in its own transaction."""
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw, workdirs
-from asmh.release import attack, build, bundle, code_scan, deploy_verifier, embedded, licensing, operations, router, scanners, targets, trust
+from asmh.release import attack, build, bundle, code_scan, deploy_verifier, embedded, licence_texts, licensing, operations, router, scanners, targets, trust
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, signed_checks
 from asmh.release.model import STAGING, manifest_record, signer, tree_digest
 
@@ -44,7 +45,7 @@ def pause_s(tried: int) -> int:
 def gate_suites() -> dict[str, str]:
     """{suite id: digest} of these judgements as this code makes them, for the versions in force (CurrentVersions.suites)."""
     code = record_digest({Path(str(m)).name: bytes_digest(Path(str(m)).read_bytes()) for m in (
-        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, embedded, licensing, operations, router, scanners, targets, trust))} | {
+        m.__file__ for m in (attack, bundle, code_scan, deploy_verifier, embedded, licence_texts, licensing, operations, router, scanners, targets, trust))} | {
             "judge": bytes_digest(Path(__file__).read_bytes()),
             "policies": bytes_digest(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_bytes())})
     return {SUITE + i: record_digest({"item": i, "code": code}) for i in GATE}
@@ -71,8 +72,8 @@ class ReleaseJudge:
         self.policy_bundle, self.version, self.attack = dict(policy_bundle), version, attack
 
     def supply_chain(self, *, manifest: Mapping[str, Any], trust_record: Mapping[str, Any], trust_version: int, envelopes: Mapping[str, Mapping[str, Any]],
-                     reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], inputs: str) -> list[dict[str, Any]]:
-        """`envelopes`: {reference: signed statement}; `reports`: {digest of a file: reference of its newest vulnerability report};
+                     reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], copied: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
+        """`copied`: what MergeLicences.copied says of the source, or {"open": why it cannot be said now}. `envelopes`: {reference: signed statement}; `reports`: {digest of a file: reference of its newest vulnerability report};
         `admitted`: (name, version, sha256) of every package that is admitted for the product now."""
         order, failed = deploy_verifier.CHECKS, dict[str, tuple[str, str]]()
         at = ["SUP-1"]                                          # the item the statement that is read now belongs to
@@ -108,7 +109,11 @@ class ReleaseJudge:
                 known = {tuple(x) for x in admitted}
                 if stray := [f"{d['name']} {d['version']}" for d in r.about["dependencies"] if (d["name"], d["version"], d["sha256"]) not in known]:
                     raise _Failed("UNVERIFIABLE", f"not shown to be admitted now: {', '.join(stray[:10])}")
-                if why := licensing.licence_refusal(r, policy=self.dependency_policy, profile=self.profile):
+                if "open" in copied:
+                    raise _Failed("UNVERIFIABLE", f"{LATER}{copied['open']}")
+                if copied["compared"] < len(r.about["dependencies"]):
+                    raise _Failed("UNVERIFIABLE", f"the source was compared with {copied['compared']} works, and the release has more packages than that")
+                if why := licensing.licence_refusal(r, policy=self.dependency_policy, profile=self.profile, copied=[licensing.Copy.of(c) for c in copied["found"]]):
                     raise _Failed("FAIL", why)
         judged(statements)
         if "SUP-1" in failed:
@@ -182,16 +187,18 @@ class ReleaseJudge:
 class ReleaseGateEvidence:
     """The plane's side. `judge`: a ReleaseJudge, or the call that reaches it. `envelope(ref)`, `file(digest)`: the plane's store.
     `evidence(project id)`: its evidence store. `admitted(manifest)`: (name, version, sha256) of the packages whose admission holds now
-    (DependencyController.current of each admission that the commit lists). `current(view, release id)`: the versions in force.
+    (DependencyController.current of each admission that the commit lists). `copied(source tree)`: asmh.release.merge_licences MergeLicences.copied.
+     `current(view, release id)`: the versions in force.
     `adversarial(manifest)`: what stands for SEC-2 of the release now, {"outcome", "said", "risky": merged tasks of high risk, "of": what it rests on};
     None while the whole product was not verified at the commit: SEC-1 and QLT-2 wait for that, because QLT-2 refers to it."""
 
     def __init__(self, engine: Any, *, judge: Any, envelope: Callable[[str], Mapping[str, Any]], file: Callable[[str], bytes], evidence: Callable[[str], Any],
-                 admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], current: Callable[[Any, str], Any],
+                 admitted: Callable[[Mapping[str, Any]], Iterable[tuple[str, str, str]]], copied: Callable[[str], Mapping[str, Any]],
+                 current: Callable[[Any, str], Any],
                  adversarial: Callable[[Mapping[str, Any]], Mapping[str, Any] | None], clock: Callable[[], datetime] | None = None):
         self.clock = clock or judge.clock
         self.engine, self.judge, self.envelope, self.file, self.evidence = engine, judge, envelope, file, evidence
-        self.admitted, self.current, self.adversarial = admitted, current, adversarial
+        self.admitted, self.copied, self.current, self.adversarial = admitted, copied, current, adversarial
 
     def supply_chain(self, release_id: str) -> None:
         with self.engine.store.read() as u:
@@ -201,12 +208,17 @@ class ReleaseGateEvidence:
             reports = {a["digest"]: build.newest_report(view, release_id, a) for a in m["artifacts"]}
         admitted = sorted(self.admitted(m))
         record, version = (thaw(p.data), p.version) if p is not None else ({}, 0)
-        inputs = record_digest([m, record, reports, [list(x) for x in admitted], self.judge.profile])
+        try:
+            copied = dict(self.copied(m["source_tree"]))
+        except AsmhError as e:
+            copied = {"open": e.detail}
+        inputs = record_digest([m, record, reports, [list(x) for x in admitted], self.judge.profile, copied])
         if self._held(m, now, ("SUP-1", "SUP-2"), inputs):
             return
         refs = {r for a in m["artifacts"] for r in (a["signature_ref"], a["provenance_ref"], a["sbom_ref"])} | set(reports.values())
         self._keep(m, self.judge.supply_chain(manifest=m, trust_record=record, trust_version=version, envelopes={r: self.envelope(r) for r in sorted(refs)},
-                                              reports=reports, file=self.file(m["artifacts"][0]["digest"]), admitted=admitted, inputs=inputs))
+                                              reports=reports, file=self.file(m["artifacts"][0]["digest"]), admitted=admitted, copied=copied,
+                                              inputs=inputs))
 
     def security(self, release_id: str) -> None:
         with self.engine.store.read() as u:
@@ -232,14 +244,17 @@ class ReleaseGateEvidence:
 
     def _held(self, m: Mapping[str, Any], current: Any, items: Iterable[str], inputs: str, open_too: bool = False) -> bool:
         """Whether every item was judged on exactly this already, by the versions of now, with an answer. `open_too`: an open one that says what
-        about the release has no answer stands as well; the same look would end the same. One that could not be established is asked again after a pause."""
-        store = self.evidence(m["project_id"])
+        about the release has no answer stands as well; the same look would end the same. One that could not be established is asked again after a pause.
+        After an open answer to another question an older one is given again: the gate reads the last."""
+        store, digests = self.evidence(m["project_id"]), {a["digest"] for a in m["artifacts"]}
         revoked = store.revoked_ids()
 
         def held(item: str) -> bool:
-            mine = [r for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": GATE[item], "item": item}}})
-                    if r["id"] not in revoked and r["result"]["details"].startswith(inputs) and not deploy_verifier.stale_reasons(r, current)]
-            if any(r["result"]["outcome"] != "UNVERIFIABLE" or open_too and LATER not in r["result"]["details"] for r in mine):
+            every = [r for r in store.by_subject({"scope": "GATE_ITEM", "subject": {"gate_item": {"gate": GATE[item], "item": item}}})
+                     if r["id"] not in revoked and digests <= set(r["subject"]["artifact_digests"]) and not deploy_verifier.stale_reasons(r, current)]
+            mine = [r for r in every if r["result"]["details"].startswith(inputs)]
+            since = max((r["created_at"] for r in every if r["result"]["outcome"] == "UNVERIFIABLE" and r not in mine), default="")
+            if any((r["result"]["outcome"] != "UNVERIFIABLE" or open_too and LATER not in r["result"]["details"]) and r["created_at"] > since for r in mine):
                 return True
             tried = [r["created_at"] for r in mine if LATER in r["result"]["details"]]
             return open_too and bool(tried) and 0 <= (self.clock() - datetime.fromisoformat(max(tried))).total_seconds() < pause_s(len(tried))
@@ -263,9 +278,9 @@ class ServiceJudge:
         return []                                               # stored already
 
     def supply_chain(self, *, manifest: Mapping[str, Any], trust_record: Mapping[str, Any], trust_version: int, envelopes: Mapping[str, Mapping[str, Any]],
-                     reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], inputs: str) -> list[dict[str, Any]]:
+                     reports: Mapping[str, str], file: bytes, admitted: Iterable[Iterable[str]], copied: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
         return self._ask("RELEASE_SUPPLY", manifest, file=file, trust=trust_record, envelopes=envelopes, reports=reports, admitted=[list(x) for x in admitted],
-                         profile=self.profile)
+                         copied=copied, profile=self.profile)
 
     def security(self, *, manifest: Mapping[str, Any], file: bytes, adversarial: Mapping[str, Any], inputs: str) -> list[dict[str, Any]]:
         """The service finds SEC-2 itself; it is told of the merged tasks of high risk, which can only take a PASS away, and never of an outcome."""

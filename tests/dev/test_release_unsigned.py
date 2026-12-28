@@ -243,7 +243,7 @@ def test_a_release_that_exists_already_waits_with_the_reason(monkeypatch):
 @pytest.mark.parametrize("service", [None, object()], ids=["the controller in this process", "a service of its own"])
 def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypatch, service):
     """The way around: whoever composes the path hands it a signing session although the controller is a service of its own."""
-    given, session = [], object()
+    given, session = [], MagicMock()
     judge = "ReleaseJudge" if service is None else "ServiceJudge"               # that one signs nothing: it asks
     monkeypatch.setattr(release_path, judge, lambda *_a, producer=None, **_k: given.append(producer) or MagicMock())
     monkeypatch.setattr(release_path, "StagingController", lambda *_a, producer, **_k: given.append(producer) or MagicMock())
@@ -251,6 +251,7 @@ def test_a_session_handed_to_the_path_signs_nothing_beside_the_service(monkeypat
     path = ReleasePath(cp, PID, build=MagicMock(), records=MagicMock(), envelope=MagicMock(), trust={}, licences=({}, "P"), owner=MagicMock(), target=MagicMock(),
                        producer=session, runtime=MagicMock())
     assert [*given, path.producer] == [session if service is None else None] * 3
+    assert path.pipeline.copied == path.pipeline.gate_evidence.copied == path._copied        # AT-FR-AD-05: the NOTICE and the gate ask the same comparison
 
 
 def test_a_gate_that_stays_failed_is_told_to_the_owner_by_name(monkeypatch):

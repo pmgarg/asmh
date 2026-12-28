@@ -10,7 +10,7 @@ import io
 import json
 import tarfile
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import NotFound, ValidationError, bytes_digest, canonical_json, workdirs
 from asmh.release.model import BuildResult, BuiltArtifact, Composition
@@ -37,13 +37,14 @@ class BuildService:
     def _ask(self, name: str, **args: Any) -> dict[str, Any]:
         return json.loads(self._call(name, json.dumps(args).encode()))
 
-    def build(self, composition: Composition, runtime_manifest: Mapping[str, Any]) -> BuildResult:
+    def build(self, composition: Composition, runtime_manifest: Mapping[str, Any], copied: Sequence[Mapping[str, Any]] = ()) -> BuildResult:
+        """`copied`: the licensed code in the source, for the NOTICE (asmh.release.merge_licences MergeLicences.copied)."""
         project = composition.project_id
         wheels, listed = self._wheels(composition.source_commit)
         if dict(composition.dependency_lock) != listed:
             raise ValidationError(f"the release was composed with the dependencies {dict(composition.dependency_lock)}, its commit lists {listed}")
         pack = {"pack": base64.b64encode(commit_pack(self.repository, composition.source_commit, None)).decode()} if self.packed else {}
-        got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels, **pack)
+        got = self._ask("build", project_id=project, commit=composition.source_commit, runtime_manifest=dict(runtime_manifest), wheels=wheels, copied=list(copied), **pack)
         file = base64.b64decode(got["file"], validate=True)
         digest = bytes_digest(file)
         if (digest, got["source_commit"], got["source_tree"]) != (got["digest"], composition.source_commit, composition.source_tree):

@@ -5,20 +5,26 @@ controller with its git host and the exact merge tree, the MERGE intent and its 
 test_integration_controller (stand-ins). The last tests ask the composed plane of phase 4, whose own check it is."""
 from __future__ import annotations
 
+import base64
+import html
+import json
 import zipfile
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied
+from asmh.core.api import PolicyDenied, ReadView, Unavailable, thaw
 from asmh.release.merge_licences import merge_licences
+from asmh.research import api as R
+from asmh.sched.release_path import ReleasePath
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.policy_fixtures import AGENT
 from tests.dev import test_p2_lane_b_composed as P2
 from tests.dev.test_dep_controller import Registry
 from tests.dev.test_dependency_composed import _ctl, plane  # noqa: F401 - a fixture
 from tests.dev.test_integration_controller import A, World, task
+from tests.dev.release_world import MIT
 from tests.dev.test_licensing import SHELL
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401 - a fixture
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 - fixtures
@@ -27,7 +33,7 @@ from tests.dev.test_verify_service import needs_grader
 COPY = "import os\n\n" + SHELL.decode()
 
 
-def package(at, name: str, licence: str, code: bytes = SHELL):
+def package(at, name: str, licence: str, code: bytes = SHELL, text: str = MIT):
     """A wheel of somebody else's code, which states its licence itself."""
     at.mkdir(parents=True, exist_ok=True)
     path, info = at / f"{name}-1.0.0-py3-none-any.whl", f"{name}-1.0.0.dist-info"
@@ -36,6 +42,8 @@ def package(at, name: str, licence: str, code: bytes = SHELL):
         z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.4\nName: {name}\nVersion: 1.0.0\nLicense-Expression: {licence}\n")
         z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         z.writestr(f"{info}/RECORD", "")
+        if text:
+            z.writestr(f"{info}/licenses/LICENSE", text)
     return path
 
 
@@ -165,6 +173,117 @@ def test_an_archive_counts_by_what_its_registry_said(m, monkeypatch):
     tree = m.w.repo.host.tree_of(m.w.repo.commit("a", {"calc/words.py": COPY}))
     (found,) = m.w.ctl.checks.licences("t", "c", tree)
     assert found.code == "LICENSED_CODE_COPIED" and "source archive" in found and "not stated" in found
+
+
+# ---------------------------------------------------------------------------------------------------- what research read (CR-0136)
+RAW = "https://raw.githubusercontent.com/someone/words/v1.2/"
+
+
+class Web:
+    """The real research broker of the plane's project, over a network that is made here."""
+
+    def __init__(self, m):
+        self.m, self.pages = m, {}
+        self.broker = R.ResearchBroker(m.p.cp.engine, lambda url: (200, *self.pages[url]), R.SourceCatalog(), extra_allow=("raw.githubusercontent.com", "github.com", "code.example"))
+
+    def read(self, url: str, body: bytes, kind: str = "text/plain", project: str | None = None) -> str:
+        self.pages[url] = (kind, body)
+        return self.broker.fetch(project_id=project or self.m.pid, task_id="t", run_id="r", url=url).digest
+
+    def records(self, monkeypatch, change):
+        """The plane's records of what was read, as somebody left them: `change(kind, data)` -> the data, or None."""
+        real = ReadView.projections
+
+        def projections(view, kind):
+            out = []
+            for p in real(view, kind):
+                d = change(kind, thaw(p.data)) if kind.startswith("record:research_") else thaw(p.data)
+                out += [] if d is None else [SimpleNamespace(data=d)]
+            return out
+        monkeypatch.setattr(ReadView, "projections", projections)
+
+
+@pytest.fixture
+def web(m):
+    _ctl(m.p, m.pid, m.reg, m.at)                                 # for the approved policy; no package is fetched
+    return Web(m)
+
+
+def as_page(code: str) -> bytes:
+    return ("<!DOCTYPE html><html><body><table>" + "".join(f"<tr><td class='n' data-line='{n}'></td><td><span>{html.escape(x)}</span></td></tr>\n" for n, x in enumerate(code.splitlines()))
+            + "</table></body></html>").encode()
+
+
+@pytest.mark.parametrize("url, kind, form", [
+    (RAW + "words.py", "text/plain", lambda s: s), ("https://github.com/someone/words/blob/v1.2/words.py", "text/html", lambda s: as_page(s.decode())),
+    ("https://github.com/someone/words/blob/v1.2/words.py", "text/html", lambda s: b"<html><script type='application/json'>" + json.dumps({"rawLines": s.decode().splitlines()}).encode() + b"</script></html>"),
+    ("https://code.example/api/contents/words.py", "application/json", lambda s: json.dumps({"encoding": "base64", "content": base64.encodebytes(s).decode()}).encode())],
+    ids=["raw file", "page", "data in a page", "base64 answer"])
+def test_a_copy_of_a_repository_that_research_read_is_not_merged(m, web, url, kind, form):
+    """AT-FR-AD-05, NEGATIVE: "Licence scanning shall include accessed research reference repositories", in every form in which a code host hands a file out. What was read
+    is taken from the broker's records, not from the agent; nothing states its licence, so the policy permits no copy. Read for another project: another project's matter."""
+    web.read(url, form(SHELL), kind, project="prj_01J0000000000000000000000Z")
+    assert m.said({"calc/own.py": COPY})[1] == []
+    web.read(url, form(SHELL), kind)
+    _mr, ((code, why),) = m.said({"calc/words.py": COPY}, "b")
+    assert code == "LICENSED_CODE_COPIED" and url in why and "not stated" in why
+    assert m.said({"calc/other.py": "x = 1\n"}, "c")[1] == []
+
+
+def test_a_permitted_reference_repository_may_be_reused_with_its_licence_text(m, web):
+    """AT-FR-AD-05, the honest case, "subject to the reuse policy": the broker read the licence text at the top of the same repository and version. The release is told of the copy,
+    with that text, for its NOTICE. The licence of another version, or one with a further condition, permits nothing."""
+    web.read(RAW + "src/words.py", SHELL)
+    web.read(RAW.replace("v1.2", "v1.3") + "LICENSE", MIT.encode())
+    tree = m.w.repo.host.tree_of(m.w.repo.commit("x", {"calc/words.py": COPY}))
+    check = m.w.ctl.checks.licences
+    assert [r.code for r in check("t", "c", tree)] == ["LICENSED_CODE_COPIED"]
+    web.read(RAW + "LICENSE", MIT.encode())
+    assert check("t", "c", tree) == []
+    said = check.copied(tree)
+    (copy,) = said["found"]
+    assert said["compared"] == 3 and copy["licence"] == "MIT" and copy["texts"] == [["LICENSE", MIT]] and copy["files"] == ["calc/words.py"] and RAW + "src/words.py" in copy["work"]
+    path = SimpleNamespace(_licences=None, cp=m.p.cp, project_id=m.pid, gates=SimpleNamespace(_ports=lambda pid: {"host": m.w.repo.host}))
+    assert ReleasePath._copied(path, tree) == said                # what the release path of the plane asks is this check
+    web.read(RAW + "COPYING", (MIT + "\nNot for commercial use.\n").encode())
+    assert [r.code for r in check("t", "c", tree)] == ["LICENSED_CODE_COPIED"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda kind, d: None if kind.endswith("_source") else d, lambda kind, d: {**d, "text": ""} if "text" in d else d, lambda kind, d: {**d, "text": "x = 1\n"} if "text" in d else d,
+    lambda kind, d: {k: v for k, v in d.items() if k != "text"}], ids=["gone", "empty", "another content", "no text"])
+def test_what_research_read_and_nobody_can_compare_is_no_pass(m, web, monkeypatch, change):
+    """AT-FR-AD-05, NEGATIVE: a repository was accessed, and its content is not there: the merge waits, a release is told so. The change itself is harmless."""
+    web.read(RAW + "words.py", SHELL)
+    web.records(monkeypatch, change)
+    _mr, ((code, why),) = m.said({"calc/own.py": "x = 1\n"})
+    assert code == "LICENCE_CHECK_ERROR" and RAW + "words.py" in why
+    with pytest.raises(Unavailable, match="nobody can say now"):
+        m.w.ctl.checks.licences.copied(m.w.repo.host.tree_of(m.w.repo.main))
+
+
+def test_content_that_is_no_text_is_no_pass(m, web):
+    """AT-FR-AD-05, NEGATIVE: a code host answered "text" with a packed file; the words in it cannot be read."""
+    web.read(RAW + "all.txt", b"PK\x03\x04\x00" + SHELL)
+    assert [c for c, _ in m.said({"calc/own.py": "x = 1\n"})[1]] == ["LICENCE_CHECK_ERROR"]
+
+
+def test_a_repository_of_the_paper_contract_that_the_harness_did_not_read(m, web):
+    """AT-FR-AD-05, NEGATIVE: the agent says that the contract rests on a file of a repository. Its word is no proof that the file was compared: the merge waits until the
+    broker has read exactly this file at this commit. A contract that is not in force is handed to nobody."""
+    e = {"repo": "https://github.com/someone/words", "commit": "a" * 40, "path": "src/words.py"}
+    put = lambda status, n: m.p.cp.engine.put_record("paper_contract", "art_01J00000000000000000000001", {"contract": {"reference_evidence": [e]}, "status": status},  # noqa: E731
+                                                     project_id=m.pid, actor={"id": "somebody", "kind": "service"}, idempotency_key=f"pc{n}", expected_version=n - 1)
+    put("FREEZE_REJECTED", 1)
+    mr, said = m.said({"calc/own.py": "x = 1\n"})
+    assert said == []
+    put("FROZEN", 2)
+    ((code, why),) = m.again(mr)
+    assert code == "LICENCE_CHECK_ERROR" and "did not read itself" in why
+    web.read(f"https://raw.githubusercontent.com/someone/words/{'b' * 40}/src/words.py", SHELL)
+    assert m.again(mr)
+    web.read(f"https://raw.githubusercontent.com/someone/words/{'a' * 40}/src/words.py", SHELL)
+    assert m.again(mr) == []
 
 
 # ---------------------------------------------------------------------------------------------------- the composed plane of phase 4

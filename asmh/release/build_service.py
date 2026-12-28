@@ -127,19 +127,21 @@ class Builder:
         return self.signer(project_id).sign(BUILD_IDENTITY, statement(name, digest, kind, predicate), IN_TOTO_PAYLOAD_TYPE)
 
     # ------------------------------------------------------------------------------------------------ build
-    def build(self, *, project_id: str, commit: str, runtime_manifest: Mapping[str, Any], wheels: Mapping[str, str], pack: str | None = None) -> dict[str, Any]:
+    def build(self, *, project_id: str, commit: str, runtime_manifest: Mapping[str, Any], wheels: Mapping[str, str], pack: str | None = None,
+              copied: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
         """`wheels`: admission id -> the wheels as a tar, base64. `pack`: the commit and all it stands on (git's pack, base64), where and only where
-        the configuration names no repository of the project. Returns the release file and its three signed records."""
+        the configuration names no repository of the project. `copied`: the licensed code in the source that the control plane knows of
+        (asmh.release.merge_licences), for the NOTICE; what the release itself shows is found here. Returns the release file and its three signed records."""
         entry = self._project(project_id)
         if ("repository" in entry) is (pack is not None):
             raise ValidationError("this build service reads the repository itself" if pack is not None else "this build service cannot read the repository: the commit is handed over")
         with self._slots, workdirs.held("build") as work:
             if pack is not None:
                 entry = {**entry, "repository": _unpacked_commits(pack, commit, entry["branch"], Path(work) / "commits")}
-            return self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work))
+            return self._build(project_id, entry, commit, dict(runtime_manifest), wheels, Path(work), [licensing.Copy.of(c) for c in copied])
 
     def _build(self, project_id: str, entry: Mapping[str, Any], commit: str, runtime: dict[str, Any], wheels: Mapping[str, str],
-               work: Path) -> dict[str, Any]:
+               work: Path, copied: Sequence[licensing.Copy]) -> dict[str, Any]:
         started, invocation = _now(), "bld_" + uuid.uuid4().hex
         repository = Path(entry["repository"])
         head = _head(repository, entry["branch"])
@@ -158,7 +160,7 @@ class Builder:
                  "artifact": {"name": artifact.name, "digest": "sha256:" + bounded.sha256(artifact).hexdigest()},
                  "dependencies": [{"name": n, "version": v, "sha256": h} for n, v, h in packages]}
         bundle.described(tree, about, runtime)
-        (tree / bundle.NOTICE).write_bytes(licensing.notice(tree / bundle.DEPENDENCIES))
+        (tree / bundle.NOTICE).write_bytes(licensing.notice(tree / bundle.DEPENDENCIES, licensing.all_copies(tree / bundle.SOURCE, tree / bundle.DEPENDENCIES, copied)))
         file = work / "release.tar"
         digest = bundle.pack(tree, file)
         name = f"{project_id}-{commit[:12]}.tar"

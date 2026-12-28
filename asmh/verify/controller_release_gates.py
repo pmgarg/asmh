@@ -10,7 +10,8 @@ The last two run the checks of asmh.release ReleaseJudge, the same as on a plane
 published keys, the owners of its deployment, both approved policies by their approved digest, its own time, and the commit and the tree that it exported. The
 file is what was handed over, by its own digest, and it must be the one that the build service signed for that commit (SUP-1).
 
-What it takes from the control plane, and the signed text says so: which packages are admitted now, under which licence profile the project runs, which
+What it takes from the control plane, and the signed text says so: which packages are admitted now, which code in
+the source is the same as something that was fetched for the project (what the release file itself shows of it is found here), under which licence profile the project runs, which
 statement and which report are the newest (their age is measured here), and what the manifest says beside commit, tree and file. An owner's trust record that
 is older than one shown before is refused: the ledger keeps the newest. For RELEASE_PRODUCT and RELEASE_SECURITY it takes which defects are open and which merged tasks are of
 high risk (both can only take a PASS away), and by which digest the control plane finds each answer again (`asked`).
@@ -30,7 +31,7 @@ from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy
 from asmh.verify.gate_checks import adversarial, observed_interfaces
 
 TRUST = "RELEASE_TRUST"
-SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "profile": str}
+SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "copied": Mapping, "profile": str}
 SECURITY = {"manifest": Mapping, "file": bytes, "risky": (list, tuple), "asked": str}
 PRODUCT = {"manifest": Mapping, "asked": Mapping, "evidence": (list, tuple), "review": Mapping, "defects": (list, tuple), "risky": (list, tuple),
            "operations": Mapping}
@@ -126,10 +127,11 @@ def supply(session: Any, job: Any, a: Any) -> Any:
         admitted = [tuple(str(x) for x in row) for row in b["admitted"]]
     except TypeError:
         raise ValidationError("an admitted package is named by its name, its version and its digest") from None
-    inputs = record_digest([m, b["trust"], b["reports"], [list(x) for x in admitted], b["profile"]])
+    inputs = record_digest([m, b["trust"], b["reports"], [list(x) for x in admitted], b["profile"], b["copied"]])
     got = _judge(session, a, b["profile"]).supply_chain(manifest=m, trust_record=b["trust"], trust_version=_newest(session, b["trust"]), envelopes=b["envelopes"],
-                                                        reports=b["reports"], file=b["file"], admitted=admitted, inputs="")
-    return _found(got, inputs, f"by the control plane: {len(admitted)} packages admitted now, the licence profile {b['profile'][:60]}, and that no newer report or trust record exists")
+                                                        reports=b["reports"], file=b["file"], admitted=admitted, copied=b["copied"], inputs="")
+    known = "no answer" if "open" in b["copied"] else f"{b['copied'].get('compared')} works, {str(b['copied'].get('works'))[:19]}"
+    return _found(got, inputs, f"by the control plane: {len(admitted)} packages admitted now, the comparison of the source with all that was fetched ({known}), the licence profile {b['profile'][:60]}, and that no newer report or trust record exists")
 
 
 def security(session: Any, job: Any, a: Any) -> Any:
