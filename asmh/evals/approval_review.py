@@ -394,7 +394,8 @@ class RunnerApprovalReviewer:
             return False
         try:
             body = verify_decision(signed, packet, self.trust)
-            if f"record:{SHOWN_ELSEWHERE.get(a['subject']['type'])}/{a['subject']['id']}" in packet["content"]:
+            of = a.get("subject") or {}
+            if f"record:{SHOWN_ELSEWHERE.get(of.get('type'))}/{of.get('id')}" in (packet.get("content") or {}):
                 self.p.cp.approvals.keep_signed(packet, signed)
             apply(a, body)
         except (AsmhError, KeyError, TypeError) as exc:

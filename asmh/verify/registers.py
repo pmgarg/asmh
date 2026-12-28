@@ -193,6 +193,8 @@ NOT_DECISIONS = {
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
                                   "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
+    "verify.trace_facts:stated_behaviour": "what one run showed of one contract, a fact of a trace link; the item is decided by verify.trace_facts:trace_items "
+                                           "and signed by verify.controller_gates",
     "verify.behaviour:_transitions": "per-kind evaluator reached only through verify.behaviour:judge (registered)",
     "verify.behaviour:_messages": "as above",
     "verify.behaviour:_flows": "as above",
