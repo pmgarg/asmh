@@ -15,6 +15,7 @@ from asmh.security.api import (FIRECRACKER_SHA256, KERNEL_SHA256, ArmSessionPoli
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (RUN_KEYS, Clock, Platform, _b2_call, _policy_engine, run_task,
                                              to_implementation)
+from tests.dev.timely import needs_timely_decisions
 
 WORK = "/work/repo"
 ROOTS = {"workspace_root": WORK, "outputs_root": WORK + "/outputs"}
@@ -22,8 +23,7 @@ MECH_A = "sha256:" + "a" * 64
 MECH_C = "sha256:" + "c" * 64
 
 
-@pytest.fixture
-def plane(base_registry):
+def make_plane(base_registry):
     store = InMemoryStateStore()
     p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
     _, impl = to_implementation(p)
@@ -45,6 +45,11 @@ def plane(base_registry):
                                                               data_admission_of=p.cp.data_admission,
                                                               approvals=p.cp.approvals), issuer)
     return p, rid, k2_bearer, b2, sessions, arms
+
+
+@pytest.fixture
+def plane(base_registry):
+    return make_plane(base_registry)
 
 
 def open_a(p, sessions, arm="A", mech=MECH_A, role="builder", kind="IMPLEMENTATION"):
@@ -69,8 +74,9 @@ def tool_decisions(p, run_id):
             and e.payload.get("action_type") == "tool.call" and e.payload.get("run_id") == run_id]
 
 
-def test_an_arm_sessions_tool_calls_are_decided_and_logged_exactly_like_a_k2_runs(plane):
-    p, rid, k2_bearer, b2, sessions, arms = plane
+@needs_timely_decisions
+def test_an_arm_sessions_tool_calls_are_decided_and_logged_exactly_like_a_k2_runs(base_registry):
+    p, rid, k2_bearer, b2, sessions, arms = make_plane(base_registry)
     s = open_a(p, sessions)
     bearer = arms.token(s)
     for tool, params in CALLS:

@@ -63,8 +63,9 @@ def _gate(github: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="ci-gate-") as d:
         out = pathlib.Path(d) / "out"
         out.touch()
-        subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, env={
-            "PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out), "REPO": "o/r", "BRANCH": "b",
+        # its own folder and home: a newer `gh` writes a state file (.local/state/gh), which must not land in the checkout
+        subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, cwd=d, env={
+            "PATH": "/usr/bin:/bin", "HOME": d, "GITHUB_OUTPUT": str(out), "REPO": "o/r", "BRANCH": "b",
             **{k: _value(step["env"][k], github, gate={}) for k in ("EVENT", "BASE", "TEXT_ONLY")}})
         return dict(ln.split("=", 1) for ln in out.read_text().splitlines())
 
