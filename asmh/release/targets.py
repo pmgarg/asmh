@@ -192,6 +192,78 @@ class ContainerTarget:
         finally:
             self._discard([name])
 
+    # -- for a copy that is thrown away (a drill, STAGING only): what production loses when something breaks
+    def serve(self, environment: str, name: str, spec: Any) -> None:
+        """A dependency service the harness provides (asmh.verify ServiceSpec), found by its name on the environment's network."""
+        self._copy_only(environment)
+        self._door_up(environment)
+        files = ["-v", f"{spec.files}:/svc:ro"] if spec.files else []
+        self._ok("run", "-d", "--name", self._service(environment, name), "--network", self._net(environment), "--network-alias", name,
+                 *self._labels(environment), *HARDENING, *files, spec.image, *spec.command)
+
+    def plug(self, environment: str, name: str, on: bool) -> None:
+        self._copy_only(environment)
+        there = self._net(environment) in self._ok("inspect", "--format", "{{json .NetworkSettings.Networks}}", self._service(environment, name))
+        if on and not there:
+            self._ok("network", "connect", "--alias", name, self._net(environment), self._service(environment, name))
+        elif there and not on:
+            self._ok("network", "disconnect", "-f", self._net(environment), self._service(environment, name))
+
+    def cut_data(self, environment: str, store: str) -> None:
+        """The product can use its stored data no more: neither open it, which the rights of the folder refuse, nor through a handle it
+        already holds, because another program holds every lock SQLite needs for reading or writing."""
+        self._copy_only(environment)
+        volume, lock = self._data(environment), self._name(environment, "lock")
+        self._discard([lock])
+        self._ok("run", "-d", "--name", lock, "--network", "none", *self._labels(environment), *HARDENING, "--user", PRODUCT_USER, "-v",
+                 f"{volume}:{stored_data.DATA}", self.image, "python", "-I", "-c", LOCKED, f"{stored_data.DATA}/{os.path.basename(store)}")
+        until = time.monotonic() + 15
+        while "locked" not in self._ok("logs", lock):
+            if time.monotonic() > until or not self._inspect(lock).get("Running"):
+                self._discard([lock])
+                raise Unavailable("the stored data is in use without a pause, so it could not be taken away from the product")
+            time.sleep(0.1)
+        self._rights(volume, f"chown 0:0 {stored_data.DATA} && chmod 700 {stored_data.DATA}")
+
+    def mend_data(self, environment: str) -> None:
+        self._copy_only(environment)
+        self._rights(self._data(environment), f"chmod 755 {stored_data.DATA} && chown {PRODUCT_USER} {stored_data.DATA}")
+        self._discard([self._name(environment, "lock")])
+
+    def data_locked(self, environment: str) -> bool:
+        return bool(self._inspect(self._name(environment, "lock")).get("Running"))
+
+    def _data(self, environment: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-data"
+
+    def _rights(self, volume: str, command: str) -> None:
+        self._ok("run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--user", "0", "-v",
+                 f"{volume}:{stored_data.DATA}", self.image, "sh", "-c", command)
+
+    def destroy_data(self, environment: str) -> None:
+        """The disk with the stored data is gone, and with it the containers that used it."""
+        self._copy_only(environment)
+        for r in self._state(environment)["active"]:
+            self._discard([r["container"]])
+        self._discard([self._name(environment, "lock")])
+        self._ok("volume", "rm", "-f", self._data(environment))
+
+    def tried(self, environment: str, release_id: str, script: str, *args: str) -> bool:
+        """Whether this Python script ends well as the product's user in the product's container."""
+        entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
+        r = None if entry is None else self._docker("exec", "--user", PRODUCT_USER, entry["container"], "python", "-I", "-c", script, *args)
+        if r is None or r.returncode not in (0, 1):
+            raise Unavailable(f"nothing could be tried in the product's container: {'it is not there' if r is None else r.stderr.decode(errors='replace')[-300:]}")
+        return r.returncode == 0
+
+    @staticmethod
+    def _copy_only(environment: str) -> None:
+        if environment == PRODUCTION:
+            raise ValidationError("nothing is broken in production")
+
+    def _service(self, environment: str, name: str) -> str:
+        return f"asmh-{self.id}-{environment.lower()}-svc-{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+
     def crash(self, environment: str, release_id: str) -> None:
         """Kills the product's processes as a fault would (recovery check, STAGING only); the engine starts the container again."""
         if environment == PRODUCTION:
@@ -297,7 +369,8 @@ class ContainerTarget:
         if self._docker("network", "inspect", net).returncode:
             self._ok("network", "create", "--internal", *self._labels(environment), net)       # a product reaches nothing outside
         code, routes = self._at(environment) / "router", self._at(environment) / "route"
-        code.mkdir(exist_ok=True)
+        code.mkdir(parents=True, exist_ok=True)
+        routes.mkdir(exist_ok=True)
         shutil.copyfile(router.__file__, code / "router.py")
         (code / "router.py").chmod(0o644)
         self._ok("create", "--name", door, "--restart", "unless-stopped", *self._labels(environment), "-p", f"127.0.0.1:{self.ports.get(environment, '')}:{router.DOOR}",
@@ -424,6 +497,25 @@ def _start_script(runtime: Mapping[str, Any], artifact: str, command: Sequence[s
         f'if [ -e {q(store)} ] && [ ! -e "$at" ]; then mv {q(store)} "$at"; fi; rm -f {q(store)}; ln -s "$at" {q(store)}; ')
     return (f"set -e; if [ ! -e /tmp/.installed ]; then timeout -s KILL {INSTALL_LIMIT_S} sh /src/{q(script)} /artifact/{q(artifact)} {INSTALL_ROOT}; "
             f"{keep}touch /tmp/.installed; fi; cd {INSTALL_ROOT}; exec {shlex.join(command)}")
+
+
+# Holds the lock bytes of SQLite's file format (from 1 GiB, 512 bytes), or of its WAL index
+# (bytes 120 to 127) where one exists: a connection in WAL mode keeps a shared lock on the file itself all the time.
+LOCKED = """
+import fcntl, os, sys, time
+held = []
+wal = (sys.argv[1] + "-shm", 120, 8)
+for path, start, length in [wal] if os.path.exists(wal[0]) else [(sys.argv[1], 0x40000000, 512)] if os.path.exists(sys.argv[1]) else []:
+    f = open(path, "r+b"); held.append(f)
+    until = time.monotonic() + 10
+    while True:
+        try: fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, length, start); break
+        except OSError:
+            if time.monotonic() > until: sys.exit(1)
+            time.sleep(0.01)
+print("locked", flush=True)
+time.sleep(3600)
+"""
 
 
 # ---------------------------------------------------------------------------------------------------- the adapters
