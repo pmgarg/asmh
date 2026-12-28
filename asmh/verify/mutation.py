@@ -106,7 +106,7 @@ def _apply(tree: ast.AST, index: int) -> ast.AST:
 def _written(tree: ast.AST) -> str | None:
     try:
         return ast.unparse(copy.deepcopy(tree))
-    except RecursionError:
+    except (RecursionError, ValueError):          # ValueError: an integer of more decimal digits than Python writes (FR-06-6)
         return None
 
 
@@ -194,8 +194,8 @@ def _drawn(sites: list, max_mutants: int, in_change: Callable[[Any], bool]) -> l
 def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None,
                      changed: Lines | None = None) -> list[Mutant]:
     """Deterministic first-order mutants of the non-test Python files (path -> source), only at sites that touch ``lines`` when
-    given; sites on ``changed`` lines come first (:func:`_drawn`). A file that does not parse, or a generated one nested deeper than
-    Python can write back, has no site."""
+    given; sites on ``changed`` lines come first (:func:`_drawn`). A file that does not parse, or one that Python cannot write
+    back (nested too deep, a number of thousands of digits), has no site."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     all_sites = []

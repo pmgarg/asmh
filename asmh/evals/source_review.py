@@ -37,9 +37,9 @@ import time
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Container, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, screen, shown_path, tar_tree_id, tree_archive
+from asmh.core.api import PolicyDenied, ValidationError, key_counts, record_digest, screen, shown_path, tar_tree_id, thaw, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, settling, install_file, placed, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -56,11 +56,24 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def product_questions(tickets: Iterable[Mapping[str, Any]], subjects: Container[Any]) -> list[str]:
+    """FR-06-3: what the product validation of this very candidate (its commit or tree) could not decide and asks a person (a page that shows a record more than once:
+    asmh.verify.journeys). They are remarks: they fail nothing and need no verdict of their own."""
+    out: list[str] = []
+    for t in tickets:
+        r = t.get("record") or {}
+        for o in [r, *(r.get("occurrences") or ())] if t.get("status") == "OPEN" and not r.get("mandatory", True) else ():
+            if o.get("subject") in subjects and isinstance(o.get("reproduction"), (list, tuple)):
+                out += [str(x["question"]) for x in o["reproduction"] if isinstance(x, Mapping) and x.get("question")]
+    return sorted(set(out))
+
+
 def make_packet(project_id: str, record_id: str, record: Mapping[str, Any], approval_id: str,
-                source_digest: str) -> dict:
+                source_digest: str, questions: Iterable[str] = ()) -> dict:
     """What the person reviews: one judged review record (its checklist and the snapshot it is bound to) and the
     sha256 of the exported source archive. C1-10: a record whose earlier decision was superseded names the round
-    (``reopened``), so a decision signed for an earlier round never verifies against this packet."""
+    (``reopened``), so a decision signed for an earlier round never verifies against this packet. ``questions``
+    (:func:`product_questions`): what the person is told beside the checklist."""
     packet = {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
               "check": record.get("check"), "family": record.get("family"),
               "commit": record.get("commit"), "tree": record.get("tree"),
@@ -70,6 +83,8 @@ def make_packet(project_id: str, record_id: str, record: Mapping[str, Any], appr
     reopened = _reopened(record)
     if reopened:
         packet["reopened"] = reopened
+    if questions := list(questions):
+        packet["questions"] = questions
     return packet
 
 
@@ -303,6 +318,14 @@ class RunnerSourceReviewer:
         self.log(f"source review {rid}: decision REFUSED ({msg}); the review stays open"
                  + (f" (moved to {dest.name})" if dest is not None else ""))
 
+    def _questions(self, pid: str, rec: Mapping[str, Any]) -> list[str]:
+        store = getattr(self.p, "store", None)
+        if store is None:
+            return []
+        with store.read() as u:
+            return product_questions([thaw(x.data) for x in u.projections.list("record:defect_ticket") if x.data.get("project_id") == pid],
+                                     (rec.get("commit"), rec.get("tree")))
+
     def _packet(self, d: Path, pid: str, rid: str, rec: Mapping[str, Any], approval: str) -> dict:
         pf = d / PACKET_FILE
         known = self._packets.get(rid)
@@ -333,7 +356,7 @@ class RunnerSourceReviewer:
             tmp.unlink(missing_ok=True)
             raise
         install_file(tmp, tar)              # the complete archive replaces the old one durably, or nothing changes
-        packet = make_packet(pid, rid, rec, approval, digest)
+        packet = make_packet(pid, rid, rec, approval, digest, self._questions(pid, rec))
         write_json_atomic(pf, packet)
         self._packets[rid] = packet
         # checkpoint 24 / CP23-05: the reviewer's key never comes to this runner: the folder goes to their own machine

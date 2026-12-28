@@ -319,7 +319,10 @@ def judge(disk: Mapping, start: Mapping | None, end: Mapping | None, *, source: 
     for c in CLASSES:
         seen = [r["path"] for r in ch[c]]
         if not d["allow_other"]:
-            bad += [f"{c} {p}" for p in seen if not any(glob_match(g, p) for g in d[c])]
+            named = [p for p in seen if any(glob_match(g, p) for g in d[c])]
+            # FR-05-2: a file is not created without its folder; a new folder with nothing in it that was expected is a change of its own
+            needed = {str(q) for p in named for q in PurePosixPath(p).parents} if c == "created" else set()
+            bad += [f"{c} {r['path']}" for r in ch[c] if r["path"] not in named and not (r["type"] == "dir" and r["path"] in needed)]
         missing += [f"{c} {g}" for g in d[c] if not any(glob_match(g, p) for p in seen)]
     if bad:
         return "FAIL", f"{CR}: the working directory has unexpected changes: {bad[:8]}", obs

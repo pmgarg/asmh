@@ -12,7 +12,7 @@ from asmh.context.task_context import (ADR_RULE, CONSUMES, DELIVERABLES, PROTECT
                                        declare_protected_inputs,
                                        material_digest, plane_protected_of, protected_leaks, words_reveal)
 from asmh.context.protected_inputs import (FORMAT as PROTECTED_INPUTS_FORMAT, SCAN_WRITER, ResolvedProtectedInputs,
-                                           context_scan_problems, declaration_problems,
+                                           context_scan_problems, declaration_problems, started_runs,
                                            declare_protected_inputs_from_records, hidden_criteria_digest,
                                            hidden_suite_digest, resolve_protected_inputs)
 from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, baseline_currency, recorded_suites,
@@ -27,5 +27,5 @@ __all__ = ["REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleSto
            "material_digest", "words_reveal", "plane_protected_of", "PROTECTED_INPUTS", "ProtectedSources", "PROTECTED_DECLARATION",
            "declare_protected_inputs",
            "PROTECTED_INPUTS_FORMAT", "SCAN_WRITER", "declaration_problems",
-           "ResolvedProtectedInputs", "context_scan_problems", "declare_protected_inputs_from_records",
+           "ResolvedProtectedInputs", "context_scan_problems", "started_runs", "declare_protected_inputs_from_records",
            "hidden_criteria_digest", "hidden_suite_digest", "resolve_protected_inputs"]

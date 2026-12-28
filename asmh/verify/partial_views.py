@@ -200,11 +200,16 @@ class ShownSoFar:
         n = self._shown.get((ent, view), {}).get(str(rid))
         return [] if n is None else self._changes.get((ent, str(rid)), [])[n:]
 
+    def declares(self, ent: str, view: str, rid: Any) -> bool:
+        """Whether the approved interface itself says that the record is out of the view now: after the changes since the view showed it last, or
+        after all of them where nobody looked in between (a journey or a check that makes a record and closes it)."""
+        return self._taken_out(view, self._changes.get((ent, str(rid)), [])[self._shown.get((ent, view), {}).get(str(rid), 0):])
+
     def left(self, ent: str, view: str, rid: Any, elsewhere: "bool | ShownSoFar | None" = None) -> bool:
         """The view showed the record until a change that explains why it shows it no longer. ``elsewhere``: whether another list or page
         shows the record since then, or who knows it (default: this record of what was shown)."""
         since = self._since(ent, view, rid)
-        if self._taken_out(view, since):
+        if self.declares(ent, view, rid):
             return True
         if not since or view in self.plain or all(op in self.declared for op, _values in since):
             return False
@@ -223,10 +228,6 @@ class ShownSoFar:
                    "hold it since then: the record is lost, or the product offers no way to see that it is kept"
         return f"{view} stopped showing {rid} after {', '.join(ops)}. If that is meant, the approved interface has to declare it: takes_out_of " \
                f"[\"{view}\"] at {' or '.join(ops)} in the runtime manifest" if ops else ""
-
-    def declares(self, ent: str, view: str, rid: Any) -> bool:
-        """Whether the approved interface itself says that the record is out of the view now."""
-        return self._taken_out(view, self._since(ent, view, rid))
 
     def out(self, ent: str, rid: Any) -> set[str]:
         """The lists and pages that showed the record and stopped at a change of it."""
