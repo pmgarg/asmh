@@ -1,0 +1,71 @@
+{
+  "cr": "CR-0122",
+  "status": "PROPOSED 2026-12-28; not approved",
+  "patches": [
+    {
+      "base_schema": "proposals/memory-propose.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/proposals/memory-propose.schema.json",
+      "overlay_key": "proposals/memory-propose.cr-0122.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/proposals/memory-propose.cr-0122.schema.json",
+      "operations": [
+        {
+          "op": "append",
+          "path": "/properties/entry_kind/enum",
+          "values": [
+            "PATTERN",
+            "ANTI_PATTERN",
+            "FAILED_APPROACH",
+            "COMPATIBILITY",
+            "DOMAIN_FACT"
+          ]
+        },
+        {
+          "op": "add",
+          "path": "/properties/bound_versions",
+          "value": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[^@\\s]{1,200}@[^@\\s]{1,100}$"
+            },
+            "description": "name@version the entry is true for"
+          }
+        },
+        {
+          "op": "add",
+          "path": "/properties/supersedes",
+          "value": {
+            "$ref": "../common.schema.json#/$defs/id",
+            "description": "entry of the same project that this one replaces once it is verified"
+          }
+        },
+        {
+          "op": "add",
+          "path": "/allOf",
+          "value": [
+            {
+              "if": {
+                "properties": {
+                  "entry_kind": {
+                    "const": "COMPATIBILITY"
+                  }
+                },
+                "required": [
+                  "entry_kind"
+                ]
+              },
+              "then": {
+                "required": [
+                  "bound_versions"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
