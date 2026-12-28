@@ -73,7 +73,7 @@ class _Waits(Exception):
 
 
 def _named(things: Iterable[Any]) -> str:
-    all_ = [bounded(x, 120) for x in things]
+    all_ = [bounded(x, 200) for x in things]
     return ", ".join(all_[:SHOWN]) + (f" and {len(all_) - SHOWN} more" if len(all_) > SHOWN else "")
 
 
