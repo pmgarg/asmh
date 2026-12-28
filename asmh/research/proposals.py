@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.research.controller import (CLAIM_LEDGER, CONTROLLER, EXPERIMENT_PROFILE, REPORT, RESEARCH_OF, RESEARCH_PLAN, SPIKE,
                                       ResearchController)
+from asmh.research.deep.rounds import ROUND_OF
 from asmh.research.semantics import derived_id
 
 PROPOSAL_RECORD = "research_proposal"
@@ -135,7 +136,7 @@ def asks_no_more(view: Any, project_id: str, task_id: str) -> str | None:
 def research_task_ids(view: Any, project_id: str) -> list[str]:
     return sorted(p.entity_id for p in view.projections("task")
                   if p.data.get("project_id") == project_id and p.data.get("kind") == "RESEARCH"
-                  and p.state not in INACTIVE_TASK_STATES and not p.data.get(RESEARCH_OF)
+                  and p.state not in INACTIVE_TASK_STATES and not p.data.get(RESEARCH_OF) and not p.data.get(ROUND_OF)
                   and repeated_by(view, project_id, p.entity_id) == p.entity_id)
 
 
