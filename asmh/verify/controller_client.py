@@ -7,7 +7,7 @@ import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, TreeRefused, Unavailable, ValidationError, agent_repository, record_digest
 from asmh.security.api import call_raised
@@ -276,8 +276,9 @@ class RemoteProduct:
 
     def run(self, repo: Path | str, commit: str, record: Mapping, signed: Mapping | None, *, packaged: bool, replay: bool,
             judge: Callable[[Mapping, list], Any] | None, browser: bool, phase2: Mapping | None = None,
-            dependencies: Callable[..., Any] | None = None) -> tuple:
-        """``phase2``: asmh.verify.phase2_product.Phase2Product.plan of the session; ``dependencies``: what installs its admitted dependencies."""
+            dependencies: Callable[..., Any] | None = None, names: Sequence[str] | None = None) -> tuple:
+        """``phase2``: asmh.verify.phase2_product.Phase2Product.plan of the session; ``dependencies``: what installs its admitted dependencies;
+        ``names``: the words of the approved criteria."""
         def answer(question: Mapping[str, Any]) -> Any:
             if question["kind"] == "install" and dependencies is not None:
                 from asmh.verify.controller_phase2_client import handed_over
@@ -285,7 +286,7 @@ class RemoteProduct:
             return judge(question["check"], question["observations"]) if question["kind"] == "judged" and judge is not None else None
         return self.service.job("product", {
             "repository": packed(self.service, repo, commit), "commit": commit, "record": record, "signed": signed, "packaged": packaged, "replay": replay,
-            "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None}, answer=answer)
+            "browser": browser, "judged": judge is not None, "phase2": phase2, "installs": dependencies is not None, "names": names}, answer=answer)
 
 
 def packed(service: VerificationService, repo: Path | str, commit: str, start: str | None = None) -> str:

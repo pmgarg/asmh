@@ -81,6 +81,7 @@ class ScriptedProvider:
 
 class HiddenGrader:
     grading = GRADING                    # P0EV-01: the stand-in names the method a real port must use
+    own_report = ()
 
     def __init__(self, store: Path, hidden: Path):
         self.store, self.hidden, self.calls = store, hidden, []

@@ -11,8 +11,8 @@ builds, installs, starts and exercises the product in sandboxes of its own, and 
   only in a session whose execution scope an owner signed, under the policy bundle of that scope.
 * :func:`environment` and :func:`commit`: what the sandboxes are now, and what a commit holds.
 
-What the control plane says and the service cannot check: which criterion an obligation of the design covers and
-the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
+What the control plane says and the service cannot check: which criterion an obligation of the design covers, which
+approved mandatory criteria are about uniqueness, the names those criteria use, and the version of a requirement that no protected test names. All of it is in the ledger or in the record."""
 from __future__ import annotations
 
 import json
@@ -85,10 +85,11 @@ def signed_use(session: Any, record: Mapping, signed: Mapping | None) -> str | N
 
 # ------------------------------------------------------------------------------------------------------ one run
 def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping, signed: Mapping | None, packaged: bool, replay: bool, browser: bool,
-        judged: bool, phase2: Mapping | None = None, installs: bool = False) -> tuple:
+        judged: bool, phase2: Mapping | None = None, installs: bool = False, names: list | None = None) -> tuple:
     """(observations, verdict, separation, artifact, log) of the product built from ``commit``. A ``replay`` of replaced obligations is of no
     manifest that anybody signed, and no evidence ever comes of it. ``phase2``: what the session explores and which regression scenarios it replays
-    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store."""
+    (asmh.verify.phase2_product.Phase2Product.plan); the bodies of the admitted ones are compared with this service's own store. ``names``: the words of the approved
+    criteria as the caller has them; they decide only between FAIL and UNVERIFIABLE (asmh.verify.oracles.known_names), never for a PASS."""
     if not isinstance(record.get("manifest"), Mapping) or record.get("project_id") != session.project:
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
@@ -100,7 +101,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
             "judged", check=check, observations=observations))) if judged else None
         got = run_product(candidate, record["manifest"], packaged, replay, engine=session.service.product_engine, judge=judge,
                           browser_image=BROWSER_IMAGE if browser else None, dependencies=handed(job, "install") if installs else None,
-                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store))
+                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store), names=names)
     if job.stop.is_set():
         raise VerificationStopped("product validation stopped by the controller")
     obs, verdict = got[0], got[1]
@@ -110,6 +111,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
     session.service.ledger(session.project, {
         "kind": "PRODUCT", "session": session.id, "run": number, "candidate": candidate.commit, "tree": candidate.tree,
         "manifest": record_of(record["manifest"]), "qa": use, "environment": env, "verdict": verdict.get("verdict"), "counts": not (packaged or replay),
+        "names": None if names is None else record_digest(sorted(names)),
         "journeys": {str(j.get("id")): j.get("verdict") for j in obs.get("journeys") or []}, "result": bytes_digest(wire.encode(got)),
         **({"took": job.took} if job.took else {})})
     return without_answers(got, record["manifest"], hidden)

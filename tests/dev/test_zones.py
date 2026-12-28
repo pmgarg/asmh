@@ -665,6 +665,59 @@ def test_the_broker_holds_the_owners_budget_and_model_of_the_run(broker):
     _open(path, look=True, protocol_review=other).close()
 
 
+OTHER = "claude-other"
+
+
+@pytest.fixture
+def two_models(root):
+    """A deployment whose owner has set prices for two models."""
+    provider = Provider()
+    path = Z.deployment(root, prices={Z.MODEL: Z.PRICE, OTHER: Z.PRICE})
+    b = Z.start_broker(path, provider)
+    yield path, b, provider
+    b.close()
+
+
+@pytest.mark.parametrize("asked", [OTHER, Z.MODEL + " ", Z.MODEL.upper(), [Z.MODEL], None])
+def test_a_session_calls_only_the_model_the_owner_approved_for_its_reservation(two_models, asked):
+    """DEC28-03: the deployment knows both models, the owner's review of this reservation names one: no call for the other leaves the broker,
+    whatever the caller's own gateway would let through, and nothing is held or charged for it. The approved model is still served."""
+    path, service, provider = two_models
+    s, request = _open(path), json.loads(_body())
+    with G._ticket_bound("t"), pytest.raises(G.NotSent, match="not in the price table|the broker refused"):
+        BrokerTransport(s)("/v1/messages", {}, json.dumps({**request, "model": asked}).encode())
+    assert not provider.calls and s.status()["spent_by_session"] == {} and not service.book._rows[RES]["held"]
+    assert _gateway(s).handle("/v1/messages", {}, _body(), authority=Account())[0] == 200 and len(provider.calls) == 1
+    s.close()
+    assert _ends(lambda: service._session is None)
+    s = _open(path, reservation="reservation:zones-2", prices={OTHER: G.Price(**Z.PRICE)},                    # and the other way round
+              protocol_review=Z.signed_for("reservation:zones-2", model=OTHER))
+    with G._ticket_bound("t"), pytest.raises(G.NotSent):
+        BrokerTransport(s)("/v1/messages", {}, _body())
+    assert len(provider.calls) == 1
+    with pytest.raises(PolicyDenied, match="for the model claude-test-1, not for"):                          # nor by naming both at the opening
+        _open(path, prices={**PRICES, OTHER: G.Price(**Z.PRICE)})
+    s.close()
+
+
+@pytest.mark.parametrize("ends", [{"status": "REVOKED"}, {"expires_at": "2026-01-01T00:00:00Z"}, None])
+def test_an_approval_that_ends_during_the_session_ends_its_calls(broker, ends):
+    """DEC28-03, everything that was asked at the opening only: the owner's key has ended or is no longer in the broker's register. The caller
+    pays nothing for the refused call and is told why."""
+    path, service, provider = broker
+    s, a = _open(path), Account()
+    g = _gateway(s)
+    assert g.handle("/v1/messages", {}, _body(), authority=a)[0] == 200
+    before = service.owners
+    service.owners = [{**e, **ends} for e in before] if ends else []
+    status, _, body = g.handle("/v1/messages", {}, _body(), authority=a)
+    assert status == 502 and len(provider.calls) == 1 and a.settled == [pytest.approx(0.003), 0.0]
+    assert "owner's signed review" in g.records[-1].refused + (g.records[-1].usage_problem or "")
+    service.owners = before
+    assert g.handle("/v1/messages", {}, _body(), authority=a)[0] == 200
+    s.close()
+
+
 # ----------------------------------------------------------------------------------------------- is the separation real here?
 def test_the_same_user_is_no_separation(root):
     path = Z.deployment(root)

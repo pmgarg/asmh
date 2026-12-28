@@ -153,6 +153,23 @@ sys.exit(0 if all(c["ok"] for c in cells.values()) else 3)
 '''
 
 
+REPORT = "agent-vm.json"
+# DEC28-10: every cell and step a PASS needs (tests/dev/test_dec28_findings.py compares the names with the code that makes them)
+CELLS = {
+    "cells": ("rootfs_read_only", "workspace_rw", "ro:/task/context-bundle/x", "ro:/asmh/run/config.json", "config_readable",
+              "bundle_readable", "no_network_interface", "no_tcp:10.0.2.2", "no_tcp:172.31.9.1", "no_tcp:1.1.1.1", "channel:control",
+              "channel:model", "loopback_to_model", "deps:no_dns", "deps:no_route_to_registry_cdn", "deps:pip", "deps:pip_index",
+              "deps:npm", "deps:uv", "deps:no_controller_paths", "uid_gid", "env", "cwd"),
+    "cancel_timeout_destroy": ("busy_vm_started", "vmm_running_before", "destroy_returned", "vmm_reaped_when_destroy_returned",
+                               "isolation_record_failed_not_booting", "killed_run_still_shown_isolated", "vm_forgotten",
+                               "forced_without_grace"),
+    "secret_scan": ("run_vm_started", "harness_secrets_not_found", "nothing_unreadable", "guest_memory_read", "every_drive_scanned",
+                    "control_vm_started", "control_found_in_guest_memory", "control_base64_found_in_guest_memory",
+                    "control_hex_found_in_workspace_drive", "control_not_on_spec_drive", "control_scan_not_ok")}
+STEPS = ("copy_back", "isolation_record", "cached_rootfs_altered", "tampered_during_run", "destroyed_while_running",
+         "protected_store_probe")
+
+
 def echo_server(path: Path, name: str) -> socket.socket:
     srv = socket.socket(socket.AF_UNIX)
     srv.bind(str(path))
@@ -178,6 +195,7 @@ def ensure_image(image: str) -> None:
 
 def run(artefacts: Path, out: Path, image: str) -> dict:
     out.mkdir(parents=True, exist_ok=True)
+    (out / REPORT).unlink(missing_ok=True)               # an older run's verdict never stands for this one
     ensure_image(image)
     work = Path(tempfile.mkdtemp(prefix="asmh-agent-vm-"))
     report: dict = {"image": image, "cells": {}, "failures": []}
@@ -331,11 +349,29 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
         report["secret_scan"] = secret_scan_cells(rt, fresh_run, image, work)
         report["failures"] += [f"secret_scan {k}: {v['detail']}" for k, v in report["secret_scan"].items()
                                if not v["ok"]]
+        report["completed"] = True                       # the last statement of the exercise: every step above has ended
         return report
+    except BaseException as e:  # noqa: BLE001 - recorded in the report, then raised as before
+        report["failures"].append(f"the exercise stopped: {type(e).__name__}: {e}"[:500])
+        raise
     finally:
-        report["verdict"] = "PASS" if not report["failures"] and report["cells"] else "FAIL"
-        (out / "agent-vm.json").write_text(json.dumps(report, indent=1, sort_keys=True))
+        judge(report)
+        (out / REPORT).write_text(json.dumps(report, indent=1, sort_keys=True))
         shutil.rmtree(work, ignore_errors=True)
+
+
+def judge(report: dict) -> None:
+    report["failures"] += [f"not run: {x}" for x in not_run(report)]
+    report["verdict"] = "FAIL" if report["failures"] else "PASS"
+
+
+def not_run(report: dict) -> list[str]:
+    """DEC28-10: what of the exercise has no result. "Nothing failed" is a PASS only when all of it ran to its end."""
+    out = [] if report.get("completed") is True else ["the exercise did not reach its end"]
+    for group, names in CELLS.items():
+        got = report.get(group) or {}
+        out += [f"{group}: {n}" for n in names if not isinstance(got.get(n), dict) or "ok" not in got[n]]
+    return out + [step for step in STEPS if not report.get(step)]
 
 
 def _cell(cells: dict, name: str, ok, detail="") -> None:

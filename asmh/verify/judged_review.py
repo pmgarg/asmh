@@ -22,16 +22,21 @@ a phase 4 capability (calibrated_judge), so in phase 1 a HUMAN decides it:
   the verdicts) is superseded (:meth:`HumanJudgedReview.reopen_undecidable`): a new version of the record, status OPEN,
   the earlier verdict kept under ``superseded`` with the approval and its state. A fresh request is then answered by a
   fresh decision of a person; the earlier decision is never applied to it (never re-granted).
+* DEC28-C1 (FR-06-3): a page that shows a record more than once is a question of the family :data:`UNIQUENESS`. This port alone
+  stands beside the approved requirements, so it says which approved mandatory criteria are about uniqueness
+  (:func:`about_uniqueness`); with one, a person decides as above, and the session never PASSes before that.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.journeys import SHOWS_TWICE, UNIQUENESS
 
 RECORD = "judged_review"
 SUBJECT = "judged_review"
@@ -41,6 +46,18 @@ DECIDER_ROLES = frozenset({"reviewer", "qa"})
 VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
 OPERATOR_ID = "asmh-eval-operator"
 EXPIRES_S = 7 * 86400
+# wide on purpose: a word too many costs a person one answer about a page that does show a record twice, a word too few lets a doubling pass
+UNIQUENESS_WORDS = re.compile(r"""\b(?:once|twice|thrice|uniq\w*|duplic\w*|dedup\w*|de-dup\w*|distinct\w*|doubl\w*|repeat\w*|repetit\w*|redundan\w*|cop(?:y|ies)|
+    same|identical|again|one|single|only|exactly|each|every|per|separate\w*|two|2|multiple|several|count\w*|number|total|times|already|exists?|existing|
+    collid\w*|collision\w*|conflict\w*|1)\b""", re.I | re.X)
+
+
+def about_uniqueness(text: Mapping) -> bool:
+    """Could this approved criterion ask that a record is there or shown only once? By its words and its requirement's; a text with letters
+    that are not English ones cannot be read that way, so it could."""
+    req = text.get("requirement") if isinstance(text.get("requirement"), Mapping) else {}
+    said = " ".join(str(v) for v in (*(text.get(k) for k in ("given", "when", "then")), req.get("statement"), req.get("target")) if v)
+    return bool(UNIQUENESS_WORDS.search(said)) or any(c.isalpha() and not c.isascii() for c in said)
 
 
 def checklist_digest(oracle: Mapping) -> str:
@@ -82,6 +99,28 @@ class HumanJudgedReview:
     def __call__(self, check: Mapping, observations: list) -> dict:
         if self.project_id is None or self.snapshot is None:
             return {"qualified": False, "reason": "the human judged review is not bound to a project and source snapshot"}
+        if (check.get("oracle") or {}).get("family") == UNIQUENESS:
+            return self._doubled(check)
+        return self._asked(check)
+
+    def _doubled(self, check: Mapping) -> dict:
+        """{criteria: the approved mandatory criteria about uniqueness, check: what the person is asked, answer}; ``criteria`` empty: no such
+        criterion, and nobody is asked. The question names the page and the criteria as approved, never the records: their ids are new in every run."""
+        from asmh.verify.product_loop import criteria_texts, requirements_view
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            mandatory, texts = requirements_view(view, self.project_id).mandatory_criteria, thaw(criteria_texts(view, self.project_id))
+        # a mandatory criterion whose text is not on record cannot be read either
+        found = sorted(c for c in mandatory if c not in texts or about_uniqueness(texts[c]))
+        if not found:
+            return {"criteria": []}
+        said = {c: " ".join(f"{k} {texts[c][k]}" for k in ("given", "when", "then") if (texts.get(c) or {}).get(k)) or "(text not on record)" for c in found}
+        page = str((check["oracle"].get("checklist") or [{}])[0].get("item"))
+        asked = {"id": check.get("id"), "criteria": found, "oracle": {"type": "JUDGED", "family": UNIQUENESS, "checklist": [
+            {"item": f"{page}{SHOWS_TWICE}Is {c} kept? {said[c]}", "critical": True} for c in found]}}
+        return {"criteria": found, "check": asked, "answer": self._asked(asked)}
+
+    def _asked(self, check: Mapping) -> dict:
         oracle = check.get("oracle") or {}
         cl = checklist_digest(oracle)
         sd = self.snapshot.digest

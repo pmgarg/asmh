@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.policy.api import PROTECTED_TEST, operation_claims, owner_operation_authorizer
 from asmh.verify.controller_contexts import closed
+from asmh.verify.journeys import UNIQUENESS
 from asmh.verify.judged_review import checklist_digest
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
@@ -150,6 +151,13 @@ def require_review(session: Any, handle: str, approval: Mapping[str, Any], signe
 # ------------------------------------------------------------------------------------------------------ a person's verdict on the source
 def person_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answer: Any) -> Any:
     """`answer` as the judge of `check` gave it by the control plane's word; one that would pass only with the person's signature."""
+    if (check.get("oracle") or {}).get("family") == UNIQUENESS and isinstance(answer, Mapping) and isinstance(answer.get("check"), Mapping) \
+            and "answer" in answer:                                    # DEC28-C1: the check that the person answered names the criteria
+        return {**answer, "answer": _signed_verdict(session, {**answer["check"], "id": check.get("id")}, candidate, answer["answer"])}
+    return _signed_verdict(session, check, candidate, answer)
+
+
+def _signed_verdict(session: Any, check: Mapping[str, Any], candidate: Any, answer: Any) -> Any:
     from asmh.evals.api import verify_source_review
     if judged_verdict(check.get("oracle") or {}, answer)[0] != "PASS":
         return answer

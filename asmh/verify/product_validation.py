@@ -101,21 +101,22 @@ class Session:
 
 def run_product(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool, replay: bool, *, engine: Any = None, judge: Callable | None = None,
                 services: Mapping[str, ServiceSpec] = MappingProxyType({}), image: str | None = None, browser_image: str | None = None,
-                dependencies: Callable | None = None, phase2: Any = None) -> tuple:
+                dependencies: Callable | None = None, phase2: Any = None, names: Iterable[str] | None = None) -> tuple:
     """(observations, verdict, separation, artifact, log) of one fresh product sandbox. ``phase2``: the session's exploratory job and
-    regression replays (asmh.verify.phase2_product.Phase2Session), which also brings the runtimes of native products; None: phase 1."""
+    regression replays (asmh.verify.phase2_product.Phase2Session), which also brings the runtimes of native products; None: phase 1.
+    ``names``: the words of the approved criteria."""
     extend = None if phase2 is None or replay else phase2.extend
-    if phase2 is not None and (native := native_runner(manifest, judge=judge, extend=extend, engine=engine)) is not None:
+    if phase2 is not None and (native := native_runner(manifest, judge=judge, extend=extend, engine=engine, names=names)) is not None:
         obs, v, *rest = native(snapshot, manifest, packaged)
         return obs, v if extend is None else session_verdict(obs, v), *rest
     kw: dict[str, Any] = {k: v for k, v in (("image", image), ("dependencies", dependencies), ("engine", engine)) if v is not None}
     with ProductSandbox(snapshot, manifest, services, packaged=packaged, browser_image=browser_image, **kw) as sb:
         if replay:
-            obs, sep = J.replay(manifest, sb.act), sb.separation()
+            obs, sep = J.replay(manifest, sb.act, names), sb.separation()
             if sandbox_isolated(sep, sb.session):
                 obs = {**obs, "journeys": [], "checks": []}           # ran elsewhere than it should: nothing was replayed
             return obs, {}, sep, sb.artifact, list(sb.log)
-        obs = J.validate(manifest, sb.act, judge)
+        obs = J.validate(manifest, sb.act, judge, names=names)
         if extend is not None:
             extend(obs, sb.act, manifest)
         v = J.derive_product_verdict(obs, manifest)
@@ -234,10 +235,10 @@ class ProductValidationService:
                                       "under its own image (fail closed)")
             return self.remote.run(self.repo, snapshot.commit, {**ma.record, "manifest": manifest}, ma.signed, packaged=packaged,
                                    replay=replay is not None, judge=judge, browser=bool(self.browser_image), phase2=plan,
-                                   dependencies=self.dependencies)
+                                   dependencies=self.dependencies, names=self._names())
         return run_product(snapshot, manifest, packaged, replay is not None, services=self.services, image=self.image,
                            browser_image=self.browser_image, dependencies=self.dependencies, engine=self.runs_on, judge=judge,
-                           phase2=None if plan is None else self.phase2.session(self.project_id, plan))
+                           phase2=None if plan is None else self.phase2.session(self.project_id, plan), names=self._names())
 
     def _plan(self, manifest: Mapping) -> dict:
         """What phase 2 adds to the session that starts now (asmh.verify.phase2_product.Phase2Session)."""
@@ -257,6 +258,15 @@ class ProductValidationService:
             return frozenset()
         fixed, suite = deterministic(native_inputs(with_design(manifest, self._design))), self.phase2.suite(self.project_id).entries
         return frozenset(r for r, w in at.items() if w not in fixed and not (r in suite and suite[r].status == "ADMITTED"))
+
+    def _names(self) -> list[str] | None:
+        """The words of the project's approved criteria and requirements, from committed records; None without them (development)."""
+        if self.engine is None:
+            return None
+        from asmh.core.api import ReadView
+        from asmh.verify.product_loop import criteria_texts
+        with self.engine.store.read() as u:
+            return sorted(OR.words_of(thaw(criteria_texts(ReadView(u), self.project_id))))
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:

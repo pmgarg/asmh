@@ -1355,6 +1355,7 @@ class ControlPlane:
         # one content key per project in this KMS; the state store seals every new event payload and projection data
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
         cipher = ProjectCipher(kms)
+        cipher.lasting = frozenset({operations_project})
         cipher.days = lambda project, tag: store._days(project, tag)
         cipher.ended_elsewhere = expiry.ended_elsewhere
         sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
@@ -1746,9 +1747,7 @@ class ControlPlane:
             pid: {"prior": latest[pid]["_id"] if pid in latest else None,
                   "key": latest[pid]["status"] if pid in latest else "ACTIVE",
                   "legal_holds": [h["scope"] for h in dp.store.holds(pid)]}
-            for pid in sorted(projects | set(latest))},
-            "kept_because_in_use": [f"{r['records']} {r['data_class']} records of {r['project_id']} older than {r['days']} days"
-                                    for r in self.kept_in_use()]}
+            for pid in sorted(projects | set(latest))}, "proofs_waiting": dp.store.proofs_withheld()}
 
     def owner_entries(self, who: str) -> list[Mapping[str, Any]]:
         """What the owner's register says now about `who`, ended keys too (CR-0091)."""
@@ -1900,8 +1899,7 @@ class ControlPlane:
         if holds:
             raise PolicyDenied(f"project {project_id} is under legal hold ({', '.join(h['scope'] for h in holds)}): "
                                f"held records are retained (NFR-PR-03); release the holds first")
-        if dp.kms.project_status(project_id) == "SHREDDED" and self._recorded_shred_status(project_id) != "SHRED_PENDING" \
-                and project_id not in {r["subject_project"] for r in self.undone_there(project_id)}:
+        if self._recorded_shred_status(project_id) == "SHREDDED" and project_id not in {r["subject_project"] for r in self.undone_there(project_id)}:
             raise PolicyDenied(f"project {project_id} is already shredded")     # V-YBB-03: one that did not end may get a new order
         # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
         # status and verification time it was checked against) so its completion re-verifies the owner, not the row
@@ -1974,6 +1972,10 @@ class ControlPlane:
                 out["answers_dropped"] = u.idempotency.drop_project(project_id)
                 out["effects_dropped"] = u.outbox.drop_project(project_id)
         proof_id = "evd_" + intent.split("_", 1)[1]
+        wait = dp.store.withheld(proof_id, [f"{out['keys_left']} keys in the KMS"] * bool(out["keys_left"]) + [
+            f"custodian copy {n} (it does not open)" for n in out["custody_unreadable"]])
+        if wait:                                            # DEC28-05: nothing here opens it; the data_lifecycle job signs the proof later
+            return {**out, "status": "SHRED_PENDING", "record": intent, "proof_withheld": wait}
         proof = dp.store.project_shred_proof(
             proof_id, project_id, rec["reason"],
             {k: v for k, v in out.items() if k in ("data_keys_destroyed", "kms_snapshots_rewritten",
@@ -2076,9 +2078,18 @@ class ControlPlane:
                 f"{r['records']} {r['data_class']} in {r['store']} of {r['project_id']} ({r['days']} days)" for r in late[:10]))
         return out
 
+    def _old_away_copies(self, waits: Mapping[str, list[str]]) -> list[str]:
+        """DEC28-05: the backups away from the computer that count no longer and keep a proof of deletion waiting: only the owner can end that.
+        One that still counts is replaced by the next backup; until then it is said (`proofs_waiting`) and is no failure."""
+        dp = self._require_dp()
+        known, now = dp.kms.away_copies() if waits else {}, dp.cipher.today()
+        return [f"OWNER: {sum(n in names for names in waits.values())} proofs of deletion wait for {n}: this backup away from the computer counts no longer and may "
+                "still open what was deleted. Destroy it and every copy of it, then sign older_backups=destroyed with your next key recovery (tools/restore.md)"
+                for n in sorted({n for names in waits.values() for n in names}) if known[n][0] + dp.kms.backup_window_s < now]
+
     def overdue_records(self) -> list[dict[str, Any]]:
         """SEC-01 (NFR-PR-02): what the plane's other stores keep past its retention period (asmh.security.retention_scan)."""
-        from asmh.security.api import overdue
+        from asmh.security.api import last_events, overdue
         dp = self._require_dp()
         shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
         known: dict[tuple[str, str, str | None], bool] = {}
@@ -2086,20 +2097,12 @@ class ControlPlane:
         def kept(project: str, data_class: str, scope: str | None) -> bool:
             key = (project, data_class, scope)
             if key not in known:
-                known[key] = (project in shredded or dp.cipher.expired(project, scope) or dp.expiry.not_yet(project, scope, last.get(project))
+                known[key] = (project in shredded or dp.cipher.expired(project, scope) or dp.expiry.not_yet(project, scope)
                               or dp.expiry.held(project, scope, data_class) is not None)
             return known[key]
         with dp.expiry.one_answer():
-            last = dp.expiry.last()
-            return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last=last, kept=kept)
-
-    def kept_in_use(self) -> list[dict[str, Any]]:
-        """V-UB-01: the specification and audit records older than their period that are kept because their project is in use, per project
-        and class (reported by the standing job and in the owner's status; no failure)."""
-        from asmh.security.api import in_use_beyond
-        dp = self._require_dp()
-        found = dp.expiry.items(there=False)                       # the lasting state is here
-        return in_use_beyond(found, days=dp.store._days, now=dp.cipher.today(), last=dp.expiry.last(found), gone=dp.cipher.expired)
+            path = getattr(self.store, "path", None)
+            return overdue(dp.expiry.items(), days=dp.store._days, now=dp.cipher.today(), last={} if path is None else last_events(path), kept=kept)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log
@@ -2283,8 +2286,10 @@ class ControlPlane:
             self._security_rows("legal_hold", "legal hold")
         except PolicyDenied as e:                  # SEC-04: a forged hold or release stops every deletion
             out.append(f"legal hold records: {e}")
+        waits = dp.store.proofs_withheld()
+        out += self._old_away_copies(waits)
         for rec in statuses:
-            if rec["status"] == "SHRED_PENDING":
+            if rec["status"] == "SHRED_PENDING" and "evd_" + rec["_id"].split("_", 1)[1] not in waits:
                 out.append(f"project {rec['subject_project']}: crypto-shred recorded ({rec['_id']}) but not completed "
                            f"(ControlPlane.complete_project_shreds / the data_lifecycle job finishes it once the "
                            f"owner's authorization it keeps verifies and no legal hold remains)")

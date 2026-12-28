@@ -6,9 +6,11 @@ custodian. It is sealed with a key derived from the custodian key, so it opens w
 it, and it holds no readable project key either (asmh.security.wrapping). `unpack` is the way back, and `asmh.evals.key_recovery.demonstrate`
 shows with exactly these two things, this file and the recovery copy, that state, evidence and artifacts come back.
 
-Retention (owner choice G): the file holds content keys, and a deletion on the computer cannot reach it. So it counts for MAX_AGE_S only,
-the window within which every other key copy is rotated away; `make` removes the older ones of this deployment in the same directory, and
-the owner deletes any copy kept elsewhere when it is over. After that nothing opens what was deleted.
+Retention (owner choice G, DEC28-05): the file holds content keys, and a deletion on the computer cannot reach it. So the KMS notes its name
+before the first byte is written (`Kms.away_copies`), and no proof of a later deletion is signed until the owner signed that this file and
+every copy of it is destroyed (`older_backups` in asmh.evals.key_recovery). `make` removes the older ones of this deployment in the same
+directory, but it cannot know whether another copy of them exists. Every way back applies the current deletion records before
+anything is restored (asmh.evals.current_deletions). It counts for MAX_AGE_S only.
 
 Trust anchors: the custodian key (a file altered in any place, cut short or reordered does not open: every piece is sealed with its
 number, and the last one says that it is the last). An OLDER file opens, and its date, which is sealed with it, says how old it is."""
@@ -115,6 +117,11 @@ def header(src: BinaryIO) -> dict[str, Any]:
     return doc
 
 
+def name_of(made_at: float) -> str:
+    """What a file is called when it is made, and in the key records for good, whatever the owner calls it later."""
+    return f"{NAME}{datetime.fromtimestamp(made_at, timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.bin"
+
+
 def _newest(backups: list[dict[str, Any]]) -> list[str]:
     """The newest backup of every log. `backups` lists each log's oldest first (standing_maintenance.backups)."""
     return sorted({b["log"]: b["backup"] for b in backups if "damaged" not in b}.values())
@@ -131,7 +138,9 @@ def make(doc: Mapping[str, Any], to: str | os.PathLike, custodian: bytes, *, bac
     if not names:
         raise PolicyDenied("there is no backup to copy yet: let one trial without provider calls run on this deployment first")
     Path(doc["drills_root"]).mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = to / f"{NAME}{now.strftime('%Y%m%dT%H%M%SZ')}.bin"
+    path = to / name_of(now.timestamp())
+    if path.exists():
+        raise ValidationError(f"{path} exists: nothing was written")
     tmp = to / f".{path.name}.tmp"
     head = {"operations_project": doc[OPERATIONS_PROJECT], "made_at": now.timestamp()}
     try:
@@ -244,4 +253,4 @@ def age_problem(made_at: float, now: datetime, max_age_s: float = MAX_AGE_S) -> 
     return f"the backup away from the computer is from {at} and counts for {max_age_s / 86400:.0f} days"
 
 
-__all__ = ["MAX_AGE_S", "age_problem", "day", "digest", "header", "make", "part_of", "unpack"]
+__all__ = ["MAX_AGE_S", "age_problem", "day", "digest", "header", "make", "name_of", "part_of", "unpack"]

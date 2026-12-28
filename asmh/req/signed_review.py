@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, screen, thaw
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, same_json, screen, thaw
 
 PACKET_FORMAT = "asmh-requirement-review-packet/1"
 DECISION_FORMAT = "asmh-requirement-review/1"
@@ -181,7 +181,7 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
     lines += ["Security-relevant (yes: its tasks get the hardest tests):"] * bool(shown.get("security"))
     lines += [f"  {'YES' if x['relevant'] else 'NO ':3} {r}: {x['why'][:200]}" for r, x in sorted((shown.get("security") or {}).items())]
     lines += [f"  YES {r}: you gave no answer, which counts as yes" for r in
-              sorted({str(i).partition(":")[0] for i in shown["items"]} - {"SET", *(shown.get("security") or {})})]
+              sorted({str(i).partition(":")[0] for i in shown.get("items") or ()} - {"SET", *(shown.get("security") or {})})]
     lines += [f"Proposed withdrawal of {a['requirement']} version {a['version']}: {a['answer']}" for a in shown.get("withdrawal_answers") or ()]
     lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in shown.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
@@ -285,7 +285,7 @@ def sign_again(signed: Mapping[str, Any], credential: Any, confirm: Callable[[st
 def verify_map_of(record: Mapping[str, Any], signed: Any, trust: Any, *, project_id: str) -> dict:
     """The confirmation's body when it verifies now and is exactly what the map record holds, by the person the record names."""
     body = verify_map(signed, trust, project_id=project_id)
-    if thaw(body["map"]) != record.get("map") or (record.get("recorded_by") or {}).get("id") != body["confirmed_by"]["identity"]:
+    if not same_json(body["map"], record.get("map")) or (record.get("recorded_by") or {}).get("id") != body["confirmed_by"]["identity"]:
         raise PolicyDenied("the stakeholder map record is not what its owner signed")
     return body
 

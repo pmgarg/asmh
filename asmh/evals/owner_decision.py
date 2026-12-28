@@ -72,7 +72,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, same_json, thaw
 
 REQUEST_FORMAT = "asmh-owner-decision-request/1"
 DECISION_FORMAT = "asmh-owner-decision/1"
@@ -225,7 +225,7 @@ def _verify_inner(kind: str, packet: Mapping[str, Any], inner: Any, trust: Any) 
         return dict(body["attested_by"])
     if kind == STAKEHOLDER_MAP:
         body = verify_stakeholder_map(inner, trust, project_id=packet["project_id"])
-        if thaw(body["map"]) != thaw(packet["map"]):
+        if not same_json(body["map"], packet["map"]):
             raise PolicyDenied("the signed stakeholder map is not the exported packet's map")
         return dict(body["confirmed_by"])
     body = verify_review_decision(inner, trust, project_id=packet["project_id"], review_id=packet["review_id"],

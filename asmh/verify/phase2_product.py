@@ -129,9 +129,9 @@ def session_identity(manifest: Mapping | None, plan: Mapping) -> dict:
             **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {})}
 
 
-def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None) -> Callable | None:
+def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None, names: Any = None) -> Callable | None:
     a = native_adapter(manifest)
-    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine) if a else None
+    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine, names=names) if a else None
 
 
 @dataclass(frozen=True)

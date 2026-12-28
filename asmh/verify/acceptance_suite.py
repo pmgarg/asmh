@@ -77,17 +77,29 @@ def suite_checks(suite: Mapping) -> list[dict]:
             for c in suite["checks"] for e in c["expect"]]
 
 
+def _as_judged(v: Any) -> str | None:
+    """A value as the product's answers are compared (asmh.verify.oracles): true is not 1, and 1.0 is not 1. None: it is no JSON."""
+    try:
+        return json.dumps(v, sort_keys=True, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def suite_problems(manifest: Mapping, suite: Mapping) -> list[str]:
     """Why ``manifest`` does not run the whole independent suite unchanged (ids only, never a request or an answer)."""
-    have = {c.get("id"): {k: v for k, v in c.items() if k != "criteria"} for c in manifest.get("checks") or []
-            if isinstance(c, Mapping)}
+    have: dict[Any, list] = {}
+    for c in manifest.get("checks") or []:
+        if isinstance(c, Mapping):
+            have.setdefault(c.get("id"), []).append({k: v for k, v in c.items() if k != "criteria"})
     out = []
     for c in suite_checks(suite):
-        got = have.get(c["id"])
+        got, want = have.get(c["id"]), _as_judged(c)
         if got is None:
             out.append(f"independent check {c['id']} is missing")
-        elif got != c:
+        elif want is None or any(_as_judged(g) != want for g in got):   # DEC28-07: Python's == takes true for 1
             out.append(f"independent check {c['id']} was changed")
+        elif len(got) > 1:
+            out.append(f"independent check {c['id']} is there {len(got)} times")
     return out
 
 

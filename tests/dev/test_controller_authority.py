@@ -9,6 +9,7 @@ import time
 import pytest
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, new_id, record_digest
+from asmh.verify import journeys as J
 from asmh.verify.api import CONTROLLER, RemoteVerifier
 from asmh.verify.controller_reviews import review_digest
 from asmh.verify.protected_store import EVAL_OPERATOR
@@ -224,6 +225,27 @@ def test_a_persons_yes_to_a_check_of_the_product_counts_with_their_signature_onl
     assert said.judged == answer
     product.run(product.merge, judge=lambda _c, _s: answer)                          # the yes to another candidate
     assert said.judged["qualified"] is False and "another candidate" in said.judged["reason"]
+
+
+def test_a_persons_yes_to_a_doubled_record_counts_with_their_signature_only(product):  # noqa: F811
+    """DEC28-C1: the check that the person answered names the criteria, and stands inside the control plane's answer."""
+    said, page = product.said, "home"
+    said.check = {"id": f"{J.UNIQUENESS}:{page}", "criteria": [], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": page, "critical": True}]}}
+    item = f"{page}{J.SHOWS_TWICE}Is {TVS.C1} kept? then once"
+    asked = {"id": said.check["id"], "criteria": [TVS.C1], "oracle": {"type": "JUDGED", "family": J.UNIQUENESS, "checklist": [{"item": item, "critical": True}]}}
+
+    def left():
+        finding = {"mandatory": False}
+        return J.uniqueness_questions([{"page": page, "finding": finding}], {page}, lambda *_: said.judged)
+    for of in (lambda: {"qualified": True, "items": {item: "PASS"}, "review": "r"}, lambda: signed_verdict(said.candidate, said.check)):
+        product.run(product.alone, judge=lambda _c, _s, of=of: {"criteria": [TVS.C1], "check": asked, "answer": of()})
+        assert [q["criteria"] for q in left()] == [[TVS.C1]], "a word without a signature, and a signature under another question"
+    good = signed_verdict(said.candidate, asked)
+    product.run(product.alone, judge=lambda _c, _s: {"criteria": [TVS.C1], "check": asked, "answer": good})
+    assert said.judged["answer"] == good and left() == []
+    for empty in ({"criteria": [TVS.C1], "verdict": "PASS"}, {"criteria": [TVS.C1], "check": {**asked, "oracle": {**asked["oracle"], "checklist": []}}, "answer": good}):
+        product.run(product.alone, judge=lambda _c, _s, a=empty: a)
+        assert "no review is composed" in left()[0]["reason"], "a yes to nothing"
 
 
 # ------------------------------------------------------------------------------------------------------ DEC28-02: the mandatory tests

@@ -24,11 +24,11 @@ import tempfile
 import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 from asmh.core.handback import hand_back, open_folder_to_owner
 
-__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree"]
+__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag", "owner_ended", "remove_tree", "each_of"]
 
 PREFIX = "asmh-"
 _OWNER = re.compile(r"-p([0-9a-f]+)s([0-9a-f]+)-")     # hex: socket paths below stay short
@@ -80,6 +80,18 @@ def remove_tree(path: str | os.PathLike) -> bool:
         return True
     logging.getLogger("asmh.workdirs").warning("a working copy stays, it could not be removed: %s%s", os.fspath(path), f" ({why})" if why else "")
     return False
+
+
+def each_of(*steps: Callable[[], Any]) -> None:
+    """Every step of a clean-up, also those after one that fails; the first failure is raised at the end."""
+    failed: BaseException | None = None
+    for step in steps:
+        try:
+            step()
+        except BaseException as e:  # noqa: BLE001 - raised below
+            failed = failed or e
+    if failed is not None:
+        raise failed
 
 
 def _remove(path: str | os.PathLike) -> bool:

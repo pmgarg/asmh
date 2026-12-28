@@ -30,7 +30,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, places
 
 DEPLOYMENT = Path("/etc/asmh/zones.json")
 FORMAT = "asmh-zones/1"
@@ -320,6 +320,7 @@ def separation_problems(path: str | os.PathLike = DEPLOYMENT, *, checkout: Path 
         except OSError as x:
             out.append(f"{service}: its state cannot be asked for ({type(x).__name__}: {e['state']})")
         out += _writable(Path(e["state"]).parent, f"{service}: the place of its state")
+    out += places.shared({f"the state of the {s}": doc[s]["state"] for s in SERVICES}, may_be_closed=True)      # DEC28-08
     if len(set(uids.values())) != len(uids):
         out.append("two of the services share one user")
     if os.access(doc["signer"].get("register", ""), os.W_OK):

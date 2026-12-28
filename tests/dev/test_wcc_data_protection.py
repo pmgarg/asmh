@@ -77,7 +77,7 @@ def test_an_unanswered_question_ends_nothing_before_its_period(trial, svc, opene
     states = {s.split("/")[0]: r["status"] for (p, s), r in opened(t).data_protection.expiry.records().items() if p == t.trial}
     assert states == {"PROMPT_TRACE": "DONE"} and "kept past" not in str(said), (states, said)
     lost = any(1 < n <= asked.count("holdings") for n in down)
-    assert bool(SM.problems({"t": said})) is lost, (asked, said)                     # said; the first one only asks whether there is work, and the
+    assert (bool(SM.problems({"t": said})) or "did not say" in said.get("ends_soon", "")) is lost, (asked, said)                     # said; the first one only asks whether there is work, and the
     #                                                                                  run asks again for all it decides
     said = t.on(371)
     assert SM.problems({"t": said}) == [] and _here(t, opened) == mine, said          # and the next day is a good day
@@ -92,7 +92,7 @@ def test_one_run_asks_once_what_is_kept(trial, svc, opened):  # noqa: F811
     e.service, e.dp.cipher.today = controller(trial.trial), svc.now.clock
     with e.one_answer():
         assert e.due() and e.pending() and asked == ["holdings"]
-        assert not e.not_yet(trial.trial, e.due()[0][1], None) and asked == ["holdings"]
+        assert not e.not_yet(trial.trial, e.due()[0][1]) and asked == ["holdings"]
     e.pending()
     e.due()
     assert asked == ["holdings"] * 3                                                 # a later question is a new one

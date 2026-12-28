@@ -404,13 +404,17 @@ class MicrovmEngine:
                 self._check_pins()
                 self.work = Path(self.work or workdirs.make("pvm", short=True))
                 own = Path(tempfile.mkdtemp(prefix="rootfs-", dir=self.work))
-                self._own_rootfs = MV.make_verify_rootfs(Path(self.rootfs), own / "r.ext4", GUEST_FILES, MOUNT_POINTS)
-                os.chmod(self._own_rootfs, 0o400)
-                self._ident = _identified({
-                    "executor": "firecracker", "firecracker": MV.FIRECRACKER_SHA256, "kernel": MV.KERNEL_SHA256,
-                    "rootfs": MV.sha256_file(self._own_rootfs), "boot": boot_args("session"), "machine": dict(self.machine),
-                    "images": {ref: host_image_id(ref) for ref in sorted(set(self.images))},
-                    "network": "none; the host reaches the session's engine over vsock only", "isolation": MICROVM})
+                try:
+                    self._own_rootfs = MV.make_verify_rootfs(Path(self.rootfs), own / "r.ext4", GUEST_FILES, MOUNT_POINTS)
+                    os.chmod(self._own_rootfs, 0o400)
+                    self._ident = _identified({
+                        "executor": "firecracker", "firecracker": MV.FIRECRACKER_SHA256, "kernel": MV.KERNEL_SHA256,
+                        "rootfs": MV.sha256_file(self._own_rootfs), "boot": boot_args("session"), "machine": dict(self.machine),
+                        "images": {ref: host_image_id(ref) for ref in sorted(set(self.images))},
+                        "network": "none; the host reaches the session's engine over vsock only", "isolation": MICROVM})
+                except BaseException:                                # DEC28-12: asked again, it makes another one
+                    workdirs.remove_tree(own)
+                    raise
             else:
                 self._check_booted()
             return json.loads(json.dumps(self._ident))

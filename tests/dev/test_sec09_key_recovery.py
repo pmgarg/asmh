@@ -210,13 +210,16 @@ def test_an_attestation_that_does_not_fit_does_not_count(dep, what):
 
 
 def test_a_changed_key_ends_the_recovery_and_an_older_copy_is_refused(dep):
-    _copy(dep), _demo(dep), _attest(dep)
+    away = _away(dep)
+    _copy(dep), _demo(dep, away), _attest(dep)
     dep.wrapping_key.unlink()
     new_key(dep.wrapping_key)
     (said,) = _problems(dep)
     assert "other keys than the ones in use" in said
     with pytest.raises(PolicyDenied, match="an older copy"):
-        _demo(dep)
+        _demo(dep, away)
+    with pytest.raises(PolicyDenied, match="another master key"):                  # and nobody makes a backup that the KMS file cannot note
+        _away(dep, LATER + timedelta(hours=1))
 
 
 def test_a_copy_that_opens_the_keys_but_not_the_backup_is_no_demonstration(dep):
@@ -224,7 +227,8 @@ def test_a_copy_that_opens_the_keys_but_not_the_backup_is_no_demonstration(dep):
     for k in (dep.wrapping_key, dep.key):
         k.unlink()
         new_key(k)
-    away = _away(dep)                                                             # opens with the new keys, but its KMS copies do not
+    from asmh.evals import away_backup as AB                                      # opens with the new keys, but its KMS copies do not
+    away = Path(AB.make(dep.doc, dep.drive, dep.key.read_bytes(), backups=SM.backups(dep.config, checkout=ROOT), now=LATER)["written"])
     _copy(dep)
     with pytest.raises(PolicyDenied):
         _demo(dep, away)

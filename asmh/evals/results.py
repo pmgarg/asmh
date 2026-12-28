@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.api import (TRIAL_RUNNER, FrozenDict, PolicyDenied, ReadView, ValidationError, budget_account,
-                           evaluation_of, freeze, record_digest, thaw)
+                           evaluation_of, freeze, record_digest, same_json, thaw)
 from asmh.evals.trials import (PER_TRIAL_PARTS, grading_result, human_step_arm,
                                qa_preparation_shares)
 
@@ -211,11 +211,11 @@ def mandatory_configuration_problems(p: Mapping[str, Any], slice_ids: Sequence[s
                 out.append(f"ablation {ab['id']}: the protocol registers no control-preserving difference")
                 continue
             want = {**thaw(f.get("settings") or {}), **diff}
-            if thaw(c.get("settings")) != want or want == thaw(f.get("settings") or {}):
+            if not same_json(c.get("settings"), want) or same_json(want, f.get("settings") or {}):
                 out.append(f"ablation {ab['id']}: settings are not exactly {cand}'s with the registered difference "
                            f"{sorted(diff)}")
             for k in ("isolation", "model", "model_id", "controls"):
-                if thaw(c.get(k)) != thaw(f.get(k)):
+                if not same_json(c.get(k), f.get(k)):
                     out.append(f"ablation {ab['id']}: {k} differs from {cand} (only the registered difference may)")
     return out
 
@@ -798,7 +798,7 @@ def _start_authorization_problems(p: Mapping[str, Any], pre: Preregistration, e:
     want = {"trial_id": e.trial_id, "arm": e.arm, "task": e.task, "index": e.index, "batch_id": pre.batch_id,
             "preregistration_digest": pre.digest, "protocol_digest": protocol_digest(p),
             "candidate": thaw(pre.harness_candidate), "environment_digest": pre.environment_digest}
-    if not a or a.get("digest") != record_digest(c) or any(thaw(c.get(k)) != v for k, v in want.items()) \
+    if not a or a.get("digest") != record_digest(c) or any(not same_json(c.get(k), v) for k, v in want.items()) \
             or not _SHA.match(str(c.get("protected_roots_digest") or "")):
         return [f"trial {e.trial_id}: did not start under its own verified authorization for this preregistration, "
                 f"protocol, candidate and environment (CP16-03)"]

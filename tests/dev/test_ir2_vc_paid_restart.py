@@ -455,6 +455,29 @@ def test_a_trial_whose_only_calls_were_refused_before_they_were_sent_runs_again(
     assert sorted(p.name for p in (tmp_path / "c/t").iterdir()) == ["trial-3", "trial-4", "unanswered-1-trial-1", "unanswered-1-trial-2"]
 
 
+@pytest.mark.parametrize("ended", ["the run gave it up", "no model ever answered"])
+def test_a_trial_begins_again_only_as_often_as_was_fixed_before_the_run(tmp_path, monkeypatch, ended):
+    """External review of 28 December, CR-0097: baseline reruns are bounded in advance."""
+    monkeypatch.setattr("baseline_folder.reservation_registry.account", lambda r: {})
+    t, begun, last = "c/t/trial-1", 0, None
+    for start_ in range(6):
+        f = pb.BaselineFolder(tmp_path, {}, reservation=f"r:{start_}", key=lambda: "k")
+        f.begin()
+        last = f.lost(t, 1.0)
+        if last is None:
+            begun += 1
+            f.trial(t)
+            (tmp_path / t / "sample-1").mkdir(parents=True)
+            if ended == "the run gave it up":
+                f.gave_up([t], "away")
+        f.close()
+    assert begun == 3 and "began 3 times, the most that was fixed before the run" in last["why"] and f.not_run() == {}
+    assert f.lines[0]["settings"]["reruns_per_trial"] == 2
+    monkeypatch.setattr("baseline_folder.RERUNS", 9)
+    with pytest.raises(SystemExit, match="other settings .reruns_per_trial"):                  # not to be raised once the run has begun
+        pb.BaselineFolder(tmp_path, {}, reservation="r:9", key=lambda: "k")
+
+
 def test_the_help_of_continue_run_names_the_budget(capsys):
     with pytest.raises(SystemExit):
         pb.main(["run", "--help"])

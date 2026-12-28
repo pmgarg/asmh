@@ -6,8 +6,12 @@ their part of the owner's backup away from the computer (asmh.evals.away_backup)
 * `take` reads each service's files as that service's user, in a process of that user, so root opens nothing in their directories. It is
   sealed with a key of its own, derived from the custodian key, before it is given to the rest of the command, which runs as the runner's
   user and never sees more than the sealed part. The files are of one moment: when something changed meanwhile, all is read again.
-* `try_out` puts that part into a directory of root's own and opens it with the services' own code: ledgers, protected tests, logs, books.
+* `try_out` puts that part into a directory of root's own and opens it with the services' own code: ledgers, protected tests, logs, books. It
+  makes the new signing keys as `put_back` does, signs with each and checks the signature.
 * `put_back` restores it, each file as its service's user, and only where the service has nothing. It never replaces what is there.
+
+Both take from the controller's part what was deleted, shredded or revoked since the backup (`records`, asmh.evals.current_deletions), before
+anything opens it and before the service may start on it (DEC28-05).
 
 In it (KEPT): the controller's protected tests, their outcomes, QA manifests, ledger, keys and `seal.key`; the signer's log, its register and
 the list of retired projects; the broker's books. NOT in it, on purpose: the private signing keys, which never leave the signer (contract K3
@@ -15,7 +19,8 @@ section 2, A-VER-10) and are made new by `put_back`; the provider's key, which t
 A name that is in neither list is reported, never passed over.
 
 What it cannot know: what happened after the backup. `put_back` therefore asks for the money spent since, and takes key revocations from the
-register's public copy where that is still there. Orders of the owner that are younger must be given again (tools/setup_zones.md)."""
+register's public copy where that is still there. What was deleted or revoked since comes from the key records of this computer, else from the
+owner's words. Their other orders that are younger must be given again (tools/setup_zones.md)."""
 from __future__ import annotations
 
 import io
@@ -37,6 +42,8 @@ from urllib.parse import quote
 
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, canonical_json, workdirs
 from asmh.evals.away_backup import PIECE, Opener, Sealer, day, part_of
+from asmh.evals import current_deletions
+from asmh.evals.current_deletions import Records
 from asmh.security import api as S
 
 SEAL_KEY = "controller-key"
@@ -291,9 +298,10 @@ def _write(f: BinaryIO, custodian: bytes, unit: str, home: Path, name_of: Callab
 
 
 def try_out(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike, *, project: str,
-            encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+            records: Records = Records(), days: Mapping[tuple[str, str], int] | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
     """What came back of each service from the file `away` alone, counted by opening it with the services' own code (module doc)."""
     from asmh.verify.api import kept_tests
+    at = current_deletions.now()
     _user(zoned, "controller")
     place = _place(zoned)
     _require_encrypted({"the services' part of the backup": place}, encryption_status)
@@ -304,10 +312,24 @@ def try_out(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike,
                 if _write(f, custodian, unit, work / unit, (lambda _n: "seal.key") if unit == SEAL_KEY else (lambda n: n)) != said["files"][unit]:
                     raise PolicyDenied(f"the backup does not hold all files of {unit} that it names")
             try:
-                return {"controller": kept_tests(work / "controller", work / SEAL_KEY / "seal.key"), "signer": S.kept_records(work / "signer"),
-                        "broker": S.kept_books(work / "broker")}
+                ended = _end(zoned, work / "controller", work / SEAL_KEY / "seal.key", records, days or {}, at) if said["files"]["controller"] else {}
+                records_of_signer = S.kept_records(work / "signer")
+                _tools(zoned)
+                return {"controller": {**kept_tests(work / "controller", work / SEAL_KEY / "seal.key"), "left_out": ended},
+                        "signer": {**records_of_signer, **S.new_keys_sign(work / "signer", Path(zoned["signer"]["register"]))}, "broker": S.kept_books(work / "broker")}
             except (AsmhError, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
                 raise PolicyDenied(f"what the backup holds of the three services does not open: {type(e).__name__}: {e}") from e
+
+
+def _end(zoned: Mapping[str, Any], state: Path, seal_key: Path, records: Records, days: Mapping[tuple[str, str], int], at: float) -> dict[str, Any]:
+    from asmh.verify.api import end_restored
+    return end_restored(state, seal_key, records=records.plain(), days=days, named=zoned["controller"].get("retention_days") or {}, now=at)
+
+
+def _tools(zoned: Mapping[str, Any]) -> None:
+    tools = Path(zoned["python"]).parents[2] / "bin"
+    if tools.is_dir():
+        os.environ["ASMH_TOOL_CACHE"] = os.fspath(tools)
 
 
 def _require_encrypted(places: Mapping[str, Path], encryption_status: Callable[..., Any] | None) -> None:
@@ -318,17 +340,17 @@ def _require_encrypted(places: Mapping[str, Path], encryption_status: Callable[.
 
 # ------------------------------------------------------------------------------------------------ put back
 def put_back(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike, *, project: str, spent_since: float | None,
-             encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
+             records: Records = Records(), days: Mapping[tuple[str, str], int] | None = None, encryption_status: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Every service that has nothing gets its files from the backup; what is there stays. All that can be refused is refused before the first
     write. A restoration that is cut off is begun again by the next call, and until then the service does not start (S.RESTORING)."""
     for unit in KEPT:
         if _answers(zoned[unit]["socket"]):
             raise PolicyDenied(f"the {unit} runs: stop the services first (sudo python3 /opt/asmh-zones/src/tools/setup_zones.py stop)")
-    homes = {u: _home(zoned, u) for u in UNITS}
+    homes, at = {u: _home(zoned, u) for u in UNITS}, current_deletions.now()
     _require_encrypted({f"the directory of the {u}": h.parent for u, h in homes.items()}, encryption_status)
     with _opened(away, custodian, project=project, place=_place(zoned)) as (f, said):
-        now = {u: _asked(zoned, u) for u in UNITS}
-        todo = [u for u in UNITS if now[u]["half"] or not now[u]["facts"]]
+        there = {u: _asked(zoned, u) for u in UNITS}
+        todo = [u for u in UNITS if there[u]["half"] or not there[u]["facts"]]
         if SEAL_KEY not in todo and "controller" in todo:                   # `install` made a new one; nothing is sealed with it
             todo.append(SEAL_KEY)
         if "broker" in todo and said["files"]["broker"] and (spent_since is None or not 0 <= spent_since < 1e6):
@@ -338,7 +360,8 @@ def put_back(zoned: Mapping[str, Any], custodian: bytes, away: str | os.PathLike
         for unit in sorted(todo, key=[SEAL_KEY, *KEPT].index):
             user = _user(zoned, unit)
             _directory(homes[unit], user)
-            with as_user(user, lambda to, u=unit: to.write(json.dumps(_restore(f, custodian, u, homes[u], zoned, spent_since, said)).encode())) as got:
+            with as_user(user, lambda to, u=unit: to.write(json.dumps(_restore(
+                    f, custodian, u, homes[u], zoned, spent_since, said, records, days or {}, at)).encode())) as got:
                 out[unit] = json.loads(got.read())
     return out
 
@@ -373,7 +396,7 @@ def _own(home: Path, user: pwd.struct_passwd) -> None:
 
 
 def _restore(f: BinaryIO, custodian: bytes, unit: str, home: Path, zoned: Mapping[str, Any], spent_since: float | None,
-             said: Mapping[str, Any]) -> dict[str, Any]:
+             said: Mapping[str, Any], records: Records, days: Mapping[tuple[str, str], int], at: float) -> dict[str, Any]:
     mark = home / S.RESTORING
     mark.touch(mode=0o600)
     for name in _kept(zoned, unit):                                         # of an attempt that was cut off, or `install`'s new key
@@ -381,16 +404,26 @@ def _restore(f: BinaryIO, custodian: bytes, unit: str, home: Path, zoned: Mappin
         shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
         for beside in ("-wal", "-shm", "-journal"):
             p.with_name(p.name + beside).unlink(missing_ok=True)
-    out: dict[str, Any] = {"files": _write(f, custodian, unit, home)}
+    place = home / "restored.tmp" if unit == "controller" else home                     # so that nothing of it can be opened before `_end`
+    if place != home:
+        shutil.rmtree(place, ignore_errors=True)
+        place.mkdir(mode=0o700)
+    out: dict[str, Any] = {"files": _write(f, custodian, unit, place)}
     if out["files"] != said["files"][unit]:
         raise PolicyDenied(f"the backup does not hold all files of {unit} that it names")
     if unit == "signer":
-        tools = Path(zoned["python"]).parents[2] / "bin"
-        if tools.is_dir():
-            os.environ["ASMH_TOOL_CACHE"] = os.fspath(tools)
+        _tools(zoned)
         out.update(S.keys_after_a_loss(home, Path(zoned["signer"]["register"])))
     if unit == "broker" and out["files"]:
         out["spent_since"] = S.spent_by_hand(home, f"since-the-backup-of-{int(said['made_at'])}", spent_since or 0.0)
+    if unit == "controller" and out["files"]:
+        out["left_out"] = _end(zoned, place, Path(zoned["controller"]["seal_key_file"]), records, days, at)
+    if place != home:
+        for name in KEPT[unit]:
+            if (place / name).exists():
+                (home / name).parent.mkdir(mode=0o700, exist_ok=True)
+                os.replace(place / name, home / name)
+        shutil.rmtree(place)
     mark.unlink()
     return out
 

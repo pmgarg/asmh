@@ -589,20 +589,28 @@ def _closure_at(root: Path, commit: str, workflow: str) -> frozenset[str] | None
     return frozenset(seen)
 
 
+@lru_cache(maxsize=None)
+def _words_in(root: Path, blob: str) -> frozenset[str] | None:
+    """The words of a text (letters, digits and `_`) and its paths under governance/change-requests/, kept by the blob's id like _names_in."""
+    text = git(root, "cat-file", "blob", blob)
+    return None if text is None else frozenset(re.findall(r"\w+", text)) | frozenset(
+        re.findall(r"governance/change-requests/[\w./-]*\w", text))
+
+
+@lru_cache(maxsize=None)
+def _closure_words(root: Path, commit: str, workflow: str) -> frozenset[str] | None:
+    """Every such word and path in the closure files of the workflow at an exact commit, and in the workflow file."""
+    files, closure = _git_blobs(root, commit), _closure_at(root, commit, workflow)
+    got = [None] if closure is None else [_words_in(root, files[f]) for f in closure | ({workflow} & set(files))]
+    return None if None in got else frozenset().union(*got)
+
+
 def kvm_named(root: Path, rev: str, workflow: str, paths: Collection[str]) -> set[str] | None:
     """Those of `paths` that a closure file of `workflow` at `rev`, or the workflow file, names in its text (code, string or comment): a
     test module by its bare name, a paper by its path. None when a file cannot be read."""
-    files, closure = _git_blobs(root, rev), kvm_closure(root, rev, workflow)
-    if closure is None:
-        return None
-    words = {p: Path(p).stem if p.endswith(".py") else p for p in paths}
-    found: set[str] = set()
-    for f in sorted(closure | ({workflow} & set(files))):
-        text = git(root, "cat-file", "blob", files[f])
-        if text is None:
-            return None
-        found |= {p for p, w in words.items() if p not in found and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text)}
-    return found
+    commit = git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    words = _closure_words(root, commit, workflow) if commit else None
+    return None if words is None else {p for p in paths if (Path(p).stem if p.endswith(".py") else p) in words}
 
 
 def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:

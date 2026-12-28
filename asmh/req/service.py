@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, TransitionEngine, ValidationError, named_in, new_id, record_digest, same_json, thaw
 from asmh.req import intake, records
 from asmh.req import withdrawal as WD
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
@@ -371,7 +371,7 @@ class RequirementsService:
         if linked is not None:
             # cp22 F-runtime-01: the BLOCKING-ambiguity check reads the RECORDED linked report; a caller-supplied
             # report is accepted only when it is that report
-            if elicitation_report is not None and thaw(elicitation_report) != linked:
+            if elicitation_report is not None and not same_json(thaw(elicitation_report), linked):
                 raise ValidationError(f"the elicitation report supplied for {req_id} is not the linked, recorded one")
             elicitation_report = linked
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
@@ -384,7 +384,7 @@ class RequirementsService:
         if errs:
             raise ValidationError("; ".join(errs))
         own = self.current_review(req_id, elicitation_report=elicitation_report)
-        if thaw(review) != own:
+        if not same_json(thaw(review), own):
             raise ValidationError(f"the review submitted for {req_id} is not the automated review of its current "
                                   f"version {p.data.get('version')} (FR-RQ-07): a review of other content, another "
                                   "version or one not produced by this service is refused")
@@ -492,7 +492,7 @@ class RequirementsService:
             if p is None or p.data.get("project_id") != project_id or (p.data.get("authentication") or {}).get("path") != SR.SIGNED:
                 return None
             if is_map:
-                return ("stakeholder-map", rid) if thaw(body.get("map")) == thaw(p.data.get("map")) else None
+                return ("stakeholder-map", rid) if same_json(body.get("map"), p.data.get("map")) else None
             ask = u.projections.get("approval", str(body.get("ask")))
         return None if p.data.get("status") != "DECIDED" or ask is None or ask.state != "GRANTED" else ("requirement-review", rid)
 

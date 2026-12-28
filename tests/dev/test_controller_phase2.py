@@ -103,7 +103,7 @@ def test_the_cpp_profiles_checks_run_in_the_service(zone, library):  # noqa: F81
     local = cxx_profile.profile_checks(SimpleNamespace(native=NativeToolchain(), store=TNV._store(), workdir=repo.parent), repo, sha, plan, None)
     assert {c: r["outcome"] for c, r in got.items()} == {c: r["outcome"] for c, r in local.items()} and got
     (told,) = _entries(zone, "PROFILE")
-    assert told["candidate"] == sha and told["outcomes"] == {c: r["outcome"] for c, r in got.items()}
+    assert told["candidate"] == sha and told["accepted"] is None and told["outcomes"] == {c: r["outcome"] for c, r in got.items()}
     v, repo, sha, plan = library("b", project=new_id("prj"))
     with pytest.raises(PolicyDenied, match="of another project"):
         v.profile_checks(repo, sha, plan, None)

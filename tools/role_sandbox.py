@@ -1069,6 +1069,8 @@ def plan_boots(roles: list[str], slot: int) -> dict[str, list[dict]]:
 
 def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
+    for old in ("summary.json", "agent-vm.json", "signer.json", *(f"{r}.json" for r in z4_roles())):       # DEC28-10: of an older run
+        (out / old).unlink(missing_ok=True)
     for p, want in ((artefacts / "firecracker", bench_env.FC_BINARY_SHA256),
                     (artefacts / "vmlinux", bench_env.PINS["vmlinux"][1])):
         if bench_env._sha(p) != want:
@@ -1134,7 +1136,7 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
                                                          res["clauses"].values()), flush=True)
             if res["verdict"] != "PASS" and set(roles) == set(z4_roles()):
                 failed.append(at)
-        summary["verdict"] = "PASS" if not failed else "FAIL"
+        summary["verdict"] = "FAIL" if failed else "PASS" if set(roles) == set(z4_roles()) else "PARTIAL"           # DEC28-10
         summary["failed_roles"] = failed
         (out / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
         return 0 if not failed else 1

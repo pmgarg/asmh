@@ -164,6 +164,16 @@ def make_verify_rootfs(trial_rootfs: Path, dest: Path, guest_files: Mapping[str,
     if dest.exists() or dest.with_suffix(".part").exists():
         raise ExecutorUnavailable(f"verification rootfs {dest} already exists: never reused, always derived anew")
     tmp = dest.with_suffix(".part")
+    try:
+        _fill_verify_rootfs(trial_rootfs, tmp, guest_files, mount_points)
+        tmp.rename(dest)
+    except BaseException:                                            # DEC28-12: half a rootfs stays on no path, also when the disk is full
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def _fill_verify_rootfs(trial_rootfs: Path, tmp: Path, guest_files: Mapping[str, tuple[Path, str]], mount_points: tuple[str, ...]) -> None:
     shutil.copyfile(trial_rootfs, tmp)
     reqs = []
     for d in ("/opt/asmh", *mount_points):
@@ -177,20 +187,15 @@ def make_verify_rootfs(trial_rootfs: Path, dest: Path, guest_files: Mapping[str,
     for req in reqs:
         r = _debugfs(tmp, req, write=True)
         if r.returncode != 0 or "rror" in r.stderr.replace("debugfs ", ""):
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: debugfs {req!r}: {r.stderr.strip()[-300:]}")
     for path, (src, _mode) in guest_files.items():
         st = debugfs_stat(tmp, path)
         if debugfs_cat(tmp, path) != src.read_text() or not st or st["uid"] != 0:
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: {path} did not round-trip")
     for d in mount_points:
         st = debugfs_stat(tmp, d)
         if not st or st["type"] != "directory" or st["uid"] != 0:
-            tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs lacks mount point {d}")
-    tmp.rename(dest)
-    return dest
 
 
 def _tree_mib(root: Path) -> int:
@@ -339,11 +344,15 @@ class VsockRelay:
         self.connections = 0
         self._stop = threading.Event()
         self._lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._lst.bind(self.path)
-        os.chmod(self.path, 0o600)
-        self._lst.listen(64)
-        self._lst.settimeout(0.5)
         self._t = threading.Thread(target=self._loop, daemon=True)
+        try:
+            self._lst.bind(self.path)
+            os.chmod(self.path, 0o600)
+            self._lst.listen(64)
+            self._lst.settimeout(0.5)
+        except BaseException:
+            self.close()
+            raise
 
     def candidate_connect(self, timeout: float = 5.0) -> socket.socket:
         return candidate_connect(self.candidate_uds, self.port, timeout)
@@ -358,7 +367,11 @@ class VsockRelay:
         return False
 
     def start(self) -> "VsockRelay":
-        self._t.start()
+        try:
+            self._t.start()
+        except BaseException:
+            self.close()
+            raise
         return self
 
     def _loop(self) -> None:
@@ -462,11 +475,16 @@ class FirecrackerExecutor:
                 os.chmod(self.work, 0o700)
                 own = Path(tempfile.mkdtemp(prefix="rootfs-", dir=self.work))      # private to this executor, and gone with it
                 weakref.finalize(self, shutil.rmtree, own, True)
-                rootfs = make_verify_rootfs(Path(self.trial_rootfs), own / "verify-rootfs.ext4")
-                os.chmod(rootfs, 0o400)
+                try:
+                    rootfs = make_verify_rootfs(Path(self.trial_rootfs), own / "verify-rootfs.ext4")
+                    os.chmod(rootfs, 0o400)
+                    digest = sha256_file(rootfs)
+                except BaseException:                                # asked again, it makes another one: this one would stay until the end
+                    workdirs.remove_tree(own)
+                    raise
                 self._rootfs = rootfs
                 self._ident = {"executor": "firecracker", "firecracker": FIRECRACKER_SHA256, "kernel": KERNEL_SHA256,
-                               "rootfs": sha256_file(rootfs), "trial_rootfs": trial, "guest_files": guest,
+                               "rootfs": digest, "trial_rootfs": trial, "guest_files": guest,
                                "boot": BOOT_ARGS, "machine": dict(VM),
                                "network": "none; black-box test interface over vsock only",
                                "isolation": ISOLATION_CLASS}
@@ -495,6 +513,19 @@ class FirecrackerExecutor:
         self.identity()                 # re-checks every booted artefact against the recorded digests
         _profile_check(mode, candidate, protected)
         d = d or Path(tempfile.mkdtemp(prefix=f"vm-{mode}-", dir=self.work))
+        con, proc = None, None
+        try:                                                         # DEC28-12: until the VM has an owner, whatever fails takes its drives with it
+            self._drives_and_config(d, mode, job, candidate, protected, timeout_s, vsock)
+            con = open(d / "console.log", "wb")
+            proc = subprocess.Popen([str(Path(self.artefacts) / "firecracker"), "--no-api", "--config-file",
+                                     str(d / "vm.json"), "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
+            return _Vm(d, proc, d / "job.ext4", con)
+        except BaseException:
+            workdirs.each_of(lambda: proc and (proc.kill(), proc.wait()), lambda: con and con.close(), lambda: workdirs.remove_tree(d))
+            raise
+
+    def _drives_and_config(self, d: Path, mode: str, job: dict, candidate: Path, protected: Path | None, timeout_s: int, vsock: bool) -> None:
         seed = d / "jobseed"
         (seed / ".asmh").mkdir(parents=True)
         (seed / ".asmh" / "job.json").write_text(json.dumps(dict(job, mode=mode, timeout_s=int(timeout_s),
@@ -512,11 +543,6 @@ class FirecrackerExecutor:
         if problems:
             raise PolicyDenied(f"verification VM config: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        con = open(d / "console.log", "wb")
-        proc = subprocess.Popen([str(Path(self.artefacts) / "firecracker"), "--no-api", "--config-file",
-                                 str(d / "vm.json"), "--level", "Warning"], stdout=con, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, cwd=str(d))
-        return _Vm(d, proc, d / "job.ext4", con)
 
     @staticmethod
     def _wait(vm: _Vm, limit_s: float) -> bool:
@@ -581,8 +607,7 @@ class FirecrackerExecutor:
                 self._check_booted()
             return res
         finally:
-            self._end(vm)
-            self._cleanup(vm)
+            workdirs.each_of(lambda: self._end(vm), lambda: self._cleanup(vm))
 
     # ---------------------------------------------------------------- Executor port
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
@@ -632,7 +657,7 @@ class FirecrackerExecutor:
                                       "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60, **({"env": env} if env else {}),
                                       **({"disk": dreq} if dreq else {})},
                           workspace, None, timeout_s + 60, vsock=True)
-        relay, drv = None, None
+        relay, drv, d = None, None, None
         try:
             if not self._wait_ready(cand, time.monotonic() + self.ready_s):        # the guest gives the service 60 s from its start
                 crashed = cand.proc.poll() not in (None, 0)
@@ -676,13 +701,9 @@ class FirecrackerExecutor:
             return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "",
                               listing, seen, peak)
         finally:
-            if relay is not None:
-                relay.close()
-            if drv is not None:
-                self._end(drv)
-                self._cleanup(drv)
-            self._end(cand)
-            self._cleanup(cand)
+            workdirs.each_of(lambda: relay and relay.close(), lambda: drv and self._end(drv),
+                    lambda: self._cleanup(drv) if drv else d and workdirs.remove_tree(d),            # the driver's folder is made before its VM
+                    lambda: self._end(cand), lambda: self._cleanup(cand))
 
     @staticmethod
     def _ask(cand: _Vm, what: bytes, limit_s: float) -> str:

@@ -61,6 +61,13 @@ def _runner_archive_witness(request, monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _clock_of_a_restoration(monkeypatch):
+    """A restoration is refused while the kernel does not vouch for the clock (asmh.evals.current_deletions), which it does in no container."""
+    from asmh.evals import current_deletions
+    monkeypatch.setattr(current_deletions, "clock_check", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _lock_order_check(monkeypatch):
     """Cold review 4 N4-06: every control plane a test composes runs the debug lock-order checker (plane lock -> state
     store -> protected store; asmh.sched.composition.PlaneLock.check_order): a thread that takes a lock out of order
