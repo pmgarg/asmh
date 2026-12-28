@@ -61,14 +61,15 @@ def _wheel_tags(filename: str) -> tuple[str, str, str] | None:
 
 def _stated_licence(info: Mapping[str, Any]) -> str | None:
     """What the registry says of the licence: the expression, else the free field with the classifiers where these name a restricted licence that the
-    field does not (V-WDD-03). Only an expression can be permitted; of a licence text its beginning is kept, which is where it says its name."""
+    field does not (V-WDD-03). Only an expression can be permitted; of a licence text its beginning is kept, which is where it says its name.
+    Classifiers stand side by side: the registry does not say whether one may choose between them or all hold (CR-0079 clause 4)."""
     lic = info.get("license_expression") or info.get("license")
     if isinstance(lic, str) and lic == info.get("license_expression") and lic.strip() and len(lic) <= 200 and "\n" not in lic:
         return lic
     lic = lic if isinstance(lic, str) and lic.strip() else None
     if lic and (len(lic) > 200 or "\n" in lic.strip()):
         lic = "licence text beginning: " + " ".join(lic[:2000].split())[:80]
-    said = " or ".join(c for c in info.get("classifiers") or () if isinstance(c, str) and c.startswith("License ::") and c != "License :: OSI Approved")[:500]
+    said = ", ".join(c for c in info.get("classifiers") or () if isinstance(c, str) and c.startswith("License ::") and c != "License :: OSI Approved")[:500]
     if not lic:
         return said or None
     return f"{lic} ({said})" if licence_families(said) - licence_families(lic) else lic

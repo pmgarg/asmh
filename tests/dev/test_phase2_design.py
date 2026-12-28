@@ -230,32 +230,26 @@ def _saying(p):
 
 
 def test_an_effect_that_is_never_said_for_certain_is_recorded_and_becomes_the_owners_question():
-    """V-TCC-01 (CR-0022 condition 12, CR-0090 clauses 1 and 3): refused on every submission, the design stage could only stall."""
+    """V-TCC-01 (CR-0022 condition 12, CR-0090 clauses 1 and 3): refused on every submission, the design stage could only stall. Told once,
+    the next design that still says it is taken."""
     p, criterion = designing()
     say = _saying(p)
-    for n in range(DS.MAX_UNSAID_REFUSALS):
-        for _ in range(3):                                                        # the same submission, its answer lost: one refusal
-            with pytest.raises(ValidationError, match="creates PATH in the working directory") as e:
-                submit(p, say("no new files"), f"n{n}")
-            # an agent's call is named by its content: each answer asks for other words, so that the next call is a new one
-            assert f"`not known, refused {n + 1} times`" in str(e.value)
-    assert all([u["said"] for u in thaw(r.data)["unsaid"]] == ["no new files"] for r in _refusals(p))
-    with pytest.raises(ValidationError, match="nothing else happens"):            # words that were never asked about are asked about first
-        submit(p, say("nothing else happens"), "other words")
-    assert criterion in str(e.value) and current(p) is None and len(_refusals(p)) == DS.MAX_UNSAID_REFUSALS + 1
+    for _ in range(3):                                                            # the same submission, its answer lost: one refusal
+        with pytest.raises(ValidationError, match="creates PATH in the working directory.*the owner is then asked") as e:
+            submit(p, say("no new files"), "n0")
+    assert criterion in str(e.value) and current(p) is None and len(_refusals(p)) == len(p.listing(f"record:{PD.GAP_ATTEMPT}")) == 1
     submit(p, say("no new files"), "taken")
     (gap, *_) = DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
     assert "no new files" in gap
-    with pytest.raises(ValidationError, match="creates PATH in the working directory"):
-        submit(p, say("no new files, not one"), "next version")                    # the next version is asked about again
+    submit(p, say("no new files, not one"), "next version")                        # once per version of the requirement, not of the design
+    assert len(_refusals(p)) == 1
 
 
 def test_an_effect_not_said_for_certain_is_never_let_through_with_another_error():
     p, _ = designing()
     say = _saying(p)
-    for n in range(DS.MAX_UNSAID_REFUSALS):
-        with pytest.raises(ValidationError):
-            submit(p, say("no new files"), f"n{n}")
+    with pytest.raises(ValidationError):
+        submit(p, say("no new files"), "n0")
     bad = say("no new files")
     bad["requirement_versions"] = []
     with pytest.raises(ValidationError, match="omits APPROVED requirement"):
@@ -322,7 +316,7 @@ def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_first():
     assert criterion in str(e.value) and current(p) is None
     submit(p, say("none"), "s2")
     assert not DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
-    submit(p, say("DATABASE: one row is added"), "s3")                             # said for certain: the owner's question, as before
+    submit(p, say("DATABASE: one row is added"), "s3")                              # the one attempt was made (CR-0090): the owner's question
     assert DS.capability_gaps(thaw(current(p).data)["content"], criteria_texts=texts_of(p), phase=2)
 
 
@@ -334,7 +328,10 @@ def test_an_effect_that_is_not_said_for_certain_goes_back_to_its_author_first():
      "NUMERICAL")])
 def test_non_web_domains_compile_through_the_same_stage(domain, kinds, level):             # AT-FR-AC-07
     p, c = designing()
-    rec = submit(p, submission(p, [iface(f"IF-X{n}", k, s, [c]) for n, (k, s) in enumerate(kinds)], domain))
+    comp = submission(p, [iface(f"IF-X{n}", k, s, [c]) for n, (k, s) in enumerate(kinds)], domain)
+    with pytest.raises(ValidationError, match="no verifier route can observe it.*Try once"):          # CR-0090: the author's one attempt
+        submit(p, comp)
+    rec = submit(p, comp, "again")
     comp = thaw(rec.data)["content"]
     p.cp.design_stage.step(p.prj)
     assert problem(p) is None and comp["domain_profile"] == domain

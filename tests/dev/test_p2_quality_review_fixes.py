@@ -234,7 +234,8 @@ def test_a_dangling_link_is_named_to_the_builder_by_the_target_and_by_the_constr
     f.adr([{"kind": "LAYERING", "ref": LB.LAYERS}])
     assert f.verify()[0]["action"] == "T12"
     (a,) = [x for x in rounds(f) if x["action"] == "RETURNED_TO_PLANNING"]
-    assert sum("calc/gone.py" in r for r in a["reasons"]) == 2, a          # QLT-1 and the import rule
+    assert sum("calc/gone.py" in r for r in a["reasons"]) == 3, a          # the import rule, QLT-1 and, since CR-0078, the layers
+    assert any(r.startswith("ARC-1") and "calc/gone.py" in r for r in a["reasons"]), a
     assert LB.outcomes(f, "ARC-1") == ["FAIL"] and "calc/gone.py" in f.gate_items("ARC-1")[0]["result"]["details"]
 
 
@@ -250,7 +251,7 @@ def test_a_link_out_of_the_tree_refuses_the_candidate_and_never_ends_the_worker(
     assert "calc/out.py" in said and "leaves it" in said and f.p.proj("task", f.task).state == "FAILED_RETRYABLE", said
     tree = f.host.tree_of(f.host.head("cand"))
     files = f.p.cp.phase2.files(f.host, tree)                             # the release scope and the trace still read such a tree
-    assert "calc/out.py" not in files and outside(f.host, tree, files) == ["calc/out.py"]
+    assert "calc/out.py" not in files and outside(f.host.repo, tree, files) == ["calc/out.py"]
     with pytest.raises(ValidationError, match="leaves it"):
         f.host.export_tree(tree, f.wc.parent / "x")
 
@@ -309,7 +310,7 @@ def test_a_link_is_read_under_its_own_path_and_one_that_leads_nowhere_is_named(t
     host, _, tree, files = host_with(tmp_path, {**OK, "data/big.txt": "import service.a\n" + "x = 1\n" * 5000, "ext/deep/m.py": "y = 1\n"}, {
         "core/c.py": "../data/big.txt", "core/d": "../ext", "core/up": "..", "gone.py": "no.py", "a": "b", "b": "a", "abs.py": "/etc/hostname", "o.py": "../x"})
     assert files["core/c.py"] == files["data/big.txt"] and files["core/d/deep/m.py"] == "y = 1\n" and "core/up/service/a.py" in files
-    assert not [p for p in files if "up/core/up" in p] and sorted(outside(host, tree, files)) == ["a", "abs.py", "b", "gone.py", "o.py"]
+    assert not [p for p in files if "up/core/up" in p] and sorted(outside(host.repo, tree, files)) == ["a", "abs.py", "b", "gone.py", "o.py"]
     m, _ = tree_counts(files)
     assert m["max module lines"] == 5001
     got = check_layering(RULE, files)
@@ -320,7 +321,7 @@ def test_a_link_is_read_under_its_own_path_and_one_that_leads_nowhere_is_named(t
 def test_links_that_multiply_are_not_read_without_end(tmp_path):
     names = [f"d{i:02}" for i in range(14)]
     host, _, tree, files = host_with(tmp_path, {f"{n}/x.py": "x = 1\n" for n in names}, {f"{a}/{b}": f"../{b}" for a in names for b in names if a != b})
-    assert sorted(files) == [f"{n}/x.py" for n in names] and len(outside(host, tree, files)) == 14 * 13
+    assert sorted(files) == [f"{n}/x.py" for n in names] and len(outside(host.repo, tree, files)) == 14 * 13
 
 
 # ------------------------------------------------------------------------------------------------ imports

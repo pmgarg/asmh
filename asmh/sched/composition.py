@@ -61,7 +61,7 @@ from asmh.policy.api import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, EngineBundleHigh
                              risk_binds)
 from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
                              policy_scope_binds)
-from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
+from asmh.policy.api import (SIGNED_ONLY, ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
@@ -1128,7 +1128,8 @@ class ControlPlane:
         self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
-        self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items)
+        self.approvals = ApprovalService(self.engine, clock=self.clock.dt, closed_by_plane=self._closed_gate_items, roles_of=self.directory.person_roles,
+                                         signed_only=SIGNED_ONLY if self.deployed_phase >= 2 else None)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint

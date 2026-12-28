@@ -31,6 +31,7 @@ from typing import Any, Callable, Mapping, TypeVar
 import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, record_digest, thaw
+from tests.dev.policy_fixtures import signed_answer
 from tests.dev.test_cp26_pol08_suspension import settle
 from tests.dev.test_cp27_run_admission import (Run, _dependency, _dep_request, _deny_input, _gateway, _model_call,
                                                _plane, _reservations)
@@ -206,7 +207,8 @@ def test_cp28_ask_grant_a_limit_reaching_deny_between_grant_and_execute_admits_n
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
-    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
+    w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"],
+                               decision=signed_answer(apr.entity_id, "sam-sec"))
     w.deny(2)
     settle(w.p)
     pep, executed, cited, hold = _pep(w, approvals=w.p.cp.approvals), [], [], Held()

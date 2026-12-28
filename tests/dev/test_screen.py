@@ -135,6 +135,7 @@ def _confirmations():
     from asmh.evals import test_review_packet as TR
     from asmh.policy import waiver_authority as W
     from asmh.req import signed_review as S
+    from asmh.verify import allowed_skips as A
     from tools import classifier_accuracy as CA, requirement_verdict as V
 
     def admission(c, monkeypatch):
@@ -181,6 +182,7 @@ def _confirmations():
         "tools/reviewer_cli.py:_owner_sign": lambda c, _m: CLI._owner_sign(KEY, "f", {}, CA.labels_summary(SC.marked(evil(
             {"packet_id": "p", "packet_digest": "d", "answers_commitment": "a", "acceptance": {"decision": "x"}, "labels": {"a": "b"}, "blind": "s"}))), "p" + EVIL, c),
         "asmh/policy/waiver_authority.py:sign_owner_operation": lambda c, _m: W.sign_owner_operation(evil({"operation": "x", "projects": ["p"], "request_id": "r"}), KEY, c),
+        "asmh/verify/allowed_skips.py:sign": lambda c, _m: A.sign(evil({"test": "t", "reason": "r"}), KEY, c),
         "asmh/evals/heldout_approval.py:_sign": lambda c, _m: HA._sign(body(HA.APPROVAL_FORMAT, {"task": "t", "reason": "r", "digest": "d"}), KEY, c),
     }
 

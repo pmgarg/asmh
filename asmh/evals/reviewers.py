@@ -62,9 +62,8 @@ HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
 EVALUATION_SERVICE = "EVALUATION_SERVICE"           # review 05 IR20: signs evaluation evidence for SR-23
 INDEPENDENT_VERIFIER = "INDEPENDENT_VERIFIER"       # review 05 IR21: signs phase exit-obligation evidence
 OWNER_APPROVER = "OWNER_APPROVER"                   # checkpoint 12 E04/E07: signs the owner's benchmark decisions
+SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079: answers the ASK approvals of the role security_approver (dependencies)
 #   (protocol digest approvals, resolutions of material audit disagreements); a human, never the evaluation service
-SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079 (phase 2): answers the ASK approvals of the role security_approver.
-#   Both phases read one register: phase 1 knows the role so that it can still read it, and takes no signature of it
 LABELLER = "LABELLER"                               # CR-0170 (proposed): a person who answers labelling sheets (S4.3.1), and signs nothing else
 EXPERT = "EXPERT"                                   # CR-0170 (proposed): a person who decides on a paper's clean replay (S5.2.4), and signs nothing else
 ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LABELLER, EXPERT)
@@ -389,6 +388,23 @@ class ReviewerRegister:
         for e in self.entries:
             if e["identity"] == identity and e["role"] == role and key_counts(e):
                 return e
+        return None
+
+    def security_approver_problem(self, identity: str) -> str | None:
+        """CR-0079: why a SECURITY_APPROVER key of ``identity`` answers nothing: the register has to show, by the entries' ``person``, that
+        somebody else than any owner holds it. A key of an owner that has ended still says who the owner is (V-WDD-05). None: it does."""
+        from asmh.verify.api import person_of
+        mine = [e for e in self.entries if e["role"] == SECURITY_APPROVER and key_counts(e) and e["identity"] == identity]
+        owners = [e for e in self.entries if e["role"] == OWNER_APPROVER]
+        if not mine:
+            return f"{identity} has no SECURITY_APPROVER key that counts now"
+        if not owners:
+            return "the reviewer register names no owner, so it does not show that somebody else holds this key"
+        for e in (*mine, *owners):
+            if not person_of(e):
+                return f"the reviewer register does not say which person holds the key of {e['identity']} (the owner adds 'person' to the entry)"
+        if {person_of(e) for e in mine} & {person_of(e) for e in owners}:
+            return f"{identity} is the person who holds the owner's key"
         return None
 
     def revoke(self, key_id: str, reason: str, *, now: str | None = None) -> "ReviewerRegister":

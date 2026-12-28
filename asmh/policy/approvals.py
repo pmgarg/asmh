@@ -27,6 +27,7 @@ asmh.core.enablement keeps release paths off (risk R31).
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -35,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
+from asmh.core.api import (AsmhError, DISABLED, GATE_RESTRICTIONS, closed_items, k2, named_in, one_person, RUNTIME_PHASE, Command, Conflict, EffectContext, GuardContext, NotFound,
                            PolicyDenied, PreconditionFailed, Projection, ReadView, refusal,
                            TransitionEngine, TransitionResult, Unavailable, ValidationError, new_id, record_digest,
                            thaw)
@@ -142,6 +143,15 @@ def canonical_binds(binds: Mapping[str, Any]) -> dict[str, Any]:
 
 def binds_digest(binds: Mapping[str, Any]) -> str:
     return record_digest(canonical_binds(binds))
+
+
+SIGNED_APPROVAL = "signed_approval"
+
+
+def signed_approvals(view: Any, project_id: str) -> list[dict[str, Any]]:
+    """{packet, signed} of every signed decision kept for the project (:meth:`ApprovalService.keep_signed`), the newest first."""
+    rows = [thaw(p.data) for p in view.projections(f"record:{SIGNED_APPROVAL}") if p.data.get("project_id") == project_id]
+    return sorted(rows, key=lambda d: _parse(str(d["signed"]["body"]["reviewed_at"])), reverse=True)
 
 
 def merge_binds(*parts: Mapping[str, Any]) -> dict[str, Any]:
@@ -351,6 +361,10 @@ class Directory:
 
     def human_roles(self, pid: Any) -> frozenset[str]:
         return frozenset(self.principals[pid].get("roles", ())) if self.is_human(pid) else frozenset()
+
+    def person_roles(self, pid: Any) -> frozenset[str]:
+        """The roles of the person behind ``pid``, under every way their name is written here ("Neha " and "neha" are one person)."""
+        return frozenset(r for x in self.principals if named_in(x, [pid]) for r in self.human_roles(x))
 
     def is_eval_operator(self, pid: Any) -> bool:
         """CR-0012: the owner-registered evaluation operator. Never a human and never holding human roles."""
@@ -842,6 +856,10 @@ def dispatch_by_machine(name: str, parts: Mapping[str, Guard]) -> Guard:
     return guard
 
 
+# CR-0079, from phase 2: the question about a dependency is answered with a registered key, by nobody who is also the owner
+SIGNED_ONLY = {("ASK", "security_approver"): frozenset({"owner"})}
+
+
 # ------------------------------------------------------------------------------------------------ effects
 PAYLOAD_KEYS = {"kind", "subject", "must_acknowledge", "required_role", "authors", "reviewers"}
 
@@ -937,8 +955,13 @@ class ApprovalService:
     """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the
     checks that need the request itself (409 on a stale expected_binds_digest, SPEC acknowledgements, expiry)."""
 
-    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now, closed_by_plane: Iterable[str] = ()):
+    def __init__(self, engine: TransitionEngine, *, clock: Callable[[], datetime] = _now, closed_by_plane: Iterable[str] = (),
+                 signed_only: Mapping[tuple[str, str], frozenset[str]] | None = None,
+                 roles_of: Callable[[Any], Iterable[str]] = lambda _identity: ()):
+        """``signed_only``: (kind, required role) -> the directory roles a person may not hold beside it. Such an approval is decided by a signed
+        decision item alone (CR-0079), never by a session of the API or the command line."""
         self.engine, self.clock, self.closed_by_plane = engine, clock, frozenset(closed_by_plane)
+        self.signed_only, self.roles_of = dict(signed_only or {}), roles_of
 
     def close_gate_items(self, project_id: str, items: Iterable[str] | None = None) -> frozenset[str]:
         """DEC28-06 (FR-GT-03, CR-0003 tighten-only): commit that nobody waives these items of the project (none given: those of the
@@ -1058,6 +1081,12 @@ class ApprovalService:
         transition itself (`Command.data_patch`: the same event and transaction as A01/A02/W01/W02), so no committed
         GRANTED/DENIED/ACTIVE record ever lacks its reviewer. The record must be K5-valid before anything commits (e.g.
         a non-human approver never takes effect)."""
+        apart = self.signed_only.get((str(p.data.get("kind")), str(p.data.get("required_role")))) if machine == "approval" else None
+        if apart is not None:
+            if decision is None or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(decision.get("decision"))):
+                raise PolicyDenied(f"{p.data['kind']} {rid} asks for a {p.data['required_role']}: it is answered in the signed round only (CR-0079)")
+            if both := apart & set(self.roles_of(approver.get("id"))):
+                raise PolicyDenied(f"{approver.get('id')} is also {', '.join(sorted(both))}: {p.data['kind']} {rid} needs another person (CR-0079)")
         patch: dict[str, Any] = {"approver": dict(approver), "decided_at": decided_at or _ts(self.clock()), **extra}
         if decision is not None:
             patch["decision_binding"] = decision_binding(decision, approver, tid)
@@ -1108,6 +1137,14 @@ class ApprovalService:
         patch = self._decision(machine, rid, p, tid, approver, {"decision_notes": said} if said else {}, decision)
         return self._transition(machine, rid, tid, approver, {"approver": approver.get("id"), "session": True},
                                 at=p, data_patch=patch)
+
+    def keep_signed(self, packet: Mapping[str, Any], signed: Mapping[str, Any]) -> None:
+        """Keep the signed decision that answers an approval, with the packet it was signed for (without ``related``, which no signature covers), so
+        that the verification controller's service can be shown it. Written before the decision is applied: alone it decides nothing."""
+        d = record_digest(thaw(dict(signed)))
+        rid = new_id("art", ms=int(d[7:19], 16), rand=bytes.fromhex(d[19:39]))
+        self.engine.put_record(SIGNED_APPROVAL, rid, {"packet": {k: thaw(v) for k, v in packet.items() if k != "related"}, "signed": thaw(dict(signed))},
+                               project_id=str(packet["project_id"]), actor=CONTROL_PLANE, idempotency_key=f"signed-approval:{d}", expected_version=0)
 
     def recover_attribution(self, rid: str, approver: Mapping[str, str], decision: Mapping[str, Any], *,
                             machine: str = "approval") -> Projection:

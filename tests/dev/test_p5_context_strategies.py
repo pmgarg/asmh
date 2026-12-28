@@ -17,7 +17,8 @@ pick = lambda cfg, phase=5: select_strategy({"context.strategy": "compact", **cf
 
 
 # ------------------------------------------------------------------------------------------------ switched on per configuration
-def test_every_strategy_is_off_until_the_configuration_names_it():                                    # AT-FR-CX-04
+def test_every_strategy_is_off_until_the_configuration_names_it():
+    """AT-FR-CX-04."""
     off = pick({})
     assert "optional" not in off and off["digest"] == pick({}, phase=2)["digest"]                    # today's record does not change
     assert pick({"context.reminders": False})["digest"] == off["digest"]
@@ -61,7 +62,8 @@ def memory(tmp_path, cfg=None, **kw):
     return RunContext(rec, window_tokens=10 ** 6, files_root=tmp_path, criteria=["AC1"], on_compaction=seen.append), seen
 
 
-def test_dual_memory_keeps_the_task_a_summary_of_everything_and_the_last_turns(tmp_path):              # AT-FR-CX-04, LLD C12.4
+def test_dual_memory_keeps_the_task_a_summary_of_everything_and_the_last_turns(tmp_path):
+    """AT-FR-CX-04, LLD C12.4."""
     ctx, seen = memory(tmp_path)
     assert ctx.request(session(3)) == {}
     r = ctx.request(session(4))
@@ -90,7 +92,8 @@ def test_without_dual_memory_the_session_stays_as_it_is(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ hints
-def test_a_hint_follows_the_controllers_label_only():                                                 # AT-FR-CX-04
+def test_a_hint_follows_the_controllers_label_only():
+    """AT-FR-CX-04."""
     label = lambda name, source="RULE": {"label": name, "source": source, "confidence": 1.0, "evidence": ["e"]}                          # noqa: E731
     h = recovery_hint({"labels": [label("DEPENDENCY_RESOLUTION")]})
     assert h["id"] == "HINT-1-DEPENDENCY_RESOLUTION" and "lockfile" in h["text"] and h["text"].startswith("[asmh hint 1: ")
@@ -124,7 +127,8 @@ keys = lambda events, **kw: [r["key"] for r in reminders(events, **kw)]         
     ([{"kind": "compacted"}], "CONTEXT_COMPACTED/1"),
     ([{"kind": "budget", "used": 0.81}], "BUDGET_80"),
     ([{"kind": "refused"}] * 2, "CONSTRAINT_RISK")])
-def test_each_trigger_reminds(events, key):                                                           # AT-FR-CX-04, A-P22-2
+def test_each_trigger_reminds(events, key):
+    """AT-FR-CX-04, A-P22-2."""
     assert keys(events) == [key]
     assert keys(events, already_sent=[key]) == []                                                     # said once
 

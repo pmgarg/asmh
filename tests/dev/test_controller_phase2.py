@@ -272,6 +272,40 @@ def test_a_product_session_is_bound_to_what_it_explores(zone, product, monkeypat
     assert product.kept.get(product.publish(environment_digest=digest(env)))["result"]["outcome"] == "PASS"
     run(product.alone, PLAN, dependencies=lambda *a, **kw: None)
     assert callable(seen[-1][1])
+    # CR-0077: a decision that only the control plane speaks of excuses nothing, and the ledger says so
+    claimed = {**PLAN, "no_defects": {"sha256:" + "1" * 64: ["RT-1"]}, "decisions": {}}
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == {} and "no signed decision" in seen[-1][0].plan["not_counted"]["RT-1"]
+    row = [e for e in zone.controller.entries(PRJ) if e["kind"] == "PRODUCT"][-1]
+    assert list(row["decisions_not_counted"]) == ["RT-1"] and "no_defects" not in row
+    assert row["environment"] == digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
+    # V-WDD-02: a decision counts for the requirements the manifest of the session is signed for, and for no others
+    where = {"class": "CONTROL_NO_EFFECT", "where": "save", "steps": [{"op": "ui"}]}
+    design = {"id": "art_1", "digest": "sha256:" + "d" * 64, "reviewed_at": "2026-12-28T01:00:00Z", "obligations": ["OBL-other"]}
+    signed = {"covers": [where], "for_versions": {"requirements_digest": product.record["requirements_digest"], "design_digest": design["digest"]}}
+    monkeypatch.setattr("asmh.evals.api.design_decision", lambda proof, *_a, **_k: dict(design))
+    monkeypatch.setattr(C2, "signers", lambda session: object())
+    monkeypatch.setattr("asmh.evals.api.no_defect_decision", lambda *_a, **_k: (signed, "OWNER_APPROVER"))
+    claimed = {**PLAN, "no_defects": {C2.seen("CONTROL_NO_EFFECT", "save", [{"op": "ui"}]): ["RT-1"]}, "decisions": {"RT-1": {}}}
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == claimed["no_defects"]
+    # CR-0077: the ledger names the approved design each session was checked against; evidence for an obligation of another design is refused
+    run(product.merge, claimed)
+    assert [e.get("design") for e in zone.controller.entries(PRJ) if e["kind"] == "PRODUCT"][-2:] == [design, design]
+    env = digest({**env, "phase2": session_identity(product.record["manifest"], claimed)})
+    with pytest.raises(PolicyDenied, match="which has no obligation"):
+        product.publish(environment_digest=env)
+    design["obligations"].append("TO-CLI")
+    for c in (product.merge, product.alone):
+        run(c, claimed)
+    assert product.kept.get(product.publish(environment_digest=env))["result"]["outcome"] == "PASS"
+    design.update(digest="sha256:" + "c" * 64, reviewed_at="2026-12-28T00:59:59Z")                  # an earlier design, handed over again
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == {} and "later than the one that was handed over" in seen[-1][0].plan["not_counted"]["RT-1"]
+    design.update(digest="sha256:" + "d" * 64, reviewed_at="2026-12-28T01:00:00Z")
+    signed["for_versions"] = {"requirements_digest": "sha256:" + "0" * 64}
+    run(product.alone, claimed)
+    assert seen[-1][0].plan["no_defects"] == {} and "for other requirements" in seen[-1][0].plan["not_counted"]["RT-1"]
 
 
 def test_an_answer_that_fails_ends_the_job(zone, product):  # noqa: F811
@@ -326,3 +360,83 @@ def test_the_abi_of_a_library_is_compared_in_the_service(zone, tmp_path):  # noq
         assert verdict in got["verdict"] and got["report"]["libraries"] == want["report"]["libraries"], got
         assert {k: v for k, v in got.items() if not k.startswith("report")} == {k: v for k, v in want.items() if not k.startswith("report")}
     assert [e["old"] for e in _entries(zone, "LIBRARY_CHANGE")] == [old, old]
+
+
+# ------------------------------------------------------------------------------------------------ a signed allowance to leave a test out (CR-0080)
+def _registered(monkeypatch, controller):
+    """Sets whom root's deployment file names, with the same names for both lists."""
+    def to(entries):
+        monkeypatch.setattr(controller, "_now", lambda: {"controller": {"owners": list(entries), "reviewers": list(entries)}})
+    return to
+
+
+def test_what_is_mandatory_comes_from_the_requirements_that_were_signed(zone, monkeypatch):  # noqa: F811
+    """CR-0080 clause 2: the set an allowance is bound to is read from the authenticated current records, not from what the control plane says."""
+    from asmh.evals.reviewers import ReviewerRegister
+    from asmh.verify import allowed_skips as SK
+    store = zone.service.store()
+    must, may = SA.requirement(TVS.REQ), SA.requirement("REQ-MAY", priority="OPTIONAL")
+    store.inventory(CONTROLLER, purpose="opens the session")
+    session = next(iter(zone.controller._live.values()))
+    tool = C2.toolchain(session, SimpleNamespace(ask=None), {"phase": 2})
+    with pytest.raises(PolicyDenied, match="no signed requirement review"):
+        tool.mandatory({TVS.REQ: SK.said(must)})
+    SA.show(zone.service, must, may)
+    assert tool.mandatory({}) == {TVS.REQ: SK.said(must)}
+    first = SK.basis(tool.mandatory({}), [])
+    SA.show(zone.service, {**must, "version": 2, "statement": "The library adds, multiplies and divides whole numbers."}, {**may, "priority": "MANDATORY", "version": 2}, day=1)
+    now = tool.mandatory({TVS.REQ: SK.said(must)})
+    assert sorted(now) == ["REQ-MAY", TVS.REQ] and now[TVS.REQ]["version"] == 2 and SK.basis(now, []) != first
+    _registered(monkeypatch, zone.controller)(ReviewerRegister(list(zone.controller.reviewers)).revoke(SA.owner_key()[0]["key_id"], "lost").dump()["entries"])
+    with pytest.raises(PolicyDenied, match="no signed requirement review"):
+        tool.mandatory({})
+
+
+def test_an_allowance_counts_only_under_the_services_own_reviewer_register(zone, tmp_path, monkeypatch):  # noqa: F811
+    from datetime import date
+
+    from asmh.evals.api import ReviewerRegister
+    from asmh.evals.reviewers import INDEPENDENT_VERIFIER, _provision_ssh, load_credential
+    from asmh.verify import allowed_skips as SK
+    rows = [{"handle": "pt_1", "requirement": {"id": "REQ-1", "version": 1}, "criterion": "REQ-1.AC1", "obligation_id": "OBL-1", "file_digest": "sha256:" + "a" * 64, "stale": False}]
+    session = SimpleNamespace(service=zone.controller, project=PRJ, id="s1", store=SimpleNamespace(inventory=lambda _who, purpose: rows))
+    tool = C2.toolchain(session, SimpleNamespace(ask=None), {"phase": 2})
+
+    def tool_basis():                                                                # the tests are read from the service's own store
+        return SK.basis({}, tool.protected_tests())
+    named, to = zone.controller.reviewers, _registered(monkeypatch, zone.controller)
+    to(())
+    assert tool.skip_trust() is None                                                  # a deployment that names nobody: no allowance counts
+    keys = tmp_path / "keys"
+    keys.mkdir(mode=0o700)
+    entry = _provision_ssh(keys / "ivy.json", "ivy", INDEPENDENT_VERIFIER, now=None, passphrase="")
+    (tmp_path / "t.cpp").write_bytes(b'TEST(gpu, render) {}\n')
+    product = {"build_command": ["sh", "b.sh"], "native": {"artifact": "l.tgz", "install_script": "i.sh", "test_command": ["sh", "t.sh"]}}
+    body = SK.allowance(product, test="gpu::render", file="t.cpp", files=["t.cpp"], root=tmp_path, for_basis=tool_basis(), reason="needs a graphics card",
+                        why_not_mandatory="no requirement speaks of it", days=9, credential=load_credential(keys / "ivy.json"), today=date.today())
+    record = SK.sign(body, load_credential(keys / "ivy.json"), lambda text: text.rsplit("Type exactly: ", 1)[1].strip())
+
+    def refused():
+        return SK.refusal(record, trust=tool.skip_trust(), scope=SK.scope_of(product), files=["t.cpp"], root=tmp_path, now=tool_basis())
+    to(named)
+    assert "is not registered" in refused()
+    to((*named, entry))
+    assert refused() is None
+    rows.append({**rows[0], "handle": "pt_2"})
+    assert "have changed since" in refused()
+    rows.pop()
+    to(ReviewerRegister([entry]).revoke(entry["key_id"], "lost").dump()["entries"])
+    assert "is revoked" in refused()
+
+
+def test_the_service_starts_with_the_reviewers_its_deployment_names(tmp_path):
+    from asmh.verify.controller_service import ControllerService
+    from tests.dev.zone_services import owners
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    s = ControllerService({"state": str(state), "socket": str(tmp_path / "s.sock"), "reviewers": owners()}, uid=1,
+                          open_signer=lambda _p: None, executor=SimpleNamespace(identity=dict))
+    try:
+        assert list(s.reviewers) == owners() and "asmh/evals/reviewers.py" in s._code          # what reads it is in the named code
+    finally:
+        s.close()

@@ -455,7 +455,15 @@ def deliverables(phase: int = RUNTIME_PHASE) -> dict[str, str]:
 DISCOVERY_PHASE3_RULE = ("\nFrom this phase the approval also checks the assumptions. Every open assumption is named to the owner: say each one so that "
                          "a person can answer yes or no. Give an assumption the status CONFIRMED only when its `source_refs` names the "
                          "consultation id of the question the owner answered; without such an answer it stays open. A report you change is "
-                         "sent again under the next version number.")
+                         "sent again under the next version number.\nIt refuses a report unless: every id is used once; every `scope.mvp` item is "
+                         "one of `scope.in`, word for word, and nothing is in both `scope.in` and `scope.out`; every journey and every success "
+                         "metric is named by a requirement seed; a feasibility of RISKY or UNKNOWN names the `research_needed`; and an assumption "
+                         "with the basis STAKEHOLDER_STATEMENT or SOURCE_DOCUMENT names its `source_refs`.")
+# S5.2.1 (LLD C09.2, C09.8): what the plan check asks from phase 5 on (asmh.research.deep.plan)
+PLAN_PHASE5_RULE = ("\nFrom this phase the plan check also refuses a plan unless: `scope` names its `source_classes` and an explicit `time_window`; the "
+                    "SYNTHESIS subtask is at the greatest depth; and no subtask depends on a VERIFY_CLAIM subtask. After the first version "
+                    "`question`, `scope` and `limits` stay as they are, and every other change of the subtasks is an operation of one new "
+                    "`replans` entry that says which trigger it answers.")
 
 
 _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
@@ -1074,11 +1082,13 @@ def _phase2_key(task: Mapping[str, Any], key: str) -> str:
 def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str], *, phase: int = RUNTIME_PHASE) -> str:
     from asmh.adapters.api import stage_key
     kind, role = task.get("kind"), task.get("role")
+    key = _phase2_key(task, stage_key(task))
     lines = [f"Task kind: {kind} (role: {role}).",
              f"Objective: {task.get('objective') or '(none recorded)'}",
              f"Completion check: {task.get('completion_check') or '(none recorded)'}", "",
-             "What to deliver: " + PHASE2_DELIVERABLES.get(_phase2_key(task, stage_key(task)), deliverables(phase).get(str(kind), "Meet the objective."))
-             + (DISCOVERY_PHASE3_RULE if kind == "DISCOVERY" and phase >= 3 else "")]
+             "What to deliver: " + PHASE2_DELIVERABLES.get(key, deliverables(phase).get(str(kind), "Meet the objective."))
+             + (DISCOVERY_PHASE3_RULE if kind == "DISCOVERY" and phase >= 3 else "")
+             + (PLAN_PHASE5_RULE if key == "RESEARCH/LEVEL2" and phase >= 5 else "")]
     if proposal_kinds:
         lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]
     from asmh.adapters.api import instruction_lines          # the stage-obligation table (CR-0016 revision 2)

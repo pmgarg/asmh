@@ -183,6 +183,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.allowed_skips:mandatory_requirements": "selects the APPROVED mandatory requirements a skip is compared with (verify.allowed_skips:refusal); it "
+                                            "decides nothing",
     "verify.approved_records:shown_records": "picks from the plane's log what it shows to the verification controller; the controller verifies the "
                                              "signatures itself and decides (verify.controller_approved)",
     "verify.reference_run:reference_runs": "whether a test sees a bound; one input of verify.test_analysis:vacuity_verdict, which decides. A "
@@ -194,6 +196,8 @@ NOT_DECISIONS = {
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
                                   "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
+    "verify.trace_facts:stated_behaviour": "what one run showed of one contract, a fact of a trace link; the item is decided by verify.trace_facts:trace_items "
+                                           "and signed by verify.controller_gates",
     "verify.behaviour:_transitions": "per-kind evaluator reached only through verify.behaviour:judge (registered)",
     "verify.behaviour:_messages": "as above",
     "verify.behaviour:_flows": "as above",
@@ -209,6 +213,8 @@ NOT_DECISIONS = {
     "verify.testhost_tests:_fast_enough": "as above: a performance check never makes a test non-vacuous",
     "verify.native_verify:NativeSession._performance": "a level 3 mutant is not timed; verify.testhost_tests:judge decides (registered)",
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
+    "verify.test_jobs:ProtectedTestJobs._uncovered": "names the further tests to order for an obligation that has its first one; the "
+                                                     "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",

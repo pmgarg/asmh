@@ -34,14 +34,16 @@ def model(failures, classes=("SOURCE_CODE",), t=None, **kw):
     return d.model_id, d.escalation
 
 
-def test_two_failures_of_the_same_class_take_the_next_model():                                        # AT-FR-MR-02 (honest case)
+def test_two_failures_of_the_same_class_take_the_next_model():
+    """AT-FR-MR-02 (honest case)."""
     assert model([]) == ("one", "") == model([F()])
     assert model([F(), F()]) == ("other", "ESCALATED_1")
     assert model([F()] * 3) == ("other", "ESCALATED_1")                 # counted anew for the new model
     assert model([F()] * 4) == ("third", "ESCALATED_2")
 
 
-def test_only_consecutive_failures_of_one_class_count():                                              # AT-FR-MR-02
+def test_only_consecutive_failures_of_one_class_count():
+    """AT-FR-MR-02."""
     a, b = F("REPAIRABLE"), F("UNKNOWN", "DIAGNOSE")
     assert model([a, b, a, b])[0] == "one" and model([a, b, b])[0] == "other"
     assert model([F(None), F(None)])[0] == "one"
@@ -51,7 +53,8 @@ def test_a_diagnosis_that_asks_for_another_model_gets_it_at_once():             
     assert model([F("REPEATED_FAILURE", "SWITCH_MODEL_OR_STRATEGY")]) == ("other", "ESCALATED_1")
 
 
-def test_a_provider_the_data_class_does_not_allow_is_never_used():                                    # AT-FR-MR-02 (NEGATIVE)
+def test_a_provider_the_data_class_does_not_allow_is_never_used():
+    """AT-FR-MR-02 (NEGATIVE)."""
     assert model([F(), F()], ["SOURCE_CODE", "SECRET_CODE"]) == ("third", "ESCALATED_1")
     assert model([F()] * 8, ["SECRET_CODE"]) == ("third", "EXHAUSTED")
     only = T(SOURCE_CODE=["anthropic"])
@@ -96,7 +99,8 @@ def test_a_model_without_what_the_task_needs_is_passed_over():                  
     assert RoutedModels(t, data_classes_of=lambda x: ["SOURCE_CODE"], profiles=store).decision(task).model_id == "one"
 
 
-def test_the_failures_are_the_controllers_own_diagnoses():                                            # AT-FR-MR-02 on the event log
+def test_the_failures_are_the_controllers_own_diagnoses():
+    """AT-FR-MR-02 on the event log."""
     p = world()
     tid = build(p, p.c[1])
     of = diagnosed(p.eng.store)

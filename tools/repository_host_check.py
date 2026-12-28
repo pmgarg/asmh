@@ -253,6 +253,12 @@ class Check:
         return True
 
 
+def public_roots() -> None:
+    if sys.platform == "darwin" and not os.environ.get("SSL_CERT_FILE") and not ssl.get_default_verify_paths().cafile \
+            and Path("/etc/ssl/cert.pem").exists():
+        os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"      # macOS keeps its public roots there; a Python that is not Apple's may not look
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["check", "propose", "merge", "issue"])
@@ -265,9 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if (a.step == "issue") is not bool(a.number):
         ap.error("the step issue, and only it, needs the issue's number")
-    if sys.platform == "darwin" and not os.environ.get("SSL_CERT_FILE") and not ssl.get_default_verify_paths().cafile \
-            and Path("/etc/ssl/cert.pem").exists():
-        os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"      # macOS keeps its public roots there; a Python that is not Apple's may not look
+    public_roots()
     c = None
     try:
         c = Check(Setup(a.repository, a.app_id, a.key.expanduser(), a.state.expanduser(), never=tuple(a.never)))

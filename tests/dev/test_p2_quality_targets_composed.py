@@ -17,12 +17,13 @@ import tarfile
 import pytest
 
 from asmh.arch.quality import quality_gate
-from asmh.core.api import PreconditionFailed, ReadView, record_digest
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, ValidationError, record_digest
 from asmh.sched.integration.worker import merge_checks
 from asmh.sched.phase2_gates import NOTHING_MEASURES
 from asmh.verify.api import latency, measures, of_run
 from asmh.verify.behaviour import measured
 from asmh.verify.microvm import peak_memory_of
+from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
@@ -97,29 +98,68 @@ def test_a_missed_target_refuses_the_merge_although_every_test_passes(flow, targ
 
 
 @needs_grader
-def test_where_only_the_service_signs_a_target_is_still_judged_and_stated_once(flow):  # noqa: F811
-    """With the verification controller's service this plane has no signer: before, the first gate record ended the step in an error, in every round,
-    so no quality target was ever judged and no merge that has one went on. The finding is this plane's own statement now, and no evidence."""
+def test_where_only_the_service_signs_a_merge_waits_for_its_evaluation(flow):  # noqa: F811
+    """With the verification controller's service this plane has no signer. What it finds itself is no evidence (DEC28B-03): the merge waits, with the
+    service's own reason, until the service's signed evaluation of exactly this tree is stored."""
     f = flow(nfrs=[("performance efficiency", "p95 add latency <= 5000 ms")])
     ports = f.p.cp.phase2.gates.composed[f.p.prj]
-    ports["publisher"] = copy.copy(ports["publisher"])
-    ports["publisher"].producer = None
+    signs = ports["publisher"]
+    ports["publisher"] = pub = copy.copy(signs)
+    pub.producer = None
     assert f.verify()[0]["action"] == "T12"
     f.worker("integration")
-    first = f.worker("phase2")
-    assert not [a for a in first if a["action"] == "ERROR"], first
-    stated = f.rows("gate_statement")
-    assert {(d["subject"]["gate_item"]["item"], d["signed"]) for d in stated} >= {("QLT-1", False), ("ARC-1", False)} and not f.gate_items("QLT-1")
-    assert next(d for d in stated if d["subject"]["gate_item"]["item"] == "QLT-1")["result"]["outcome"] == "PASS"
-    assert not [a for a in f.worker("phase2") if a["action"] == "GATE_EVIDENCE"] and f.rows("gate_statement") == stated       # made once
+
+    def held():
+        acts = f.worker("phase2")
+        assert not [a for a in acts if a["action"] in ("ERROR", "GATE_EVIDENCE")] and not f.gate_items("QLT-1"), acts
+        (a,) = f.worker("integration")
+        assert a["action"] == "WAITING" and "signed no evaluation of this tree" in str(a), a
+        return str(a)
+    held()                                                           # nothing here can ask the service
+
+    def no(**_what):
+        raise PolicyDenied("the candidate was never shown to this service")
+    pub.publish_gate = no
+    assert "the candidate was never shown to this service" in held()
+    asked = []
+
+    def service(*, gate, commit, tree, other, environment_digest, about, outcome="PASS", **_what):
+        """What asmh/verify/controller_gates.py answers for ITEMS of this gate, signed with this trial's key."""
+        asked.append((gate, tree, other))
+        with f.p.store.read() as u:
+            suites = f.p.cp.phase2.gates.suites(ReadView(u), f.p.prj)
+        name = {"ARCHITECTURE": "asmh-architecture-checks", "QUALITY": "asmh-quality-targets"}[gate]
+        items = {"ARCHITECTURE": ("ARC-1", "ARC-3"), "QUALITY": ("QLT-1",)}[gate]
+        ids = [signs.store.append_evidence(signs.producer.produce(signs.tree_record(
+            scope="GATE_ITEM", commit=commit, tree=tree, outcome=outcome, suite={"suite_id": name, "digest": suites[name]}, environment_digest=environment_digest,
+            details="measured", logs_digest="sha256:" + "0" * 64, gate_item={"gate": gate, "item": i}))) for i in items]
+        rows = [{"target": f.nfrs[0], "verdict": outcome, "why": "measured", "measured": 1.0}] if gate == "QUALITY" else []
+        return {"evidence": ids, "outcomes": {i: outcome for i in items}, "value": {"verdict": outcome, "rows": rows} if gate == "QUALITY" else {"results": []}}
+    pub.publish_gate = service
+    acts = f.worker("phase2")
+    assert {a["item"] for a in acts if a["action"] == "GATE_EVIDENCE"} >= {"ARC-1", "ARC-3", "QLT-1"}, acts
+    (mr,) = f.p.listing("record:merge_request")
+    assert {(t, o) for _g, t, o in asked} == {(mr.data["integration"]["record"]["tree"], mr.data["integration"]["record"]["target_revision"])}
+    assert not f.rows("gate_statement")                              # nothing unsigned beside it
     (done,) = f.worker("integration")
     assert done["action"] == "AUTHORISED", done
 
 
 @needs_grader
-def test_the_design_is_refused_for_a_target_nothing_measures(flow):  # noqa: F811
+def test_the_design_is_refused_for_a_target_nothing_measures(flow, monkeypatch):  # noqa: F811
+    """CR-0090: its author is told once and may show the same criterion another way; the same design again stops at its gate."""
+    design, told = IF.accepted_design, []
+
+    def again(*args, **kw):
+        try:
+            return design(*args, **kw)
+        except ValidationError as e:
+            told.append(str(e))
+            return design(*args, **kw)
+    monkeypatch.setattr(IF, "accepted_design", again)
     with pytest.raises(PreconditionFailed) as e:
         flow(nfrs=[("reliability", "availability >= 99.9 %")])
+    assert len(told) == 1 and "needs a measurement harness" in told[0] and "Never leave the criterion out" in told[0]
     assert "needs a measurement harness" in str(e.value.extensions["failed"])
 
 
