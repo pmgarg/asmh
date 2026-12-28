@@ -69,7 +69,7 @@ class ProtectedPath(PathWorld):
         self.round_ = compose_retirement(self.p.cp, self.pid, archives=self.at / "archive", state=self.at / "end", repository=self.p.product_repo, keys=self.keys,
                                          verify=self.verify)
         self.inbox = self.at / "inbox" / self.pid
-        self.inbox.mkdir(parents=True)
+        self.inbox.mkdir(parents=True, exist_ok=True)
         self.p.cp.owner_operations = OwnerOperations(self.p.cp, self.at / "inbox", trust_of=lambda: owner_register(owner_key("olivia")[0]))
         self.holder = _install_owner_authorizer(SimpleNamespace(p=self.p, dp=self.dp))
 
