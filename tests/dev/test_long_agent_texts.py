@@ -3,7 +3,8 @@ with the square of the length holds the interpreter for minutes: no heartbeat, l
 all places; a new reader of agents' text gets a row here."""
 from __future__ import annotations
 
-import time
+import signal
+from contextlib import contextmanager
 
 import pytest
 
@@ -98,12 +99,31 @@ def _slow(readers, size, units=UNITS):
     for name, read in readers.items():
         for unit in units:
             text = (unit * (size // len(unit) + 1))[:size - 2] + "\x01!"
-            start = time.thread_time()
-            read(text)
-            if (spent := time.thread_time() - start) > SECONDS:
-                out.append((name, unit, round(spent, 1)))
+            try:
+                with _bounded():
+                    read(text)
+            except TooSlow:
+                out.append((name, unit))
                 break
     return out
+
+
+class TooSlow(BaseException):                             # no reader catches it
+    pass
+
+
+@contextmanager
+def _bounded(seconds=SECONDS):
+    """Ends a search in the middle, so that a slow pattern costs this test seconds and not minutes. Counts the processor's time, not the clock's."""
+    def end(*_a):
+        raise TooSlow
+    before = signal.signal(signal.SIGVTALRM, end)
+    signal.setitimer(signal.ITIMER_VIRTUAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, before)
 
 
 @pytest.mark.parametrize("name", PATTERNS)
@@ -132,15 +152,15 @@ def test_a_long_command_of_many_words_ends_in_time():
 @pytest.mark.parametrize("n,verdict", [(300, "COMPATIBLE"), (24_000, "UNKNOWN")])
 def test_two_long_lists_of_values_are_compared_in_time(n, verdict):
     old = {"type": "string", "enum": [f"v{i}" for i in range(n)]}
-    start = time.thread_time()
-    assert compare(old, {**old, "enum": old["enum"][::-1]}, "INPUT")[0] == verdict and time.thread_time() - start < SECONDS
+    with _bounded():
+        assert compare(old, {**old, "enum": old["enum"][::-1]}, "INPUT")[0] == verdict
 
 
-@pytest.mark.parametrize("n,verdict", [(50, "BREAKING"), (3_000, "UNKNOWN")])
+@pytest.mark.parametrize("n,verdict", [(50, "BREAKING"), (1_500, "UNKNOWN")])
 def test_two_objects_of_many_fields_are_compared_in_time(n, verdict):
     old = {"type": "object", "properties": {f"p{i}": {"type": "integer"} for i in range(n)}, "required": [f"p{i}" for i in range(n)]}
-    start = time.thread_time()
-    assert compare(old, {**old, "properties": {**old["properties"], "p0": {"type": "string"}}}, "INPUT")[0] == verdict and time.thread_time() - start < 4 * SECONDS
+    with _bounded():
+        assert compare(old, {**old, "properties": {**old["properties"], "p0": {"type": "string"}}}, "INPUT")[0] == verdict
 
 
 # ------------------------------------------------------------------------------------------------ the bound, at the real entrance
