@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.discovery.api import REPORT_SCHEMA, SUBMIT_SCHEMA, schema_issues
 from asmh.req.records import check_proposer
 from asmh.schemas import k5
 
@@ -74,7 +75,7 @@ def answer_consultation(record: Mapping[str, Any], *, choice: str, principal: Ma
 
 def discovery_problems(report: Mapping[str, Any], *, brownfield: bool) -> list[str]:
     rep = thaw(report)
-    issues = [str(i) for i in k5().issues("artifacts/discovery-report.schema.json", rep)]
+    issues = schema_issues(REPORT_SCHEMA, rep, rep)
     if issues:
         return [f"discovery report invalid: {issues[:3]}"]
     errs = []
@@ -127,7 +128,8 @@ def discovery_submission(*, task: Mapping[str, Any], body: Mapping[str, Any], pr
     it; none (no verified accepted request) refuses (fail closed)."""
     check_proposer("discovery_report.submit", task["role"], task["kind"])
     b = thaw(body)
-    issues = k5().issues("proposals/discovery-report-submit.schema.json", b)
+    rep = b.get("report") if isinstance(b, Mapping) else None
+    issues = schema_issues(SUBMIT_SCHEMA, rep if isinstance(rep, Mapping) else {}, b)
     if issues:
         raise ValidationError(f"discovery_report.submit body invalid: {issues[:3]}")
     if project_state not in ("INTAKE", "DISCOVERY"):

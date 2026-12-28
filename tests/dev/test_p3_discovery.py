@@ -28,8 +28,8 @@ def assumption(n, *, status="UNVALIDATED", risk="MEDIUM", by=None, cites=None, s
 
 
 class Plane:
-    def __init__(self, tmp, full=True):
-        self.p = p = Platform(SqliteStateStore(tmp / "s.db"), Clock())
+    def __init__(self, tmp, full=True, **platform):
+        self.p = p = Platform(SqliteStateStore(tmp / "s.db"), Clock(), **platform)
         if full:
             p.req.discovery_review = discovery.review_report
         p.prj = new_id("prj")
