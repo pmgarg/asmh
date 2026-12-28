@@ -175,13 +175,23 @@ def refused(s: Mapping[str, Any], *, budget: float, owners: Iterable[str]) -> li
     return out
 
 
+def policy_problem(bundle: Path | None = None) -> str:
+    """The rules in force must name who writes a branch and a pull request (CR-0120): under older rules the builders are paid and nothing is merged."""
+    from asmh.policy.api import BASE_BUNDLE
+    from asmh.policy.bundle import bundle_meta, read_bundle_files
+    meta = bundle_meta(read_bundle_files(Path(bundle or BASE_BUNDLE)))
+    if "asmh.host" in meta["mandatory"]:
+        return ""
+    return f"policy: the rules in force ({meta['version']}) let nobody write to the code host; the signed rules of CR-0120 come first"
+
+
 def needed() -> dict[str, Any]:
     """The values this commit would accept, for the person who fills the file. Not in it: what only people can decide."""
     from asmh.core.data_admission import PHASE_PROFILE_DIGEST, data_profile
     s = json.loads(SHEET.read_text())
     return {"phase_profile": PHASE_PROFILE_DIGEST, "phase_profile_problem": data_profile(s["phase"]["enabled"]).problem,
             "profiles": profile_digests(s["models"]), "prices": {m: list(K.PRICES[m]) for m in s["models"]},
-            "runtime_of_the_qualification": adapter_digest(), "agents_told": told_digest(s["phase"]["enabled"]),
+            "policy_problem": policy_problem(), "runtime_of_the_qualification": adapter_digest(), "agents_told": told_digest(s["phase"]["enabled"]),
             "two_dearest_calls_usd": {m: round(2 * worst_call_usd(m, 160_000), 2) for m in s["models"]}}
 
 
@@ -331,6 +341,8 @@ def require_arguments(s: Mapping[str, Any], *, begins: bool) -> None:
     why = refused(s, budget=K.whole_budget(whole, budget), owners=owners)
     if K.request_variant() != "full":
         why.append("request: the path has one request, its issue")
+    if problem := policy_problem():
+        why.append(problem)
     why = why or host_problems(setup_of(s, Path("unused")), begins=begins)
     if why:
         raise PolicyDenied("the path's paid run is refused; nothing was opened or spent: " + "; ".join(why), issues=why)
@@ -375,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.budget is None or a.register is None:
             ap.error("check needs --budget and --register")
         why = refused(s, budget=a.budget, owners=_identities(json.loads(a.register.read_text())))
+        why += [p] if (p := policy_problem()) else []
         if not any(w.startswith("code_host:") for w in why):
             why += host_problems(setup_of(s, Path("unused")), begins=True)
         print("\n".join([*why, "NOT READY"]) if why else "READY: the sheet and the repository are taken as they are")

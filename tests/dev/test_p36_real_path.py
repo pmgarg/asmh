@@ -3,6 +3,7 @@ name, and one drill of its first stage with people who sign and a stand-in of Gi
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import subprocess
@@ -116,6 +117,19 @@ def test_the_program_refuses_before_the_trial_opens(given, monkeypatch, tmp_path
         L.test_the_path_with_a_real_model(None, None, None, None, tmp_path, None, monkeypatch)
 
 
+def test_rules_that_let_nobody_write_to_the_code_host_are_refused(given, signed_base, signed_phase4, monkeypatch, tmp_path):
+    """Under the rules of today the pull request is never written, and the builders would have been paid before that shows."""
+    assert "CR-0120" in L.policy_problem(signed_base) and L.policy_problem(signed_phase4) == ""
+    register = tmp_path / "register.json"
+    register.write_text(json.dumps({"format": P.REGISTER_FORMAT, "entries": []}))
+    for k, v in {"ASMH_LEDGER_RUN": "res-x", "ASMH_MODEL_BUDGET_USD": "5", TR.REVIEWER_REGISTER_ENV: str(register)}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(L, "refused", lambda *_a, **_kw: [])
+    monkeypatch.setattr(L, "policy_problem", functools.partial(L.policy_problem, signed_base))
+    with pytest.raises(PolicyDenied, match="let nobody write to the code host"):
+        L.require_arguments(given, begins=True)
+
+
 def test_the_repository_is_asked_before_a_run_begins(tmp_path):
     town = Town(tmp_path / "town")
     try:
@@ -138,7 +152,11 @@ def test_the_check_and_the_start_over_before_a_run(given, tmp_path, monkeypatch,
     owner = L._identities(json.loads(register.read_text()))[0]
     sheet = root / "sheet.json"
     argv = ["check", "--sheet", str(sheet), "--budget", "8", "--register", str(register)]
+    sheet.write_text(json.dumps(given))
+    monkeypatch.setattr(L, "policy_problem", lambda: "policy: older rules")
     monkeypatch.setattr(L, "host_problems", lambda setup, begins: [] if begins else ["asked wrongly"])
+    assert L.main(argv) == 1 and "policy: older rules" in capsys.readouterr().out
+    monkeypatch.setattr(L, "policy_problem", lambda: "")
     sheet.write_text(json.dumps({**given, "persons": {"owner": owner, "reviewer": owner}}))
     assert L.main(argv) == 0 and "READY" in capsys.readouterr().out
     sheet.write_text(json.dumps({**given, "persons": {"owner": "nobody", "reviewer": owner}}))

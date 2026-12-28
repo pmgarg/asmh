@@ -3,7 +3,8 @@ driver, its real-model composition and its Pi containers, as in cp21_trial_drive
 composition: the later phase, the code host, the runtime held to its qualification and its task budget, the path's steps.
 
 STAND-INS, each counted for nothing: the path's scripts answer as the model at the provider's end; GitHub is the stand-in with its people in the
-parent process; the qualification is a made-up file for this container runtime; phase 2's data profile stands for phase 5's (fixture phase6_data)."""
+parent process; the qualification is a made-up file for this container runtime; phase 2's data profile stands for phase 5's (fixture phase6_data); the
+proposed rules of CR-0112 and CR-0120 are signed by test keys (fixture signed_phase4)."""
 import functools
 import json
 import os
@@ -35,7 +36,7 @@ class Scripted(W.Containers, L.Runtime):
 
 
 @pytest.mark.usefixtures("phase6_data")
-def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
+def test_generation(producer, verifier, policy_trust, signed_phase4, monkeypatch, tmp_path):  # noqa: F811
     s, rows = json.loads(Path(SHEET).read_text()), []
     host = L.AttendedHost(D.STATE, L.setup_of(s, D.STATE / "code-host"), say=lambda text: print(text, flush=True))
     phase = L.compose(monkeypatch, s, host, runtime=Scripted, after=lambda p, rec: rows.extend(L.steps(p, rec, host)))
@@ -46,6 +47,6 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
     monkeypatch.setattr(D, "WAIT", {**D.WAIT, "wall_limit_s": 72000.0})       # the plane's clock goes 31 s ahead in every round
     W.Agents.building = []
     try:
-        D.test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path)
+        D.test_generation(producer, verifier, policy_trust, signed_phase4, monkeypatch, tmp_path)
     finally:
         L.tell(D.STATE.parent / f"report-{D.LEDGER_RUN}.json", rows)
