@@ -337,3 +337,8 @@ __all__ += ["end_restored", "kept_tests"]
 from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 
 __all__ += ["SHRED_DAYS"]
+
+# phase 5 (S5.2.4, S5.3.4, S5.3.5, S5.4.2): contract freeze rules, repairs, scientific replay; every service refuses below runtime phase 5
+from asmh.verify import scientific  # noqa: E402
+
+__all__ += ["scientific"]
