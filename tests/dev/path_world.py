@@ -288,7 +288,8 @@ class PathWorld:
         self.build_zone = BuildZone({"state": str(self.at / "build"), "builder_id": W.BUILDER_ID, "database": str(scanners.database_root()), "signer": about,
                                      "projects": {self.pid: {"repository": str(repo), "source": W.SOURCE_URI, "branch": "main"}}})
         self.artifacts = ArtifactStore(self.at / "artifacts")
-        service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo)
+        service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo,
+                               install=getattr(getattr(self.p, "dependency_controller", None), "install", None))
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
         self.trusted()
         self.risks_assessed()

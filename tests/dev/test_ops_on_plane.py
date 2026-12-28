@@ -1,4 +1,5 @@
-"""S6.1.5 (AT-FR-OP-05) and the end of S6.1.2 (AT-FR-OP-02) on the composed plane: a product that the scripted agents built and the real release path took
+"""Operations on the composed plane. S6.1.4, S6.2.3 (AT-FR-OP-04, AT-FR-OP-07): known vulnerabilities from the scan to the release that ends them.
+S6.1.5 (AT-FR-OP-05) and the end of S6.1.2 (AT-FR-OP-02): a product that the scripted agents built and the real release path took
 to production is ended by its owner. Real beside what tests/dev/path_world.py names: the plane's data protection (KMS, protected store, evidence and
 artifact stores, the early end of content, the legal hold and its log), the owner's signed order, the approval, the job "retirement", the archive,
 the containers and their removal, the signer's operator, P16 and P18.
@@ -7,26 +8,32 @@ STAND-INS, by name: those of path_world.py; the runs have no sandbox that could 
 volumes is a synthetic mount table (Deployment); the rules CR-0112 and CR-0134 are proposed and not approved."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ReadView, SqliteStateStore, new_id, thaw
+from asmh.core.api import PolicyDenied, PreconditionFailed, ReadView, SqliteStateStore, new_id, thaw
 from asmh.ops.retirement import DELETED_CLASSES, RETIREMENT
 from asmh.release.model import PRODUCTION
 from asmh.sched.api import OwnerOperations
 from asmh.sched.release_path import compose_retirement
 from asmh.security.api import SignerKeyRegister, verify_envelope
+from asmh.security.dep_install import ADMISSION_RECORD
 from tests.dev import release_world as W
 from tests.dev import test_at_production_root as APR
 from tests.dev.owner_signing import owner_key, owner_register, signed_operation
-from tests.dev.path_world import OWNER, PathWorld
+from tests.dev.path_world import OWNER, SCRIPT, SECURITY, PathWorld, build, operations, write
 from tests.dev.test_at_production_root import lifecycle_signer  # noqa: F401
+from tests.dev import test_p5_parallel_composed as TPC
+from tests.dev.test_dep_controller import ORG, Registry
+from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_cp23_fix_data import _install_owner_authorizer, hold
 from tests.dev.test_evidence import signer  # noqa: F401
 from tests.dev import test_integration_flow as IF
@@ -104,6 +111,69 @@ class ProtectedPath(PathWorld):
         super().close()
 
 
+PACKAGE = ("requests", "2.31.0")                     # a real name and version, of which the real vulnerability database knows advisories of a lesser severity
+
+
+class PathWithAPackage(PathWorld):
+    """The path's world with a product that uses a package of somebody else: the building agent proposes it, the real dependency controller admits it and the
+    real build service puts it in the release. STAND-INS: the package registry serves a wheel made here under that name and knows no advisory, as on
+    the day the package was chosen; the maintenance agent and the builder of the repair are scripts."""
+
+    def __init__(self, at, *, policy_registry):
+        super().__init__(at, policy_registry=policy_registry, on_github=False)
+        self.registry = Registry(at / "registry")
+        name, version = PACKAGE
+        self.registry.add(name, version)                 # the entry; the wheel is one that states its licence, as a published one does
+        served = self.registry.projects[name][version]["file"]
+        self.registry.blobs[served["filename"]] = data = W.wheel(name, version, {"requests.py": "X = 'requests'\n"})
+        served["digests"]["sha256"] = hashlib.sha256(data).hexdigest()
+        self.planned = []
+
+    def product(self, **more):
+        org = replace(ORG, approved_stack=frozenset({PACKAGE[0]}), popular=frozenset({PACKAGE[0]}))
+        script = {**SCRIPT, "IMPLEMENTATION": self.build, "OPERATIONS": self.operations, "REPAIR": self.without_the_package}
+        return super().product(script=script, dependencies={"registry": self.registry.pypi(clock=self.clock.dt), "org": org, "admission_policy": DOC,
+                                                            "wheelhouse": self.at / "wheelhouse"}, **more)
+
+    def build(self, p, t):
+        """As the path's builder. The first part names the package, by the admission its own run proposed."""
+        part = next(k for k, v in TPC._parts(p).items() if v == sorted(thaw(t.data["acceptance_criteria_refs"])))
+        if part != "first":
+            yield from build(p, t)
+            return
+        name, version = PACKAGE
+        sha = "sha256:" + self.registry.projects[name][version]["file"]["digests"]["sha256"]
+        yield ("dependency.add", "dependency", {"ecosystem": "pypi", "name": name, "version": version, "registry": "pypi-proxy", "integrity_hash": sha,
+                                                "direct": True, "reason": "the service asks another service"})
+        (admission,) = p.listing(f"record:{ADMISSION_RECORD}")
+        yield from write(p, t, {**TPC.FIRST, **SECURITY, **deps([{"name": name, "version": version, "sha256": sha, "admission_id": admission.entity_id}])}, "build first")
+
+    def operations(self, p, t):
+        """The OPERATIONS task of a maintenance item plans the one repair that ends it."""
+        self.planned.append((t.entity_id, thaw(t.data["authorization_basis"])))
+        ((kind, target, graph),) = operations(p, SimpleNamespace(data={"authorization_basis": {"incident_id": ""}}))
+        item = {k: v for k, v in graph["add_tasks"][0].items() if k != "repairs_incident"}
+        return [(kind, target, {**graph, "add_tasks": [{**item, "completion_check": f"the product does not hold {PACKAGE[0]} any more"}]})]
+
+    @staticmethod
+    def without_the_package(p, t):
+        return write(p, t, {**deps([]), "NOTES.md": f"{t.entity_id}: {PACKAGE[0]} is not used any more.\n"}, "remove the package")
+
+    def items(self, **kw):
+        with self.p.store.read() as u:
+            return [thaw(p.data) for p in self.p.cp.operations.maintenance.items(ReadView(u), self.pid, **kw)]
+
+    def close(self):
+        if getattr(self, "target", None) is not None:
+            self.target.remove()
+        self.registry.close()
+        super().close()
+
+
+def deps(listed):
+    return {"asmh.deps.json": json.dumps({"format": "asmh-deps/1", "dependencies": listed}) + "\n"}
+
+
 @W.needs_build
 def test_the_owner_ends_a_serving_product_and_the_project_is_retired(tmp_path, phase4_registry, phase6_data, lifecycle_signer):  # noqa: F811
     """AT-FR-OP-05, AT-FR-OP-02: from the owner's signed order to RETIRED, by the plane's own jobs."""
@@ -161,5 +231,69 @@ def test_the_owner_ends_a_serving_product_and_the_project_is_retired(tmp_path, p
         assert w.state() == "RETIRED" and len(w.p.listing("task")) == before and w.newest().entity_id == release.entity_id
         assert w.dp.expiry.problems() == [] and w.p.store.verify_chain().ok
         assert [e for e in w.record.errors if e.get("unexpected")] == []
+    finally:
+        w.close()
+
+
+def refusals(w, release):
+    """What the release machine has against production traffic for this release now, of the operations' part."""
+    with w.p.store.read() as u:
+        return w.p.cp.operations.promotion_refusals(ReadView(u), w.pid, release.entity_id, w.clock.dt())
+
+
+@W.needs_build
+def test_known_vulnerabilities_are_repaired_by_agent_runs_and_end_with_the_release_without_them(tmp_path, phase4_registry, phase6_data, monkeypatch):
+    """AT-FR-OP-04, AT-FR-OP-07, and the drills of AT-FR-OP-06 on the plane: from a real scan of a real build to the release that ends the items."""
+    from asmh.sched.release_path import DRILLS
+    from tests.dev import path_world
+    monkeypatch.setattr(path_world, "ANSWERED", (*path_world.ANSWERED, "Have you told the users"))
+    w = PathWithAPackage(tmp_path, policy_registry=phase4_registry)
+    try:
+        w.product()
+        assert (w.record.outcome, w.record.final_state) == ("DONE", "VERIFICATION"), (w.record.outcome, w.record.blockers)
+        w.releases()
+        w.declared()
+        upkeep = w.p.cp.operations.maintenance
+        # work on a lesser finding starts a month before its day: the days are made fewer, so that the test need not wait for that
+        upkeep.policy = replace(upkeep.policy, vulnerability_days=dict.fromkeys(("CRITICAL", "HIGH", "MEDIUM", "LOW"), 7))
+
+        # the scan of the first release opens an item for each known vulnerability, with its day and its own task
+        said = w.until(lambda: w.newest() is not None and w.newest().state in ("DEPLOYED", "ROLLED_BACK", "FAILED", "REFUSED"))
+        one, found = w.newest(), w.items()
+        assert one.state == "DEPLOYED", (one.state, said[-1])
+        records = [i["record"] for i in found]
+        assert len(records) >= 2 and all(r["source"].startswith("CVE-") and r["affected_components"] == ["@".join(PACKAGE)] and r["due_by"]
+                                         and r["affected_releases"] == [one.entity_id] and r["state"] != "DONE" for r in records), records
+        with pytest.raises(PreconditionFailed, match="is affected"):
+            upkeep.close(w.pid, records[0]["item_id"])  # AT-FR-OP-07: NEGATIVE an-affected-release-serves-so-the-item-stays-open
+
+        # an agent run plans each repair, a builder builds it, and the release that holds them all serves
+        w.until(lambda: not w.items(), turns=60)
+        two = w.newest()
+        assert two.state == "DEPLOYED" and two.entity_id != one.entity_id and w.items() == [], (two.state, w.items(), w.record.errors[-3:])
+        assert {basis["kind"] for _, basis in w.planned} == {"MAINTENANCE"} and {b["maintenance_item"] for _, b in w.planned} == {r["item_id"] for r in records}
+        repairs = [t for t in w.p.listing("task") if t.data["kind"] == "REPAIR"]
+        assert {t.data["created_by"]["id"] for t in repairs} == {t for t, _ in w.planned} and all(t.state == "SUCCEEDED" for t in repairs)
+        with w.p.store.read() as u:
+            for i in w.items(done=True):
+                assert i["closed"]["serving"] == two.entity_id  # AT-FR-OP-04: POSITIVE scan-task-repair-release-and-a-new-scan-end-the-item
+                assert [(n.data["release"], n.data["state"]) for n in upkeep.notices(ReadView(u), w.pid, i["record"]["item_id"])] == [(one.entity_id, "SENT")]
+
+        # both releases that serve customers passed the real drills on a copy of their own
+        drills = [r for r in w.path.store.all_evidence() if r["test_suite"]["suite_id"] == DRILLS]
+        for r in (one, two):
+            mine = {d["obligation_id"]: d["result"]["outcome"] for d in drills if d["subject"]["artifact_digests"] == [a["digest"] for a in r.data["artifacts"]]}
+            assert len(mine) >= 2 and set(mine.values()) == {"PASS"}, mine  # AT-FR-OP-06: POSITIVE each-release-in-production-has-its-own-passed-drills
+
+        # a critical one that somebody reports: overdue, it keeps the release from production traffic, and nobody may waive that
+        assert refusals(w, two) == []
+        w.p.cp.operations.report_vulnerability(w.pid, reporter="a user", summary="a sum can be read by another user", severity="CRITICAL")
+        ((_, reported),) = [(i["record"]["severity"], i["record"]) for i in w.items()]
+        assert refusals(w, two) == []
+        with pytest.raises(PolicyDenied, match="cannot be waived"):
+            w.p.cp.operations.accept_risk(w.pid, reported["item_id"], reason="later", until=(w.clock.dt() + timedelta(days=20)).isoformat())
+        w.clock.advance(days=8)
+        assert any(reported["item_id"] in why and "is critical, was due by" in why for why in refusals(w, two))  # AT-FR-OP-07: NEGATIVE overdue-critical-blocks
+        assert w.p.store.verify_chain().ok and [e for e in w.record.errors if e.get("unexpected")] == []
     finally:
         w.close()
