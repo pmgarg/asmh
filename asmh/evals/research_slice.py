@@ -33,6 +33,7 @@ from asmh.evals.protocol import ArmRecord, SliceQualification, analyse, load_pro
 from asmh.evals.results import authorize_qualified_trial, expected_inventory
 from asmh.evals.trials import HUMAN_COST_PARTS, PER_TRIAL_PARTS, TrialRegister
 from asmh.research.api import derived_id
+from asmh.security.api import load_ledger
 
 ROOT = Path(__file__).resolve().parents[2]
 SLICE = "SLICE-3"
@@ -152,7 +153,10 @@ def missing(*, protocol: Mapping[str, Any] | None = None, review: Any = None, qu
         out.append("No person with the QA role has attested the slice's runtime manifest.")
     if qualification is None:
         out.append(f"The qualification of {slice_id} has not been run and signed.")
-    out += reservation_problems(ledger if ledger is not None else json.loads((ROOT / "governance" / "budget" / "model-spend.json").read_text()), reservation_id)
+    try:
+        out += reservation_problems(ledger if ledger is not None else load_ledger(ROOT / "governance" / "budget" / "model-spend.json"), reservation_id)
+    except PolicyDenied as e:
+        out.append(f"{e.detail}.")
     if not experts:
         out.append("Nobody is registered with the role expert, so no replay can be accepted.")
     if drive is None:
