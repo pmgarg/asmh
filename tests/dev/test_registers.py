@@ -826,7 +826,7 @@ def _probe_native_own_tests():
                     return subprocess.CompletedProcess(cmd, code, b"", b"")
             if stale is not None:
                 out.write_text(stale)
-            ses = NativeSession(type("Tool", (), {"stop": None, "protected_tests": tuple})(), None, {"test_command": ["t"]} if native is None else native)
+            ses = NativeSession(type("Tool", (), {"stop": None, "protected_tests": tuple, "mandatory": staticmethod(lambda planned: planned or {})})(), None, {"test_command": ["t"]} if native is None else native)
             ses._sb = Box()
             return ses.own_tests()[0]
     assert outcome(ok) == "PASS"
