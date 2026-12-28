@@ -1,4 +1,4 @@
-"""C20.1 knowledge lifecycle (S3.3.1; FR-KN-03; LLD C20.1; P03 §5.4, P04). PHASE 3 GROUNDWORK, NOT WIRED.
+"""C20.1 knowledge lifecycle (S3.3.1; FR-KN-03; LLD C20.1; P03 §5.4, P04). The plane uses it through asmh.knowledge.service.
 
 Phase 1 delivers per-project memory with proposal-only writes (workstream B: `asmh.thread` ProjectMemory, S1.12.3,
 FR-KN-01). This module adds the C20.1 lifecycle on top of it:
@@ -14,11 +14,9 @@ FR-KN-01). This module adds the C20.1 lifecycle on top of it:
 * Only VERIFIED, fresh entries that are not bound to a retired version and not superseded by a VERIFIED entry are
   served (`servable`). RETIRED is terminal.
 
-Records: `record:knowledge_entry` through the core TransitionEngine (`put_record`, hash-chained, versioned,
-optimistic concurrency). The draft.6 K5 memory.propose schema has three kinds and no lifecycle fields: proposals are
-validated against the K5 schema in force (an approved overlay extends it), and the record's lifecycle fields are the
-subject of CR-P3-3 (candidates/skeletons/cr-drafts/CR-P3-3.md). Phase 3 is not authorised: nothing under asmh/
-imports this module (tests/dev/test_skeleton_phase3.py) and the story stays NOT_STARTED.
+Records: `record:knowledge_entry` through the core TransitionEngine (`put_record`, hash-chained, versioned, optimistic concurrency), under the
+id of the `memory_entry` it was adopted from. The K5 memory.propose schema has three kinds and no field for a bound version or a replaced
+entry: proposals are validated against the K5 schema in force, and the texts for the rest are CR-0122.
 """
 from __future__ import annotations
 
@@ -176,13 +174,17 @@ class KnowledgeLifecycle:
         if any(not isinstance(v, str) or "@" not in v for v in bound_versions):
             raise ValidationError("bound_versions are name@version strings")
         rec = self.memory.propose(token, body, entry_id=entry_id)
-        now = self.clock()
+        return self.adopt(project_id, {**rec, "bound_versions": list(bound_versions), "supersedes": supersedes})
+
+    def adopt(self, project_id: str, rec: Mapping[str, Any]) -> KnowledgeEntry:
+        """The knowledge entry of a committed memory_entry, PROPOSED. Fresh from the day it was proposed, not from the day it is adopted."""
+        at = rec["at"]
         e = KnowledgeEntry(entry_id=rec["entry_id"], project_id=project_id, kind=EntryKind(rec["entry_kind"]),
                            text=rec["text"], data_class=rec["data_class"], origin_run=rec["origin_run"],
                            status=EntryStatus.PROPOSED, evidence_ref=None,
-                           fresh_until=format_time(parse_time(now) + self.freshness),
-                           bound_versions=tuple(bound_versions), supersedes=supersedes,
-                           history=({"at": now, "status": "PROPOSED", "by": getattr(token, "run_id", None)},))
+                           fresh_until=format_time(parse_time(at) + self.freshness),
+                           bound_versions=tuple(rec.get("bound_versions") or ()), supersedes=rec.get("supersedes"),
+                           history=({"at": at, "status": "PROPOSED", "by": rec["origin_run"]},))
         return self._put(e, expected_version=0, key="propose")
 
     def promote(self, actor: Mapping[str, Any], entry_id: str, basis: PromotionBasis | str,
