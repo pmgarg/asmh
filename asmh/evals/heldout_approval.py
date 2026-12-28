@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -310,10 +311,50 @@ def qualification_report(result: Path | str, approvals: Path | str | bytes | Non
     return {"in_force": not problems, "problems": problems}
 
 
+def harness_commit(checkout: Path) -> str:
+    """The commit whose files ``checkout`` holds; a checkout that differs from it, or is none, has no exact identity."""
+    said = []
+    for cmd in (("rev-parse", "--verify", "HEAD^{commit}"), ("status", "--porcelain", "--untracked-files=no")):
+        r = subprocess.run(["git", "-C", str(checkout), *cmd], capture_output=True, text=True, check=False, timeout=60)
+        if r.returncode:
+            raise ValidationError(f"the harness has no exact identity: {checkout} is no readable git checkout")
+        said.append(r.stdout.strip())
+    if said[1]:
+        raise ValidationError("the harness has no exact identity: its checkout differs from its commit")
+    return said[0]
+
+
+def qualification_summary(result: Mapping, approvals: Mapping, executor: Any, trust: Any, *, harness: str, now: datetime | None = None) -> dict:
+    """What the external reviewer asked for (review of 2026-12-28, section 9), from the owner-signed result and nothing else: counts and
+    identities, no candidate. ``verdict`` is VALID only when the signed result is in force for the verifier that runs here."""
+    problems = record_problems(result, RESULT_FORMAT, trust)
+    if problems:
+        raise ValidationError("no summary of a result that the owner did not sign: " + "; ".join(problems))
+    from asmh.verify.api import QUALIFICATION_MANDATORY_LEVELS
+    body, rep = result["body"], result["body"]["report"]
+    problems, th = qualification_status(result, approvals, executor, trust, now=now), rep["thresholds"]
+    levels = [{"level": r["level"], "mandatory": r["level"] in QUALIFICATION_MANDATORY_LEVELS, "seeded_defects": r["detected"] + r["missed"],
+               "missed": r["missed"], "false_alarms": r["false_alarms"],
+               "false_negative_rate": r["fnr"] if r["detected"] + r["missed"] else None,         # no seeded candidate: nothing was measured
+               "false_positive_rate": r["fpr"]} for r in rep["per_level"]]
+    measured = {r["level"]: r["false_negative_rate"] for r in levels}
+    return {
+        "format": "asmh-verifier-qualification-summary/1", "requirement": "FR-VR-19", "harness_commit": harness,
+        "verifier_version": body["verifier_version"], "executor": dict(body["executor"]), "suite": dict(body["suite"]),
+        "candidates": {"seeded_defect": rep["suite"]["seeded_defect_candidates"], "known_good": rep["suite"]["known_good_candidates"],
+                       "incomplete": body["incomplete_candidates"]},
+        "per_level": levels, "thresholds": {"max_false_negative_rate_mandatory_levels": th["max_fnr_mandatory"], "max_false_positive_rate": th["max_fpr"]},
+        "mandatory_false_negative_rate_within_threshold": all(
+            measured.get(lv) is not None and measured[lv] <= th["max_fnr_mandatory"] for lv in QUALIFICATION_MANDATORY_LEVELS),
+        "false_positive_rate_within_threshold": all(r["false_positive_rate"] <= th["max_fpr"] for r in levels),
+        "verdict": "NOT VALID" if problems else "VALID", "problems": problems,
+        "signed_by": body["reviewer"], "signed_at": body["decided_at"], "approval": body["approval"], "signed_result": digest_of(body)}
+
+
 def protected_status(result: Path | str, approvals: Path | str, register: Path | str, artefacts: Path | str,
-                     rootfs: Path | str) -> dict:
+                     rootfs: Path | str, *, summary: Path | str | None = None) -> dict:
     """:func:`qualification_report` for the verifier of this checkout on the microVM named, asked by a person or the exit packet.
-    `approvals` and `register` are copies from the protected governance ref; one inside the checkout is refused."""
+    ``summary``: a new file for :func:`qualification_summary`, also of a result that is not in force. `approvals` and `register` are copies from the protected governance ref; one inside the checkout is refused."""
     from asmh.evals.reviewers import ReviewerTrust
     from asmh.evals.trial_resume import TrialStateError, governance_register
     from asmh.verify.api import FirecrackerExecutor
@@ -324,7 +365,16 @@ def protected_status(result: Path | str, approvals: Path | str, register: Path |
         trust = ReviewerTrust(governance_register(register, checkout=checkout))
     except TrialStateError as e:
         raise ValidationError(str(e)) from None
-    return qualification_report(result, approvals, FirecrackerExecutor(Path(artefacts), Path(rootfs)), trust)
+    executor = FirecrackerExecutor(Path(artefacts), Path(rootfs))
+    if summary is not None:
+        try:
+            signed = json.loads(Path(result).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ValidationError(f"the signed qualification result is unreadable ({type(e).__name__})") from None
+        got = qualification_summary(signed, load_approvals(approvals), executor, trust, harness=harness_commit(checkout))
+        with open(summary, "x", encoding="utf-8") as f:
+            f.write(json.dumps(got, indent=1) + "\n")
+    return qualification_report(result, approvals, executor, trust)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -342,10 +392,11 @@ def _main(argv: list[str] | None = None) -> int:
     s.add_argument("--register", required=True, help="governance/reviewers/register.json, copied from governance/phase1-controls")
     for a in ("--microvm-artefacts", "--microvm-rootfs"):
         s.add_argument(a, required=True)
+    s.add_argument("--summary", help="also write the summary for the external reviewer to this new file (counts and identities only)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "status":
-            got = protected_status(a.result, a.approvals, a.register, a.microvm_artefacts, a.microvm_rootfs)
+            got = protected_status(a.result, a.approvals, a.register, a.microvm_artefacts, a.microvm_rootfs, summary=a.summary)
             print("IN FORCE" if got["in_force"] else "NOT IN FORCE: " + "; ".join(got["problems"]))
             return 0 if got["in_force"] else 1
         if a.cmd == "request":
