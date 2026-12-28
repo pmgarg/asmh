@@ -336,8 +336,9 @@ def recover_environment(currency: EnvironmentCurrency, principal: Mapping, reaso
     out: dict[str, Any] = {"pin": digest, "reverify": [], "returned": [], "system_request": None, "errors": []}
     with eng.store.read() as u:
         view = ReadView(u)
+        lost = not_selected(view, pid)
         tasks = [t.entity_id for t in view.projections("task")
-                 if t.data.get("project_id") == pid and t.data.get("kind") in BUILD_TASK_KINDS]
+                 if t.data.get("project_id") == pid and t.entity_id not in lost and t.data.get("kind") in BUILD_TASK_KINDS]
         merged = _merged_tasks(view, pid)
         prj = view.projection("project", pid)
         sys_recs = [thaw(p.data) for p in view.projections(f"record:{SYSTEM_RECORD}")

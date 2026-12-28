@@ -225,7 +225,7 @@ class ProjectLifecycle:
         # exactly its verified candidate, or an owner's recorded exclusion of that candidate from the increment
         merged = {m.data.get("task") for m in requests if m.data.get("status") == "MERGED"
                   and built.get(m.data.get("task")) and m.data.get("requested_commit") == built[m.data.get("task")]}
-        excluded = {t for t, cand in built.items() if cand and increment_excluded(ctx.view, pid, t, cand)}
+        excluded = {t for t, cand in built.items() if cand and increment_excluded(ctx.view, pid, t, cand)} | not_selected(ctx.view, pid)
         missing = sorted(set(built) - merged - excluded)
         if missing:
             why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)

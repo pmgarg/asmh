@@ -37,6 +37,7 @@ from asmh.verify.attempts import (attempt_mutation, attempt_regression, attempt_
 from asmh.verify.build_jobs import SUITE_ID, security_trigger, stated_contracts
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.not_selected import not_selected
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
 from asmh.verify.service import VerificationPlan, without_level4
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
@@ -69,7 +70,8 @@ def integrated_baseline(view: Any, project_id: str) -> tuple[str | None, str | N
     if base:
         b = max(base, key=lambda d: d["sequence"])
         return b.get("commit"), b.get("tree")
-    done = [thaw(t.data) for t in view.projections("task") if t.data.get("project_id") == project_id
+    lost = not_selected(view, project_id)
+    done = [thaw(t.data) for t in view.projections("task") if t.data.get("project_id") == project_id and t.entity_id not in lost
             and t.state == "SUCCEEDED" and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
     jobs = [d["verification_job"] for d in done if isinstance(d.get("verification_job"), Mapping)
             and d["verification_job"].get("candidate") and d["verification_job"].get("verified_at")]

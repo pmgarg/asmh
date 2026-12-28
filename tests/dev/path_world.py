@@ -186,8 +186,8 @@ class PathWorld:
     def declared(self) -> str | None:
         """STAND-IN: what the owner of the product would write about its operation; the question goes to the owner like any other."""
         return self.p.cp.operations.declare(self.pid, {
-            "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": {},
-            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 0},
+            "services": [{"name": "calculator", "objective": 0.99, "window_days": 28}], "dependencies": [],
+            "drills": {"interval_days": 90, "rto_s": 120, "rpo_s": 60},
             "disclosure": {"contact": "security@example.test", "policy": "An answer within three working days."},
             "runbook": {"calculator": {"seen_by": "the health question fails", "steps": ["look at the incident", "roll the release back"]}}})
 

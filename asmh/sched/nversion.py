@@ -25,11 +25,11 @@ from asmh.core.api import RUNTIME_PHASE, Conflict, PreconditionFailed, ReadView,
 from asmh.sched.nversion_rules import derive_selection
 from asmh.sched.replanner import stable_id
 from asmh.schemas import k5
-from asmh.verify.api import design_compilation, task_expected
+from asmh.verify.api import SELECTION, design_compilation, not_selected, task_expected
 
 PHASE = 5
 STORIES = ("S5.3.1", "S5.4.1")
-GROUP, SELECTION = "nversion_group", "nversion_selection"
+GROUP = "nversion_group"
 CONTROLLER = {"id": "asmh-integration-controller", "kind": "service"}
 HIGH = ("HIGH", "CRITICAL")
 UNSTARTED = ("PENDING", "BLOCKED", "READY")
@@ -86,15 +86,6 @@ def winner(view: Any, project_id: str, group_id: str) -> str | None:
     """The task the group's selection put into the product, or None: not decided (or nothing was acceptable)."""
     p = _selection(view, project_id, group_id)
     return None if p is None else p.data.get("winner")
-
-
-def not_selected(view: Any, project_id: str) -> set[str]:
-    """The candidates that lost their group's selection: verified work that stays out of the product on purpose. They are no build work that
-    is missing from the increment, and no verified build of a criterion."""
-    won = {p.data["group_id"]: p.data["winner"] for p in view.projections(f"record:{SELECTION}")
-           if p.data.get("project_id") == project_id and p.data.get("winner")}
-    return {t.entity_id for t in view.projections("task") if t.data.get("project_id") == project_id
-            and (g := (t.data.get("nversion_group") or {}).get("group_id")) in won and t.entity_id != won[g]}
 
 
 def unselected(engine: Any, project_id: str, task_id: str) -> str:

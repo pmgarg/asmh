@@ -363,11 +363,13 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         from asmh.sched.phase2_constraints import merge_port
         graph_of = merge_port(phase2.constraints, pv.prohibition_review)
         merge_ports = {"quality_targets_of": phase2.gates.unmet, "outside_code_of": candidate_outside_code, **dict(merge_ports or {})}
+    host_of = cp.repository_hosts.get if cp.engine.enabled_phase >= 3 else None      # S3.1.1: the project's own host, composed later or never
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
                                 policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
                                 host_of=lambda _pid: host, product_validation_of=pv.merge_check,
                                 platform_trajectory_of=cp.trajectory_of,        # S2.7.2 (SR-26): T12's facts
+                                repository_host_of=host_of,
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": graph_of} | dict(merge_ports or {})))
     ctl = cp.integration_controller(host, plane.checks, project_id=project_id)
@@ -385,6 +387,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
                                      job_of=lambda t: job_with_targets(t, build_job({"subject": {"id": t}})), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
+                                     repository_host_of=host_of,
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
