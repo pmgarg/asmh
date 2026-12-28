@@ -30,16 +30,22 @@ from asmh.security.dsse import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, key_id, si
 TRUST_POLICY_KEY = "provenance.trust_policy"
 
 
-def verified_trust_policy(document: Mapping[str, Any]) -> dict[str, Any]:
-    """The trust policy document, accepted only if it is the ACTIVE `provenance.trust_policy` entry of the
-    approved-policy register and hashes to its approved digest (no downgrade, no edit)."""
+def active_trust_policy() -> dict[str, Any]:
+    """The register's own entry {policy_id, digest, ...} of the trust policy in force."""
     reg = json.loads(resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_text())
     act = [p for p in reg["policies"] if p.get("key") == TRUST_POLICY_KEY and p.get("status") == "ACTIVE"]
     if len(act) != 1:
         raise PolicyDenied(f"exactly one ACTIVE {TRUST_POLICY_KEY} required in the approved-policy register")
-    if not isinstance(document, Mapping) or document.get("policy_id") != act[0]["policy_id"]:
-        raise PolicyDenied(f"trust policy must be the ACTIVE {act[0]['policy_id']}")
-    if record_digest(dict(document)) != act[0]["digest"]:
+    return act[0]
+
+
+def verified_trust_policy(document: Mapping[str, Any]) -> dict[str, Any]:
+    """The trust policy document, accepted only if it is the ACTIVE `provenance.trust_policy` entry of the
+    approved-policy register and hashes to its approved digest (no downgrade, no edit)."""
+    act = active_trust_policy()
+    if not isinstance(document, Mapping) or document.get("policy_id") != act["policy_id"]:
+        raise PolicyDenied(f"trust policy must be the ACTIVE {act['policy_id']}")
+    if record_digest(dict(document)) != act["digest"]:
         raise PolicyDenied("trust policy document does not match its approved digest")
     return dict(document)
 
@@ -70,7 +76,8 @@ class SigningService:
         bad = sorted(set(keys) - accepted_identities())
         if bad:
             raise ValidationError(f"signing keys for identities the signer does not accept: {bad}")
-        rs = verified_trust_policy(trust_policy).get("record_signers")
+        policy = verified_trust_policy(trust_policy)
+        rs, self.record_kinds = policy.get("record_signers"), frozenset(policy.get("typed_record_schemas") or ())
         if not isinstance(rs, Mapping) or not rs:
             raise ValidationError("trust policy has no record_signers (fail closed)")
         self.record_signers = {k: frozenset(v) for k, v in rs.items()}
@@ -116,7 +123,11 @@ class SigningService:
             self._record(requester, "REFUSED", "predicate_not_authorised", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: the trust policy does not let it sign "
                                f"{predicate or 'a non in-toto payload'} (owner review A11)")
-        problem = _verification_claim_problem(predicate, json.loads(payload).get("predicate"))
+        said = json.loads(payload).get("predicate")
+        if predicate == TYPED_RECORD_PREDICATE and isinstance(said, dict) and said.get("artifact_schema") == SOURCE_SCHEMA and SOURCE_KIND not in self.record_kinds:
+            self._record(requester, "REFUSED", "record_kind_not_in_policy", payload_type, payload, None)
+            raise PolicyDenied(f"signature request from {requester!r} refused: the trust policy in force names no typed record {SOURCE_KIND!r} (CR-0131)")
+        problem = _verification_claim_problem(predicate, said)
         if problem:
             self._record(requester, "REFUSED", "verification_claim_missing", payload_type, payload, None)
             raise PolicyDenied(f"signature request from {requester!r} refused: {problem} (review 13 D7/N07)")
@@ -125,6 +136,7 @@ class SigningService:
 
 VERIFICATION_EVIDENCE_PREDICATE = "urn:asmh:predicate:verification-evidence:v1"
 TYPED_RECORD_PREDICATE = "urn:asmh:predicate:typed-record:v1"
+SOURCE_SCHEMA, SOURCE_KIND = "artifacts/source-provenance.schema.json", "source provenance"            # CR-0131; the kind as the trust policy names it
 VERIFIER_VALIDATION_SCHEMA = "artifacts/verifier-validation-report.schema.json"
 ISOLATION_CLASSES = frozenset({"CONTAINER_NOT_MICROVM", "MICROVM"})
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")

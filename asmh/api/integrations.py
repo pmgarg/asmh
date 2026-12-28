@@ -602,7 +602,7 @@ class RepositoryHostAdapter:
                 if not [r for r in src.log.find(src.repo, branch, mc) if r.get("old") == rev]:
                     src.log.record(project_id=src.project_id, repo=src.repo, branch=branch, old=rev, new=mc, tree=tree, parents=parents,
                                    merge_request=b["merge_request"], intent_id=intent_id, gate_evidence=b["evidence"], actor=dict(CONTROLLER),
-                                   at=src.clock())
+                                   at=src.clock(), candidate=b["commit"], policy_version=b.get("policy_version"))
                 guarded_update(src.guard, self.mirror.update_branch, repo=src.repo, branch=branch, new=mc, expected_old=rev)
             elif not self.mirror.is_ancestor(mc, self.mirror.head(branch)):
                 raise Conflict(f"the controller's {branch} moved elsewhere while {mc[:12]} was merged on the host")

@@ -298,6 +298,16 @@ class RemotePublisher(EvidencePublisher):
             "tasks": self.tasks_of and self.tasks_of(self.project_id), "policy_bundle": self.bundle_in_force(), "created_at": self.clock(), **asked})
         return {"evidence": [self.store.append_evidence(e) for e in got["evidence"]], "outcomes": got["outcomes"], "value": got["value"]}
 
+    def sign_merge(self, repo: Path | str, claim: Mapping[str, Any]) -> dict[str, Any]:
+        """The service's signed source provenance of one settled merge (asmh/verify/controller_source.py; CR-0131, proposed)."""
+        self.service.before("source_provenance")
+        return self.service.job("source_provenance", {"repository": packed(self.service, repo, claim["new"], claim["candidate"]), "claim": dict(claim),
+                                                      "evidence": [self.store.envelope(i) for i in sorted(set(claim["gate_evidence"]))]})
+
+    def latest_merge(self, branch: str, repository: str) -> dict[str, Any]:
+        """Its signed answer which merge it signed last."""
+        return self.service.ask("latest_source", branch=branch, repository=repository)
+
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str, suite: Mapping[str, str], environment_digest: str,
                         obligation_id: str, logs_digest: str, details: str, attempt_id: str, manifest: Any = None, merged: str | None = None) -> str:
         """The service states what its own runs showed; the caller's ``details`` and ``logs_digest`` are not in the record."""

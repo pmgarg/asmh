@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,13 +23,14 @@ from asmh.release.api import DATA_CHECKS, LEVEL5_CHECKS, DeployDesk, DeployDoor,
 from asmh.release.statements import BUILD_IDENTITY, BuildRecords
 from asmh.sched.release_path import GATE_WAIT, NO_STAGING_WAIT, compose
 from asmh.sched.release_tree import manifest_of
-from asmh.security.api import LiveKeyRegister
+from asmh.security.api import LiveKeyRegister, latest_statement, merge_chain
 from asmh.security.signer_deploy import LocalZone
 from asmh.verify.qa_signers import REGISTER_FORMAT
 from tests.dev import path_world
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
 from tests.dev import test_integration_flow as IF
+from tests.dev import trust_v4
 from tests.dev.path_world import PathWorld
 from tests.dev.test_controller_service import PRJ
 from tests.dev.test_ir_protected_composition import _a_person_signs, _both, _close, _owner_signs_tier_1, services  # noqa: F401 (fixture)
@@ -95,7 +97,14 @@ class ServiceWorld(PathWorld):
 
 
 @pytest.fixture
-def world(tmp_path, services, phase4_registry, phase6_data, monkeypatch):  # noqa: F811
+def trust_4(monkeypatch):
+    """STAND-IN: the proposed version 4 of the trust policy (CR-0131), before any service starts; the owner's source address is that of this product."""
+    monkeypatch.setattr(W, "TRUST", trust_v4.in_force(monkeypatch))
+    monkeypatch.setattr(W, "SOURCE_URI", "https://git.example.test/acme/asmh-product")
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, trust_4, services, phase4_registry, phase6_data):  # noqa: F811
     doc = json.loads(services.path.read_text())
     w = ServiceWorld(tmp_path / "world", services, policy_registry=phase4_registry)
     for who in ("owners", "reviewers"):
@@ -103,6 +112,19 @@ def world(tmp_path, services, phase4_registry, phase6_data, monkeypatch):  # noq
     services.path.write_text(json.dumps(doc))
     yield w
     w.close()
+
+
+def _every_merge_is_signed(w, services, commit):  # noqa: F811
+    """CR-0131: the chain that the release went out on is this service's own, from the owner's baseline to the released commit, one for each merge of the log."""
+    with w.p.store.read() as u:
+        merged = [p.data["new"] for p in u.projections.list("record:source_provenance")]
+        trust = u.projections.get("record:project_trust", PRJ).data["record"]
+        kept = [p.data["envelope"] for p in u.projections.list("record:source_statement")]
+    chain = merge_chain(kept, w.records, project_id=PRJ, branch="main", repository=W.SOURCE_URI, commit=commit, baseline=trust["source_baseline"])
+    assert sorted(r["verified"]["commit"] for r in chain) == sorted(merged) and [e["record"] for e in services.controller.entries(PRJ) if e["kind"] == "SOURCE"] == chain
+    newest = latest_statement(w.path.gates._ports(PRJ)["publisher"].latest_merge("main", chain[-1]["observed"]["repository"]), w.records, project_id=PRJ,
+                              branch="main", repository=W.SOURCE_URI, now=datetime.now(timezone.utc))
+    assert newest["commit"] == commit
 
 
 @needs_grader
@@ -148,6 +170,7 @@ def test_a_release_goes_to_production_on_nothing_but_what_the_service_signed(wor
         outcomes = {i: items[i][-1]["result"] for i in due if i in items}
         assert {i: r["outcome"] for i, r in outcomes.items()} == dict.fromkeys(due, "PASS"), (outcomes, state(), said[-1])
         assert isinstance(w.path.target, DeployDoor) and state() == "DEPLOYED" and not waits(), said[-1]
+        _every_merge_is_signed(w, services, rel.data["source_commit"])
         assert [(r.release_id, r.percent) for r in w.target.running("PRODUCTION")] == [(rel.entity_id, 100)]
         assert not list((w.target.root / "staging" / "backups").glob("of-production*"))                                 # the copy is gone after the checks
     finally:

@@ -41,6 +41,10 @@ from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchG
                                         SourceProvenanceLog, guarded_update)
 
 __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceLog", "guarded_update"]
+from asmh.security.source_statements import (SETTLED, latest_statement, merge_chain, merge_statement, same_repository,  # noqa: F401,E402
+                                             source_statement, source_statements_required)
+
+__all__ += ["SETTLED", "latest_statement", "merge_chain", "merge_statement", "same_repository", "source_statement", "source_statements_required"]
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]

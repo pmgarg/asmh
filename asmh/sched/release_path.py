@@ -21,9 +21,10 @@ from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVer
                               release_guards, staging_environment, lay_down, take_away, UNSIGNED, Unsigned)
 from asmh.arch.api import design_record_digest, manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
+from asmh.sched.integration.source_signing import SourceSigning
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
-from asmh.verify.api import CONTROLLER as VERIFIER, evidence_tests, product_guards, release_run
+from asmh.verify.api import CONTROLLER as VERIFIER, SourceSigner, evidence_tests, product_guards, release_run
 
 DEPLOYS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK")
 ENDED_BADLY = ("ROLLED_BACK", "FAILED")
@@ -107,6 +108,10 @@ class ReleasePath:
             lambda **what: cp.phase2.gates.gate_signer(project_id)(**what), profile=licences[1], clock=clock)
         judged = ReleaseGateEvidence(cp.engine, judge=self.judge, envelope=lambda ref: json.loads(envelope(ref)), file=build.file, evidence=self._evidence,
                                      admitted=self._admitted, current=gates.current)
+        self.sources = SourceSigning(cp.engine, project_id, sign=self._sign_merge, records=records, policy=trust)               # CR-0131, proposed
+        self._signs_itself = None if producer is None else SourceSigner(
+            project_id, producer.signer, store=store, policy=trust, now=clock, before=self.sources.signed,
+            runs=lambda tree, mr: cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr}, gates._ports(project_id)["host"]))
         self.adapters = release_adapters(cp.engine, target, self.verifier, self.watch, before_staging=self.lay_down if by_service else None)
         self.pipeline = ReleasePipeline(
             cp.engine, build=build, runtime_manifest=lambda c: runtime(c.project_id), verifier=self.verifier, watch=self.watch,
@@ -122,6 +127,10 @@ class ReleasePath:
         machine.level5, machine.deciding = self._level5, self._deciding
         self.store, self.producer, self.file, self.envelope = store, producer, build.file, envelope
         self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file, design=self._approved_design)
+
+    def _sign_merge(self, claim: Mapping[str, Any]) -> Mapping[str, Any]:
+        ports = self.gates._ports(self.project_id)
+        return (ports["publisher"].sign_merge if self._signs_itself is None else self._signs_itself.merge)(ports["host"].repo, claim)
 
     @staticmethod
     def _looks() -> dict[str, Any]:
@@ -194,6 +203,7 @@ class ReleasePath:
                 return []                                       # its owner ended it: no release goes on beside the taking down
         self.controller.policy_bundle = self.judge.policy_bundle = dict(self.gates._ports(self.project_id)["publisher"].bundle_in_force())
         out: list[dict[str, Any]] = [{"action": "PROJECT", "transition": t} for t in self._project()]
+        out += self.sources.work()
         with self.cp.store.read() as u:
             view = ReadView(u)
             rows = [r for r in releases(view, self.project_id) if r.state in LIVE]

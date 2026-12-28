@@ -22,13 +22,13 @@ from asmh.release.build import newest_report
 from asmh.release.model import ENVIRONMENTS, PRODUCTION, STAGE_OF_INTENT, STAGING, manifest_digest, manifest_record, tree_digest
 from asmh.release.statements import BLOCKING, LESSER, PROVENANCE, SBOM, VULNERABILITIES, BuildRecords, sbom_invocation, subject_digests
 from asmh.release.trust import project_trust
-from asmh.security.api import INTEGRATION_CONTROLLER
+from asmh.security.api import INTEGRATION_CONTROLLER, SETTLED, merge_chain, source_statements_required
 from asmh.thread.api import stale_reasons
 
 ACCEPT, REFUSE = "ACCEPT", "REFUSE"
 CHECKS = ("manifest.digest_only", "manifest.release", "trust.project_record", "signature.signer", "provenance.dsse", "provenance.subject_digest",
           "provenance.builder_id", "provenance.build_type", "provenance.repository", "provenance.source_commit", "provenance.workflow",
-          "provenance.external_parameters", "provenance.build_inputs", "provenance.slsa_level", "source.l3_controls", "sbom.record", "sbom.same_build",
+          "provenance.external_parameters", "provenance.build_inputs", "provenance.slsa_level", "source.merge_log", "source.l3_controls", "sbom.record", "sbom.same_build",
           "sbom.dependencies", "vulnerabilities.record", "vulnerabilities.fresh", "vulnerabilities.findings", "vulnerabilities.rated", "gate.state",
           "evidence.signature", "evidence.not_revoked", "evidence.outcome", "evidence.current", "evidence.artifact_digests")
 STAGING_CHECKS = ("approval.staging_deploy",)
@@ -251,7 +251,9 @@ class DeploymentVerifier:
         def in_order(name: str, holds: Callable[[], str | None]) -> None:
             step(name, holds)
             if name == "provenance.slsa_level":                                # the source of the file, once its commit is established
-                step("source.l3_controls", lambda: source_refusal(view, m, trust))
+                step("source.merge_log", lambda: source_refusal(view, m, trust))
+                if source_statements_required(self.policy):                    # CR-0131: before it nobody claims Source L3, and this check is not among the passed ones
+                    step("source.l3_controls", lambda: signed_source_refusal(view, m, trust, self.records, self.evidence(m["project_id"]).revoked_ids()))
         signed_checks(m, trust, self.policy, self.records, self.envelope, lambda a: newest_report(view, release_id, a), self.clock(), stage, in_order)
         digests = tuple(a["digest"] for a in m["artifacts"])
         self._gates(view, release_id, stage, m, digests, step)
@@ -390,10 +392,10 @@ def _other_release(view: Any, release_id: str, m: Mapping[str, Any]) -> str | No
 def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) -> str | None:
     """SLSA Source track (NFR-SE-09, phase 4): from the release's commit back to the baseline the owner accepted, every revision of the
     protected branch was made by the integration controller and has its provenance record, without a gap. The records are events of the
-    hash-chained log; a signed attestation that is checked without the log needs a signer the trust policy does not name yet (CR-0131).
+    hash-chained log, and unsigned: alone they establish no Source L3. The signed statements are :func:`signed_source_refusal`'s.
 
     All of them are about one repository. Its name in the log is the plane's own word for it; that this is the owner's `source_repository` is
-    what the build's signed provenance says about the last commit, and CR-0131 for each of them."""
+    what the build's signed provenance says about the last commit, and the signed statement about each of them."""
     if m["branch"] != trust["release_branch"]:
         return f"the release is of the branch {m['branch']!r}, not {trust['release_branch']!r}"
     records = [(p, thaw(p.data)) for p in view.projections("record:source_provenance")]
@@ -422,5 +424,26 @@ def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) ->
     return None if seen else "the release contains nothing that was merged after the baseline"
 
 
+def signed_source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any], records: Any, revoked: Iterable[str]) -> str | None:
+    """CR-0131 (NFR-SE-09, Source L3): the verification controller's signed statements, from exactly the released commit back to the source baseline
+    that the owner signed, each the same as its entry in the log, whose merge intent is settled."""
+    kept = [thaw(p.data)["envelope"] for p in view.projections("record:source_statement") if p.data.get("project_id") == m["project_id"]]
+    chain = merge_chain(kept, records, project_id=m["project_id"], branch=trust["release_branch"], repository=trust["source_repository"], commit=m["source_commit"],
+                        tree=m["source_tree"], baseline=trust["source_baseline"], revoked=revoked)
+    for rec in chain:
+        v, o = rec["verified"], rec["observed"]
+        p = view.projection("record:source_provenance", o["log_record"]["id"])
+        d = {} if p is None else thaw(p.data)
+        said = (v["old"], v["commit"], v["tree"], v["parents"], v["candidate"], [e["id"] for e in v["evidence"]], rec["branch"], o["repository"], o["merge_request"], o["intent"]["id"],
+                o["at"], rec["policy"]["trust_policy"], rec["project_id"])
+        logged = (d.get("old"), d.get("new"), d.get("tree"), d.get("parents"), d.get("candidate"), d.get("gate_evidence"), d.get("branch"), d.get("repo"), d.get("merge_request"),
+                  d.get("intent_id"), d.get("at"), d.get("trust_policy"), d.get("project_id"))
+        if said != logged or record_digest(d) != o["log_record"]["digest"]:
+            return f"the signed source provenance of {v['commit']} does not agree with its entry in the event log"
+        if getattr(view.projection("side_effect_intent", o["intent"]["id"]), "state", None) not in SETTLED:
+            return f"the merge intent of {v['commit']} is not settled in the event log"
+    return None
+
+
 __all__ = ["ACCEPT", "CHECKS", "DeploymentVerifier", "PRODUCTION_CHECKS", "REFUSE", "STAGING_CHECKS", "VerifyDecision", "deciding", "level5_records", "manifest_refusal", "signed_checks",
-           "source_refusal"]
+           "signed_source_refusal", "source_refusal"]

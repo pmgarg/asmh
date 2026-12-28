@@ -26,6 +26,7 @@ from tests.dev.test_controller_authority import OLIVIA, _session, admit, approva
 from tests.dev.test_controller_constraints import asked, constraint  # noqa: F401 (fixture)
 from tests.dev.test_controller_gates import decision, gate  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import CRIT, NOW, PRJ, RUN, TASKS, product, verified, zone  # noqa: F401 (fixtures)
+from tests.dev.test_source_statements import merged, v4  # noqa: F401 (fixtures)
 
 WHO = ({"id": "olivia-owner", "kind": "human"}, "as the controller or the evaluation operator only")
 LOG = "SHOWN: the purpose stands in the store's own access log and decides nothing"
@@ -188,6 +189,9 @@ TABLE: dict[str, dict[str, object]] = {
         "environment_digest": ("sha256:0", "the verification environment here is"), "phase": (1, "the verification environment here is"),
         "native": "SHOWN: the toolchain stands in the environment digest",
         "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for the gate"), "created_at": "SHOWN: as for publish"},
+    "source_provenance": {                                          # CR-0131, proposed; and tests/dev/test_source_statements.py
+        "repository": NO_REPOSITORY, "claim": (lambda claim: {**claim, "tree": "c" * 40}, "another tree or other parents"), "evidence": ([], "rested on")},
+    "latest_source": dict.fromkeys(("branch", "repository"), "SHOWN: the signed answer names the branch and the repository it is about"),
     "constraint_evidence": {                                        # and tests/dev/test_controller_constraints.py
         "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "target": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
         "task": (new_id("tsk"), "none of the build tasks"), "accepted": ([], "were accepted and are not shown"),
@@ -252,6 +256,15 @@ def test_a_false_value_for_the_store_is_refused(zone, call):  # noqa: F811
         with pytest.raises(AsmhError, match=why):
             zone.service.ask("store", method=method, args=first, kwargs=ask)
     assert _state(zone) == before
+
+
+def test_a_false_value_for_the_provenance_of_a_merge_is_refused(v4, zone, merged):  # noqa: F811
+    assert merged.run(merged.claim["new"]).outcome == "PASS"
+    good = {"repository": merged.held, "claim": merged.claim, "evidence": merged.shown}
+    for arg, false, why in _false("source_provenance"):
+        with pytest.raises(AsmhError, match=why):
+            zone.service.job("source_provenance", {**good, arg: false(good[arg]) if callable(false) else false})
+    assert not [e for e in zone.controller.entries(PRJ) if e["kind"] == "SOURCE"] and zone.service.job("source_provenance", good)["signatures"]
 
 
 def _state(zone):  # noqa: F811
@@ -347,7 +360,7 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",
                                                                                  "profile_checks", "repository_commands", "library_change", *SCIENCE,
-                                                                                 "constraint_evidence", "gate_evidence"}
+                                                                                 "constraint_evidence", "gate_evidence", "source_provenance"}
     assert left == {*good, "candidate"}
     with pytest.raises(AsmhError, match=TABLE["candidate"]["pack"][1]):
         zone.service.candidate(TABLE["candidate"]["pack"][0])
