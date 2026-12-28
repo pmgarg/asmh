@@ -22,7 +22,7 @@ from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, ReadView,
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.release.api import CONTROLLER, PRODUCTION, STAGING, Unsigned, signer
 from asmh.sched.release_tree import BASELINE, manifest_of
-from asmh.verify.api import ReleaseUnderTest, freeze, judged_verdict, release_run, semantic_check
+from asmh.verify.api import ReleaseUnderTest, freeze, gate_checks, judged_verdict, release_run, semantic_check
 
 RULES = "release-gates/1"
 SUITE = "release-gate:"
@@ -170,13 +170,10 @@ class ReleaseGates:
         comp = self.cp._compilation(pid)
         if rec is None or rec["outcome"] != "PASS" or comp is None or reader is None or set(reader(view, pid, commit=man["source_commit"])) != {"PASS"}:
             return None
-        scope = [i["id"] for i in comp.get("interfaces") or () if i.get("realises")]
-        seen = {k.split("#", 1)[0] for k in rec["evidence"]}
-        about = {i: sorted(o["id"] for o in comp.get("test_obligations") or () if i in (o.get("interfaces") or ())) for i in scope}
-        lacking = sorted(i for i, obligations in about.items() if not obligations or not set(obligations) <= seen)
-        if not scope or lacking:
+        about, lacking = gate_checks.observed_interfaces(comp, {k.split("#", 1)[0] for k in rec["evidence"]})
+        if not about or lacking:
             return Answer(None, f"no comparable signature in the code, and not every obligation observed at this commit: {lacking}")
-        return Answer("PASS", f"{len(scope)} interfaces without a signature in one symbol: every obligation about each was observed to pass at this commit",
+        return Answer("PASS", f"{len(about)} interfaces without a signature in one symbol: every obligation about each was observed to pass at this commit",
                       {"interfaces": about, "record": rec["id"], "evidence": dict(rec["evidence"])})
 
     def _verified(self, view: Any, pid: str, man: Mapping[str, Any]) -> dict[tuple[str, str], Answer]:

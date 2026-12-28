@@ -26,6 +26,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, documents, record_digest, thaw
 from asmh.security.api import DEPENDENCY_POLICY_KEY, TRUST_FILE, verified_policy, verified_trust_policy
+from asmh.verify.gate_checks import observed_interfaces
 
 TRUST = "RELEASE_TRUST"
 SUPPLY = {"manifest": Mapping, "file": bytes, "trust": Mapping, "envelopes": Mapping, "reports": Mapping, "admitted": (list, tuple), "profile": str}
@@ -240,11 +241,9 @@ def _merged(session: Any, a: Any, lines: list, own: list) -> dict[str, tuple[str
         out[item] = (OPEN, f"this service has not evaluated {item} of the tree {a.tree[:12]} under what is approved now") if worst is None else (
             worst["outcomes"][item], f"{item} of this tree is {worst['outcomes'][item]} in {worst['run']}")
     if out["ARC-2"][0] == OPEN and "is UNVERIFIABLE in" in out["ARC-2"][1]:
-        comp, seen = a.what.design, {rec.get("obligation_id") for rec, _line in own}
-        scope = [i["id"] for i in comp.get("interfaces") or () if i.get("realises")]
-        about = {i: {o["id"] for o in comp.get("test_obligations") or () if i in (o.get("interfaces") or ())} for i in scope}
-        if scope and all(obs and obs <= seen for obs in about.values()):
-            out["ARC-2"] = ("PASS", f"{len(scope)} interfaces without a signature in one symbol: every obligation about each passed at this commit")
+        about, lacking = observed_interfaces(a.what.design, {rec.get("obligation_id") for rec, _line in own})
+        if about and not lacking:
+            out["ARC-2"] = ("PASS", f"{len(about)} interfaces without a signature in one symbol: every obligation about each passed at this commit")
     return out
 
 

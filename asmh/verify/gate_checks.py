@@ -276,6 +276,18 @@ def quality_result(targets: Sequence[Mapping[str, Any]], measured: Mapping[str, 
     return verdict, q["rows"], "; ".join(f"{r['target']} {r['verdict']}" for r in q["rows"]) or "; ".join(q["failures"])
 
 
+def observed_interfaces(design: Mapping[str, Any], passed: Iterable[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """CR-0111 (proposed): (the test obligations about each interface that realises a criterion, the interfaces that are not shown to be implemented)
+    where the code shows no signature. Shown is one whose every obligation is among `passed`, and that has, for each criterion it realises, an
+    obligation about this interface and this criterion: a passing test of something else shows nothing."""
+    obligations, passed = design.get("test_obligations") or (), set(passed)
+    scope = [i for i in design.get("interfaces") or () if i.get("realises")]
+    about = {i["id"]: [o for o in obligations if i["id"] in (o.get("interfaces") or ())] for i in scope}
+    lacking = sorted(i["id"] for i in scope if not {o["id"] for o in about[i["id"]]} <= passed
+                     or not set(i["realises"]) <= {c for o in about[i["id"]] for c in o.get("criteria") or ()})
+    return {i: sorted(o["id"] for o in rows) for i, rows in about.items()}, lacking
+
+
 __all__ = ["ARCH_SUITE", "QUALITY_SUITE", "TRACE_SUITE", "architecture_items", "architecture_results", "architecture_suite", "check_result", "compile_adr_checks",
-           "measure_targets", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
+           "measure_targets", "observed_interfaces", "quality_result", "quality_suite", "quality_targets", "rule_specs", "sandbox_commands", "static_metrics", "target_scope", "tree_counts",
            "tree_digest", "tree_measures", "tree_sizes"]
