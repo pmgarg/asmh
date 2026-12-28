@@ -100,12 +100,12 @@ def test_a_report_without_the_controllers_signature_grants_nothing():
     plain = registry(engine)
     calibrate(plain, FAM)
     signed = registry(engine)
-    signed.seal = lambda rec: {"payload": C.example_digest(rec)}
-    signed.seal_ok = lambda env, rec: env["payload"] == C.example_digest(rec)
+    signed.seal = lambda rec, to: {"payload": C.example_digest({"r": rec, "to": to})}
+    signed.seal_ok = lambda env, rec, to: env["payload"] == C.example_digest({"r": rec, "to": to})
     assert signed.qualification(FAM, JUDGE) == (False, "current qualification is not signed by the verification controller")
     calibrate(signed, FAM, sets=item_sets(signed, "again"))
     assert signed.calibrated(FAM, JUDGE)
-    signed.seal_ok = lambda env, rec: False
+    signed.project_id = "prj_01J00000000000000000000000"     # the same signed report, brought by another project
     assert not signed.calibrated(FAM, JUDGE)
 
 
@@ -119,6 +119,8 @@ def test_the_judge_sees_the_content_only_and_its_errors_are_counted():
         return "I am not sure" if n in (0, 1) else {"PASS": "FAIL", "FAIL": "PASS"}[truth(content)] if n in (2, 3) else truth(content)
     rid = run(R, ex, ask)
     assert all(set(c) == {"Statement", "Passage"} for c in seen) and len(seen) == 160 and seen != [e["content"] for e in ex.values()]
+    kinds = [truth(c) for c in seen]
+    assert sum(a != b for a, b in zip(kinds, kinds[1:])) > 20      # the order tells no label (the sets are sorted by it)
     rep = R.get(rid).record
     assert rep["confusion"] == {"tp": 78, "fn": 1, "fp": 1, "tn": 78, "abstain": 2} and rep["status"] == "NOT_CALIBRATED"
     with R.engine.store.read() as u:
@@ -181,6 +183,8 @@ def test_only_what_both_people_say_is_a_label():
         C.register_labels(registry(), ex, [(QA, a), (OWNER, {})])
     with pytest.raises(ValidationError, match="two different people"):
         C.register_labels(registry(), ex, [(QA, a), (QA, a)])
+    with pytest.raises(ValidationError, match="too few"):
+        C.register_labels(registry(), ex, [(QA, a), (OWNER, {d: "UNSURE" for d in ds})])
     with pytest.raises(ValidationError):
         C.agreement(ex, a, {ds[0]: "MAYBE"})
     with pytest.raises(ValidationError):
@@ -191,6 +195,8 @@ def test_only_what_both_people_say_is_a_label():
 def test_an_example_file_carries_no_label(bad):
     with pytest.raises(ValidationError):
         C.load_examples({"family": FAM, "question": "q", "examples": [{**example(1), **bad}]})
+    with pytest.raises(ValidationError, match="holds family"):
+        C.load_examples({"family": FAM, "question": "q", "examples": [example(1)], "labels": {}})
     with pytest.raises(ValidationError, match="twice"):
         C.load_examples({"family": FAM, "question": "q", "examples": [example(1), example(1)]})
 
@@ -207,3 +213,6 @@ def test_the_two_sheets_hold_the_same_examples_in_other_orders_and_work_as_files
         (tmp_path / f"a{p}.json").write_text(json.dumps({"family": FAM, "answers": dict.fromkeys(ex, "PASS")}))
     r = subprocess.run([sys.executable, "-m", "asmh.verify.calibration", "check", str(f), str(tmp_path / "a1.json"), str(tmp_path / "a2.json")], capture_output=True, text=True)
     assert r.returncode == 1 and json.loads(r.stdout)["still needed"]["NEGATIVE"] == 73, r.stderr
+    (tmp_path / "a2.json").write_text(json.dumps({"family": "other", "answers": {}}))
+    with pytest.raises(ValidationError, match="not about"):
+        C.main(["check", str(f), str(tmp_path / "a1.json"), str(tmp_path / "a2.json")])

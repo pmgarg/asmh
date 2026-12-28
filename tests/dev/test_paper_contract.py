@@ -57,6 +57,9 @@ def test_a_broken_graph_is_never_frozen(path, value, rule):
     (("architecture", "entry_points"), ["main.py"], "ENTRY_POINT_NOT_IN_FILE_TREE"),
     (("architecture", "file_tree"), ["../x.py", "reproduce.py", "src/newton.py", "src/noise.py"], "FILE_TREE_PATH_NOT_RELATIVE"),
     (("units", 1, "statement"), "the  Newton step", None),
+    (("validation_plan", "runtime_checks"), [], "RUNTIME_CHECK_MISSING"),
+    (("validation_plan", "runtime_checks"), ["IMPORT", "SMOKE", "BENCHMARK"], "RUNTIME_CHECK_MISSING"),
+    (("architecture", "dependencies"), ["attrs"], "RUNTIME_CHECK_MISSING"),
 ])
 def test_sr03_refuses_an_incomplete_contract_with_the_rule_by_name(path, value, rule):
     """AT-FR-RS-12: SR-03 rejects freezing an incomplete contract."""

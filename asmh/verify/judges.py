@@ -237,10 +237,11 @@ class JudgeRegistry:
     engine: object | None = None                                     # TransitionEngine: persisted as record:judge_*
     controller: Mapping = field(default_factory=lambda: {"kind": "service", "id": "verification-controller"})
     enabled_phase: int = RUNTIME_PHASE
-    # C13.9: the controller signs every report. `seal(report)` gives the envelope; `seal_ok(envelope, report)` says whether it is the
-    # controller's signature over exactly this report. With `seal_ok` composed, a report without a good signature grants nothing.
-    seal: Callable[[Mapping], Mapping] | None = None
-    seal_ok: Callable[[Mapping, Mapping], bool] | None = None
+    # C13.9: the controller signs every report. `seal(report, bindings)` gives the envelope; `seal_ok(envelope, report, bindings)` says whether it
+    # is the controller's signature over exactly this report and these bindings, {project_id, report_id}: a report signed for another project is
+    # none here. With `seal_ok` composed, a report without a good signature grants nothing.
+    seal: Callable[[Mapping, Mapping], Mapping] | None = None
+    seal_ok: Callable[[Mapping, Mapping, Mapping], bool] | None = None
     _log: list[JudgeRecord] = field(default_factory=list)
 
     RECORD_TYPES = {"item_set": "calibration_item_set", "report": "judge_calibration", "revocation": "judge_revocation"}
@@ -264,6 +265,9 @@ class JudgeRegistry:
         self._log = [JudgeRecord(d["seq"], k, d["id"], d["record"], d["status"], d.get("envelope")) for k, d in rows]
 
     # ------------------------------------------------------------------ helpers
+    def _bindings(self, report_id: str) -> dict:
+        return {"project_id": self.project_id, "report_id": report_id}
+
     def _roles(self, principal) -> set[str]:
         if not isinstance(principal, Mapping) or principal.get("kind") != "human":
             return set()
@@ -273,7 +277,7 @@ class JudgeRegistry:
         self._reload()
         seq = (self._log[-1].seq + 1) if self._log else 1
         aid = new_id("art")
-        env = thaw(self.seal(record)) if kind == "report" and self.seal is not None else None
+        env = thaw(self.seal(record, self._bindings(aid))) if kind == "report" and self.seal is not None else None
         rec = JudgeRecord(seq, kind, aid, record, status, env)
         if self.engine is not None:
             self.engine.put_record(self.RECORD_TYPES[kind], aid,
@@ -488,7 +492,7 @@ class JudgeRegistry:
             return False, "no calibration for this judge configuration"
         if a.status != "CALIBRATED":
             return False, f"current qualification is {a.status}"
-        if self.seal_ok is not None and not (a.envelope and self.seal_ok(a.envelope, a.record)):
+        if self.seal_ok is not None and not (a.envelope and self.seal_ok(a.envelope, a.record, self._bindings(a.id))):
             return False, "current qualification is not signed by the verification controller"
         vu, now = _parse_ts(a.record.get("valid_until")), self._now()
         if vu is None or vu <= now:
