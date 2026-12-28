@@ -53,6 +53,10 @@ ITEMS = {"ARC-1": "ARCHITECTURE", "ARC-3": "ARCHITECTURE", "QLT-1": "QUALITY"}  
 WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that measured replaces one that could not
 
 
+def _nobody_signs(**_what: Any) -> None:
+    raise PolicyDenied("no verification controller's service is composed that could evaluate and sign it")
+
+
 class GateControl:
     def __init__(self, cp: Any):
         self.cp = cp
@@ -173,11 +177,13 @@ class GateControl:
 
     def gate_signer(self, project_id: str) -> Callable[..., Any] | None:
         """What has the verification controller's service evaluate the items of a gate and sign them (asmh/verify/controller_gates.py), and stores its
-        evidence here: (gate, commit, tree, other commit, task, about) -> {outcomes, value}; None as :meth:`constraint_signer`."""
+        evidence here: (gate, commit, tree, other commit, task, about) -> {outcomes, value}; None: this plane signs itself, or stores no evidence.
+        Where neither can sign, the question is refused, so that nothing unsigned stands for an evaluation."""
         ports = self.composed.get(project_id) or {}
-        ask = None if self.signs(project_id) else getattr(ports.get("publisher"), "publish_gate", None)
-        if ask is None:
+        if ports.get("publisher") is None or self.signs(project_id):
             return None
+        if (ask := getattr(ports["publisher"], "publish_gate", None)) is None:
+            return _nobody_signs
         env = ports["environment"]
         return lambda **what: ask(repo=ports["host"].repo, environment_digest=env.current_digest(), native=env.executor.native_of(), **what)
 
@@ -230,7 +236,7 @@ class GateControl:
     # ------------------------------------------------------------------------------------------- checks of one tree
     def check(self, project_id: str, mr: Any, files: Mapping[str, str], root: Any) -> list[dict]:
         self._service(project_id)                                     # also after a restart: the effects and expiry of a waiver need it
-        tree, commit, target = mr.integration.record["tree"], mr.requested_commit, mr.integration.record["target_revision"]
+        tree, commit, target = mr.integration.record["tree"], mr.requested_commit, mr.integration.record.get("target_revision")
         with self.cp.store.read() as u:
             view = ReadView(u)
             adrs, specs, problems = self.rules(view, project_id)
