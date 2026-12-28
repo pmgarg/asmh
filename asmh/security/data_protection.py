@@ -72,6 +72,8 @@ _EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
 # checkpoint 26 CR-0027 (FR-POL-08): the rejection limit bound to a run (asmh.sched.rejection_limit) and the deadline
 # of a run cancelled by a task's own failure (asmh.sched.cancellation, K2 R09 coupled to T10/T20)
 _EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
+# DEC28-06: the gate items that a project's configuration closes to waivers (asmh.core.plane_config)
+_EVIDENCE_AUDIT += ("gate_restrictions",)
 # checkpoint 27 CP26-02 (CR-0025): a project owner's write-once attestation of the provenance of the project's data
 _EVIDENCE_AUDIT += ("data_admission",)
 # checkpoint 27 (CP26-05, FR-VR-09): the tree a task was leased on, recorded by C02.checkpoints (asmh.core.checkpoints)
