@@ -209,15 +209,21 @@ class KnowledgeLifecycle:
             raise PreconditionFailed(f"entry {entry_id} went stale before it was verified; propose it again")
         promoted = _with(e, status=EntryStatus.VERIFIED, evidence_ref=dict(evidence_ref),
                          event={"at": now, "status": "VERIFIED", "by": dict(actor), "basis": basis.value})
-        out = self._put(promoted, expected_version=e.version, key=f"promote:{e.version}")
-        if e.supersedes:
-            old = self.get(e.supersedes)
-            if old.status in (EntryStatus.PROPOSED, EntryStatus.VERIFIED):
-                self._put(_with(old, status=EntryStatus.SUPERSEDED,
-                                event={"at": now, "status": "SUPERSEDED", "by": dict(CONTROL_PLANE),
-                                       "superseded_by": entry_id}),
-                          expected_version=old.version, key=f"superseded:{entry_id}")
-        return out
+        # one transaction: an old entry that stayed VERIFIED would be served again once its replacement is retired
+        return self._put(promoted, expected_version=e.version, key=f"promote:{e.version}", then=self._supersede(e, now))
+
+    def _supersede(self, e: KnowledgeEntry, now: str) -> Callable[[Any], None] | None:
+        """The end of the entry that `e` replaces, as the effect of the write that verifies `e`. None: there is nothing to end."""
+        old = self.get(e.supersedes) if e.supersedes else None
+        if old is None or old.status not in (EntryStatus.PROPOSED, EntryStatus.VERIFIED):
+            return None
+        done = _with(old, status=EntryStatus.SUPERSEDED,
+                     event={"at": now, "status": "SUPERSEDED", "by": dict(CONTROL_PLANE), "superseded_by": e.entry_id})
+
+        def effect(ctx: Any) -> None:
+            ctx.put_entity(f"record:{RECORD}", old.entry_id, "RECORDED",
+                           {**done.record(), "project_id": done.project_id}, old.version)
+        return effect
 
     def retire(self, actor: Mapping[str, Any], entry_id: str, reason: str) -> KnowledgeEntry:
         _not_agent(actor, "retire")
@@ -230,9 +236,11 @@ class KnowledgeLifecycle:
                                event={"at": self.clock(), "status": "RETIRED", "by": dict(actor), "reason": reason}),
                          expected_version=e.version, key=f"retire:{e.version}")
 
-    def _put(self, e: KnowledgeEntry, *, expected_version: int, key: str) -> KnowledgeEntry:
+    def _put(self, e: KnowledgeEntry, *, expected_version: int, key: str,
+             then: Callable[[Any], None] | None = None) -> KnowledgeEntry:
         p = self.engine.put_record(RECORD, e.entry_id, e.record(), project_id=e.project_id, actor=CONTROL_PLANE,
-                                   idempotency_key=f"knowledge:{e.entry_id}:{key}", expected_version=expected_version)
+                                   idempotency_key=f"knowledge:{e.entry_id}:{key}", expected_version=expected_version,
+                                   then=then)
         return KnowledgeEntry.from_record(e.entry_id, p.data, p.version)
 
 

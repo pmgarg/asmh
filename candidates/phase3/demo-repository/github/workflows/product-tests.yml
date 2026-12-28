@@ -1,0 +1,44 @@
+# The one required check of the test repository: the product's own build and tests, on GitHub's own runner.
+# It is evidence of level 1 beside the harness's independent verification and never replaces it. The harness App cannot write this file.
+name: product-tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: product-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  product-tests:
+    name: product-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Build and test the product
+        shell: bash
+        run: |
+          set -euo pipefail
+          ran=0
+          if [ -f build.sh ]; then sh build.sh; fi
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+            npm test
+            ran=1
+          fi
+          if [ -n "$(find . -path ./node_modules -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit)" ]; then
+            python3 -m venv "$RUNNER_TEMP/venv"
+            . "$RUNNER_TEMP/venv/bin/activate"
+            pip install --quiet pytest
+            if [ -f requirements.txt ]; then pip install --quiet -r requirements.txt; fi
+            if [ -f pyproject.toml ] || [ -f setup.py ]; then pip install --quiet .; fi
+            python -m pytest -q --ignore=node_modules
+            ran=1
+          fi
+          if [ "$ran" = 0 ]; then
+            echo "::error::This revision has no tests that this check can run (npm test or pytest), so nothing was shown."
+            exit 1
+          fi
