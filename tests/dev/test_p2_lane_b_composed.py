@@ -457,6 +457,35 @@ def test_a_violated_constraint_a_layering_break_and_a_missing_implementation_nev
 
 
 @needs_grader
+@pytest.mark.parametrize("item", ["TRACE_VALIDATION", "REQ-2", "ARC-2"])
+def test_an_interrupted_trace_report_gets_its_signed_evidence_in_the_next_round(flow, monkeypatch, item):
+    """The cause of DEC28-13 beside the constraints: the report was stored, its evidence was not signed, and nobody signed it later."""
+    f = flow()
+    f.verify()
+    f.merge()
+    gates, real, wanted = f.p.cp.phase2.gates, f.p.cp.phase2.gates.publish, {"TRACE_VALIDATION", "REQ-2", "ARC-2"}
+
+    def name(kw):
+        return (kw.get("gate_item") or {}).get("item") or kw["scope"]
+
+    def stops(project_id, **kw):
+        if name(kw) == item:
+            raise RuntimeError("the process ends here")
+        return real(project_id, **kw)
+
+    def signed():
+        return sorted(n for r in f.evidence.store(f.p.prj).all_evidence() if (n := (r["subject"].get("gate_item") or {}).get("item") or r["scope"]) in wanted)
+    monkeypatch.setattr(gates, "publish", stops)
+    f.worker("phase2")
+    assert f.p.listing("record:trace_validation_report") and item not in signed()
+    monkeypatch.setattr(gates, "publish", real)
+    f.worker("phase2")
+    assert signed() == sorted(wanted)
+    f.worker("phase2")
+    assert signed() == sorted(wanted)                                                      # each once
+
+
+@needs_grader
 @pytest.mark.parametrize("broken", [False, True])
 def test_an_evaluation_whose_signing_was_interrupted_is_signed_before_the_merge_decision(flow, monkeypatch, broken):
     """DEC28-13 (FR-VR-11): the plane stops after the evaluation is stored and before its evidence is signed. Neither the merge nor the

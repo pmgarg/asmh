@@ -67,6 +67,7 @@ HIGH_RISK = ("MEDIUM", "HIGH", "CRITICAL")
 
 # the task machine's end states (asmh.schemas entity task State); checkpoint 31: was ("SUCCEEDED", "CANCELLED",
 # "INVALIDATED", "FAILED"), and "FAILED" is no task state, so a FAILED_TERMINAL stage task stayed live forever
+BUILDING = ("IMPLEMENTATION", "VERIFICATION")                # the product is built on the accepted design; a redesign is a task of its own
 TASK_ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
 
 
@@ -413,13 +414,22 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
     return errs
 
 
+def lost_support(view, project_id: str, adr, now: datetime) -> list[str]:
+    """The claims an ADR cites that no longer support it: an answer of the independent check (or of a person on the ledger) says so. A ledger that
+    is being checked again, or whose review only lapsed, has said nothing new (PROPOSED)."""
+    body = _adr_body(adr)
+    status = _claims(view, project_id, now, {str(r.get("id")) for r in body.get("evidence_refs") or ()})
+    cited = sorted({c for o in body.get("options") or () for c in o.get("evidence_claims") or ()})
+    return [f"SR-04: cited claim {c} is now {status[c]}" for c in cited if status.get(c) not in (None, "PROPOSED", *CLAIM_ORDER)]
+
+
 def refusal_id(adr_id: str) -> str:
     return "art_" + record_digest({"adr_refusal": adr_id}).split(":", 1)[1][:26].upper()
 
 
 def adr_refusal(view, adr) -> dict[str, Any] | None:
     """The controller's refusal of exactly this ADR (FR-02-2, FR-02-3): {adr, adr_digest, why, approval, before}; None: not refused.
-    A refused ADR is final. It is no decision of the project: its rules bind nothing, and the question is the next design task's."""
+    A refused ADR is final, also one that had been accepted when a claim it cites lost its support later (:func:`lost_support`). It is no decision of the project: its rules bind nothing, and the question is the next design task's."""
     p = view.projection(f"record:{ADR_REFUSAL}", refusal_id(adr.entity_id))
     return thaw(p.data) if p is not None and p.data.get("adr_digest") == content_digest(adr.data) else None
 
@@ -1221,7 +1231,7 @@ class DesignStageController:
             # granted, submitted or relaxed: P02-P07, Q01 and every reviewer and approver stay as they are.
             pj = view.projection("project", project_id)
             pstate = None if pj is None else pj.state
-            again = self._decide_again(view, project_id) if pstate == "DESIGN" else {}
+            again = self._decide_again(view, project_id) if pstate in ("DESIGN", *BUILDING) else {}
             denied = self._denied(view, project_id)
             cands = []
             for kind, rec, dig in ([("RESEARCH", p, content_digest(p.data)) for p in plans_in_force(view, project_id)]
@@ -1379,7 +1389,10 @@ class DesignStageController:
             if not why:
                 accept += [p.entity_id] if p.entity_id not in accepted else []
                 continue
-            if pj is None or pj.state not in ("RESEARCH", "DESIGN"):
+            if pj is not None and pj.state in BUILDING:     # the design was accepted: what lapsed since asks nobody again, what turned out wrong does
+                if p.entity_id in accepted and not (why := lost_support(view, project_id, p, now)):
+                    continue
+            elif pj is None or pj.state not in ("RESEARCH", "DESIGN"):
                 continue                                    # no stage waits for it
             dg = content_digest(p.data)
             no = noes.get((p.entity_id, dg)) if RISK_NEEDED in why else None

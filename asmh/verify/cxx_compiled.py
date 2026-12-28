@@ -14,8 +14,10 @@ pragmas; none of that is guessed here. :func:`judge` says which lines of the can
 A line that the repository the owner accepted at intake has too, by the same preprocessor call on that tree (:func:`replay`), is allowed.
 A record that cannot be read, a compiled file without a record and another compiler than the image's are each a problem and never a pass.
 
-Trusted: the image, the recorder and the specs file (read-only mounts). The build runs as the user who writes the records, so a build that
-forges them on purpose is not seen, and one that deletes them only when a compiled file is left without any. The records of the build are
+Trusted: the image, the recorder and the specs file (read-only mounts). The build runs as the user who writes the records, so they are no
+independent proof alone: the verifier makes each of them again (:func:`replay`) from the frozen candidate, in a container in which nothing of the
+candidate runs, and :func:`unconfirmed` names every compiled file whose own preprocessing shows a switch the record does not, or that cannot
+be repeated. What stays the build's word is the compiler's argument list in the record. The records of the build are
 taken away before the candidate's suite starts, and those of the suite before any protected test is compiled or run. LIMITS: machine code in ``asm`` statements, which no sanitizer watches; and a program that finds out
 at run time that it is watched without naming the sanitizer (it can compute the name, walk its environment, measure time)."""
 from __future__ import annotations
@@ -337,14 +339,14 @@ def copies_of(units: Iterable[str], files: Any) -> list[str]:
     return sorted(out)
 
 
-def replay(sandbox: Any, records: Path, root: Path, copies: Iterable[str]) -> Path:
+def replay(sandbox: Any, records: Path, root: Path, copies: Iterable[str], name: str = "again") -> Path:
     """The records of a folder made again by the same compiler calls on another tree (``root``), in a container of their own. The tree stands
     where the candidate and the build's copies of it stood; what else the build made is still the candidate's."""
-    out = sandbox.folder(f"again-{records.name}")
+    out = sandbox.folder(f"{name}-{records.name}")
     r = sandbox._run(["/asmh-cc", "--replay"], [(records.name, "/cc", True), (out.name, "/again", False), ("out", "/out", True)], timeout=1800,
                      trees={at: root for at in ("/src", *copies)})
     if r.returncode != 0:
-        raise ValidationError(f"the accepted repository could not be preprocessed: {r.stderr.decode(errors='replace')[-300:]}")
+        raise ValidationError(f"the compilations could not be preprocessed again on {'the frozen candidate' if name != 'again' else 'the accepted repository'}: {r.stderr.decode(errors='replace')[-300:]}")
     return out
 
 
@@ -352,6 +354,14 @@ def _strip(text: str) -> str:
     """The text without the files of the image: equal texts need no closer look."""
     marks = list(_MARK.finditer(text))
     return "".join(text[m.end():n.start() if n else len(text)] for m, n in zip(marks, [*marks[1:], None]) if not m[2].startswith(("/usr/", "<")))
+
+
+def unconfirmed(now: Seen, again: Seen, compiled: Iterable[str]) -> list[str]:
+    """Why the verifier's own preprocessing of the candidate (``again``) does not confirm its records (``now``) for the ``compiled`` files. A
+    compilation of a configure step whose file is gone is none of them."""
+    out = [f"{u}: compiled, but the verifier's own preprocessing of it could not be repeated" for u in sorted(set(compiled) - again.units)]
+    return out + sorted(f"{p}: the record of the build does not show what the verifier's own preprocessing of it does: {x}"[:300]
+                        for (p, x), n in (again.hits - now.hits).items())
 
 
 def compare(now: Seen, before: Seen | None) -> tuple[list[str], dict]:
@@ -369,4 +379,4 @@ def compare(now: Seen, before: Seen | None) -> tuple[list[str], dict]:
                     if more and not new else {})}
 
 
-__all__ = ["Seen", "compare", "copies_of", "judge", "recorded", "recorder", "replay"]
+__all__ = ["Seen", "compare", "copies_of", "judge", "recorded", "recorder", "replay", "unconfirmed"]

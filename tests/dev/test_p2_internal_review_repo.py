@@ -638,7 +638,7 @@ class Round(Phase2):
         host = SimpleNamespace(export_tree=lambda tree, to: to)
         self._controllers = {"p": SimpleNamespace(host=host, project_requests=lambda: {m.id: m for m in rows})}
         self.constraints = SimpleNamespace(check=lambda pid, m, *a, **k: self.turn(f"constraints:{m.id}")[0])
-        self.gates = SimpleNamespace(check=lambda pid, m, *a: self.turn(f"gates:{m.id}"))
+        self.gates = SimpleNamespace(check=lambda pid, m, *a: self.turn(f"gates:{m.id}"), publish=None)
         self.counted = {}
         self.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=lambda pid: self.turn("trace")), waits=SimpleNamespace(
             observe=lambda pid, key, why: self.counted.update({key: why}), clear=lambda pid, key: self.counted.pop(key, None)))
