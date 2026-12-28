@@ -1,5 +1,5 @@
-"""C07 product discovery, full component checks (S3.2.1; FR-RQ-05; LLD C07.1 to C07.4, C06.5). PHASE 3 GROUNDWORK,
-NOT WIRED.
+"""C07 product discovery, full component checks (S3.2.1; FR-RQ-05; LLD C07.1 to C07.4, C06.5). Called at submission by
+`asmh.discovery.intake.review_report`.
 
 Phase 1 delivers the minimal discovery path (workstream C: `asmh.req` intake `discovery_problems` /
 `discovery_submission`, ReqService.submit_discovery: K5 validity, persona/journey/seed references, the brownfield
@@ -69,6 +69,11 @@ def _valid(report: Mapping[str, Any]) -> dict[str, Any]:
     return dict(report)
 
 
+def _same(text: str) -> str:
+    """Scope items are the author's words: another case or spacing is the same item."""
+    return " ".join(text.split()).casefold()
+
+
 def _dups(values: Iterable[str]) -> list[str]:
     return sorted(v for v, n in Counter(values).items() if n > 1)
 
@@ -84,8 +89,9 @@ def full_problems(report: Mapping[str, Any]) -> list[str]:
                        ("assumption", [a["id"] for a in r["assumptions"]])):
         probs += [f"duplicate {what} id {d!r}" for d in _dups(vals)]
     scope = r["scope"]
-    probs += [f"MVP item {m!r} is not in scope.in" for m in scope["mvp"] if m not in scope["in"]]
-    probs += [f"scope item {x!r} is both in and out of scope" for x in sorted(set(scope["in"]) & set(scope["out"]))]
+    inside, outside = {_same(x) for x in scope["in"]}, {_same(x) for x in scope["out"]}
+    probs += [f"MVP item {m!r} is not in scope.in" for m in scope["mvp"] if _same(m) not in inside]
+    probs += [f"scope item {x!r} is both in and out of scope" for x in sorted(scope["in"]) if _same(x) in outside]
     seeds = r.get("requirement_seeds") or []
     if seeds:
         seeded_j = {j for s in seeds for j in s["journey_ids"]}
@@ -124,10 +130,9 @@ def conflicts(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         if {"CONFIRMED", "REJECTED"} <= sts:
             out.append({"kind": "ASSUMPTION", "detail": f"assumption {stmt!r} is both CONFIRMED and REJECTED"})
     scope = r["scope"]
-    for x in sorted(set(scope["in"]) & set(scope["out"])):
-        out.append({"kind": "SCOPE", "detail": f"{x!r} is both in and out of scope"})
-    for x in sorted(set(scope["mvp"]) & set(scope["out"])):
-        out.append({"kind": "SCOPE", "detail": f"MVP item {x!r} is out of scope"})
+    outside = {_same(x) for x in scope["out"]}
+    out += [{"kind": "SCOPE", "detail": f"{x!r} is both in and out of scope"} for x in sorted(scope["in"]) if _same(x) in outside]
+    out += [{"kind": "SCOPE", "detail": f"MVP item {x!r} is out of scope"} for x in sorted(scope["mvp"]) if _same(x) in outside]
     if r["feasibility"]["technical"] == Feasibility.INFEASIBLE.value and scope["mvp"]:
         out.append({"kind": "FEASIBILITY", "detail": "feasibility is INFEASIBLE but the MVP is not empty"})
     return out

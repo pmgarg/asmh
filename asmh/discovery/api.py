@@ -1,6 +1,5 @@
-"""Public interface of C07 (LLD-C07).
+"""Public interface of C07 product discovery (LLD-C07; S3.2.1)."""
+from asmh.discovery.intake import answered_questions, review_report
+from asmh.discovery.report import approval_summary, conflicts, effective, full_problems, revision
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
-"""
-__all__: list[str] = []
+__all__ = ["answered_questions", "approval_summary", "conflicts", "effective", "full_problems", "review_report", "revision"]
