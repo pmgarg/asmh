@@ -4678,7 +4678,7 @@ class ControlPlane:
 
         def sealed(envelope: Any, record: Mapping, bindings: Mapping) -> bool:
             store = self.evidence_store_of(str(bindings["project_id"])) if self.evidence_store_of else None
-            if store is None or not isinstance(envelope, Mapping):
+            if store is None:
                 return False
             try:
                 said, bound, _ = verify_typed_record(thaw(envelope), store.verifier, schema)

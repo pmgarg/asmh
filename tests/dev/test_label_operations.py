@@ -121,6 +121,7 @@ def test_at_fr_vr_18_what_two_people_see_differently_is_asked_once_more_and_then
     ("quinn", {"decided_by": "olivia"}, "different decider"), ("quinn", {"projects": ["prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"]}, "not exactly project"),
     ("quinn", {"target": {"examples": "sha256:" + "0" * 64}}, "not the example file"), ("quinn", {"target": {"family": "../x"}}, "name of a rubric family"),
     ("quinn", {"target": {"family": "requirement_review"}}, "holds examples of claim_check"), ("quinn", {"target": {"labeller": "olivia"}}, "names exactly"),
+    ("quinn", {"target": {"answers": json.dumps({"family": "requirement_review", "answers": TRUTH})}}, "not the answers of a labelling sheet"),
     ("quinn", {"target": {"answers": json.dumps({"family": FAM, "answers": TRUTH, "person": "olivia"})}}, "not the answers of a labelling sheet"),
     ("quinn", {"target": {"answers": json.dumps({"family": FAM, "answers": {"sha256:" + "0" * 64: "PASS"}})}}, "about no example"),
     ("quinn", {"target": {"answers": json.dumps({"family": FAM, "answers": {FIRST: "MAYBE"}})}}, "PASS, FAIL or UNSURE"),
