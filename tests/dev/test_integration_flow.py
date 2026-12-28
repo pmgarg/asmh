@@ -3991,6 +3991,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         turns = plane.workers()           # V-SDD-02: the plane's own workers, as every plane runs them; here only their wording differs
         workers["verification"] = sandbox_worker(lambda pid: said(turns["verification"](pid)))
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
+        if "dependencies" in turns:       # the owner's decisions on the named source archives: first in the round, as in the plane
+            workers = {"dependencies": lambda pid: [a["action"] for a in turns["dependencies"](pid)], **workers}
+        if "phase2" in turns:             # constraints, architecture, quality, trace of a tested merge tree, before the merge decision
+            workers["phase2"] = sandbox_worker(lambda pid: [" ".join(str(a[k]) for k in ("action", "item", "gate", "edge", "result", "reason") if a.get(k))
+                                                            for a in turns["phase2"](pid)])
         if merges:
             pv = p.pv = plane.product
 

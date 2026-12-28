@@ -17,7 +17,8 @@ import pytest
 from asmh.arch.adr_checks import check_layering, import_graph
 from asmh.core.api import ReadView, ValidationError, thaw
 from asmh.sched.integration.githost import init_bare
-from asmh.sched.phase2_gates import GateControl, outside, static_metrics, tree_counts
+from asmh.sched.phase2_gates import outside, static_metrics, tree_counts
+from asmh.verify.gate_checks import _of_runs
 from asmh.verify.api import obligation_route
 from asmh.verify.system import request_system_rerun, system_failure, system_jobs
 from tests.dev import test_integration_flow as IF
@@ -245,21 +246,21 @@ SCOPE = {"obligations": ["A", "B"], "bare": [], "criteria": {"c1", "c2"}}
     (SCOPE, [run(A=rows([10.0]), B=rows([10.0])), run("A2", "FAIL", A=rows([10.0]), B=rows([10.0]))], "ended FAIL"),
     (SCOPE, [run(A=rows([10.0]), B=rows([10.0])), run("A2", A=rows([10.0]))], "obligation B has no run")])
 def test_a_part_of_a_targets_obligations_is_no_measurement_and_names_what_is_missing(scope, runs, missing):
-    got = GateControl._of_runs(T, scope, runs)
+    got = _of_runs(T, scope, runs)
     assert "value" not in got and "by" not in got and missing in got["why"], got
     assert "'B'" not in got.get("ref", "") or runs[-1]["tests"].get("B")
 
 
 def test_every_run_of_the_tree_counts_and_the_worst_stands():
     slow, fast, part = run("A1", A=rows([900.0]), B=rows([1.0])), run("A2", A=rows([5.0]), B=rows([6.0])), run("A0", A=rows([9000.0]))
-    got = GateControl._of_runs(T, SCOPE, [part, slow, fast])
+    got = _of_runs(T, SCOPE, [part, slow, fast])
     assert got["value"] == 900.0 and "A1" in got["ref"] and "worst of 2 runs" in got["why"]
-    assert GateControl._of_runs(T, SCOPE, [fast])["value"] == 6.0
+    assert _of_runs(T, SCOPE, [fast])["value"] == 6.0
     pace = {"id": "T", "metric": "throughput", "operator": ">=", "unit": "requests/s"}
 
     def load(n):
         return rows([1.0], load={"answered": 100, "span_ms": n, "max_ms": 1.0})
-    got = GateControl._of_runs(pace, SCOPE, [run("A1", A=load(1000.0), B=load(1000.0)), run("A2", A=load(10.0), B=load(10.0))])
+    got = _of_runs(pace, SCOPE, [run("A1", A=load(1000.0), B=load(1000.0)), run("A2", A=load(10.0), B=load(10.0))])
     assert got["value"] == 100.0 and "A1" in got["ref"]
 
 
@@ -336,11 +337,11 @@ def test_what_a_tree_only_points_at_is_counted_nowhere(tmp_path):
     blob = g("hash-object", "-w", "--stdin", stdin="x\n")
     plain = g("mktree", stdin=f"100644 blob {blob}\ta.py\n")
     sub = g("mktree", "--missing", stdin=f"100644 blob {blob}\ta.py\n160000 commit {'1' * 40}\tlib\n")
-    assert outside(host, plain, {"a.py": "x\n"}) == [] and outside(host, sub, {}) == ["lib"]
+    assert outside(host.repo, plain, {"a.py": "x\n"}) == [] and outside(host.repo, sub, {}) == ["lib"]
     lfs = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
-    assert outside(host, plain, {"model.py": lfs}) == ["model.py"]
+    assert outside(host.repo, plain, {"model.py": lfs}) == ["model.py"]
     with pytest.raises(ValidationError):
-        outside(host, "0" * 40, {})
+        outside(host.repo, "0" * 40, {})
 
 
 # ------------------------------------------------------------------------------------------------ an architecture rule

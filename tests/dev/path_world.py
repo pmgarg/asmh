@@ -288,10 +288,10 @@ class PathWorld:
         return self.record
 
     def _workers(self, p: Any) -> dict[str, Any]:
-        """Beside the plane's workers: the rules measured on a merge tree, as every plane runs them, and the persons on GitHub."""
+        """Beside the plane's own workers, which the trial runs: the persons on GitHub."""
         if self.host is not None:
             self.host.compose(p)
-        return {"phase2": p.plane.workers()["phase2"], **({"github": self.host.persons} if self.host is not None else {})}
+        return {"github": self.host.persons} if self.host is not None else {}
 
     # ------------------------------------------------------------------------------------------------ the release path
     def releases(self) -> Any:

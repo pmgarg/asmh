@@ -45,9 +45,9 @@ from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBa
 
 __all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
-from asmh.policy.approvals import asker, compose_binds, merge_binds  # noqa: F401,E402
+from asmh.policy.approvals import asker, compose_binds, merge_binds, signed_approvals  # noqa: F401,E402
 
-__all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]
+__all__ += ["compose_binds", "merge_binds", "signed_approvals", "escalation_in_transaction"]
 from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
                                    EVAL_OPERATOR_KIND, EVAL_OPERATOR_REVIEW_RECORDS)
 

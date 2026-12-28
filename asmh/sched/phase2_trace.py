@@ -38,7 +38,8 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
 from asmh.core.api import AsmhError, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
-from asmh.repo.api import git_text, language_symbols
+from asmh.policy.api import signed_approvals
+from asmh.repo.api import git_text
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
@@ -46,10 +47,10 @@ from asmh.sched.phase2_gates import TRACE_SUITE
 from asmh.sched.phase2_repo import provenance_problem
 from asmh.sched.phase2_reviews import review, standing, standing_approval
 from asmh.sched.project import open_planning_task
-from asmh.sched.trace_nodes import interface_version
-from asmh.thread.api import (OBLIGATION_FOR, TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions,
-                             observed_obligations, run_principal, trace_builder, trace_req2)
-from asmh.verify.api import attempts_of, evidence_tests, expectation_digest, expectations
+from asmh.thread.api import (TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions, observed_obligations, run_principal, trace_builder,
+                             trace_req2)
+from asmh.verify.api import attempts_of, evidence_tests, tree_subject
+from asmh.verify.api import trace_facts as T
 
 # the design's requirement-to-interface mapping, confirmed by a person. A subject of its own: the evaluation operator decides
 # REVIEWs of subject "artifact" (CR-0012) and its grant is no semantic confirmation, so a request on the design record was
@@ -62,38 +63,8 @@ GAP, GAP_REASON = "trace_gap", "TRACE_GAP"
 # the task kind that gives a gap to its owning role: a design gap is designed, any other is planned as work of its role
 GAP_TASKS = {"DESIGN": "DESIGN", "IMPLEMENTATION": "PLANNING", "VERIFICATION_JOB": "PLANNING"}
 ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
-PRIORITY = ("STATE_MACHINE", "CONCURRENCY", "CROSS_COMPONENT_INVARIANT", "DATA_FLOW", "TIMING", "INTERACTION")
 DERIVER = trace_builder.DERIVER
-
-
-def behaviour_kinds(comp: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, list[dict]]]:
-    """({criterion: behaviour kind}, {criterion: [{id, kind}] obligations}) as the design states them: a criterion
-    realised by a STATE_MACHINE interface is STATE_MACHINE behaviour, whether or not an obligation states its transitions
-    (none: the validator's DESIGN gap); an obligation that states a state path, a time limit or an ordered message
-    sequence, a data flow or overlapping requests in executable form (asmh.verify.behaviour.expectations) makes its criteria
-    that kind. A criterion that both ends of a data flow of the design realise is carried by it: DATA_FLOW, or
-    CROSS_COMPONENT_INVARIANT when more than one flow carries it. A sequence in prose states nothing that can be checked, so it
-    makes no kind and no obligation of one. Any other criterion has none. That a criterion's TEXT asks for concurrency or a
-    time limit is decided before, by the route of its obligation (asmh.verify.capabilities: NEED_CONCURRENCY, NEED_TIMING),
-    which refuses an obligation that does not state it."""
-    machine = {c for i in comp.get("interfaces") or [] if i.get("kind") == "STATE_MACHINE" for c in i.get("realises") or []}
-    realises = {i["id"]: set(i.get("realises") or ()) for i in comp.get("interfaces") or [] if i.get("id")}
-    carried: dict[str, int] = {}
-    for f in comp.get("data_flows") or []:
-        for c in realises.get(f["producer"], set()) & realises.get(f["consumer"], set()) if f["producer"] != f["consumer"] else ():
-            carried[c] = carried.get(c, 0) + 1
-    kinds: dict[str, str] = {}
-    obls: dict[str, list[dict]] = {}
-    for o in comp.get("test_obligations") or []:
-        own = expectations(o.get("contract")) if o.get("tier") == 2 else {}
-        for c in o.get("criteria") or []:
-            obls.setdefault(c, []).extend([{"id": o["id"], "kind": k} for k in own] + [{"id": o["id"], "kind": "TEST"}])
-            mine = [k for k in PRIORITY if OBLIGATION_FOR[k] in own or k == kinds.get(c)]
-            if mine:
-                kinds[c] = mine[0]
-    kinds.update({c: "DATA_FLOW" if n == 1 else "CROSS_COMPONENT_INVARIANT" for c, n in carried.items()})
-    kinds.update({c: "STATE_MACHINE" for c in machine})
-    return kinds, obls
+behaviour_kinds = T.behaviour_kinds
 
 
 class Phase2TraceMaintainer(TraceMaintainer):
@@ -135,16 +106,13 @@ class TraceControl:
 
     @staticmethod
     def requirements(view: Any, pid: str) -> dict[str, dict]:
-        return {p.entity_id: {"version": str(p.data.get("version", 1)), "priority": p.data.get("priority") or "MANDATORY",
-                              "criteria": [c for c in p.data.get("criteria") or [] if isinstance(c, str)]}
-                for p in view.projections("requirement") if p.data.get("project_id") == pid and p.state == "APPROVED"
-                and not p.data.get("stale")}
+        return T.requirement_facts({p.entity_id: thaw(p.data) for p in view.projections("requirement") if p.data.get("project_id") == pid
+                                    and p.state == "APPROVED" and not p.data.get("stale")})
 
     def baseline_digest(self, view: Any, pid: str) -> str:
         """What a trace report is about, besides the tree: the approved requirements and the current design."""
         rec = current_design_record(view, pid)
-        return record_digest({"requirements": self.requirements(view, pid),
-                              "design": design_record_digest(rec.data) if rec is not None else None})
+        return T.trace_suite(self.requirements(view, pid), design_record_digest(rec.data) if rec is not None else None)
 
     def node_version(self, view: Any, pid: str, node_type: str, node_id: str) -> str | None:
         """CODE_SYMBOL nodes: the symbols the controller read from the latest integrated tree; TEST nodes: its own tests
@@ -180,7 +148,7 @@ class TraceControl:
     def _symbols(self, pid: str, base: Mapping[str, Any], files: Mapping[str, str], run: Mapping[str, Any]) -> list[dict]:
         if self._rows is None or self._rows[0] != base["tree"]:
             unread: dict[str, str] = {}
-            self._rows = (base["tree"], trace_builder.python_symbols(files, "", unread) + language_symbols(files), unread)
+            self._rows = (base["tree"], T.tree_symbols(files, unread), unread)
         rows = self._rows[1]
         version = {r["id"]: r["version"] for r in rows}
         tests = {t: version[t] for t in run["coverage"] if t in version}
@@ -249,17 +217,6 @@ class TraceControl:
                         for s in hit for i in r["realises"]]
         return out
 
-    def _coverage(self, run: Mapping[str, Any], symbols: list[dict]) -> dict[str, set[str]]:
-        """{test: symbols of the tree it executed}; a class is executed by a test that ran one of its methods."""
-        known = {s["id"]: s for s in symbols}
-        out: dict[str, set[str]] = {}
-        for t, ids in run["coverage"].items():
-            got = {i for i in ids if i in known}
-            got |= {c for i in got if (c := i.rpartition(".")[0]) in known and "attributes" in known[c]["signature"]}
-            if t in known and got:
-                out[t] = got
-        return out
-
     # ------------------------------------------------------------------------------------------- one round
     def _derive(self, pid: str, base: Mapping[str, Any], symbols: list[dict], view: Any, cur: Any, at: str
                 ) -> list[dict]:
@@ -311,7 +268,7 @@ class TraceControl:
             files = self.cp.phase2.files(host, base["tree"])
             run = self.run_of(pid, base, host)
             symbols = self._symbols(pid, base, files, run)
-            coverage = self._coverage(run, symbols)
+            coverage = T.executed_symbols(run["coverage"], symbols)
             with self.cp.store.read() as u:
                 view = ReadView(u)
                 links += self._derive(pid, base, symbols, view, self.cp._trace_versions(view, pid), at)
@@ -321,8 +278,7 @@ class TraceControl:
                 links += trace_builder.from_trailers(pid, msgs, cur, at=at)
             parent = next(iter(host.parents_of(base["commit"])), None)
             changed = self._git(host, "diff", "--name-only", "--no-renames", "-z", parent, base["commit"]) if parent else ""
-            regions = [{"path": p, "lines": "", "commit": base["verified_commit"],
-                        "symbols": [s["id"] for s in symbols if s["file"] == p]} for p in changed.split("\0") if p]
+            regions = T.changed_regions([p for p in changed.split("\0") if p], base["verified_commit"], symbols)
             links += self._tested(pid, base, links, symbols, regions, coverage, run, at)
         graph = m._graph(pid)
         with self.cp.store.read() as u:
@@ -335,28 +291,10 @@ class TraceControl:
 
     def _tested(self, pid: str, base: Mapping[str, Any], links: list, symbols: list, regions: list,
                 coverage: Mapping[str, set[str]], run: Mapping[str, Any], at: str) -> list[dict]:
-        """`tests` links: each own test to the symbols it executed that implement an interface or are in a changed file
-        (never a test to another test), and each protected test of the run to its obligation."""
-        version = {s["id"]: s["version"] for s in symbols}
-        wanted = {x["from"]["id"] for x in links if x["edge"] == "implements" and x["from"]["type"] == "CODE_SYMBOL"} | {
-            i for r in regions for i in r["symbols"]}
-        files = {t.partition("::")[0] for t in coverage}
-        rows = {t: sorted(i for i in ids if i in wanted and i.partition("::")[0] not in files) for t, ids in coverage.items()}
-        out, left = [], MAX_COVERAGE_LINKS
-        for t, ids in sorted(rows.items()):
-            out += trace_builder.from_coverage(pid, {t: ids[:left]}, version, {t: version[t]}, (), obligation_version="",
-                                               at=at, commit=base["verified_commit"])
-            left -= len(ids[:left])
         with self.cp.store.read() as u:
             cur = self.cp._trace_versions(ReadView(u), pid)
-            for ob, tests in sorted(run["tests"].items()):
-                if (ov := cur("TEST_OBLIGATION", ob)) is None:
-                    continue                                                # an obligation of an earlier design
-                for t in tests:
-                    out += trace_builder.from_coverage(pid, {}, {}, {t["handle"]: t["test_digest"]},
-                                                       [{"id": ob, "test_ref": t["handle"]}], obligation_version=ov, at=at,
-                                                       commit=base["verified_commit"])
-        return out
+            return T.executed_links(pid, links, symbols, regions, coverage, run["tests"], lambda ob: cur("TEST_OBLIGATION", ob), commit=base["verified_commit"],
+                                    at=at, most=MAX_COVERAGE_LINKS)
 
     def _validate(self, m: Any, graph: Any, pid: str, base: Mapping[str, Any] | None, base_links: list, symbols: list,
                   regions: list, coverage: Mapping[str, set[str]], at: str) -> list[dict[str, Any]]:
@@ -371,6 +309,9 @@ class TraceControl:
             # a person's review of the design itself, or of its mapping alone (asked below), at the design's current digest
             reviewed = "GRANTED" if rec is not None and "GRANTED" in {
                 standing(self.cp, view, pid, (t, rec.entity_id), "reviewer")[0] for t in ("artifact", MAPPING_SUBJECT)} else None
+            if self.cp.phase2.gates.gate_signer(pid) is not None and rec is not None and [design_record_digest(rec.data)] not in [
+                    k["packet"]["approval"]["binds"].get("artifact_digests") for k in self._mappings(view, pid)]:
+                reviewed = None                     # the verification controller's service counts a person's signature only
             reqs, facts = self.requirements(view, pid), self.baseline_digest(view, pid)
             seen = observed_obligations(view, pid)
         if comp is None:
@@ -397,33 +338,15 @@ class TraceControl:
                 continue
             if ob not in {o["id"] for o in obls.get(crit, [])}:          # e.g. a product validation journey (CR-0018)
                 obls.setdefault(crit, []).append({"id": ob, "kind": "TEST"})
-            rows.append((lk, ev, crit, ob, self._behaviour(pid, ev, contracts.get(ob)) if crit in kinds else "PASS"))
-        observations = []
-        for lk, ev, crit, ob, seen_as in rows:
-            for k in sorted({o["kind"] for o in obls[crit] if o["id"] == ob}):
-                verdict = "PASS"
-                if k != "TEST":
-                    # every obligation that states a behaviour of this criterion was itself observed, or none counts: a
-                    # design with two stated behaviours is not proved by one of them
-                    stating = {o["id"] for o in obls[crit] if o["kind"] != "TEST"}
-                    got = {o: {r[4] for r in rows if r[2] == crit and r[3] == o} for o in stating}
-                    verdict = "FAIL" if seen_as == "FAIL" else "PASS" if all("PASS" in v for v in got.values()) and \
-                        seen_as == "PASS" else None
-                if verdict is None:
-                    continue
-                observations.append({"obligation": ob, "kind": k, "verdict": verdict, "observed_by": VERIFIER["id"],
-                                     "artifact_versions": {f"EVIDENCE:{ev['id']}": lk["from"]["version"],
-                                                           f"CRITERION:{crit}": lk["to"]["version"]}, "release": None})
+            rows.append((lk, ob, self._behaviour(pid, ev, contracts.get(ob)) if crit in kinds else "PASS"))
         commit = base["verified_commit"] if base is not None else "0" * 40
         ref = {"artifact_id": rec.entity_id, "digest": record_digest(comp)}
         b = TraceBaseline(
             project_id=pid, source_commit=commit, requirement_set_digest=record_digest(reqs), compilation=ref,
             requirements=reqs, symbols={s["id"]: s for s in symbols}, changed_regions=regions,
-            interfaces={i["id"]: {"version": interface_version(i), "kind": i.get("kind"), "name": i.get("name"),
-                                  "signature": i.get("signature") or {}, "in_scope": bool(i.get("realises"))}
-                        for i in comp.get("interfaces") or []},
+            interfaces=T.interface_facts(comp),
             protected_paths=self.cp.phase2.protected_paths, behaviour_kinds=kinds, obligations=obls,
-            observations=observations, confirmations=confirmed, coverage=coverage)
+            observations=T.observations(rows, obls), confirmations=confirmed, coverage=coverage)
         versions = {(n["type"], n["id"]): str(n["version"]) for x in live for n in (x["from"], x["to"])}
         validator = TraceValidator(b, lambda t, i: versions.get((t, i)), phase=self.cp.deployed_phase)
         with self.cp.store.read() as u:
@@ -439,6 +362,8 @@ class TraceControl:
         if base is None or self.hosts.get(pid) is None:
             return actions                                    # no integrated tree read: there is no report to make
         actions += self._gaps(pid, base, rec, live, res["decisions"], kinds, mapping)
+        if (sign := self.cp.phase2.gates.gate_signer(pid)) is not None:
+            return actions + self._ask_service(pid, base, rec, rid, prior, facts, [store.envelope(lk["from"]["id"]) for lk, _ob, _seen in rows], symbols, sign)
         body = {k: v for k, v in res["report"].items() if k not in ("version", "created_at")}
         if prior is None or prior.data.get("body_digest") != record_digest(body) or prior.data.get("facts") != facts:
             data = {"project_id": pid, "commit": base["commit"], "tree": base["tree"], "facts": facts,
@@ -458,20 +383,8 @@ class TraceControl:
         (``evidence_tests``: hash-chained, written only by the verification controller, tied to this evidence, candidate
         and environment); an observation judged against another contract, a row without one, or any problem of that chain
         is UNKNOWN. Every stated check must have PASSED."""
-        want = expectation_digest(contract)
         got = evidence_tests(self.cp.engine, pid, record)
-        if want is None or got["problems"]:
-            return "UNKNOWN"
-        need, verdicts = set(expectations(contract)), []
-        for t in got["tests"]:
-            b = t.get("behaviour") or {}
-            checks = b.get("checks") or {}
-            if b.get("expectation") != want or set(checks) != need or not b.get("observed"):
-                verdicts.append("UNKNOWN")
-                continue
-            vs = {c.get("verdict") for c in checks.values()}
-            verdicts.append("FAIL" if "FAIL" in vs else "PASS" if vs == {"PASS"} else "UNKNOWN")
-        return "FAIL" if "FAIL" in verdicts else "PASS" if "PASS" in verdicts else "UNKNOWN"
+        return "UNKNOWN" if got["problems"] else T.stated_behaviour(contract, got["tests"])
 
     def _gaps(self, pid: str, base: Mapping[str, Any], rec: Any, live: list, decisions: list, kinds: Mapping[str, str],
               mapping: Mapping[str, str] | None = None) -> list[dict]:
@@ -566,28 +479,63 @@ class TraceControl:
         interrupted got none at all before, and its gate waited for good (DEC28-13)."""
         rep, commit, gates = res["report"], base["verified_commit"], self.cp.phase2.gates
         suite = {"suite_id": TRACE_SUITE, "digest": data["facts"]}
-        why = trace_req2(rep, candidate_commit=commit)
-        text = "; ".join(why) or f"trace {rep['verdict']}: {rep['counts']}"
         common = dict(commit=commit, tree=base["tree"], suite=suite)
         ref = {"trace_report": {"artifact_id": rid, "digest": data["digest"]}}
-        # ARC-2: every interface in scope has a validated implementation, and no implementation contradicts its signature
-        scope = [i["id"] for i in comp.get("interfaces") or [] if i.get("realises")]
-        by_symbol = {x["to"]["id"] for x in res["decisions_links"] if x["edge"] == "implements" and
-                     x["from"]["type"] == "CODE_SYMBOL" and x["status"] == "VALIDATED"}
-        # a builder's rejected statement decides nothing where a validated symbol implements the interface (it stays in the
-        # report's invalid edges); any other rejected implementation, and a statement with nothing better, contradicts it
-        clash = sorted({x["to"]["id"] for x in res["decisions_links"] if x["edge"] == "implements" and x["status"] == "REJECTED"
-                        and not (x["origin"] == "AGENT_PROPOSED" and x["to"]["id"] in by_symbol)})
-        lacking = sorted(set(scope) - by_symbol)
-        outcome = "FAIL" if clash or rep["unimplemented_interfaces"] else "PASS" if scope and not lacking else "UNVERIFIABLE"
-        said = {"TRACE": dict(scope="TRACE_VALIDATION", outcome="FAIL" if why else "PASS", details=text),
-                "REQ-2": dict(scope="GATE_ITEM", gate_item={"gate": "REQUIREMENTS", "item": "REQ-2"}, outcome="FAIL" if why else "PASS", details=text),
-                "ARC-2": dict(scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": "ARC-2"}, outcome=outcome,
-                              details=f"interfaces {scope}: contradicted {clash}, not implemented {rep['unimplemented_interfaces']}, "
-                                      f"no symbol with a comparable signature {lacking}")}
+        said = T.trace_items(rep, comp, res["decisions_links"], commit)
         out = [{"action": "GATE_EVIDENCE", "edge": f"{item} {x['outcome']}"} for item, x in said.items()
                if gates.recorded(pid, **x, **common) is None and gates.publish(pid, **x, **common, extra=ref if item == "TRACE" else None)]
         return out and out + [{**a, "edge": f"{a['gate']} {a['result']}"} for a in gates.evaluate(pid, str(base["merge_request"]))]
+
+    def _ask_service(self, pid: str, base: Mapping[str, Any], rec: Any, rid: str, prior: Any, facts: str, evidence: list[dict], symbols: list[dict],
+                     sign: Any) -> list[dict]:
+        """The report of the verification controller's service (asmh/verify/controller_gates.py), and its evidence for REQ-2 and ARC-2. It is asked again
+        when something it was shown changed, or when a part of its evidence does not count any more."""
+        gates, commit = self.cp.phase2.gates, base["verified_commit"]
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("record:merge_request", str(base["merge_request"])).data["task"]
+            mapping = self._mappings(view, pid)
+            stated = self._stated(view, pid, base, task, symbols)
+        evidence = [e for _, e in sorted({record_digest(e): e for e in evidence}.items())]
+        about = {"integrated": base["commit"], "design": thaw(rec.data), "mapping": mapping, "evidence": evidence, "stated": stated}
+        asked = record_digest({"task": task, **about, "evidence": [record_digest(e) for e in evidence]})
+        if prior is not None and prior.data.get("asked") == asked and self._unsigned(pid, prior.data, facts) is None:
+            return []
+        version = (prior.version if prior else 0) + 1
+        got = gates.ask_service(pid, sign, "TRACE", commit=commit, tree=base["tree"], other=base["commit"], task=task,
+                                about={**about, "report": {"artifact_id": rid, "version": version, "design": rec.entity_id}})
+        if got is None:
+            return [{"action": "TRACE_NOT_SIGNED", "commit": commit, "reason": gates.refused[pid, base["tree"], "TRACE"]}]
+        report = got["value"]["report"]
+        self.cp.engine.put_record(REPORT, rid, {
+            "project_id": pid, "commit": base["commit"], "tree": base["tree"], "facts": facts, "report": report, "digest": record_digest(report),
+            "body_digest": record_digest({k: v for k, v in report.items() if k not in ("version", "created_at")}), "feedback": got["value"]["feedback"],
+            "asked": asked, "evidence": got["evidence"]}, project_id=pid, actor=VERIFIER, idempotency_key=f"trace-report:{rid}:{version}",
+            expected_version=version - 1)
+        return [{"action": "TRACE_REPORT", "edge": report["verdict"], "commit": commit},
+                *({"action": "GATE_EVIDENCE", "edge": f"{item} {outcome}"} for item, outcome in got["outcomes"].items()),
+                *({**a, "edge": f"{a['gate']} {a['result']}"} for a in gates.evaluate(pid, str(base["merge_request"])))]
+
+    @staticmethod
+    def _mappings(view: Any, pid: str) -> list[dict]:
+        """{packet, signed} of every signed yes to a design or its mapping."""
+        return [{"packet": k["packet"], "signed": k["signed"]} for k in signed_approvals(view, pid) if k["signed"]["body"]["verdict"] == "APPROVE"
+                and k["packet"]["approval"]["subject"]["type"] in ("artifact", MAPPING_SUBJECT)]
+
+    def _unsigned(self, pid: str, data: Mapping[str, Any], facts: str) -> str | None:
+        """Why the stored report has no signed evidence of the verification controller's service that counts now; None: it has, or this plane signs."""
+        gates = self.cp.phase2.gates
+        if gates.gate_signer(pid) is None:
+            return None
+        ports, ids = gates.composed[pid], list(data.get("evidence") or ())
+        pub, env = ports["publisher"], ports["environment"].current_digest()
+        rows = [pub.store.get(i) for i in ids if pub.holds(i)]
+        if len(rows) == 3 and all(r["environment_digest"] == env and r["test_suite"]["digest"] == facts and r["subject"] == tree_subject(
+                r["subject"]["source_commit"], data["tree"], r["subject"].get("gate_item")) for r in rows) and [
+                r["trace_report"]["digest"] for r in rows if r["scope"] == "TRACE_VALIDATION"] == [data["digest"]]:
+            return None
+        why = gates.refused.get((pid, data["tree"], "TRACE"))
+        return "the verification controller's service signed no trace validation report of the integrated tree that counts now" + (f": {why}" if why else "")
 
     # ------------------------------------------------------------------------------------------- P10
     def _validated_report(self, view: Any, pid: str, base: Mapping[str, Any] | None) -> tuple[dict | None, str | None]:
@@ -596,13 +544,16 @@ class TraceControl:
             return None, "no integrated, verified product tree: its trace cannot be validated"
         p = view.projection(f"record:{REPORT}", derived("art", REPORT, pid, base["commit"]))
         if p is None:
-            return None, f"no trace validation report of the integrated commit {base['commit']}"
+            why = self.cp.phase2.gates.refused.get((pid, base["tree"], "TRACE"))
+            return None, f"no trace validation report of the integrated commit {base['commit']}" + (f": {why}" if why else "")
         d = thaw(p.data)
         if (d.get("project_id"), d.get("commit"), d.get("tree")) != (pid, base["commit"], base["tree"]) \
                 or d.get("digest") != record_digest(d.get("report")):
             return None, "the stored trace validation report is not intact"
         if d.get("facts") != self.baseline_digest(view, pid):
             return None, "the trace validation report is for older requirements or an older design"
+        if (why := self._unsigned(pid, d, d["facts"])) is not None:
+            return None, why
         return d, None
 
     def latest_report(self, project_id: str) -> dict[str, Any]:

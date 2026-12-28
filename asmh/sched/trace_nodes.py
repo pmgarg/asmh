@@ -19,20 +19,15 @@ A version from a definition digest means any edit of the interface or obligation
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import record_digest, thaw
+from asmh.verify.api import trace_facts
 
 BASELINE = "record:verified_baseline"
 ADR = "record:architecture_decision"
-
-
-def interface_version(interface: Mapping[str, Any]) -> str:
-    """Digest of what an interface IS: every field but how the compiler came by it. The same interface submitted again is
-    REUSED where it was NEW; a digest over that decision made every link to it stale, and a person was asked to confirm an
-    unchanged mapping again at each redesign."""
-    return record_digest({**interface, **({"reuse": {"decision": "NEW"}} if "reuse" in interface else {})})
+interface_version = trace_facts.interface_version
 
 
 def trace_node_versions(view: Any, project_id: str, *,

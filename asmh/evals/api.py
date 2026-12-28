@@ -19,10 +19,11 @@ from asmh.evals.replay_gate import ReplayGateError, require_paid_composition
 from asmh.evals.requirement_review import RequirementReviewChannel, SignedRequirementReview, owner_steps
 from asmh.evals.data_admission_channel import DataAdmissionChannel
 from asmh.evals.source_review import verify_decision as verify_source_review
+from asmh.evals.approval_review import verify_decision as verify_approval_review
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 
-__all__ = ["verify_source_review", "design_checks", "open_test_questions", "signed_scope", "store_rule_checks", "protocol_review_problems", "review_problems", "DataAdmissionChannel", "ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
+__all__ = ["verify_approval_review", "verify_source_review", "design_checks", "open_test_questions", "signed_scope", "store_rule_checks", "protocol_review_problems", "review_problems", "DataAdmissionChannel", "ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
            "total_tasks", "FR_EV_10", "Capability", "CapabilityRegistry", "EvidenceRecord", "EvidenceResolver",
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",

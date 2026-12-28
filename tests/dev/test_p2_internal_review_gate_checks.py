@@ -12,7 +12,8 @@ from asmh.arch.adr_checks import Check, architecture_items, compile_checks, inli
 from asmh.arch.quality import finite, target_problems
 from asmh.core.api import ReadView, ValidationError
 from asmh.sched import design_stage as DS
-from asmh.sched.phase2_gates import ARCH_SUITE, GateControl
+from asmh.sched.phase2_gates import ARCH_SUITE
+from asmh.verify.gate_checks import check_result
 from asmh.verify.api import ExecutorUnavailable
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
@@ -72,13 +73,13 @@ def test_what_a_check_raises_is_its_unverifiable_and_trouble_of_the_machine_is_n
         def runner(*_a):
             raise e
         return runner
-    got = GateControl._result(_check(), files={}, runner=raising(TypeError("unhashable type: 'list'")))
+    got = check_result(_check(), files={}, runner=raising(TypeError("unhashable type: 'list'")))
     assert got["verdict"] == "UNVERIFIABLE" and "TypeError: unhashable" in got["evidence"][0]
     assert architecture_items([got])["ARC-1"]["verdict"] == "FAIL"                       # recorded, and never a pass
     for e in (ExecutorUnavailable("no image"), OSError("disk full"), subprocess.TimeoutExpired("docker", 1)):
         with pytest.raises(type(e)):                                                     # the same rule can hold a minute later
-            GateControl._result(_check(), files={}, runner=raising(e))
-    fine = GateControl._result(_check(), files={}, runner=lambda *_a: {"exit_code": 0})
+            check_result(_check(), files={}, runner=raising(e))
+    fine = check_result(_check(), files={}, runner=lambda *_a: {"exit_code": 0})
     assert fine == run_check(_check(), files={}, runner=lambda *_a: {"exit_code": 0}) and fine["verdict"] == "PASS"
 
 

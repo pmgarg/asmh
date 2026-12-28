@@ -194,6 +194,8 @@ NOT_DECISIONS = {
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
                                   "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
+    "verify.trace_facts:stated_behaviour": "what one run showed of one contract, a fact of a trace link; the item is decided by verify.trace_facts:trace_items "
+                                           "and signed by verify.controller_gates",
     "verify.behaviour:_transitions": "per-kind evaluator reached only through verify.behaviour:judge (registered)",
     "verify.behaviour:_messages": "as above",
     "verify.behaviour:_flows": "as above",
@@ -209,6 +211,8 @@ NOT_DECISIONS = {
     "verify.testhost_tests:_fast_enough": "as above: a performance check never makes a test non-vacuous",
     "verify.native_verify:NativeSession._performance": "a level 3 mutant is not timed; verify.testhost_tests:judge decides (registered)",
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
+    "verify.test_jobs:ProtectedTestJobs._uncovered": "names the further tests to order for an obligation that has its first one; the "
+                                                     "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.env_currency:EnvironmentChange._finish": "completes a re-pin the owner's GRANTED escalation already decided (SW3-10); recover_environment checks it",

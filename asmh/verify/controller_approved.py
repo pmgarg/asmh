@@ -26,6 +26,7 @@ from asmh.verify.capabilities import criterion_text_entry
 from asmh.verify.controller_contexts import remember
 from asmh.verify.obligations import BUILDER_KINDS, cli_only_criteria, cli_only_obligation, expected_obligations, expected_of
 from asmh.verify.protected_store import CONTROLLER
+from asmh.verify.quality_route import measures
 
 APPROVED, WITHDRAWN, DESIGN, RETIRED = "APPROVED", "WITHDRAWN", "DESIGN", "RETIRED"
 SYSTEM = "SYSTEM"
@@ -53,8 +54,9 @@ class Approved:
 
     @property
     def texts(self) -> dict[str, dict[str, Any]]:
-        """As asmh.verify.product_loop.criteria_texts gives them."""
-        return {c["id"]: criterion_text_entry(c, r, d["version"], d) for r, d in self.requirements.items() for c in d.get("acceptance_criteria") or ()}
+        """As asmh.verify.product_loop.criteria_texts gives them. A target that this service measures itself on the merge tree
+        (asmh/verify/controller_gates.py QUALITY) says so: without it no test of its criterion could be accepted."""
+        return {c["id"]: criterion_text_entry(c, r, d["version"], d, measures(d)) for r, d in self.requirements.items() for c in d.get("acceptance_criteria") or ()}
 
     @property
     def criteria(self) -> list[str]:
@@ -341,6 +343,7 @@ def served_all(what: Approved) -> set[str]:
 
 def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapping[str, Mapping[str, Mapping]], in_force: Sequence[str]) -> list[str]:
     """Why no PASS of this run is signed: each mandatory obligation, each of its criteria and each test that no owner took away must be in it.
+    Another obligation's test of the same criterion shows nothing about this one (DEC28B-01).
     `ran`: obligation -> {test: criterion} that ran; `parts`: the store's own suite_parts; `in_force`: the approved criteria."""
     out = []
     for o, criteria in sorted(what.obligations.items()):
@@ -348,7 +351,7 @@ def omissions(what: Mandatory, ran: Mapping[str, Mapping[str, str]], parts: Mapp
         if not have:
             out.append(f"obligation {o} was left out")
         else:
-            out += [f"no test of obligation {o} ran for criterion {c}" for c in criteria if c not in {x for r in ran.values() for x in r.values()}]
+            out += [f"no test of obligation {o} ran for criterion {c}" for c in criteria if c not in have]
     asked = {c for cs in what.obligations.values() for c in cs}
     for o, tests in sorted(parts.items()):
         for h, t in sorted(tests.items()):

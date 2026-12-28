@@ -17,7 +17,7 @@ from typing import Any, Callable, ContextManager, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, ValidationError, record_digest, thaw
 from asmh.policy.api import PROTECTED_TEST
 
-NEEDS = frozenset({"admit", "analyse_test", "verify", "publish", "publish_journey", "check_context", "approver_words", "approvals"})
+NEEDS = frozenset({"admit", "analyse_test", "verify", "publish", "publish_journey", "constraint_evidence", "gate_evidence", "check_context", "approver_words", "approvals"})
 log = logging.getLogger("asmh.verify.approved_records")
 
 

@@ -9,6 +9,8 @@ GateService evaluates them with the merge request as the subject.
 * ADRs: accepted ones only (an acceptance record of exactly the ADR's current content). A check's `ref` is either the
   rule itself (`json:{...}`: it was accepted with the ADR) or the name of a rule spec recorded by the owner or a
   reviewer (`register_rule_spec`). A check without a usable spec is a suite gap, which fails ARC-1.
+* With the verification controller's service nothing on this plane is evaluated or signed: the service does both itself, from what it holds
+  (asmh/verify/controller_gates.py), and a request whose items it did not sign waits (:meth:`GateControl.unmet`).
 * Commands run in the verifier's isolated executor on the exported tree; only the exit code and the duration the
   controller measured are used, never a number the candidate printed.
 * Quality targets (S2.2.3): the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). The checks of phase 2
@@ -27,128 +29,38 @@ GateService evaluates them with the merge request as the subject.
 """
 from __future__ import annotations
 
-import ast
-import subprocess
-import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from asmh.arch.api import (compile_adr_checks, adr_check_items, current_design_record, import_graph, inline_rule, quality_gate, rule_spec_problems,
-                           run_adr_check, adr_suite_problems, set_before_coding, unread_imports, unread_source)
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
+from asmh.arch.api import current_design_record, quality_gate, rule_spec_problems, set_before_coding
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.repo.api import UNKNOWN_LANGUAGE, source_language
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, adr_refusal, compilation_of, content_digest
 from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived, outside, tree_entries
-from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, ExecutorUnavailable, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
-                             obligation_route, of_run, of_tree)
+from asmh.verify.api import MEASURED, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures, tree_subject
+from asmh.verify.api import gate_checks as G
 
+ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = G.ARCH_SUITE, G.QUALITY_SUITE, G.TRACE_SUITE
+NOTHING_MEASURES, static_metrics, tree_counts, tree_digest = G.NOTHING_MEASURES, G.static_metrics, G.tree_counts, G.tree_digest
 RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
-STATEMENT = "gate_statement"                                # what this plane found where the verification controller's service alone signs: unsigned
-ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
+STATEMENT = "gate_statement"                                # constraints undecided on this plane, where the verification controller's service alone signs: unsigned
 MERGE_REQUEST = "merge_request"                             # the gates' subject, and what a waiver of one of their items is for
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
-COMMAND_TIMEOUT_S = 600
+ITEMS = {"ARC-1": "ARCHITECTURE", "ARC-3": "ARCHITECTURE", "QLT-1": "QUALITY"}      # what is evaluated of a merge tree -> its gate
 WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that measured replaces one that could not
-NOTHING_MEASURES = ("nothing in phase 2 measures this metric (measured are, over the tests of its criteria, a bound on the response time or "
-                    "memory from above and on the throughput from below, and per tree: " + ", ".join((*MEASURED, *SIZES)) + ")")
 
 
-def tree_digest(tree: str) -> str:
-    return record_digest({"git_tree": tree})
-
-
-def tree_counts(files: Mapping[str, str]) -> tuple[dict[str, int], dict[str, str]]:
-    """({metric: count}, {metric: why it is not counted}) of a tree's source. Modules' lines are counted in every known source language;
-    functions, imports and syntax are read in Python only, so with source of another language those metrics have no value here (the ones
-    that name Python have). A file that may be source and is not known to be blocks every count: what it holds is in none of them. The
-    language comes from the file's name, then its content (asmh.repo.sources), both the candidate's: what is not trusted to be data stops the
-    count, but code kept under a data file's name (.txt, .json) without a "#!" line is taken for data, as the repository index takes it."""
-    other = unread_source(files)
-    if unknown := [p for p, lang in other.items() if lang == UNKNOWN_LANGUAGE]:
-        return {}, dict.fromkeys(MEASURED, f"{len(unknown)} files of the tree are of no known kind and may hold source (a name that "
-                                       f"says what each holds, or its removal, settles it): {unknown[:10]}")
-    graph, bad = import_graph(files)
-    python = {p: t for p, t in files.items() if p not in other and source_language(p, t) == "python"}
-    source = [len(t.splitlines()) for t in (*python.values(), *(files[p] for p in other))]
-    if not source:
-        return {}, dict.fromkeys(MEASURED, "the tree has no source file")
-    out = {"max module lines": max(source)}
-    why = dict.fromkeys(("python modules", "python lines", "max python function lines", "python import cycles"), "the tree has no Python file")
-    if python:
-        out |= {"python modules": len(python), "python lines": sum(len(t.splitlines()) for t in python.values())}
-        why = dict.fromkeys(("max python function lines", "python import cycles"), f"Python files that do not parse: {bad[:10]}")
-        if not bad:
-            out |= {"python import cycles": _cycles(graph), "max python function lines": max((
-                n.end_lineno - n.lineno + 1 for t in python.values() for n in ast.walk(ast.parse(t))
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), default=0)}
-    if python and not bad and (hidden := unread_imports(files)):
-        out.pop("python import cycles")
-        why["python import cycles"] = f"imports whose target the text does not name: {[f'{p} {h[0]}' for p, h in hidden.items()][:10]}"
-    if other:
-        partly = f"it is read in Python only and the tree has source it does not read: {[f'{p} ({lang})' for p, lang in other.items()][:10]}"
-        return out, {**why, **dict.fromkeys(("max function lines", "import cycles", "unparsable files"), partly)}
-    out["unparsable files"] = len(bad)
-    if not bad:
-        out["max function lines"] = out["max python function lines"]
-        out |= {"import cycles": out["python import cycles"]} if "python import cycles" in out else {}
-    return out, why | {k: why[f"python {k}" if k == "import cycles" else "max python function lines"] for k in ("import cycles", "max function lines") if k not in out}
-
-
-def static_metrics(files: Mapping[str, str]) -> dict[str, int]:
-    """What the controller measures itself from the tree (:func:`tree_counts`); a metric without a value is not in it."""
-    return tree_counts(files)[0]
-
-
-def tree_sizes(host: Any, tree: str) -> dict[str, int]:
-    """Count and bytes of the files of a tree, from Git's own object sizes (every file, whatever its language)."""
-    sizes = [int(r[3]) for r in tree_entries(host, tree) if r[1] == "blob"]
-    return {"files": len(sizes), "source size": sum(sizes), "largest file size": max(sizes)} if sizes else {}
-
-
-def _cycles(graph: Mapping[str, set[str]]) -> int:
-    """Number of strongly connected groups of two or more modules (Tarjan, iterative)."""
-    edges = {m: [d for d in deps if d in graph and d != m] for m, deps in graph.items()}
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    stack: list[str] = []
-    on: set[str] = set()
-    found = 0
-    for root in sorted(graph):
-        if root in index:
-            continue
-        work = [(root, iter(edges[root]))]
-        index[root] = low[root] = len(index)
-        stack.append(root)
-        on.add(root)
-        while work:
-            m, it = work[-1]
-            nxt = next(it, None)
-            if nxt is None:
-                work.pop()
-                if work:
-                    low[work[-1][0]] = min(low[work[-1][0]], low[m])
-                if low[m] == index[m]:
-                    group = []
-                    while not group or group[-1] != m:
-                        group.append(stack.pop())
-                        on.discard(group[-1])
-                    found += len(group) > 1
-            elif nxt not in index:
-                index[nxt] = low[nxt] = len(index)
-                stack.append(nxt)
-                on.add(nxt)
-                work.append((nxt, iter(edges[nxt])))
-            elif nxt in on:
-                low[m] = min(low[m], index[nxt])
-    return found
+def _nobody_signs(**_what: Any) -> None:
+    raise PolicyDenied("no verification controller's service is composed that could evaluate and sign it")
 
 
 class GateControl:
     def __init__(self, cp: Any):
         self.cp = cp
+        self.refused: dict[tuple[str, str, str], str] = {}         # (project, tree, gate) -> why the service did not sign when it was last asked
         self.composed: dict[str, dict[str, Any]] = {}              # project -> {host, executor, publisher, environment}
         self._mine: set[str] = set()
 
@@ -175,30 +87,36 @@ class GateControl:
 
     def rules(self, view: Any, project_id: str) -> tuple[list[dict], dict[str, dict], list[str]]:
         """(accepted ADRs, {ref: spec}, problems) in force for the project."""
-        adrs, specs, problems = [], {}, []
+        adrs = []
         for p in view.projections(f"record:{ADR}"):
-            if p.data.get("project_id") != project_id:
-                continue
-            acc = view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(p.entity_id))
-            if acc is None or acc.data.get("adr_digest") != content_digest(p.data) or adr_refusal(view, p) is not None:
-                continue
-            a = {**thaw(p.data), "id": p.entity_id, "status": "ACCEPTED"}
-            a.setdefault("version", p.version)
-            adrs.append(a)
-            for c in a.get("checks") or []:
-                ref = str(c.get("ref"))
-                if ref.startswith("json:"):
-                    spec, why = inline_rule(ref)
-                    if spec is None:
-                        problems.append(f"{a['id']}: the inline rule is not usable JSON ({why})")
-                    else:
-                        specs[ref] = spec
-                    continue
-                r = view.projection(f"record:{RULE_SPEC}", derived("art", RULE_SPEC, project_id, ref))
-                if r is not None and r.data.get("project_id") == project_id and r.data.get("ref") == ref \
-                        and r.data.get("kind") == c.get("kind"):
-                    specs[ref] = thaw(r.data)["spec"]
-        return sorted(adrs, key=lambda a: a["id"]), specs, problems
+            if p.data.get("project_id") == project_id and self._accepted(view, p) and adr_refusal(view, p) is None:
+                a = {**thaw(p.data), "id": p.entity_id, "status": "ACCEPTED"}
+                a.setdefault("version", p.version)
+                adrs.append(a)
+        adrs.sort(key=lambda a: a["id"])
+        return adrs, *G.rule_specs(adrs, lambda ref, kind: (r["spec"] if (r := self._named(view, project_id, ref)) is not None and r["kind"] == kind else None))
+
+    @staticmethod
+    def _accepted(view: Any, adr: Any) -> bool:
+        acc = view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(adr.entity_id))
+        return acc is not None and acc.data.get("adr_digest") == content_digest(adr.data)
+
+    @staticmethod
+    def _named(view: Any, project_id: str, ref: str) -> dict[str, Any] | None:
+        """The rule that a person recorded under this name."""
+        r = view.projection(f"record:{RULE_SPEC}", derived("art", RULE_SPEC, project_id, ref))
+        return thaw(r.data) if r is not None and (r.data.get("project_id"), r.data.get("ref")) == (project_id, ref) else None
+
+    def shown_rules(self, view: Any, project_id: str) -> dict[str, Any]:
+        """What the verification controller's service is told of the decisions (asmh/verify/controller_gates.py): those in force, the rules that they
+        name, and every decision that was accepted and is none any more, with the reason."""
+        adrs = self.rules(view, project_id)[0]
+        names = {str(c.get("ref")) for a in adrs for c in a.get("checks") or [] if not str(c.get("ref")).startswith("json:")}
+        ended = {p.entity_id: f"refused: {no['why']}" if (no := adr_refusal(view, p)) is not None else "its text changed after it was accepted"
+                 for p in view.projections(f"record:{ADR}") if p.data.get("project_id") == project_id and p.entity_id not in {a["id"] for a in adrs}
+                 and view.projection(f"record:{ADR_ACCEPTANCE}", acceptance_id(p.entity_id)) is not None}
+        return {"decisions": adrs, "ended": ended,
+                "rules": {n: {"kind": r["kind"], "spec": r["spec"]} for n in sorted(names) if (r := self._named(view, project_id, n)) is not None}}
 
     def targets(self, view: Any, project_id: str) -> list[dict[str, Any]]:
         from asmh.verify.api import test_plan
@@ -212,12 +130,9 @@ class GateControl:
 
     def suites(self, view: Any, project_id: str) -> dict[str, str]:
         adrs, specs, _ = self.rules(view, project_id)
-        return {ARCH_SUITE: record_digest({"adrs": [[a["id"], a["version"], a.get("checks") or []] for a in adrs],
-                                           "specs": specs}),
-                QUALITY_SUITE: record_digest({"targets": (ts := self.targets(view, project_id)), "obligations": [
-                    [o["id"], o.get("tier"), sorted(o.get("criteria") or ()), sorted(o.get("interfaces") or ())]
-                    for o in self._design(view, project_id).get("test_obligations") or ()
-                    if set(o.get("criteria") or ()) & set().union(*(self._criteria(view, t["id"]) for t in ts))] if ts else []}),
+        targets = self.targets(view, project_id)
+        return {ARCH_SUITE: G.architecture_suite(adrs, specs),
+                QUALITY_SUITE: G.quality_suite(targets, self._design(view, project_id), {t["id"]: self._criteria(view, t["id"]) for t in targets}),
                 TRACE_SUITE: self.cp.phase2.trace.baseline_digest(view, project_id)}
 
     # ------------------------------------------------------------------------------------------- evidence
@@ -225,8 +140,8 @@ class GateControl:
                 details: str, gate_item: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None
                 ) -> str | None:
         """Sign and store one controller record; the same facts already held (and not revoked) are not signed again. With the verification
-        controller's service nothing on this plane signs, and the service signs what it ran itself only: the finding is kept as this plane's own
-        unsigned statement, so that it is made once. It is no gate evidence, and None is returned."""
+        controller's service nothing on this plane signs: what the service cannot decide (constraints that are undecided) is kept as this plane's
+        own unsigned statement, so that it is made once. It is no gate evidence, and None is returned."""
         ports = self.composed.get(project_id) or {}
         pub = ports.get("publisher")
         if pub is None or not (env := ports["environment"].current_digest()):
@@ -234,49 +149,84 @@ class GateControl:
         if (held := self.recorded(project_id, scope=scope, commit=commit, tree=tree, outcome=outcome, suite=suite, details=details,
                                   gate_item=gate_item)) is not None:
             return held
-        subject, logs = self._subject(commit, tree, gate_item), bytes_digest(details.encode())
+        logs = bytes_digest(details.encode())
         if not self.signs(project_id):
-            body = {"scope": scope, "subject": subject, "result": {"outcome": outcome, "logs_digest": logs}, "test_suite": dict(suite),
+            body = {"scope": scope, "subject": tree_subject(commit, tree, gate_item), "result": {"outcome": outcome, "logs_digest": logs}, "test_suite": dict(suite),
                     "environment_digest": env, "policy_bundle": dict(pub.bundle_in_force()), "signed": False}
             rid = derived("art", STATEMENT, project_id, record_digest(body))
             self.cp.engine.put_record(STATEMENT, rid, {"id": rid, "project_id": project_id, **body, "details": details[:2000]}, project_id=project_id,
                                       actor=VERIFIER, idempotency_key=f"gate-statement:{rid}", expected_version=0)
             return None
-        rec = {"id": new_id("evd"), "version": 1, "project_id": project_id, "data_class": "EVIDENCE_AUDIT",
-               "created_at": pub.clock(), "created_by": dict(VERIFIER), "scope": scope, "subject": subject,
-               "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
-               "environment_digest": env, "policy_bundle": pub.bundle_in_force(),
-               "verifier": {"kind": "service", "identity": VERIFIER["id"], "version": pub.verifier_version},
-               "execution_profile": "static", "level": 1,
-               "result": {"outcome": outcome, "details": details[:2000], "logs_digest": logs, "gaps": []},
-               "observation": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"}, **dict(extra or {})}
-        return pub.store.append_evidence(pub.producer.produce(rec))
-
-    @staticmethod
-    def _subject(commit: str, tree: str, gate_item: Mapping[str, str] | None) -> dict[str, Any]:
-        return {"source_commit": commit, "artifact_digests": [tree_digest(tree)], **({"gate_item": dict(gate_item)} if gate_item else {})}
+        return pub.store.append_evidence(pub.producer.produce(pub.tree_record(
+            scope=scope, commit=commit, tree=tree, outcome=outcome, suite=suite, environment_digest=env, details=details, logs_digest=logs, gate_item=gate_item,
+            extra=extra)))
 
     def signs(self, project_id: str) -> bool:
         """Whether this plane has a signer of evidence of its own; not with the verification controller's service."""
         return getattr((self.composed.get(project_id) or {}).get("publisher"), "producer", None) is not None
 
+    def constraint_signer(self, project_id: str) -> Callable[..., Any] | None:
+        """What has the verification controller's service evaluate a merge tree's constraints and sign (asmh/verify/controller_constraints.py), and
+        stores its evidence here; None: this plane signs itself, or no such service is composed."""
+        ports = self.composed.get(project_id) or {}
+        ask = None if self.signs(project_id) else getattr(ports.get("publisher"), "publish_constraints", None)
+        if ask is None:
+            return None
+        env = ports["environment"]
+        return lambda **what: ask(environment_digest=env.current_digest(), native=env.executor.native_of(), **what)
+
+    def gate_signer(self, project_id: str) -> Callable[..., Any] | None:
+        """What has the verification controller's service evaluate the items of a gate and sign them (asmh/verify/controller_gates.py), and stores its
+        evidence here: (gate, commit, tree, other commit, task, about) -> {outcomes, value}; None: this plane signs itself, or stores no evidence.
+        Where neither can sign, the question is refused, so that nothing unsigned stands for an evaluation."""
+        ports = self.composed.get(project_id) or {}
+        if ports.get("publisher") is None or self.signs(project_id):
+            return None
+        if (ask := getattr(ports["publisher"], "publish_gate", None)) is None:
+            return _nobody_signs
+        env = ports["environment"]
+        return lambda **what: ask(repo=ports["host"].repo, environment_digest=env.current_digest(), native=env.executor.native_of(), **what)
+
+    def ask_service(self, project_id: str, sign: Callable[..., Any], gate: str, **what: Any) -> dict[str, Any] | None:
+        """The service's own findings, or None with its reason in `refused`."""
+        key = (project_id, what["tree"], gate)
+        try:
+            got = sign(gate=gate, **what)
+        except (PolicyDenied, ValidationError) as e:
+            self.refused[key] = e.detail[:1500]
+            return None
+        self.refused.pop(key, None)
+        return got
+
+    @staticmethod
+    def _signed(pub: Any, scope: str, subject: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        revoked = pub.store.revoked_ids()
+        return [r for r in pub.store.by_subject({"scope": scope, "subject": subject}) if r["id"] not in revoked]
+
     def _rows(self, project_id: str, pub: Any, scope: str, subject: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-        """The records in `scope` about `subject` that count here: signed evidence that was not revoked, or this plane's own statements."""
-        if self.signs(project_id):
-            revoked = pub.store.revoked_ids()
-            return [r for r in pub.store.by_subject({"scope": scope, "subject": subject}) if r["id"] not in revoked]
+        """The records in `scope` about `subject` that count here: signed evidence that was not revoked; of undecided constraints, where the
+        verification controller's service signs, this plane's own statements."""
+        if scope != "CONSTRAINTS" or self.signs(project_id):
+            return self._signed(pub, scope, subject)
         with self.cp.store.read() as u:
-            return [d for p in u.projections.list(f"record:{STATEMENT}") if (d := thaw(p.data))["project_id"] == project_id and d["scope"] == scope
-                    and d["subject"].get("gate_item") == subject.get("gate_item")]
+            return [d for p in u.projections.list(f"record:{STATEMENT}") if (d := thaw(p.data))["project_id"] == project_id and d["scope"] == scope]
 
     def recorded(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
                  gate_item: Mapping[str, str] | None = None) -> str | None:
         """The id of the record that says exactly this under the environment and policy bundle in force, unless it was revoked."""
+        return self._found(project_id, self._rows, scope, commit, tree, outcome, suite, details, gate_item)
+
+    def evidence_of(self, project_id: str, *, scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str) -> str | None:
+        """:meth:`recorded`, of signed evidence alone, whoever signed it: this plane's own signer or the verification controller's service."""
+        return self._found(project_id, lambda _p, pub, s, subject: self._signed(pub, s, subject), scope, commit, tree, outcome, suite, details, None)
+
+    def _found(self, project_id: str, rows: Callable[..., list], scope: str, commit: str, tree: str, outcome: str, suite: Mapping[str, str], details: str,
+               gate_item: Mapping[str, str] | None) -> str | None:
         ports = self.composed.get(project_id) or {}
         if (pub := ports.get("publisher")) is None:
             return None
-        subject, logs, env = self._subject(commit, tree, gate_item), bytes_digest(details.encode()), ports["environment"].current_digest()
-        for r in self._rows(project_id, pub, scope, subject):
+        subject, logs, env = tree_subject(commit, tree, gate_item), bytes_digest(details.encode()), ports["environment"].current_digest()
+        for r in rows(project_id, pub, scope, subject):
             if (r["subject"] == subject and r["result"]["outcome"] == outcome
                     and r["result"]["logs_digest"] == logs and r["test_suite"]["digest"] == suite["digest"]
                     and r["environment_digest"] == env and r["policy_bundle"] == pub.bundle_in_force()):
@@ -286,50 +236,42 @@ class GateControl:
     # ------------------------------------------------------------------------------------------- checks of one tree
     def check(self, project_id: str, mr: Any, files: Mapping[str, str], root: Any) -> list[dict]:
         self._service(project_id)                                     # also after a restart: the effects and expiry of a waiver need it
-        tree, commit = mr.integration.record["tree"], mr.requested_commit
+        tree, commit, target = mr.integration.record["tree"], mr.requested_commit, mr.integration.record.get("target_revision")
         with self.cp.store.read() as u:
             view = ReadView(u)
             adrs, specs, problems = self.rules(view, project_id)
-            targets, suites = self.targets(view, project_id), self.suites(view, project_id)
-        have = {i["item"] for i in self.held(project_id, commit, tree, suites)}
-        out = []
+            targets, suites, shown = self.targets(view, project_id), self.suites(view, project_id), self.shown_rules(view, project_id)
+        have, sign = {i["item"] for i in self.held(project_id, commit, tree, suites)}, self.gate_signer(project_id)
+        ask = None if sign is None else partial(self.ask_service, project_id, sign, commit=commit, tree=tree, other=target, task=mr.task)
+        found: dict[str, str] = {}
         if not {"ARC-1", "ARC-3"} <= have:
-            checks, gaps = compile_adr_checks(adrs, specs)
-            files = {**files, **{f"{p}/(elsewhere)": "not in this tree" for p in outside(self.composed[project_id]["host"], tree, files)}}
-            comp, (metrics, why), runner = self.cp._compilation(project_id), tree_counts(files), self._runner(project_id, root)
-            results = [self._result(c, files=files, compilation=comp, runner=runner, metrics=metrics, unmeasured=why) for c in checks]
-            items = adr_check_items(results, sorted({*problems, *gaps, *adr_suite_problems(adrs, checks)}))
-            for item, r in items.items():
-                self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": item}, commit=commit,
-                             tree=tree, outcome=r["verdict"], suite={"suite_id": ARCH_SUITE, "digest": suites[ARCH_SUITE]},
-                             details="; ".join(r["evidence"] + [e for x in results for e in x["evidence"]]))
-                out.append({"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": item, "result": r["verdict"]})
+            if ask is not None:
+                found |= (ask("ARCHITECTURE", about={"target": target, **shown}) or {"outcomes": {}})["outcomes"]
+            else:
+                checks, gaps = G.compile_adr_checks(adrs, specs)
+                results = G.architecture_results(checks, files, outside(self.composed[project_id]["host"].repo, tree, files), self.cp._compilation(project_id),
+                                                 G.sandbox_commands((self.composed.get(project_id) or {}).get("executor"), root))
+                for item, r in G.architecture_items(adrs, checks, results, [*problems, *gaps]).items():
+                    self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": item}, commit=commit, tree=tree,
+                                 suite={"suite_id": ARCH_SUITE, "digest": suites[ARCH_SUITE]}, **r)
+                    found[item] = r["outcome"]
         if "QLT-1" not in have or not self._judged(project_id, mr, suites[QUALITY_SUITE]):
             targets, host = self.dated(targets, mr.task), self.composed[project_id]["host"]
-            runs = self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
-            q = quality_gate(targets, self.measure(project_id, targets, files, tree, host, runs))
-            verdict = q["verdict"] if any(r["verdict"] == "FAIL" for r in q["rows"]) or q["verdict"] == "PASS" else "UNVERIFIABLE"
-            listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], verdict, q["rows"])
-            self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
-                         tree=tree, outcome=verdict, suite={"suite_id": QUALITY_SUITE, "digest": suites[QUALITY_SUITE]},
-                         details=f"{len(q['rows'])} targets in {EVALUATION} {listing}: " + (
-                             "; ".join(f"{r['target']} {r['verdict']}" for r in q["rows"]) or "; ".join(q["failures"])))
-            out.append({"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": "QLT-1", "result": verdict})
-        if out:
-            out += self.evaluate(project_id, mr.id)
-        return out
-
-    @staticmethod
-    def _result(c: Any, **inputs: Any) -> dict[str, Any]:
-        """One compiled check. What the rule or the candidate's files make it raise is this check's UNVERIFIABLE with the reason, recorded
-        once: the same rule on the same tree raises again in every round (P2C-03). Trouble of the machine is no result of a rule."""
-        try:
-            return run_adr_check(c, **inputs)
-        except (ExecutorUnavailable, OSError, subprocess.SubprocessError):
-            raise
-        except Exception as e:                    # noqa: BLE001 - named in the signed evidence, and never a pass
-            return {"check_id": c.check_id, "adr": dict(c.adr), "kind": c.kind, "level": c.level, "spec_digest": c.spec_digest,
-                    "verdict": "UNVERIFIABLE", "evidence": [f"{c.check_id} could not be decided: {type(e).__name__}: {str(e)[:200]}"]}
+            if ask is not None:
+                got = ask("QUALITY", about={"target": target, "dated": {t["id"]: {k: t[k] for k in ("set_at", "late") if k in t} for t in targets}})
+                if got is not None:
+                    self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], got["value"]["verdict"], got["value"]["rows"])
+                    found |= got["outcomes"]
+            else:
+                runs = self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
+                verdict, rows, text = G.quality_result(targets, self.measure(project_id, targets, files, tree, host, runs))
+                listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], verdict, rows)
+                self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
+                             tree=tree, outcome=verdict, suite={"suite_id": QUALITY_SUITE, "digest": suites[QUALITY_SUITE]},
+                             details=f"{len(rows)} targets in {EVALUATION} {listing}: {text}")
+                found["QLT-1"] = verdict
+        out = [{"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": item, "result": outcome} for item, outcome in found.items()]
+        return out and out + self.evaluate(project_id, mr.id)
 
     # ------------------------------------------------------------------------------------------- quality targets
     def dated(self, targets: Sequence[Mapping[str, Any]], task_id: str) -> list[dict]:
@@ -360,20 +302,8 @@ class GateControl:
         return {str(c if isinstance(c, str) else c.get("id")) for c in thaw(view.projection("requirement", requirement).data).get("criteria") or []}
 
     def _scope(self, view: Any, project_id: str, target: str) -> dict[str, Any]:
-        """What a target measured in a run covers under the CURRENT design: {obligations: [ids], bare: [criteria], criteria}. The
-        obligations are those of its criteria whose route the controller observes; one that only the candidate's own process reports (an
-        in-process unit test) shows nothing of the product's time or memory and is no part of it, and one without any route counts, so
-        that it is missed. ``bare``: criteria with no such obligation. ``criteria``: every criterion these obligations serve, as an
-        obligation runs only once all of them are built."""
-        comp, own, texts = self._design(view, project_id), self._criteria(view, target), criteria_texts(view, project_id)
-        obls = []
-        for o in comp.get("test_obligations") or []:
-            if set(o.get("criteria") or ()) & own:
-                route, _ = obligation_route(o, comp, criteria_texts=texts, phase=self.cp.deployed_phase)
-                if route is None or CAPABILITIES[route]["channel"] == "CONTROLLER_OBSERVED":
-                    obls.append(o)
-        served = {c for o in obls for c in o["criteria"]}
-        return {"obligations": sorted(o["id"] for o in obls), "bare": sorted(own - served), "criteria": own | served}
+        """:func:`asmh.verify.gate_checks.target_scope` of a target under the CURRENT design."""
+        return G.target_scope(self._design(view, project_id), self._criteria(view, target), criteria_texts(view, project_id), self.cp.deployed_phase)
 
     @staticmethod
     def _delivered(view: Any, project_id: str, task_id: str | None) -> set[str]:
@@ -384,58 +314,12 @@ class GateControl:
 
     def measure(self, project_id: str, targets: Sequence[Mapping[str, Any]], files: Mapping[str, str], tree: str, host: Any,
                 runs: Sequence[Mapping[str, Any]]) -> dict[str, dict]:
-        """{target id: {value, by, ref, why}} the controller measured, or {why, ref?} when it could not. ``runs``: the controller's
-        verifications of exactly this tree, oldest first, each {attempt, outcome, tests}. A target of a run needs, in the LATEST one,
-        for every criterion an obligation the controller observes and for every such obligation a PASS with the observation; what is
-        missing is named, and ``ref`` names only what ran. Every run that observed all of it counts: the worst value stands."""
-        (counts, why), out = tree_counts(files), {}
-        metrics = {**counts, **tree_sizes(host, tree)}
-        if away := outside(host, tree, files):
-            metrics, why = {}, dict.fromkeys((*MEASURED, *SIZES), f"the tree only points at a part of the product: {away[:10]}")
+        """:func:`asmh.verify.gate_checks.measure_targets` of the project's targets on this tree and these runs of it."""
         with self.cp.store.read() as u:
             view = ReadView(u)
-            kinds = {t["id"]: measures(thaw(view.projection("requirement", t["id"]).data)) for t in targets}
-            scopes = {t: self._scope(view, project_id, t) for t, how in kinds.items() if how not in (None, "TREE")}
-        for t in targets:
-            how = kinds[t["id"]]
-            if how is None:
-                out[t["id"]] = {"why": NOTHING_MEASURES}
-            elif how == "TREE":
-                value = of_tree(t["metric"], t["unit"], metrics)
-                out[t["id"]] = {"why": why.get(str(t["metric"]).strip().lower(), "the tree has nothing this metric counts")} if value is None else {
-                    "value": value, "by": VERIFIER["id"], "ref": f"tree {tree}"}
-            else:
-                out[t["id"]] = self._of_runs(t, scopes[t["id"]], runs)
-        return out
-
-    @staticmethod
-    def _of_runs(t: Mapping[str, Any], scope: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        if not runs or runs[-1]["outcome"] not in ("PASS", "UNVERIFIABLE"):
-            return {"why": "the verifier has no completed run of this tree" if not runs else f"the last run of this tree ended {runs[-1]['outcome']}"}
-
-        def read(run: Mapping[str, Any]) -> tuple[list[str], list[str], float | None, str]:
-            missing = [f"criterion {c} has no obligation the verifier observes" for c in scope["bare"]]
-            ran, seen = [], []
-            for o in scope["obligations"]:
-                rows = run["tests"].get(o) or ()
-                if not rows:
-                    missing.append(f"obligation {o} has no run on this tree")
-                    continue
-                ran.append(o)
-                if bad := sorted({str(x.get("outcome")) for x in rows} - {"PASS"}):
-                    missing.append(f"obligation {o} ended {', '.join(bad)}")
-                elif (got := of_run(t["metric"], t["operator"], t["unit"], [x.get("behaviour") for x in rows]))[0] is None:
-                    missing.append(f"obligation {o}: {got[1]}")
-                seen += [x.get("behaviour") for x in rows]
-            value, why = (None, "") if missing or not seen else of_run(t["metric"], t["operator"], t["unit"], seen)
-            return missing or ([] if value is not None else [why or "nothing was observed"]), ran, value, why
-        missing, ran, value, why = read(runs[-1])
-        ref = f"attempt {runs[-1]['attempt']} obligations {ran}"
-        if missing:
-            return {"why": "not measured, as a value of a part is none: " + "; ".join(missing), **({"ref": ref} if ran else {})}
-        whole = [(value, why, ref)] + [(v, w, f"attempt {r['attempt']} obligations {o}") for r in runs[:-1] for m, o, v, w in [read(r)] if not m]
-        value, why, ref = (max if t["operator"] in ("<", "<=") else min)(whole, key=lambda x: x[0])
-        return {"value": value, "by": VERIFIER["id"], "ref": ref, "why": why + (f", the worst of {len(whole)} runs" if len(whole) > 1 else "")}
+            reqs = {t["id"]: thaw(view.projection("requirement", t["id"]).data) for t in targets}
+            scopes = {t: self._scope(view, project_id, t) for t, d in reqs.items() if measures(d) not in (None, "TREE")}
+        return G.measure_targets(targets, reqs, scopes, G.tree_measures(files, tree_entries(host.repo, tree), outside(host.repo, tree, files)), tree, runs)
 
     def with_targets(self, project_id: str, task_id: str, job: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
         """The merge-tree verification job of a task, with the obligations of every target whose criteria are all in the product once
@@ -512,6 +396,7 @@ class GateControl:
                 if how := measures(thaw(view.projection("requirement", t["id"]).data)):
                     mine[t["id"]] = how
             suite = self.suites(view, project_id)[QUALITY_SUITE] if mine else None
+            lacking = self._unsigned(view, project_id, tree, merge_request)
             covered = {c for o in comp.get("test_obligations") or [] for c in o.get("criteria") or ()}
             mine = {t: how for t, how in mine.items() if self._criteria(view, t) & covered}
             have = self._delivered(view, project_id, task_id)
@@ -527,7 +412,8 @@ class GateControl:
                             continue
                         if r["target"] not in rows or WORSE[r["verdict"]] > WORSE[rows[r["target"]]["verdict"]]:
                             rows[r["target"]] = r
-        out = []
+        out = [Reason("GATE_NOT_SIGNED", f"{item}: the verification controller's service signed no evaluation of this tree" + (
+            f": {why}" if (why := self.refused.get((project_id, tree, ITEMS[item]))) else " yet")) for item in lacking]
         svc = self._service(project_id) if merge_request and rows else None
         waived = svc is not None and "QLT-1" in svc.waived(merge_request, "QUALITY")
         for t in sorted(mine):
@@ -543,6 +429,14 @@ class GateControl:
                 out.append(Reason("QUALITY_TARGET_MISSED" if r["verdict"] == "FAIL" else "QUALITY_NOT_MEASURED",
                                   f"QLT-1: target {t} is {r['verdict']}: {r['why']}"))
         return out
+
+    def _unsigned(self, view: Any, project_id: str, tree: str, merge_request: str | None) -> list[str]:
+        """The items of the merge tree of which the verification controller's service signed no evaluation; none are asked for on a plane that signs itself."""
+        if self.gate_signer(project_id) is None:
+            return []
+        mr = view.projection("record:merge_request", merge_request) if merge_request else None
+        have = set() if mr is None else {i["item"] for i in self.held(project_id, mr.data["requested_commit"], tree, self.suites(view, project_id))}
+        return [i for i in ITEMS if i not in have]
 
     def _judged(self, project_id: str, mr: Any, suite: str) -> bool:
         """Whether the targets were evaluated on this tree for this merge request over its latest verification. An evaluation for another
@@ -574,7 +468,7 @@ class GateControl:
             return []
         out = []
         env, bundle = ports["environment"].current_digest(), pub.bundle_in_force()
-        for gate, item in (("ARCHITECTURE", "ARC-1"), ("ARCHITECTURE", "ARC-3"), ("QUALITY", "QLT-1")):
+        for item, gate in ITEMS.items():
             for r in self._rows(project_id, pub, "GATE_ITEM", {"gate_item": {"gate": gate, "item": item}}):
                 if (r["subject"]["source_commit"] == commit
                         and r["subject"]["artifact_digests"] == [tree_digest(tree)] and r["environment_digest"] == env
@@ -583,18 +477,6 @@ class GateControl:
                     out.append({"gate": gate, "item": item})
                     break
         return out
-
-    def _runner(self, project_id: str, root: Any) -> Any:
-        build = getattr((self.composed.get(project_id) or {}).get("executor"), "build", None)
-        if not callable(build):
-            return None
-
-        def run(argv: Any, _spec: Mapping[str, Any]) -> dict[str, Any]:
-            start = time.monotonic()
-            r = build(root, list(argv), COMMAND_TIMEOUT_S)
-            return {"exit_code": None if r.timed_out else r.exit_code,
-                    "metrics": {"duration_ms": round((time.monotonic() - start) * 1000, 1)}}
-        return run
 
     # ------------------------------------------------------------------------------------------- gate evaluation
     def inputs(self, project_id: str, mr_id: str) -> GateInputs:
