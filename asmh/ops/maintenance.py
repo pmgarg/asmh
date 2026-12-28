@@ -18,6 +18,7 @@ from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, Validation
 from asmh.ops.interface import HEALTH_FAILURE, OpsPolicy, ReleaseFacts, Scan
 from asmh.ops.records import (ACTOR, CLASS, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live, operations_task,
                               repair_lost, repairs_by, when)
+from asmh.ops.reported import ROLE, WAIT, ShownByTest
 from asmh.ops.resilience import WAITING_FOR_PRODUCTION, Resilience
 from asmh.schemas import k5
 
@@ -30,11 +31,6 @@ AT_ONCE = ("CRITICAL", "HIGH")                # work on the others starts START_
 START_DAYS = 30
 
 
-def regression_obligation(item_id: str) -> str:
-    """The test that shows a REPORTED vulnerability is gone; for a known one the release's regression gate is the test."""
-    return f"OPS-REGRESSION:{item_id}"
-
-
 def severity_of(text: Any) -> str:
     """A severity nobody names is taken as the worst until somebody does."""
     t = str(text).strip().upper()
@@ -43,12 +39,12 @@ def severity_of(text: Any) -> str:
 
 class Maintenance:
     def __init__(self, records: Records, facts: ReleaseFacts, clock: Any, policy: OpsPolicy, resilience: Resilience, approvals: Any,
-                 ask: Callable[..., str | None], answer: Callable[[str, str], bool | None], withdraw: Callable[[str, str], Any],
-                 open_incidents: Callable[[Any, str], list[Any]]):
-        """`ask`, `answer`: one durable question to the owner, and their yes, no or None. `withdraw`: the
-        question is about nothing any more."""
+                 ask: Callable[..., str | None], answer: Callable[[str, str], bool | None], waits: Any,
+                 open_incidents: Callable[[Any, str], list[Any]], shown: ShownByTest):
+        """`ask`, `answer`: one durable question to the owner, and their yes, no or None. `waits`: the plane's
+        WaitBounds, for a question that is about nothing any more and for what a person has to state."""
         self.r, self.facts, self.clock, self.policy, self.resilience, self.approvals = records, facts, clock, policy, resilience, approvals
-        self.ask, self.answer, self.withdraw, self.open_incidents = ask, answer, withdraw, open_incidents
+        self.ask, self.answer, self.waits, self.open_incidents, self.shown = ask, answer, waits, open_incidents, shown
 
     # ------------------------------------------------------------------------------------------------------------ the records
     def _write(self, project_id: str, item_id: str, what: str, change: Callable[[Any, dict[str, Any] | None], dict[str, Any] | None],
@@ -209,6 +205,7 @@ class Maintenance:
             for name, fn in (("risk", self._risk_over), ("notices", self._notices), ("end", self._end), ("work", self._work)):
                 got = step(f"{name} of item {iid}", lambda: fn(project_id, iid))
                 asked += [got] if got else []
+        step("tests of reported vulnerabilities", lambda: self._ask_for_tests(project_id))
         if failed:
             raise PreconditionFailed("; ".join(failed)[:2000])
         return asked
@@ -324,7 +321,7 @@ class Maintenance:
         waiting = self.r.read(lambda v: any(n.data["state"] == "TO_SEND" for n in self.notices(v, project_id, iid)))
         if waiting and d.get("notice_key") != key:              # more releases than the last question named: that one is over
             if d.get("notice_key"):
-                self.withdraw(project_id, d["notice_key"])
+                self.waits.withdraw(project_id, d["notice_key"])
             self._write(project_id, iid, "notice", lambda v, cur: {**cur, "notice_key": key})
         return self.ask(project_id, key, f"Have you told the users of {', '.join(served)} about {rec['source']} ({rec['severity']}) in "
                                          f"{', '.join(rec['affected_components'][:3])}? No records that they were not told") if waiting else None
@@ -375,6 +372,37 @@ class Maintenance:
             return {**cur, "record": {**rec, "state": "ACCEPTED_RISK" if holds else "OPEN"}}
         self._write(project_id, iid, "risk", change)
 
+    # ------------------------------------------------------------------------------------------------------------ the test of a reported one
+    def state_test(self, project_id: str, item_id: str, said: Any, by: Mapping[str, Any]) -> None:
+        """A person in the role qa states which test shows that a reported vulnerability is gone. The last statement counts."""
+        def change(view: Any, cur: dict[str, Any] | None) -> dict[str, Any] | None:
+            if cur is None or cur["project_id"] != project_id:
+                raise NotFound(f"no maintenance item {item_id} in this project")
+            new, old = self.shown.statement(view, project_id, cur, said, by), cur.get("shown_by") or {}
+            return None if {**old, "at": ""} == {**new, "at": ""} else {**cur, "shown_by": new}
+        self._write(project_id, item_id, "shown-by", change)
+
+    def unstated(self, view: Any, project_id: str) -> list[dict[str, Any]]:
+        """The reported vulnerabilities whose repair is planned and whose test nobody has stated, or not as it is now."""
+        out = []
+        for p in self.items(view, project_id):
+            if p.data.get("report") and repairs_by(view, project_id, p.data["tasks"]) and (why := self.shown.problem(view, project_id, p.data)):
+                rec = p.data["record"]
+                out.append({"item": p.entity_id, "summary": p.data["report"]["summary"], "severity": rec["severity"], "due_by": rec["due_by"],
+                            "affected_releases": list(rec["affected_releases"]), "why": why})
+        return out
+
+    def _ask_for_tests(self, project_id: str) -> None:
+        rows = self.r.read(lambda v: self.unstated(v, project_id))
+        ids = sorted(r["item"] for r in rows)
+        asked = ((self.waits.record(project_id, WAIT) or {}).get("escalation") or {}).get("details") or {}
+        if asked and asked.get("items") != ids:
+            self.waits.settle(project_id, WAIT)                # nobody is asked any more, or about other items
+        if rows:
+            self.waits.escalate(project_id, WAIT, f"{len(rows)} reported vulnerabilities wait for a person in the role {ROLE} to state which test obligation of the "
+                                f"approved design shows that the fault is gone: {', '.join(ids[:8])}. Until then the items cannot be closed",
+                                details={"items": ids}, hold=False)
+
     # ------------------------------------------------------------------------------------------------------------ the end
     def over(self, view: Any, project_id: str, iid: str) -> tuple[bool, str]:
         """Whether what serves now shows that the item is dealt with, and why not."""
@@ -394,12 +422,15 @@ class Maintenance:
             return False, f"release {sv} was not scanned again since"
         if self._names(scan, d):
             return False, f"the scan of release {sv} still finds it"
-        rel = view.projection("release", sv).data
-        arts = sorted(a["digest"] for a in rel["artifacts"])
-        shown = self.resilience.drill_problem(view, project_id, regression_obligation(iid), now, {}, artifacts=arts)
-        gate = next((g for g in rel.get("gates") or () if g["gate"] == "REGRESSION"), {})
-        if shown and (d.get("report") or gate.get("state") != "PASS" or not gate.get("evidence_ids")):
-            return False, f"no regression evidence of release {sv}: {shown}"
+        if d.get("report"):
+            try:
+                self.shown.shown(view, project_id, d, sv)
+            except PreconditionFailed as e:
+                return False, f"no regression evidence: {e.detail}"
+        else:                                                  # the scan names it, and does not any more: the release's whole suite is the test
+            gate = next((g for g in view.projection("release", sv).data.get("gates") or () if g["gate"] == "REGRESSION"), {})
+            if gate.get("state") != "PASS" or not gate.get("evidence_ids"):
+                return False, f"no regression evidence: the regression gate of release {sv} is {gate.get('state')}"
         open_ = [n.data["release"] for n in self.notices(view, project_id, iid) if n.data["state"] == "TO_SEND"]
         if open_:
             return False, f"it is not known whether the users of {', '.join(open_)} were told"
@@ -412,7 +443,11 @@ class Maintenance:
             if not ok:
                 raise PreconditionFailed(f"item {iid} is not dealt with: {why}")
         self.r.read(check)
-        self._write(project_id, iid, "done", lambda v, cur: {**cur, "closed": {"at": iso(self.clock.dt()), "serving": self.facts.serving(v, project_id)},
+
+        def end(view: Any, cur: Mapping[str, Any]) -> dict[str, Any]:
+            sv = str(self.facts.serving(view, project_id))
+            return {"at": iso(self.clock.dt()), "serving": sv, **({"shown": self.shown.shown(view, project_id, cur, sv)} if cur.get("report") else {})}
+        self._write(project_id, iid, "done", lambda v, cur: {**cur, "closed": end(v, cur),
                                                              "record": {**cur["record"], "state": "DONE"}}, lambda ctx, new: self._stop(ctx, check, new))
 
     @staticmethod
@@ -445,4 +480,4 @@ class Maintenance:
         return out
 
 
-__all__ = ["CERTIFICATE", "EOL", "ITEM", "SILENT", "VULNERABILITY", "Maintenance", "regression_obligation", "severity_of"]
+__all__ = ["CERTIFICATE", "EOL", "ITEM", "SILENT", "VULNERABILITY", "Maintenance", "severity_of"]

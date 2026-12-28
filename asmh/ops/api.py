@@ -11,11 +11,12 @@ from asmh.core.api import PreconditionFailed
 from asmh.ops.drills import DrillTarget, Drills
 from asmh.ops.incidents import IncidentBook
 from asmh.ops.interface import *  # noqa: F401,F403
-from asmh.ops.interface import Alert, EvidenceReader, Incident, IncidentRef, OpsPolicy, ReleaseFacts, TickReport
+from asmh.ops.interface import Alert, EvidenceReader, Incident, IncidentRef, OpsPolicy, ProtectedTests, ReleaseFacts, TickReport
 from asmh.ops.interface import __all__ as _interface
 from asmh.ops.look import HealthLog, Round
 from asmh.ops.maintenance import ITEM, Maintenance
 from asmh.ops.records import ENDING, Records
+from asmh.ops.reported import WAIT as REPORTED_TEST_WAIT, ShownByTest
 from asmh.ops.resilience import BUDGET_RISK, Resilience
 from asmh.ops.disposal import RetirementRound, WorkFolders
 from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, RetirementTarget
@@ -24,11 +25,13 @@ from asmh.ops.retirement import P18_STEPS, Retirement, RetirementReport, Retirem
 class Operations:
     def __init__(self, engine: Any, *, facts: ReleaseFacts, evidence: EvidenceReader, clock: Any, waits: Any,
                  approvals: Any = None, policy: OpsPolicy = OpsPolicy(),
-                 lifecycle_verify: Callable[[Mapping[str, Any]], bytes | None] | None = None):
+                 lifecycle_verify: Callable[[Mapping[str, Any]], bytes | None] | None = None, tests: ProtectedTests | None = None,
+                 roles: Callable[[str], Any] | None = None):
         """`clock`: the plane's clock (`dt()`, `ts()`). `waits`: the plane's WaitBounds, through which every question goes to
         the owner once and durably. `approvals`: its ApprovalService, for the RISK_ACCEPTANCE of a used-up error budget.
         `lifecycle_verify(envelope)`: the payload signed by the lifecycle manager's key, or None; without it no project is ever
-        shown to be retired."""
+        shown to be retired. `tests`, `roles(who)`: the project's protected tests and the roles a human holds in the plane's directory; without
+        them an item about a reported vulnerability stays open."""
         self.engine, self.facts, self.evidence, self.clock = engine, facts, evidence, clock
         self.waits, self.policy = waits, policy
         self.records = Records(engine)
@@ -37,7 +40,7 @@ class Operations:
         self.resilience = Resilience(self.records, facts, evidence, clock, self.health, approvals, self.incidents.ask,
                                      self.incidents.said_yes)
         self.maintenance = Maintenance(self.records, facts, clock, policy, self.resilience, approvals, self.incidents.ask,
-                                       self.incidents.answer, waits.withdraw, self.incidents.open)
+                                       self.incidents.answer, waits, self.incidents.open, ShownByTest(tests, roles, clock))
         self.retirement = Retirement(self.records, clock, approvals, self.incidents.ask, self.incidents.said_yes, lifecycle_verify)
 
     # ---- S6.1.1, S6.1.3: incidents
@@ -96,6 +99,15 @@ class Operations:
     def report_vulnerability(self, project_id: str, *, reporter: str, summary: str, severity: str, components: Sequence[str] = ()) -> str:
         """A report from the disclosure intake becomes an item with a deadline; the item's id."""
         return self.maintenance.report(project_id, reporter=reporter, summary=summary, severity=severity, components=components)
+
+    def state_test(self, project_id: str, item_id: str, said: Any, by: Mapping[str, Any]) -> None:
+        """`said` {obligation_id, reason}: which test obligation shows that a reported vulnerability is gone. `by`: the authenticated person;
+        their role qa is read from the plane's directory."""
+        self.maintenance.state_test(project_id, item_id, said, by)
+
+    def unstated_tests(self, project_id: str) -> list[dict[str, Any]]:
+        """The reported vulnerabilities that wait for `state_test`, each with the reason."""
+        return self.records.read(lambda v: self.maintenance.unstated(v, project_id))
 
     def note_expiry(self, project_id: str, kind: str, name: str, at: str, source: str) -> None:
         """The day a certificate (CERTIFICATE_EXPIRY) or a dependency (DEPENDENCY_EOL, by package URL) ends."""
@@ -176,4 +188,4 @@ class Operations:
         return set() if self.retirement.problem(view, project_id, set(task_ids), self.clock.dt()) else set(P18_STEPS)
 
 
-__all__ = [*_interface, "DrillTarget", "Operations", "RetirementReport", "RetirementRound", "RetirementTarget", "WorkFolders"]
+__all__ = [*_interface, "DrillTarget", "Operations", "REPORTED_TEST_WAIT", "RetirementReport", "RetirementRound", "RetirementTarget", "WorkFolders"]
