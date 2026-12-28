@@ -58,7 +58,7 @@ class Incident:
     severity: str
     required_action: str
     release_id: str | None
-    opened_seq: int                               # the event sequence it was opened at: order without a clock
+    opened_at: str
     task_id: str | None
 
     @property
@@ -86,6 +86,25 @@ class TickReport:
     problems: tuple[str, ...] = ()                # steps that could not be made; the others went on
 
 
+@dataclass(frozen=True)
+class Finding:
+    vulnerability: str                            # the advisory's id
+    package: str
+    version: str
+    severity: str                                 # CRITICAL, HIGH, MEDIUM, LOW; anything else is read as CRITICAL
+    fixed_in: str = ""
+
+
+@dataclass(frozen=True)
+class Scan:
+    """One comparison of a release's SBOM with the vulnerability database: the signed report of the build service."""
+    release_id: str
+    reference: str                                # the signed report
+    finished_at: str
+    database_at: str                              # the date of the database it was compared with
+    findings: tuple[Finding, ...]
+
+
 class ReleaseFacts(Protocol):
     """What the release machine and C15 tell the operations loop. `view` is a ReadView, so every read belongs to the caller's transaction."""
 
@@ -99,6 +118,7 @@ class ReleaseFacts(Protocol):
     def decision(self, view: Any, release_id: str) -> Sequence[str]: ...
         # the release decision run now, WITHOUT this module's incident refusals: every reason against; empty = passes
     def sbom(self, release_id: str) -> tuple[str, bytes]: ...       # (sha256 digest named by the release, its exact bytes)
+    def scan(self, release_id: str) -> Scan: ...                    # a NEW signed report over the release's SBOM, made now
     def look(self, release_id: str) -> HealthLook: ...              # asks the running product one real question
     def rollback(self, release_id: str, *, incident_id: str, reason: str) -> None: ...
         # L12 (canary, promotion) or L17 (deployed); idempotent per incident
@@ -107,9 +127,9 @@ class ReleaseFacts(Protocol):
 class EvidenceReader(Protocol):
     """Signed evidence of a project, as the project's evidence store verified it."""
 
-    def current_pass(self, project_id: str, obligation_id: str) -> Sequence[Mapping[str, Any]]: ...
-        # K5 verification-evidence records of the obligation: signature verified, not revoked, outcome PASS,
-        # CONTROLLER_OBSERVED, oldest first
+    def verified(self, project_id: str, obligation_id: str) -> Sequence[Mapping[str, Any]]: ...
+        # every K5 verification-evidence record of the obligation whose signature verified and that is not revoked, WHATEVER
+        # its outcome: the latest one decides, so a failure must not be left out
 
 
 @dataclass(frozen=True)
@@ -120,8 +140,11 @@ class OpsPolicy:
     unknown_looks: int = 3                        # looks that could not be made, in a row, before somebody is told
     repair_budget: Mapping[str, float] = field(default_factory=lambda: {"cost_usd": 5.0, "tokens": 2_000_000, "wall_seconds": 7200.0})
     vulnerability_days: Mapping[str, int] = field(default_factory=lambda: {"CRITICAL": 7, "HIGH": 30, "MEDIUM": 90, "LOW": 180})
-    eol_notice_days: int = 30
-    certificate_notice_days: int = 30
+    expiry_notice_days: int = 30                  # work on an end of life or a certificate is due this long before it
+    expiry_known_days: int = 90                   # and its item is opened this long before it
+    rescan_hours: float = 20.0
+    scan_hours: float = 24.0                      # an older scan says nothing about now
+    accepted_risk_days: int = 90                  # the longest time a risk may be accepted for
     health_check_days: int = 7
 
 
