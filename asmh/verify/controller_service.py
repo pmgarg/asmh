@@ -834,6 +834,11 @@ class ControllerService:
         """Whose signed review counts: the owners and the independent verifiers."""
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
+    @property
+    def staging(self) -> dict[str, Any]:
+        """CR-0137 (proposed): {project: {"socket", "uid"}}, the way to the staging environment of each project; root's file names it."""
+        return dict(self._now()["controller"].get("staging") or {})
+
     def revoked_keys(self) -> frozenset[str]:
         return frozenset(S.revocations(self._now())["keys"])
 
