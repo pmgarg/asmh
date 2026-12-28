@@ -7,7 +7,7 @@ LLD C02.6, C02.8) and the event-log placement audit (S1.1.4).
 """
 from asmh.core.interfaces import *  # noqa: F401,F403
 from asmh.core.interfaces import __all__ as _if_all
-from asmh.core import bounded, documents, holes, line_log, listing, patterns, screen, workdirs  # noqa: F401
+from asmh.core import bounded, documents, holes, line_log, listing, patterns, places, screen, workdirs  # noqa: F401
 from asmh.core.nothing import NONE_WORDS, says_none  # noqa: F401
 from asmh.core.http_body import BodyTooLarge, body_length  # noqa: F401
 from asmh.core.provider_refusals import ACCOUNTING_HOLD, cost_nothing, provider_refusal  # noqa: F401

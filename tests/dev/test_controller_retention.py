@@ -351,7 +351,7 @@ def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, open
     assert ended() == {"PROMPT_TRACE"} and SM.problems({"t": said})
     n = _events(t)
     assert t.on(122, silent)["data_lifecycle"].startswith("FAILED") and _events(t) == n                       # nothing due: said, not written
-    said = t.on(3700, silent)                                                       # every period is over; the state's too, but when was it last used?
+    said = t.on(3700, silent)                                                       # every period is over
     assert said["data_lifecycle"].startswith("FAILED") and ended() == {"PROMPT_TRACE", "SPEC"}, ended()
     assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
     n = _events(t)
@@ -359,7 +359,7 @@ def test_what_cannot_lie_there_ends_while_the_service_is_silent(trial, svc, open
     assert said["data_lifecycle"].startswith("FAILED: nobody can say what else") and _events(t) == n, said
     said = t.on(3701)
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == set(), said
-    assert ended() >= {"PROMPT_TRACE", "SPEC", "SPEC/state-1", "TEST_DATA"}, ended()
+    assert ended() >= {"PROMPT_TRACE", "SPEC", "EVIDENCE_AUDIT", "TEST_DATA"}, ended()
 
 
 def test_the_daily_job_waits_for_the_longer_period_of_the_owners_file(trial, svc, opened):  # noqa: F811
@@ -412,18 +412,6 @@ def test_a_key_that_is_there_again_is_told_and_ended_again(trial, svc):
     assert t.there() == {"TEST_DATA", "EVIDENCE_AUDIT"}
     said = t.on(367)
     assert said["data_lifecycle"].startswith("RAN") and SM.problems({"t": said}) == [] and t.there() == {"EVIDENCE_AUDIT"}, said
-
-
-def test_what_is_kept_in_use_is_said_also_while_the_service_does_not_answer(tmp_path, svc):
-    from asmh.sched.content_expiry import ContentExpiry
-    e = ContentExpiry.__new__(ContentExpiry)
-    e.service = VerificationService(lambda *_: (_ for _ in ()).throw(Unavailable("no connection")), new_id("prj"))
-    asked = []
-    e.items = lambda *, there=True: asked.append(there) or []
-    e.last = lambda found=None: {}
-    from asmh.sched.composition import ControlPlane
-    dp = SimpleNamespace(expiry=e, store=SimpleNamespace(_days=lambda *_: 1), cipher=SimpleNamespace(today=time.time, expired=lambda *_: False))
-    assert ControlPlane.kept_in_use(SimpleNamespace(_require_dp=lambda: dp)) == [] and asked == [False]
 
 
 def test_the_daily_job_finds_the_deployed_service(svc, monkeypatch):
@@ -551,7 +539,7 @@ def test_a_projects_store_with_fewer_uses_than_the_ledger_names_is_a_loss(svc, h
 
 
 def test_a_store_whose_period_ended_is_no_loss(svc):
-    """The other direction: its access log goes on in the file kept for the audit, and the project begins a new store."""
+    """The other direction: its access log goes on, and the project's store too."""
     prj = new_id("prj")
     _ledgered(svc.now, prj)
     svc.restart()

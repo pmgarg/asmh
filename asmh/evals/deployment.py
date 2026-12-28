@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, key_counts
+from asmh.core.api import PolicyDenied, key_counts, places
 
 DATA_PROTECTION_ENV = "ASMH_DATA_PROTECTION_CONFIG"
 QA_REGISTER_ENV = "ASMH_QA_SIGNER_REGISTER"
@@ -131,6 +131,7 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
             out.append(f"OWNER: {k}: {what} (an absolute path)")
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
+    out += places.shared({k: doc[k] for k in PATH_KEYS if isinstance(doc.get(k), str) and os.path.isabs(doc[k])})        # DEC28-08
     out += _key_file_problems(doc.get(KEY_FILE), checkout, key_files=key_files)
     out += _key_file_problems(doc.get(MASTER_KEY_FILE), checkout, MASTER_KEY_FILE, key_files=key_files)
     out += [f"{name} lies inside {k}: it must not be copied with what it protects" for name in (KEY_FILE, MASTER_KEY_FILE)
@@ -330,6 +331,8 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         from asmh.evals import key_recovery
+        key_recovery.older_backups_destroyed(config_path, doc, cp.data_protection.kms, trust_of=recovery_trust_of or owner_trust_of,
+                                             now=(owner_clock or cp.clock.dt)())
         problems = [*cp.data_protection_problems(),
                     *key_recovery.problems(config_path, doc, trust_of=recovery_trust_of or owner_trust_of, now=(owner_clock or cp.clock.dt)(),
                                            encryption_status=encryption_status, keys=keys, **dict(recovery_checks or {}))]

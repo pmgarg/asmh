@@ -246,26 +246,39 @@ def _cells(path, handle):
         return c.execute("SELECT record, body FROM tests WHERE handle=?", (handle,)).fetchone()
 
 
-def test_a_protected_test_ends_after_its_last_use_while_the_store_goes_on(w, tmp_path):  # noqa: F811
-    from asmh.verify.protected_store import CONTROLLER
+def test_a_protected_test_ends_with_its_period_however_often_it_is_used(w, tmp_path):  # noqa: F811
+    """DEC28-05: every use sealed the usable tests under a new day, so a test in use never ended."""
+    from asmh.core.api import NotFound
+    from asmh.verify.protected_store import CONTROLLER, _Entry
     from tests.dev import test_verify_protected_store as T
     s, active, stale, pid, path = _store(w, tmp_path)
-    before = _cells(path, stale)
-    for _ in range(4):                                                              # in use every 100 days; the period is 365
+    before = _cells(path, active)
+    for _ in range(3):                                                              # in use every 100 days; the period is 365
         w.cp.clock.advance(days=100)
         s = _again(w)
-        assert s.read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY
-        kept = _cells(path, stale)
+        assert s.read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY and _cells(path, active) == before
         assert w.jobs.run_due()["data_lifecycle"] == "RAN"
-        assert kept == before                                                       # out of use: never sealed under a new day
-    for cell in _cells(path, stale):
-        assert ProjectCipher.header(cell)["_end"] == len(cell)                      # only the header is left
+    record, late = dict(s._tests[active].record), _cells(path, stale)
+    w.cp.clock.advance(days=65)
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and late is not None
+    for handle in (active, stale):
+        for cell in _cells(path, handle):
+            assert ProjectCipher.header(cell)["_end"] == len(cell)                  # only the header is left
     assert _states(w)[(pid, f"TEST_DATA/d{NOW:%Y-%m-%d}")] == "DONE" and w.cp.data_protection_problems() == []
     s = _again(w)
-    assert s.read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY and s.verify_log() == []
-    assert s.suite_digest() and _again(w).suite_digest() == s.suite_digest()
-    w.cp.clock.advance(days=366)                                                    # and then nobody used it any more
-    assert _run(w) == "RAN" and not path.exists() and list(path.parent.glob("*.expired-tests.*"))
+    with pytest.raises(NotFound, match="deleted at the end of its retention period: QA registers it again"):
+        s.read_body(CONTROLLER, active, purpose="run level-2 suite")
+    assert s.verify_log() == []
+    s._tests[active] = _Entry(record, T.BODY, active)                               # QA registers the same test again
+    s._flush()
+    again = _again(w)
+    assert again.read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY
+    assert _cells(path, active) != before
+    s = _again(w)
+    s._tests[stale] = _Entry(record, T.BODY, stale)                                 # one that was out of use does not come back this way
+    with pytest.raises(Exception, match="not registered again"):
+        s._flush_or_reload()
+    assert _again(w).read_body(CONTROLLER, active, purpose="run level-2 suite") == T.BODY
 
 
 @pytest.mark.parametrize("lost", [True, False])
@@ -315,12 +328,17 @@ def test_a_store_of_the_format_before_is_read_and_written_on(w, tmp_path, sealed
 @pytest.mark.parametrize("how", ["relabelled", "emptied", "deleted", "digest", "flag"])
 def test_a_test_in_use_cannot_be_passed_off_as_expired(w, tmp_path, how):  # noqa: F811
     from asmh.verify.protected_store import CONTROLLER
+    from asmh.verify.protected_store import _Entry
+    from tests.dev import test_verify_protected_store as T
     s, active, stale, pid, path = _store(w, tmp_path)
-    ended = f"TEST_DATA/d{NOW:%Y-%m-%d}"
+    record = dict(s._tests[active].record)
     w.cp.clock.advance(days=364)
     s = _again(w)
-    s.read_body(CONTROLLER, active, purpose="run level-2 suite")
+    s._tests["pt_later"] = _Entry({**record, "handle": "pt_later"}, T.BODY, "pt_later")        # registered on a later day
+    s._flush()
+    ended = f"TEST_DATA/d{NOW:%Y-%m-%d}"
     assert _run(w) == "RAN" and _states(w)[(pid, ended)] == "DONE"
+    active = "pt_later"
     _again(w).read_body(CONTROLLER, active, purpose="run level-2 suite")            # the control
     rec, body = _cells(path, active)
     with closing(sqlite3.connect(path, isolation_level=None)) as c:
@@ -359,16 +377,19 @@ def test_a_memory_entry_has_the_period_of_memory_whatever_it_is_about(w):  # noq
 # ------------------------------------------------------------------------------------------------ V-UB-06, V-UB-07: the recovery copy
 def test_a_demonstration_whose_artifacts_do_not_open_does_not_pass(dep, lifecycle_signer):  # noqa: F811
     cp, _st = _plane(dep, lifecycle_signer, qualified=False)
-    cp.data_protection.artifact_store(dep.trial).put(b"artifact body", data_class="SPEC")
+    cp.data_protection.artifact_store(dep.trial).put(b"artifact body", data_class="TEST_DATA")
     cp.data_protection.backups.backup()
     cu = cp.data_protection.custody
-    held = {n: cu._open(n) for n in cu.backups()}
     _copy(dep)
     assert _demo(dep)["backup"]                                                     # the control
     (dep.etc / KR.DEMONSTRATION_FILE).unlink()
-    for n, b in held.items():
-        cu._rewrite(n, {**b, "dek": [e for e in b["dek"] if "/d2" not in e[0]]})
+    [f.unlink() for f in dep.drive.iterdir()]                                        # a backup of the same second is not written over
+    for n in cu.backups():
+        b = cu._open(n)
+        cu._rewrite(n, {**b, "dek": [e for e in b["dek"] if "TEST_DATA/d2" not in e[0]]})
     cp.store.close()
+    with closing(sqlite3.connect(Path(dep.doc["data_root"]) / "kms.sqlite")) as c, c:     # nor in the KMS, whose copy each new backup begins with
+        c.execute("DELETE FROM dek WHERE record LIKE '%TEST_DATA/d2%'")
     with pytest.raises(PolicyDenied, match="not everything it needs.*artifact"):
         _demo(dep)
     assert not (dep.etc / KR.DEMONSTRATION_FILE).exists() and not list((dep.enc / "drills").glob("key-recovery-*"))

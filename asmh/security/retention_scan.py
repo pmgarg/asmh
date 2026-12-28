@@ -7,12 +7,10 @@ scope holds (for the proof of deletion); `overdue` lists what is past its period
 what no scope covers, and the job fails while there is any: content sealed before there were scopes, which only the deletion of
 the whole project ends, and archived runs.
 
-`in_use_beyond` lists what is older than its period and kept because its project is in use: the project's specification and audit trail.
-
 Read here: the clear part of each store only (project, class, scope, time, ids), never content. A period starts with the scope
-(`scope_begins`): the project's last event for its lasting state (`in_use`), the start of the day of writing for the rest. For
-content without a scope: the project's last event for its state; an evidence record's id; a file's last change for the
-rest (what is appended to a file later can only make it look younger, so a listed file is certainly overdue)."""
+(`scope_begins`): with the start of the day of writing. For content without a scope: an event's own time; an evidence record's id; a
+file's last change for the rest (what is appended to a file later can only make it look younger, so a listed file is certainly
+overdue)."""
 from __future__ import annotations
 
 import base64
@@ -126,49 +124,21 @@ def items(stores: Mapping[str, Any], *, operations_project: str) -> Iterator[Ite
             yield from read[name](Path(where))
 
 
-def in_use(found: Iterable[Item], last: Mapping[str, float]) -> Callable[[str, str, str | None], float | None]:
-    """(project, class, scope) -> until when that part of a project's state was in use: the project's last event, or a later event of
-    its own (the upkeep's, which keeps nothing else)."""
-    own: dict[tuple[str, str, str | None], float] = {}
-    for x in found:
-        if x.store == "state" and x.at is not None:
-            key = (x.project, x.data_class, x.scope)
-            own[key] = max(own.get(key, x.at), x.at)
-    return lambda project, tag, scope: max((t for t in (last.get(project), own.get((project, tag, scope))) if t is not None), default=None)
-
-
 def overdue(found: Iterable[Item], *, days: Callable[[str, str], int], now: float, last: Mapping[str, float],
             kept: Callable[[str, str, str | None], bool]) -> list[dict[str, Any]]:
     """What is past its period, per store, project, class and whether a scope covers it. `last`: `last_events`. `kept(project, data
     class, scope)`: not to be listed: under a legal hold, deleted already, or another plane's."""
     out: dict[tuple[str, str, str, bool], list[float]] = {}
-    found = list(found)
-    used = in_use(found, last)
     for x in found:
-        state = used(x.project, x.data_class, x.scope)
-        begin = scope_begins(x.scope, state) if x.scope is not None else state if x.store == "state" or x.at is None else x.at
+        begin = scope_begins(x.scope) if x.scope is not None else last.get(x.project) if x.at is None else x.at
         if begin is not None and begin + days(x.project, x.data_class) * 86400 <= now and not kept(x.project, x.data_class, x.scope):
             out.setdefault((x.store, x.project, x.data_class, x.scope is not None), []).append(begin)
     return [{"store": s, "project_id": p, "data_class": c, "records": len(at), "oldest": min(at), "days": days(p, c), "scoped": scoped}
             for (s, p, c, scoped), at in sorted(out.items())]
 
 
-def in_use_beyond(found: Iterable[Item], *, days: Callable[[str, str], int], now: float, last: Mapping[str, float],
-                  gone: Callable[[str, str | None], bool]) -> list[dict[str, Any]]:
-    """What of a project's lasting state was written longer ago than its period and is kept because the project is in use, per project and
-    class: V-UB-01, reported and never a failure. `gone(project, scope)`: deleted already, or another plane's."""
-    found = list(found)
-    used, out = in_use(found, last), {}
-    for x in found:
-        if x.store == "state" and x.at is not None and (x.scope or "").partition("/")[2].startswith("state-") and not gone(x.project, x.scope):
-            until, period = used(x.project, x.data_class, x.scope), days(x.project, x.data_class) * 86400
-            if x.at + period <= now < (until or 0) + period:
-                out.setdefault((x.project, x.data_class), []).append(x.at)
-    return [{"project_id": p, "data_class": c, "records": len(at), "oldest": min(at), "days": days(p, c)} for (p, c), at in sorted(out.items())]
-
-
 class RetentionIncomplete(RuntimeError):
     """Content past its retention period that is still there (the lifecycle job is recorded FAILED)."""
 
 
-__all__ = ["Item", "RetentionIncomplete", "in_use", "in_use_beyond", "items", "last_events", "overdue"]
+__all__ = ["Item", "RetentionIncomplete", "items", "last_events", "overdue"]

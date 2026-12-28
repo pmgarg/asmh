@@ -19,7 +19,7 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, record_digest, thaw
+from asmh.core.api import PolicyDenied, places, record_digest, thaw
 
 FORMAT = "asmh-protected-roots/1"
 PURPOSES = ("evaluator_store", "grader_material", "protected_tests", "qa_reference")
@@ -50,12 +50,8 @@ def problems(inv: Any) -> list[str]:
     missing = sorted(set(PURPOSES) - set(seen))
     if missing:
         out.append(f"the inventory has no root for {missing}")
-    paths = [PurePosixPath(p) for p in seen.values() if isinstance(p, str)]
-    for a in paths:
-        for b in paths:
-            if a != b and (a in b.parents):
-                out.append(f"root {b} is inside root {a}: each purpose needs its own root")
-    return out
+    apart = places.shared({f"root {purpose}": p for purpose, p in seen.items() if isinstance(p, str)})        # DEC28-08
+    return out + [f"{why}: each purpose needs its own root" for why in apart]
 
 
 def normalised(inv: Mapping[str, Any]) -> dict:

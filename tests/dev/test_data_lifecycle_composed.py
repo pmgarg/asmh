@@ -70,8 +70,8 @@ def test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_
     st = json.loads(ver.payload)
     assert ver.payload_type == IN_TOTO_PAYLOAD_TYPE and st["predicateType"] == DELETION_PREDICATE
     assert {keys.identity(k) for k in ver.keyids} == {"asmh-lifecycle-manager"}
-    # after the KMS backup window the destroyed key is in no backup either (crypto-shred reaches backups)
-    assert kms.backups_containing(trace) == 1
+    # the proof is signed only once the destroyed key is in no backup either (DEC28-05)
+    assert kms.backups_containing(trace) == 0
     clock.advance(days=8)
     jobs.run_due()
     assert kms.backups_containing(trace) == 0

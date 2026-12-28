@@ -40,6 +40,7 @@ from tests.dev.test_zones import _signs
 
 KEY, OPS = b"c" * 32, new_id("prj")
 NOW = datetime(2026, 12, 27, 9, tzinfo=timezone.utc)
+NOTHING = {"projects_shredded": 0, "projects_revoked": 0, "ended": []}
 OPEN = lambda _p: {"encrypted": True, "device": "x", "reason": ""}  # noqa: E731
 
 
@@ -131,7 +132,8 @@ def test_everything_comes_back_after_the_loss_of_both_volumes(host, tmp_path):
     away, said = _away(host, tmp_path)
     assert said["files"]["controller"] >= 5 and said["files"][SB.SEAL_KEY] == 1 and said["files"]["broker"] == 2 and said["not_in_it"] == {}, said
     tried = SB.try_out(host.doc, KEY, away, project=OPS, encryption_status=OPEN)
-    assert tried == {"controller": {"projects": 1, "protected_tests": 2, "records": 2, "withheld": 0}, "signer": {"signatures": 1, "keys": 1},
+    assert tried == {"controller": {"projects": 1, "protected_tests": 2, "records": 2, "withheld": 0, "left_out": NOTHING},
+                     "signer": {"signatures": 1, "keys": 1, "new_keys": 1, "signed_and_verified": 1},
                      "broker": {"reservations": 1}}
     assert not list(host.root.glob("services-recovery-*"))                          # nothing of the try-out is left
     old = {n: (host.root / n).read_bytes() for n in ("k/seal.key", "b/spend.json", "s/signature-log.jsonl")}
@@ -371,9 +373,10 @@ def test_a_restoration_that_is_cut_off_begins_again_and_no_service_starts_on_it(
 
     def cut(*_a, **_k):
         raise OSError("cut off")
-    monkeypatch.setattr(S, "keys_after_a_loss", cut)
-    with pytest.raises(Unavailable, match="cut off"):
-        _back(host, away)
+    with monkeypatch.context() as m:
+        m.setattr(S, "keys_after_a_loss", cut)
+        with pytest.raises(Unavailable, match="cut off"):
+            _back(host, away)
     with pytest.raises(PolicyDenied, match="finish it first"):
         SB.take(host.doc, KEY, project=OPS, now=NOW)
     if host.users is None or os.geteuid() == 0:
@@ -382,7 +385,6 @@ def test_a_restoration_that_is_cut_off_begins_again_and_no_service_starts_on_it(
         copy.chmod(0o700)
         with pytest.raises(Unavailable, match="was cut off: run restore-services again"):
             S.own_state(copy)
-    monkeypatch.undo()
     assert _back(host, away)["signer"]["new_keys"] == 1 and not (host.root / "s" / S.RESTORING).exists()
 
 
@@ -470,7 +472,7 @@ def test_the_owners_steps_with_the_three_services(host, dep, monkeypatch):  # no
         _demo(dep, old)
     with pytest.raises(PolicyDenied, match="made before they were set up"):
         KR.try_services(dep.config, dep.copy, PASS, old, **{**kw, "encryption_status": OPEN})
-    at = datetime.fromtimestamp(AB.header(open(old, "rb"))["made_at"], timezone.utc)
+    at = datetime.fromtimestamp(AB.header(open(old, "rb"))["made_at"] + 60, timezone.utc)
     with pytest.raises(PolicyDenied, match="section 4, then this command again"):
         KR.services_part(dep.config, checkout=ROOT, now=lambda: at)
     Z.with_key_files(host.path, dep.doc)

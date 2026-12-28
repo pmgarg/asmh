@@ -186,11 +186,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
         --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project prj_... --status key-recovery.json
-        --target kept=TEXT --target backup_kept=TEXT --target custody_passphrase=own --ref REF --credential-file PATH
-        --out key-recovery.signed.json
+        --target kept=TEXT --target backup_kept=TEXT --target custody_passphrase=own --target older_backups=destroyed|kept
+        --ref REF --credential-file PATH --out key-recovery.signed.json
         SEC-09, choice A: you made the recovery copy of the wrapping keys and the backup away from the computer, tried both together
         (tools/restore.md), keep them where the two TEXTs say, and the custody volume opens with a passphrase of its own, which is not
-        stored on the computer. The signed file goes beside the runner's data-protection file and counts for seven days from the
+        stored on the computer. older_backups=destroyed: every backup from before this one, and every copy of it, is destroyed; deletions that waited for
+        that are then proved. Say kept while one may still exist: they wait on. The signed file goes beside the runner's data-protection file and counts for seven days from the
         backup, and until one of the two keys changes.
         SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
         exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
