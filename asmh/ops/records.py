@@ -15,6 +15,7 @@ from asmh.ops.interface import OPERATIONS_PHASE
 ACTOR = {"id": "asmh-operations", "kind": "service"}
 CLASS = "EVIDENCE_AUDIT"                      # ids, states, times and bounded reasons
 RACES = 8
+ENDED_BADLY = ("ROLLED_BACK", "FAILED")       # how a release ends that does not serve (K2)
 TURN = 3                                      # OPERATIONS tasks before the owner is asked, and again after each yes
 LIVE_REPAIRS = 3                              # repairs of one incident or item at work at one time
 ENDED = ("SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED")
@@ -124,6 +125,26 @@ def repairs_by(view: Any, project_id: str, own: Iterable[str]) -> list[Any]:
     mine = set(own)
     return [t for t in view.projections("task") if t.data.get("kind") == "REPAIR" and t.data.get("project_id") == project_id
             and (t.data.get("created_by") or {}).get("id") in mine]
+
+
+def repair_lost(view: Any, facts: Any, project_id: str, repairs: Iterable[Any], worked_on: Iterable[str]) -> str | None:
+    """None: a merged repair serves, or a release with it can still come. Else why none does: nothing was merged (""), or the newest release that
+    contains each merged repair ended badly, and the same tree never comes again. `worked_on`: the releases of other open incidents;
+    who works on one of those works on top of the repairs it contains."""
+    done = [t.entity_id for t in repairs if t.state == "SUCCEEDED"]
+    worked, lost = set(worked_on), dict[str, str]()
+
+    def order(p: Any) -> tuple[int, str]:
+        made = view.projection("record:release_manifest", p.entity_id)
+        return int(made.data.get("sequence") or 0) if made is not None else 0, p.entity_id
+    holds = [(p, set(facts.merged_tasks(view, p.entity_id))) for p in sorted((p for p in view.projections("release")
+                                                                           if p.data.get("project_id") == project_id), key=order)] if done else []
+    for t in done:
+        mine = [p for p, tasks in holds if t in tasks]
+        if not mine or mine[-1].state not in ENDED_BADLY or worked & {p.entity_id for p in mine}:
+            return None
+        lost[mine[-1].entity_id] = mine[-1].state
+    return "; ".join(f"release {r} with a merged repair ended {s}" for r, s in lost.items())
 
 
 def bounded_repair(add: Mapping[str, Any], cap: Mapping[str, float], at_work: int, what: str) -> str | None:
