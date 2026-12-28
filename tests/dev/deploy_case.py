@@ -108,7 +108,7 @@ class Case:
         self.merger = MERGER
         source = [tree_digest(T2)]
         self.gate_evidence = {g: evidence(n, gate=g, digests=[FILE] if g in V.FILE_GATES else source) for n, g in enumerate(sorted(V.STAGE_OF_GATE), 1)}
-        self.level5 = {c: evidence(50 + n, level5=c) for n, c in enumerate(("migration", "recovery", "rollback_rehearsal", "smoke"))}
+        self.level5 = {c: evidence(50 + n, level5=c) for n, c in enumerate((*V.LEVEL5_CHECKS, *V.DATA_CHECKS))}
         self.gate_state = dict.fromkeys(V.STAGE_OF_GATE, "PASS")
         self.applies = dict.fromkeys(V.STAGE_OF_GATE, True)
         self.revoked: list[str] = []

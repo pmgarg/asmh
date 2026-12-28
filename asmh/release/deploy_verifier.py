@@ -43,6 +43,8 @@ CLOCK_SKEW = timedelta(minutes=5)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 ARTIFACT_KEYS = frozenset({"name", "digest", "signature_ref", "provenance_ref", "sbom_ref", "vuln_ref"})
 LEVEL5_SUITE = "asmh-staging/"                 # + the name of the check: the suite id of its level 5 record
+LEVEL5_CHECKS = ("smoke", "recovery", "rollback_rehearsal")
+DATA_CHECKS = ("migration", "backup_restore", "reconciliation")            # FR-RL-07: a release that changes stored data needs all three
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,10 @@ class VerifyDecision:
     reason: str
     checked: tuple[str, ...]                   # the checks that passed, in their order
     digests: tuple[str, ...]
+
+
+class _Enough(Exception):
+    """Every check that was asked for holds."""
 
 
 class _Refused(Exception):
@@ -171,11 +177,20 @@ class DeploymentVerifier:
 
     def verify_for_deploy(self, view: Any, release_id: str, stage: str) -> VerifyDecision:
         """K3 section 5 on what is in force now. Any failure and any exception is a REFUSE; it never raises and writes nothing."""
+        return self._verify(view, release_id, stage, None)
+
+    def verify_build(self, view: Any, release_id: str) -> VerifyDecision:
+        """Only what the build and the source say (L01): the checks before the vulnerability report, by the same rules."""
+        return self._verify(view, release_id, STAGING, "vulnerabilities.record")
+
+    def _verify(self, view: Any, release_id: str, stage: str, until: str | None) -> VerifyDecision:
         passed: list[str] = []
         digests: tuple[str, ...] = ()
         failed, reason = None, ""
 
         def step(name: str, holds: Callable[[], str | None]) -> None:
+            if name == until:
+                raise _Enough
             try:
                 why = holds()
             except Exception as e:  # noqa: BLE001 - K3 section 5: a verifier error refuses
@@ -185,6 +200,10 @@ class DeploymentVerifier:
             passed.append(name)
         try:
             digests = self._checks(view, release_id, stage, step)
+        except _Enough:
+            digests = tuple(a["digest"] for a in manifest_record(view, release_id)["artifacts"])
+            if len(digests) != 1:                                                  # it stopped at the first file
+                failed, reason = "manifest.release", "a release of this build service has exactly one file"
         except _Refused as e:
             failed, reason = e.check, e.reason
         except Exception as e:  # noqa: BLE001 - as above: a malformed statement breaks between two checks; the next one did not hold
@@ -260,18 +279,9 @@ class DeploymentVerifier:
             return
 
         def level5() -> str | None:
-            due = {"smoke", "recovery", "rollback_rehearsal", *(["migration"] if m["changes_data"] is not False else [])}
-            found = store.by_subject({"scope": "STAGING_LEVEL5", "subject": {"source_commit": m["source_commit"]}})
-            for check in sorted(due):
-                mine = [r for r in found if r["test_suite"]["suite_id"] == LEVEL5_SUITE + check and set(digests) <= set(r["subject"]["artifact_digests"])]
-                last = max(mine, key=lambda r: (r["created_at"], r["id"]), default=None)
-                if last is None:
-                    return f"no level 5 record of the check {check} for this release file"
-                problems = _use_problems(last, current, store.revoked_ids(), m["project_id"])
-                if problems:
-                    return f"the level 5 record {last['id']} of {check}: {'; '.join(problems)}"
-                held[last["id"]] = last
-            return None
+            why, records = level5_records(store, current, m)
+            held.update(records)
+            return why
         step("evidence.staging_level5", level5)
         step("approval.release", lambda: self._approval(view, "RELEASE", release_id, m, digests, held, current))
 
@@ -313,6 +323,23 @@ class DeploymentVerifier:
                 return None
             why = f"the {kind} approval {p.entity_id} {'; '.join(problems)}"
         return why
+
+
+def level5_records(store: Any, current: Any, m: Mapping[str, Any]) -> tuple[str | None, dict[str, Mapping[str, Any]]]:
+    """(why the staging evidence is not complete or None, {id: record} of the latest record of each due check). The latest one of a check
+    decides, whatever it says: an earlier PASS does not outlive a later failure."""
+    digests, held = {a["digest"] for a in m["artifacts"]}, {}
+    found = store.by_subject({"scope": "STAGING_LEVEL5", "subject": {"source_commit": m["source_commit"]}})
+    for check in (*LEVEL5_CHECKS, *(DATA_CHECKS if m["changes_data"] is not False else ())):
+        mine = [r for r in found if r["test_suite"]["suite_id"] == LEVEL5_SUITE + check and digests <= set(r["subject"]["artifact_digests"])]
+        last = max(mine, key=lambda r: (r["created_at"], r["id"]), default=None)
+        if last is None:
+            return f"no level 5 record of the check {check} for this release file", held
+        problems = _use_problems(last, current, store.revoked_ids(), m["project_id"])
+        if problems:
+            return f"the level 5 record {last['id']} of {check}: {'; '.join(problems)}", held
+        held[last["id"]] = last
+    return None, held
 
 
 def _first(ids: Iterable[str], why: Callable[[str], str | None]) -> str | None:
@@ -372,5 +399,5 @@ def source_refusal(view: Any, m: Mapping[str, Any], trust: Mapping[str, Any]) ->
     return None if seen else "the release contains nothing that was merged after the baseline"
 
 
-__all__ = ["ACCEPT", "CHECKS", "DeploymentVerifier", "PRODUCTION_CHECKS", "REFUSE", "STAGING_CHECKS", "VerifyDecision", "manifest_refusal", "signed_checks",
+__all__ = ["ACCEPT", "CHECKS", "DeploymentVerifier", "PRODUCTION_CHECKS", "REFUSE", "STAGING_CHECKS", "VerifyDecision", "level5_records", "manifest_refusal", "signed_checks",
            "source_refusal"]

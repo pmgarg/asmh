@@ -1,0 +1,94 @@
+"""S4.2.1, S4.2.2: AT-FR-RL-06 (each candidate has a rollback rehearsal record) and AT-FR-RL-07 (the three data records), on real containers."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from asmh.core.api import ValidationError
+from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS
+from asmh.release.staging import StagingController
+from asmh.release.targets import ContainerTarget, Revision
+from tests.dev import release_world as W
+from tests.dev.release_files import release_file
+
+BUNDLE = {"version": "1", "digest": "sha256:" + "7" * 64}
+
+
+class Echo:
+    def produce(self, record):
+        return record
+
+
+@pytest.fixture
+def staged(tmp_path):
+    kept, n = {}, iter(range(100))
+    target = ContainerTarget(tmp_path / "target", W.PROJECT, file=kept.__getitem__)
+    controller = StagingController(target, producer=Echo(), policy_bundle=BUNDLE, clock=lambda: "2026-12-28T10:00:00.000Z")
+
+    def release(version, *, deploy="STAGING", **how):
+        digest, data = release_file(tmp_path / f"f{next(n)}", version, **how)
+        kept[digest] = data
+        m = {"release_id": f"rel_{version}", "project_id": W.PROJECT, "source_commit": "1" * 40, "source_tree": "2" * 40, "changes_data": bool(how),
+             "artifacts": [{"name": "shop.tar", "digest": digest}]}
+        if deploy:
+            target.apply(deploy, Revision(f"int_{version}_{deploy}", m["release_id"], (digest,), 100))
+        return m, data
+    yield target, controller, release
+    target.remove()
+
+
+def outcomes(records):
+    return {r["test_suite"]["suite_id"].removeprefix("asmh-staging/"): r["result"]["outcome"] for r in records}
+
+
+def said(records, check):
+    return json.loads(next(r for r in records if r["test_suite"]["suite_id"].endswith("/" + check))["result"]["details"])
+
+
+@W.needs_grader
+def test_every_candidate_gets_a_smoke_a_recovery_and_a_rollback_rehearsal_record(staged):
+    """AT-FR-RL-06. The first release goes back to nothing, the next one to the release that serves."""
+    target, controller, release = staged
+    first, file = release("1")
+    got = controller.run(first, file)
+    assert outcomes(got) == dict.fromkeys(LEVEL5_CHECKS, "PASS")
+    assert all((r["scope"], r["level"], r["subject"]["artifact_digests"]) == ("STAGING_LEVEL5", 5, [first["artifacts"][0]["digest"]]) for r in got)
+    second = release("2")
+    got = controller.run(*second, previous=(first, file))
+    assert outcomes(got) == dict.fromkeys(LEVEL5_CHECKS, "PASS")
+    assert said(got, "rollback_rehearsal")["measured"]["previous"] == "rel_1" and said(got, "recovery")["measured"]["seconds"] > 0
+    assert [r.release_id for r in target.running("STAGING")] == ["rel_2"] and target.running("PRODUCTION") == ()
+
+
+@W.needs_grader
+def test_a_release_that_answers_wrongly_or_is_not_the_deployed_one_gets_no_pass(staged):
+    """AT-FR-RL-06, the negative cases: a page that answers 500 behind a healthy health path, another file at the door, another file named."""
+    _target, controller, release = staged
+    broken = release("broken")
+    got = controller.run(*broken)
+    assert outcomes(got) == dict.fromkeys(LEVEL5_CHECKS, "FAIL") and "/: 500" in said(got, "smoke")["said"]
+    other = release("2", deploy=None)
+    assert outcomes(controller.run(*other))["smoke"] == "FAIL"
+    with pytest.raises(ValidationError, match="another project, commit or digest"):
+        controller.run(other[0], broken[1])
+    with pytest.raises(ValidationError, match="another project, commit or digest"):
+        controller.run({**other[0], "source_commit": "9" * 40}, other[1])
+
+
+@W.needs_grader
+def test_a_data_change_needs_migration_backup_and_reconciliation_on_a_copy_of_the_data(staged):
+    """AT-FR-RL-07. The honest release adds a column; the other one loses a row while it migrates: its reconciliation fails, and production
+    keeps every row, because all of it ran on a copy."""
+    target, controller, release = staged
+    first = release("1", deploy="PRODUCTION", stores=True)
+    target.ask("PRODUCTION", "rel_1", [{"path": "/add"}] * 3)
+    good = release("2", stores=True, migrate='ALTER TABLE sale ADD COLUMN note TEXT')
+    got = controller.run(*good, previous=first)
+    assert outcomes(got) == dict.fromkeys((*LEVEL5_CHECKS, *DATA_CHECKS), "PASS")
+    assert said(got, "reconciliation")["measured"]["tables"]["sale"]["rows_before"] == 3
+    assert "copy of the stored data of production" in said(got, "migration")["said"]
+    bad = release("3", stores=True, migrate='DELETE FROM sale WHERE id = 2')
+    got = outcomes(controller.run(*bad, previous=first))
+    assert (got["reconciliation"], got["rollback_rehearsal"], got["migration"]) == ("FAIL", "FAIL", "PASS")
+    assert json.loads(target.ask("PRODUCTION", "rel_1", [{"path": "/count"}])["answers"][0]["text"])["text"] == 3

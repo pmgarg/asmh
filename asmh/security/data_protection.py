@@ -119,6 +119,12 @@ _SPEC += ("spike_report", "research_report", "research_evidence", "research_sour
 _EVIDENCE_AUDIT += ("approval_waiter",)
 # V-VB-03: the limits an owner stated for a failed task before granting its escalation (asmh.sched.lapsed)
 _EVIDENCE_AUDIT += ("reopen_limits",)
+# phase 4 (asmh.release) and phase 6 (asmh.ops): digests, references, decisions and readings; the declaration and the notes are texts
+_EVIDENCE_AUDIT += ("deployment", "release_manifest", "release_vulnerability_report", "release_health", "release_rollback_request",
+                    "incident", "incident_evidence", "production_health", "error_budget_risk", "maintenance_item", "vulnerability_scan",
+                    "vulnerability_notice", "expiry_date", "project_retirement")
+_SPEC += ("operations_declaration",)
+_PROJECT_MEMORY += ("engineer_feedback",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

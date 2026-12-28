@@ -339,9 +339,11 @@ from asmh.verify.controller_orders import SHRED_DAYS  # noqa: E402
 __all__ += ["SHRED_DAYS"]
 
 # the release path (asmh.release): what a candidate declares, and how its start command finds it at a deployment target
-from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, declared_closures, with_dependencies  # noqa: E402
+from asmh.verify.product_deps import DEPS_DIR, PRODUCT_DEPS_ROOT, InstalledDependencies, declared_closures, with_dependencies  # noqa: E402
+from asmh.verify.product_runtime import HARDENING, INSTALL_ROOT, PRODUCT_USER  # noqa: E402
 
-__all__ += ["DEPS_DIR", "PRODUCT_DEPS_ROOT", "declared_closures", "with_dependencies"]
+__all__ += ["DEPS_DIR", "HARDENING", "INSTALL_ROOT", "InstalledDependencies", "PRODUCT_DEPS_ROOT", "PRODUCT_USER", "declared_closures",
+            "with_dependencies"]
 # phase 5 (S5.2.4, S5.3.4, S5.3.5, S5.4.2): contract freeze rules, repairs, scientific replay; every service refuses below runtime phase 5
 from asmh.verify import scientific  # noqa: E402
 
