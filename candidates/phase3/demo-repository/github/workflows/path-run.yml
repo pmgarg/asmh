@@ -34,8 +34,7 @@ jobs:
         shell: bash
         run: |
           git merge-base --is-ancestor "$COMMIT" "origin/$SHARED" && test "$(git rev-parse HEAD)" = "$COMMIT"
-      - &uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - &needs
         name: What the run needs
         shell: bash
@@ -54,7 +53,8 @@ jobs:
       - *full
       - *get
       - *known
-      - *uv
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with: { enable-cache: false } # a cache could hold what an earlier job with the product's code put there
       - *needs
       # the key stands in the environment of this one step only, and in a file that no container gets to see
       - name: The key into its file

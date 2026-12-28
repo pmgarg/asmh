@@ -99,6 +99,21 @@ class FakeGitHub:
                 "draft": False, "mergeable": True, "base": {"ref": p["base"]},
                 "head": {"ref": p["branch"], "sha": p["sha"], "repo": {"full_name": REPO}}}
 
+    def _change(self, base, sha):
+        """What `sha` changes since it left `base`, without the place in the history."""
+        diff = self.git("diff", self.git("merge-base", base, sha), sha)
+        return diff and self.git("patch-id", "--stable", stdin=diff + "\n").split(" ")[0]
+
+    def _reviews(self, n):
+        """As GitHub does it (seen in pull request 8 of the test repository, 28 December 2026): an approval of an earlier head is shown as one of
+        the present head when both make the same change to the base branch, as after bringing the branch up to date."""
+        now, base, rows = self._pull(n)["head"]["sha"], self.pulls[n]["base"], self.reviews.get(n, [])
+        for r in rows if self.pulls[n]["state"] == "open" else ():      # it stays so after the merge
+            if (r["state"] == "APPROVED" and r["commit_id"] != now and self.git("merge-base", "--is-ancestor", r["commit_id"], now) is not None
+                    and (c := self._change(base, now)) and c == self._change(base, r["commit_id"])):
+                r["commit_id"] = now
+        return rows
+
     def _merge(self, n, b):
         p, pr = self.pulls[n], self._pull(n)
         sha, base = pr["head"]["sha"], self.head(self.pulls[n]["base"])
@@ -108,7 +123,7 @@ class FakeGitHub:
             return 409, {"message": "Head branch was modified. Review and try the merge again."}
         if self.enforce and self.protection:
             green = {r["name"] for r in self.runs if r["head_sha"] == sha and r["conclusion"] == "success"}
-            yes = {r["user"]["login"] for r in self.reviews.get(n, []) if r["state"] == "APPROVED" and r["commit_id"] == sha} - {p["by"]}
+            yes = {r["user"]["login"] for r in self._reviews(n) if r["state"] == "APPROVED" and r["commit_id"] == sha} - {p["by"]}
             if not set(self.protection["required_status_checks"]["contexts"]) <= green or not yes:
                 return 405, {"message": "At least 1 approving review and all required checks are required"}
             if self.git("merge-base", base, sha) != base:
@@ -147,7 +162,7 @@ class FakeGitHub:
         elif m == "PUT" and (x := re.fullmatch(r"/pulls/(\d+)/merge", r)):
             return self._merge(int(x[1]), b)
         elif x := re.fullmatch(r"/pulls/(\d+)/reviews", r):
-            rows = self.reviews.get(int(x[1]), [])
+            rows = self._reviews(int(x[1]))
         elif x := re.fullmatch(r"/commits/(\w+)/check-runs", r):
             got = [c for c in self.runs if c["head_sha"] == x[1]]
             return 200, {"total_count": len(got), "check_runs": self._page(got, q)}

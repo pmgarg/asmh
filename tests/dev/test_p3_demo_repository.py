@@ -104,3 +104,9 @@ def test_the_key_goes_into_a_closed_file_and_is_taken_away_also_after_a_failure(
     assert steps["The key is taken away"]["if"] == "always()" and go("The key is taken away").returncode == 0 and not at.parent.exists()
     assert go(KEY_STEP, APP_KEY="").returncode == 1
     assert not any("upload" in str(x.get("uses")) for x in steps.values())
+
+
+def test_the_job_with_the_key_takes_nothing_from_a_cache():
+    uv = [s for s in RUN["jobs"]["real"]["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@")]
+    assert uv and all(s["with"]["enable-cache"] is False for s in uv)
+    assert not [s for s in RUN["jobs"]["real"]["steps"] if s.get("uses", "").startswith("actions/cache")]

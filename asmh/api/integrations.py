@@ -495,7 +495,8 @@ class RepositoryHostAdapter:
         return E + self._approvals(n, shown, target_revision)
 
     def _approvals(self, number: int, commit: str, target_revision: str) -> list[HostReason]:
-        """The code owners' approval of exactly this commit, by a person with write access who is not the harness."""
+        """The code owners' approval of this commit, by a person with write access who is not the harness. Which commit an approval is for is what
+        the host says: GitHub carries it over to a newer head that makes the same change, as after bringing the branch up to date."""
         last: dict[str, Mapping[str, Any]] = {}
         for r in self.client.listing(f"/repos/{self.config.repository}/pulls/{number}/reviews"):      # oldest first
             who = _login(r.get("user"))

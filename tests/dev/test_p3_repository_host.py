@@ -414,15 +414,29 @@ def test_two_builders_at_once_the_second_is_merged_as_it_was_tested_without_a_ne
     assert len(h.gh.pulls) == 2 and h.gh.head(f"asmh/{h.task}") == m and two.c in h.gh.pulls[n]["body"] and m in h.gh.pulls[n]["body"]
     h.gh.check(two.c)
     h.gh.says(n, "olivia", sha=two.c)
-    assert h.codes(two.c) == ["HOST_CHECK_WAITING", "HOST_APPROVAL_MISSING"]        # check and approval count for what is merged
+    # the check counts for what is merged; the approval holds, because the host carries it over to the same change on a newer main
+    assert h.codes(two.c) == ["HOST_CHECK_WAITING"]
     h.gh.check(m)
-    h.gh.says(n, "olivia")
     assert h.codes(two.c) == []
     h.merge(two.c)
     h.d.drain()
     mc = h.repo.host.head("main")
+    assert [r["commit_id"] for r in h.gh._reviews(n)] == [m]
     assert h.state() == "CONFIRMED" and h.repo.host.parents_of(mc) == [main, m] and h.repo.host.tree_of(mc) == h.repo.host.tree_of(m)
     assert {"first.txt", "second.txt"} <= set(h.repo.host.tree_paths(mc)) and h.gh.head("main") == mc
+
+
+def test_an_approval_is_not_carried_over_to_another_change(h):
+    first = h.candidate({**A, "second.txt": "2\n"}, branch="first-try")
+    n = h.deliver(first)["number"]
+    h.gh.says(n, "olivia")
+    h.gh.check(first)
+    assert h.codes(first) == []
+    host = h.repo.host
+    more = host.commit_tree(host.tree_of(h.candidate({**A, "second.txt": "2\n", "third.txt": "3\n"}, branch="more")), [first], "one more file\n")
+    assert h.deliver(more)["number"] == n
+    h.gh.check(more)
+    assert h.codes(more) == ["HOST_APPROVAL_MISSING"]
 
 
 def test_a_lost_answer_of_such_a_merge_is_found_again(h):
