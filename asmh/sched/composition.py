@@ -1483,6 +1483,7 @@ class ControlPlane:
         # checkpoint 23 pass 3 (P3-PC-03): a missing record data key reads as a crypto-shred only when the plane's
         # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
         store.shred_status = self._recorded_shred_status
+        kms.before_destroy, store.away_elsewhere = expiry.record_end, expiry.away_there
         store.recorded_holds = self._recorded_holds          # SEC-04: a hold is the owner's signed, logged decision
         store.of_this_log = self._of_this_log                # V-SB-01: the volume is shared, the holds are in each log
         from asmh.core.api import SqliteStateStore
@@ -1709,12 +1710,14 @@ class ControlPlane:
         if operation == "place" and scope != "project" and scope not in {f"class:{c}" for c in DATA_CLASSES} \
                 and not self._holdable(project_id, scope):
             raise NotFound(f"no record {scope} in this project")
-        rid = new_id("art")
+        rid, at = new_id("art"), self.clock.ts()
+        if dp.expiry.service is not None:           # DEC28-05: there first. While it does not answer, the signed file waits and nothing is deleted
+            dp.expiry.service.legal_hold(operation, authorization, project=project_id, scope=scope, reason=reason, plane=dp.project, verified_at=at)
         with dp.hold_lock:                          # SEC-01: never between the last look at the holds and a key's destruction
             self.engine.put_record(
                 "legal_hold", rid,
                 {"project_id": dp.project, "subject_project": project_id, "operation": operation, "scope": scope,
-                 "reason": reason, "at": self.clock.ts(),
+                 "reason": reason, "at": at,
                  "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
                         "decision_ref": str(grant.get("decision_ref"))},
                  "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
@@ -1722,6 +1725,23 @@ class ControlPlane:
         if operation == "release":
             dp.store.drop_hold_row(project_id, scope)              # a hold kept from before the log recorded them
         return rid
+
+    def finish_holds(self) -> list[str]:
+        """DEC28-05: the holds and releases in force of this log that the verification controller's service does not know (it was put back from a
+        backup, or is younger than they are), sent again with the owner's signature, which it verifies as of the time of the record."""
+        dp = self._require_dp()
+        rows: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in self._security_rows("legal_hold", "legal hold"):
+            rows[(r["subject_project"], r["scope"])] = r
+        if dp.expiry.service is None or not rows:
+            return []
+        there = {(h[0], h[1]): h[2] for h in dp.expiry.service.deletion_records()["holds"]}
+        out = []
+        for (project, scope), r in rows.items():
+            if r.get("envelope") is not None and there.get((project, scope), False) != (r["operation"] == "place"):
+                dp.expiry.service.legal_hold(r["operation"], r["envelope"], project=project, scope=scope, reason=r["reason"], plane=dp.project, verified_at=r["at"])
+                out.append(f"{r['operation']} {scope} of {project}")
+        return out
 
     def _holdable(self, project_id: str, item: str) -> bool:
         """Whether the project has a record of that id: in the protected store, or in what its other stores hold (SEC-01)."""
@@ -1965,9 +1985,10 @@ class ControlPlane:
         rec, by = self._verified_shred_intent(project_id, intent)
         rec = {**rec, "by": by}
         dp.cipher.block(project_id, "SHREDDED")
+        # DEC28-05: there first. While that fails nothing opens the content here, no key is destroyed yet, the intent stays and is finished later
+        there = self._ordered_there(project_id, "shred", rec)
         out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
         out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
-        there = self._ordered_there(project_id, "shred", rec)          # before the proof: while it fails the intent stays, and is finished later
         if there is not None:
             out["verification_controller"] = there
         with self.store.transaction() as u:
@@ -2064,7 +2085,7 @@ class ControlPlane:
                 from asmh.security.api import RetentionIncomplete
                 raise RetentionIncomplete(f"nothing was deleted: {why}")
             return step()
-        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
+        for name, step in (("holds", self.finish_holds), ("shreds", lambda: self.complete_project_shreds(escalate=True)), ("revoked", self.finish_key_status), ("content", lambda: ended(dp.expiry.run, lambda: bool(dp.expiry.due()))),
                            ("retention", lambda: ended(dp.lifecycle.run, dp.store.any_due))):
             try:
                 out[name] = step()

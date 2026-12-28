@@ -11,7 +11,8 @@ against the owners' public keys in the deployment file, which is root's; the cal
 operation, project and target, and each order must have been signed after the last one that the service followed, so an old file neither
 reinstates a revoked key nor revokes a reinstated one. The same file again gets the same answer: the control plane repeats what a crash cut off.
 
-What it takes from the control plane: that the signer owns this very project and that no legal hold is on it (both are in the plane's log), and,
+What it takes from the control plane: that the signer owns this very project and that no legal hold is on it (the plane's log says both; a hold that is
+recorded here too refuses the shred, asmh/verify/controller_records.py), and,
 for a revocation or a shred that was ordered while this service did not run, when the plane verified the order. That time lies within the
 24 hours for which the owner signed, or the order is refused. Nothing here proves it, so by this service's own clock an order to shred ends
 SHRED_DAYS after the owner signed it (V-YBB-03): then the owner signs a new one. A revocation has no such end: it destroys nothing, the owner
@@ -26,17 +27,18 @@ from asmh.core.api import PolicyDenied, Unavailable, ValidationError, record_dig
 from asmh.policy.api import EVIDENCE_REVOCATION, PROJECT_KEY_CONTROL, envelope_digest, owner_operation_authorizer, project_key_authorizer
 from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
+from asmh.verify import controller_records as records
 from asmh.verify.controller_bodies import drop_packet, packet_files
 from asmh.verify.protected_persist import store_path
 
 KEY, REVOCATION = "PROJECT_KEY", "REVOCATION"
 STATUS = {"revoke": "REVOKED", "reinstate": "ACTIVE", "shred": "SHREDDED"}
-WHILE_WITHHELD = frozenset({"project_key", "holdings", "end_scope", "identity"})       # what a revoked project's session still answers
+WHILE_WITHHELD = frozenset({"project_key", "holdings", "end_scope", "identity", *records.CALLS})       # what a revoked project's session still answers
 SHRED_DAYS = 30                                                      # how long an order to shred that nobody carried out here can be used
 STOP_S = 60.0                                                        # how long work that was told to stop may take to end
 
 
-def _trust(service: Any) -> Any:
+def owners_trust(service: Any) -> Any:
     from asmh.evals.api import ReviewerRegister, ReviewerTrust
     if not service.owners:
         raise PolicyDenied("OWNER: the deployment names no controller.owners, so nobody can order this here (tools/setup_zones.md)")
@@ -167,12 +169,14 @@ def _ordered(service: Any, last: Mapping[str, Any] | None, project: str, operati
         refuse("SHREDDED")
     if operation != "revoke" and (why := service.clock_check()) is not None:
         raise Unavailable(why)
+    if operation == "shred" and (held := [h[1] for h in service.records.folded()["holds"] if h[0] == project and h[2]]):
+        raise PolicyDenied(f"project {project} is under a legal hold of the owner ({', '.join(held)}): release it first")
     request = {"capability": PROJECT_KEY_CONTROL, "operation": operation, "project": project, "plane": plane, "prior": prior}
     if verified_at is not None:
         if operation == "reinstate":
             raise PolicyDenied("a key is reinstated only while the owner's order is in force")
         request["decided_at"] = verified_at
-    grant = project_key_authorizer(_trust(service), clock=_now(service))(envelope, request)
+    grant = project_key_authorizer(owners_trust(service), clock=_now(service))(envelope, request)
     if operation == "shred" and service.clock() > grant["granted_at"] + SHRED_DAYS * 86400:
         raise PolicyDenied(f"OWNER: the order to shred {project} was signed more than {SHRED_DAYS} days ago and was never carried out by the "
                            f"verification controller's service: sign a new one (tools/reviewer_cli.py owner-operation)")
@@ -200,7 +204,7 @@ def revoke_evidence(session: Any, *, envelope: Mapping[str, Any], evidence_id: s
     service, project = session.service, session.project
     if not isinstance(envelope, Mapping) or not isinstance(evidence_id, str) or not isinstance(reason, str):
         raise ValidationError("a revocation names the evidence, the reason and the owner's signed operation")
-    grant = owner_operation_authorizer(_trust(service), clock=_now(service))(
+    grant = owner_operation_authorizer(owners_trust(service), clock=_now(service))(
         envelope, {"capability": EVIDENCE_REVOCATION, "operation": "revoke", "project": project, "target": {"evidence_id": evidence_id, "reason": reason}})
     with service.orders:
         if not any(e["kind"] == REVOCATION and e["authorization"] == grant["authorization"] for e in service.entries(project)):
@@ -213,4 +217,4 @@ def revoke_evidence(session: Any, *, envelope: Mapping[str, Any], evidence_id: s
 
 CALLS = {"project_key": project_key, "revoke_evidence": revoke_evidence}
 
-__all__ = ["CALLS", "WHILE_WITHHELD", "ordered_status", "prepare", "project_key", "refuse", "revoke_evidence"]
+__all__ = ["CALLS", "WHILE_WITHHELD", "ordered_status", "owners_trust", "prepare", "project_key", "refuse", "revoke_evidence"]

@@ -137,6 +137,9 @@ TABLE: dict[str, dict[str, object]] = {
     "end_scope": {"project": OTHER_PROJECT, "scope": ("nothing", "scope|kept"), "days": (0, "whole number of days"), "ask": "ANSWER: nothing ends"},
     "project_key": dict.fromkeys(("project", "operation", "envelope", "plane", "prior", "reason", "verified_at"), ORDER),
     "revoke_evidence": dict.fromkeys(("envelope", "evidence_id", "reason"), ORDER),
+    "deletion_records": {}, "record_end": {"record": "SHOWN: a false one leaves more out of a restoration, never less, and ends no key of this service"},
+    "legal_hold": dict.fromkeys(("project", "operation", "scope", "reason", "plane", "envelope", "verified_at"), ORDER),
+    "backups_gone": dict.fromkeys(("project", "envelope", "demonstration"), ORDER),
     # what these tell a caller about the protected tests is the matter of tests/dev/test_controller_bodies.py; none of them writes anything that a PASS rests on
     # and of tests/dev/test_controller_contexts.py
     "context_inventory": {},

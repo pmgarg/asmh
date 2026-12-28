@@ -402,6 +402,11 @@ def test_with_a_register_only_a_signed_manifest_runs(zone, product, tmp_path):
     for c in (product.merge, product.alone):
         product.run(c)
     assert "manifest signed by QA for DEVELOPMENT use" in product.kept.get(product.publish())["result"]["details"]
+    was = zone.path.read_text()
+    Z.installed(zone.path, revocations={"keys": {QA.register().entries[0]["key_id"]: {"reason": "lost"}}, "reservations": {}})
+    with pytest.raises(PolicyDenied, match="not an ACTIVE QA key"):            # revoked by the owner on this computer: at once, before the next install
+        product.publish()
+    zone.path.write_text(was)
     path.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": QA.register("REVOKED").entries}))
     with pytest.raises(PolicyDenied, match="not an ACTIVE QA key"):            # a key that was revoked since signs no more evidence
         product.publish()

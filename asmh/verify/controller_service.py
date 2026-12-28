@@ -13,6 +13,7 @@ asks over it (asmh/verify/controller_client.py):
 * **product**, **publish_journey**: whole-product sessions and their evidence (asmh/verify/controller_product.py).
 * **acceptance**, **qa_answer**: the task of the independent suite and the outline of the signed manifest (asmh/verify/controller_acceptance.py).
 * **holdings**, **end_scope**: what is kept of a project, and its end after the retention period (asmh/verify/controller_retention.py).
+* **deletion_records** and its three writers: what was deleted, revoked or held, for a restoration (asmh/verify/controller_records.py).
 * **project_key**, **revoke_evidence**: what only the owner's signed operation orders, verified here (asmh/verify/controller_orders.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
@@ -62,6 +63,7 @@ from asmh.verify import controller_contexts as contexts
 from asmh.verify import controller_orders as orders
 from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
+from asmh.verify import controller_records as records
 from asmh.verify import controller_retention as retention
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import wire
@@ -86,7 +88,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 # answers at once, name -> fn(session, job, **arguments) for long work that may ask the control plane (`job.ask`) and must heed `job.stop`
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
-                                    **orders.CALLS, **phase2.CALLS}
+                                    **orders.CALLS, **records.CALLS, **phase2.CALLS}
 JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
@@ -716,9 +718,9 @@ class _Look:
 
     def call(self, name: str, body: bytes) -> bytes:
         fn = {"identity": lambda: self.service.executor_identity(), "acceptance": partial(acceptance.suite, self),
-              "project_key": partial(orders.project_key, self), **{n: partial(f, self) for n, f in retention.CALLS.items()}}.get(name)
+              "project_key": partial(orders.project_key, self), **{n: partial(f, self) for n, f in {**retention.CALLS, **records.CALLS}.items()}}.get(name)
         if fn is None:
-            raise PolicyDenied("a session without a project asks for the executor's identity, an acceptance suite's task, the retention or "
+            raise PolicyDenied("a session without a project asks for the executor's identity, an acceptance suite's task, the retention, the deletion records or "
                                "an owner's order about a project's keys only")
         return wire.encode(fn(**_named(wire.decode(body))))
 
@@ -754,6 +756,10 @@ class ControllerService:
         self.seal_key = self._key("seal.key") if master is None else hmac.digest(master, b"asmh protected store seal", "sha256")
         self.kms = S.Kms(self.state / "kms" / "kms.sqlite", master=master, clock=lambda: self.clock())
         self.kms.clock_check = lambda: self.clock_check()           # V-ZB-03: asked before a test is written too
+        self.records = records.of(entry, clock=lambda: self.clock(), clock_check=lambda: self.clock_check())
+        self.records.begin()
+        self.kms.before_destroy = lambda record: self.records.add({"kind": records.ENDED, "record": record, "by": records.SERVICE},
+                                                                  unless=lambda f: f["ended"].get(record) == records.SERVICE)
         self.cipher = S.ProjectCipher(self.kms)
         # each log its own cipher: what an ended scope held is listed for each of them
         self.details = S.SealedLog(self.state / "log", S.ProjectCipher(self.kms), name="verification")
@@ -807,6 +813,9 @@ class ControllerService:
         """Whose signed review counts: the owners and the independent verifiers."""
         return tuple(S.register_now(self._now(), "controller", "reviewers")) or self.owners
 
+    def revoked_keys(self) -> frozenset[str]:
+        return frozenset(S.revocations(self._now())["keys"])
+
     def revoked_reservation(self, reservation: str) -> bool:
         return reservation in S.revocations(self._now())["reservations"]
 
@@ -821,6 +830,9 @@ class ControllerService:
         return self.state / "ledger" / f"{project}.jsonl"
 
     def ledger(self, project: str, entry: Mapping[str, Any]) -> None:
+        if entry["kind"] == orders.KEY:                              # an order of the owner, verified: there before anything follows from it
+            self.records.add({"kind": records.ORDER, **{k: entry[k] for k in ("status", "authorization", "granted_at")}, "project": project},
+                             unless=lambda f: f["orders"].get(project) == entry["status"])
         with self._ledger_lock:
             try:
                 line_log.CountedLines(self._ledger_file(project)).append(json.dumps({"at": now_iso(), **entry}, sort_keys=True).encode())
