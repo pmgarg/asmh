@@ -402,6 +402,9 @@ class ApprovalGuards:
     # intent kind -> claim(ctx of the intent) -> (ok, why): what its owner decides again when the executor claims it (I01). MERGE has its own
     # port above; every other kind without a claim is refused (C13.30: a deploy is decided at the executor, not only at its transition)
     intent_claims: Mapping[str, Guard] = field(default_factory=dict)
+    # phase 4 (CR-0112) port: deploy_covered(ctx of the intent) -> (ok, why): a deploy the policy ASKs about is answered by the STAGING_DEPLOY or
+    # RELEASE approval bound to this release's current files and evidence, and a rollback by the release machine's own rule. None: refused.
+    deploy_covered: Guard | None = None
     enabled_phase: int = RUNTIME_PHASE
     # DEC28-06: the gate items the plane's own configuration closes to waivers, beside those committed for the project
     closed_by_plane: frozenset[str] = frozenset()
@@ -796,6 +799,10 @@ class ApprovalGuards:
                                                   binds_digest({"policy_bundle_digest": d["bundle"]["digest"]}),
                                                   self.clock()):
             return True, ""
+        if d["decision"] == "ASK" and atype == "deploy" and self.deploy_covered is not None:
+            got = self.deploy_covered(ctx)
+            ok, why = (got, "") if isinstance(got, bool) else (got[0] is True, str(got[1]))
+            return (True, "") if ok else (False, f"policy ASK {d['reasons']} on {atype} {intent['target']}: {why}")
         return False, f"policy {d['decision']} {d['reasons']} on {atype} {intent['target']}"
 
     def intent_authorization_current(self, ctx: GuardContext):

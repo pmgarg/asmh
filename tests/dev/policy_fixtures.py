@@ -53,6 +53,24 @@ PROPOSED = ROOT / "tests/dev/data/proposed"          # drafts for the owner; not
 OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bundle before CR-0057 and CR-0059 (serial 1), as it was
 
 
+def copy_phase4(dest: Path) -> Path:
+    """The base bundle with the PROPOSED rules of the later phases, unsigned (the tests sign with synthetic keys; the owner's bundle in force
+    denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident."""
+    copy_base(dest)
+    shutil.copy(PROPOSED / "policy-phase4" / "deploy.rego", dest / "policy" / "deploy.rego")
+    data = json.loads((dest / "data.json").read_text())
+    data["config"]["services"]["release_controller"] = "asmh-release-controller"
+    data["config"]["proposal_kinds"]["task_graph.update"]["task_kinds"].append("OPERATIONS")
+    (dest / "data.json").write_text(json.dumps(data, indent=1, sort_keys=True))
+    cases = json.loads((dest / "examples" / "decisions.json").read_text())
+    for case in cases:
+        if case["name"] == "deploy_deny_r31":                   # a person never deploys, whoever they are
+            case.update(name="deploy_by_a_person", expect={"decision": "DENY", "reason": "deploy_only_by_release_controller"})
+    (dest / "examples" / "decisions.json").write_text(json.dumps(cases, indent=1))
+    set_meta(dest, version="1.2.0-phase4.0", serial=3)
+    return dest
+
+
 def copy_old(dest: Path) -> Path:
     """The base bundle that was in force before owner decisions 6 and 10, unsigned."""
     shutil.copytree(OLD_BUNDLE, dest)

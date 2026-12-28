@@ -133,7 +133,8 @@ class PathWorld:
     # ------------------------------------------------------------------------------------------------ until the merged product
     def product(self, **more: Any) -> Any:
         """The request, taken by the scripted agents to the merged and verified product."""
-        more = {"script": SCRIPT, "rounds": 400, "plane_kw": {"enabled_phase": 6}, **more}
+        more = {"script": SCRIPT, "rounds": 400, "plane_kw": {"enabled_phase": 6},
+                "extra_workers": lambda p: {"phase2": p.plane.workers()["phase2"]}, **more}      # as every plane runs it: the rules measured on a merge tree
         self.p, self.record, self.operator, self.agents = IF.trial(
             InMemoryStateStore(), evidence=self.evidence, work=self.at / "work", merges=True, policy_registry=self.policy_registry,
             project_id=self.pid, clock=self.clock, **more)
@@ -151,6 +152,7 @@ class PathWorld:
         service = BuildService(CallClient(self.build_zone, timeout=900), store=self.artifacts, records=self.records, repository=repo)
         self.target = ContainerTarget(self.at / "target", self.pid, file=service.file)
         self.trusted()
+        self.risks_assessed()
         self.path = compose(cp, self.pid, build=service, records=self.records, envelope=self.artifacts.get, trust=W.TRUST, licences=(DEPENDENCIES, "COMMERCIAL_SAAS"),
                             owner=ReviewerTrust(ReviewerRegister([self.owner])), target=self.target, producer=self.producer, runtime=self.runtime, rule=RULE)
         return self.path
@@ -172,6 +174,22 @@ class PathWorld:
                                                           "signature": ssh_sign(self.owner_key, signed_body(trust))},
                               project_id=self.pid, actor=MERGER, idempotency_key="project-trust")
 
+    def risks_assessed(self) -> None:
+        """STAND-IN: the owner, by script, assesses the risks of the product and finds none (FR-POL-13)."""
+        from asmh.core.api import ReadView
+        register = self.p.cp.risk_register(self.pid)
+        with self.p.store.read() as u:
+            digest = register.requirements_of(ReadView(u), self.pid)
+        register.assess(scope="the product and its deployment", requirements=digest, outcome="NO_RISK_IDENTIFIED", owner=OWNER, actor=OWNER,
+                        review_date=(self.clock.dt() + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def answers_for(self, items: dict[str, str]) -> None:
+        """STAND-IN, by name: a PASS for gate items nobody produces yet ({item: gate}), so that the steps behind them can be run at all. The path test
+        reports each as a missing part, and a run with one counts for nothing."""
+        from asmh.sched.release_gates import Answer
+        judge = self.path.gates.judge
+        self.path.gates.judge = lambda view, rid: {**judge(view, rid), **{(g, i): Answer("PASS", "STAND-IN of the path test") for i, g in items.items()}}
+
     def people(self) -> list[str]:
         """STAND-IN: the persons, by script. Each question is answered through the approval service by a principal of the directory."""
         done = []
@@ -192,6 +210,7 @@ class PathWorld:
         self.p.cp.dispatcher.drain()
         out += self.p.plane.workers()["system"](self.pid)
         self.p.cp.dispatcher.drain()
+        out.append(self.p.cp.operations.operations_look(self.pid))
         return out + self.people()
 
     def until(self, reached: Any, *, turns: int = 40) -> list[Any]:

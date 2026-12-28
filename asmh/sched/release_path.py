@@ -242,7 +242,23 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     if project_id not in cp._integration:
         raise ValidationError(f"project {project_id} has no integration controller: nothing says what was merged")
     cp.release_paths[project_id] = path = ReleasePath(cp, project_id, **parts)
+    if cp.engine.enabled_phase >= 6:                            # below phase 6 no incident can be opened, so a deploy that fails refuses to end (R31)
+        from asmh.ops.api import Operations
+        cp.compose_operations(Operations(cp.engine, facts=cp.serving_facts(path.facts), evidence=VerifiedEvidence(path._evidence), clock=cp.clock,
+                                         waits=cp.waits, approvals=cp.approvals))
     return path
 
 
-__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "compose"]
+class VerifiedEvidence:
+    """asmh.ops EvidenceReader: the project's verified, unrevoked records of an obligation, whatever their outcome."""
+
+    def __init__(self, store_of: Callable[[str], Any]):
+        self.store_of = store_of
+
+    def verified(self, project_id: str, obligation_id: str) -> list[Mapping[str, Any]]:
+        store = self.store_of(project_id)
+        gone = store.revoked_ids()
+        return [r for r in store.all_evidence() if r["id"] not in gone and r.get("obligation_id") == obligation_id]
+
+
+__all__ = ["DEPLOYS", "Deployer", "ReleasePath", "VerifiedEvidence", "compose"]

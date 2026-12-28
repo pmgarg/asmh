@@ -191,6 +191,15 @@ class ReleaseMachine:
                  for i in self.intents(ctx.view, ctx.entity, str(ctx.arg)))
         return ok, f"no confirmed {ctx.arg} intent of this authorisation"
 
+    def covered(self, ctx: GuardContext) -> tuple[bool, str]:
+        """What answers the policy's ASK about a deploy intent (CR-0112): the approval bound to this release as it is now. A rollback needs none."""
+        d = thaw(ctx.entity.data)
+        kind, rid = d["kind"], str(d.get("origin") or "").partition("release:")[2]
+        rel = ctx.view.projection("release", rid) if rid else None
+        if rel is None or kind not in (*STAGE_OF, "ROLLBACK"):
+            return False, f"{kind} was not asked for by a release"
+        return (True, "") if kind == "ROLLBACK" else self._approved(ctx, rel, "STAGING_DEPLOY" if STAGE_OF[kind] == STAGING else "RELEASE")
+
     def claim(self, ctx: GuardContext) -> tuple[bool, str]:
         """C13.30: the executor asks again before it deploys (I01, `intent_authorization_current`). A rollback is always authorised."""
         d = thaw(ctx.entity.data)
