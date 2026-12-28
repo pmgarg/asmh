@@ -206,6 +206,12 @@ class Reconciliation:
     problems: tuple = ()         # why it is not MATCH (empty for MATCH)
 
 
+def _authorised_parents(host, got: list[str], want: list[str], tested_tree: str) -> bool:
+    """[target revision, candidate], or in the candidate's place the merge of exactly these two with the tested tree: the commit the
+    integration verification ran on, which a pull request shows when the target moved on (S3.1.1)."""
+    return got == want or (len(got) == 2 and got[0] == want[0] and host.parents_of(got[1]) == want and host.tree_of(got[1]) == tested_tree)
+
+
 def reconcile(host, *, target_branch: str, tested_tree: str, intent_id: str,
               open_incident: Callable[[dict], None], parents: tuple[str, str] | None = None) -> Reconciliation:
     """After the MERGE: the merge commit named by the intent trailer must carry exactly the tested tree and, when
@@ -218,7 +224,7 @@ def reconcile(host, *, target_branch: str, tested_tree: str, intent_id: str,
         problems.append(f"no merge commit on {target_branch} names intent {intent_id}")
     elif merged != tested_tree:
         problems.append(f"merged tree {merged} is not the tested tree {tested_tree}")
-    if mc is not None and parents is not None and host.parents_of(mc) != list(parents):
+    if mc is not None and parents is not None and not _authorised_parents(host, host.parents_of(mc), list(parents), tested_tree):
         problems.append(f"merge commit parents {host.parents_of(mc)} are not the authorised target revision and "
                         f"verified candidate {list(parents)}")
     st = "MISMATCH" if problems else "MATCH"

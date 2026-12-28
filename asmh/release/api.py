@@ -5,6 +5,7 @@ from asmh.release.bundle import opened
 from asmh.release.data_checks import DatasetBook, dataset_version, datasets, deletion_tested, privacy_refusal
 from asmh.release.deploy_verifier import (DATA_CHECKS, LEVEL5_CHECKS, DeploymentVerifier, VerifyDecision, level5_records, manifest_refusal,
                                           signed_checks)
+from asmh.release.drill_copy import DrillCopy
 from asmh.release.facts import ReleaseFacts
 from asmh.release.gate_evidence import ReleaseGateEvidence, ReleaseJudge, gate_suites
 from asmh.release.guards import confirmed_intent, deployed_to_staging, release_guards
@@ -19,7 +20,7 @@ from asmh.release.targets import ContainerTarget, DeployFailed, DeployTarget, Re
 from asmh.release.trust import project_trust, signed_body, verified_trust
 
 __all__ = ["BUILD_IDENTITY", "BuildRecords", "BuildResult", "BuildService", "BuildZone", "BuiltArtifact", "CONTROLLER", "CodeIndex", "Composition",
-           "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "HEALTH", "HealthReading",
+           "ContainerTarget", "DATA_CHECKS", "DatasetBook", "DeployFailed", "DeployTarget", "DeploymentVerifier", "DrillCopy", "HEALTH", "HealthReading",
            "HealthRule", "HealthWatch", "LEVEL5_CHECKS", "MANIFEST", "PRODUCTION", "ReleaseFacts", "ReleaseGateEvidence", "ReleaseJudge",
            "ReleasePipeline", "Revision", "STAGING", "StagingChecks", "StagingController", "VerifyDecision", "confirmed_intent", "dataset_version",
            "datasets", "deletion_tested", "deployed_to_staging", "gate_suites", "intent_params", "level5_records", "level5_suites",

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
-from asmh.release import bundle, data_checks, health, router, stored_data, targets
+from asmh.release import bundle, data_checks, health, operations, router, stored_data, targets
 from asmh.release.deploy_verifier import DATA_CHECKS, LEVEL5_CHECKS, LEVEL5_SUITE, level5_records
 from asmh.release.health import HEALTHY, UNKNOWN, HealthRule, HealthWatch
 from asmh.release.model import PRODUCTION, STAGING, manifest_record
@@ -53,7 +53,7 @@ class Checked:
 
 def level5_suites() -> dict[str, str]:
     """{suite id: digest} of the checks as this code runs them, for the versions in force (CurrentVersions.suites)."""
-    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, stored_data, data_checks)}
+    code = {Path(m.__file__).name: bytes_digest(Path(m.__file__).read_bytes()) for m in (targets, router, health, operations, stored_data, data_checks)}
     code[Path(__file__).name] = bytes_digest(Path(__file__).read_bytes())
     return {LEVEL5_SUITE + c: record_digest({"check": c, "code": code}) for c in (*LEVEL5_CHECKS, *DATA_CHECKS)}
 

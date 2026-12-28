@@ -119,10 +119,15 @@ class ReleasePipeline:
         return self._why.get(release_id)
 
     def run(self, release_id: str) -> str:
-        """Steps until one waits or the release has ended."""
+        """Steps until one waits, the release has ended, or it comes back to a state of this run: what sent it back is there still, and the
+        next run looks again."""
         state = self._release(release_id).state
+        seen = {state}
         while (after := self.step(release_id)) != state:
             state = after
+            if state in seen:
+                break
+            seen.add(state)
         return state
 
     def roll_back(self, release_id: str, *, trigger: str, reason: str) -> None:
