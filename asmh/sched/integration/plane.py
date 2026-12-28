@@ -246,7 +246,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   bundle_of, harness_version) if service is None else \
         RemotePublisher(service, evidence_store_of(project_id), project_id, cp.clock.iso, bundle_of, harness_version,
-                        repo=getattr(host, "repo", None))
+                        repo=getattr(host, "repo", None), phase=deployed, tasks_of=lambda pid: _tasks_in_force(cp, pid))
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks

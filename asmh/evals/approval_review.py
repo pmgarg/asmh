@@ -52,6 +52,8 @@ SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_A
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
          "expires_at", "required_acknowledgements")
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
+# the verification controller's service sees the signature itself (asmh/verify/controller_constraints.py, controller_gates.py); an artifact: a design's
+SHOWN_ELSEWHERE = {"constraint": "constraint", "constraint_check": "constraint_check_request", "design_mapping": "design_compilation", "artifact": "design_compilation"}
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
 STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
@@ -458,6 +460,8 @@ class RunnerApprovalReviewer:
             return False
         try:
             body = verify_decision(signed, packet, self.trust)
+            if f"record:{SHOWN_ELSEWHERE.get(a['subject']['type'])}/{a['subject']['id']}" in packet["content"]:
+                self.p.cp.approvals.keep_signed(packet, signed)
             apply(a, body, {"packet": {k: v for k, v in packet.items() if k != "related"}, "decision": signed})
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:

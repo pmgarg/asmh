@@ -120,7 +120,7 @@ def fitness(limit):
 def test_a_change_that_hides_a_rule_or_misses_a_limit_goes_back_to_its_builder(flow, monkeypatch, extra, checks, says):  # noqa: F811
     """V-UE-03, V-UE-04: the target branch could be judged and kept the limit; this change ends that."""
     if "calc/big.py" in extra:
-        monkeypatch.setattr(PG, "tree_counts", lambda files: ({"python lines": 50.0 if "calc/big.py" in files else 1.0}, {}))
+        monkeypatch.setattr("asmh.verify.gate_checks.tree_counts", lambda files: ({"python lines": 50.0 if "calc/big.py" in files else 1.0}, {}))
     f = flow(extra=extra)
     adr = f.adr(checks)
     assert f.verify()[0]["action"] == "T12"

@@ -43,7 +43,7 @@ from asmh.verify.mutation import MAX_MUTANTS, Mutant, MutationResult, generate_m
 from asmh.verify.validation import (SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation,
                                     tally)
 
-from asmh.verify import cxx_profile, isolation, test_plan, threat_model
+from asmh.verify import cxx_profile, gate_checks, isolation, test_plan, threat_model, trace_facts
 from asmh.verify.rubrics import (EvidenceFact, HeldEvidence, JudgeJob, RubricScorer, ScoreRecord, rubric_digest,
                                  rubric_problems)
 
@@ -70,12 +70,12 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "judge_identity", "policy_threshold", "registers", "policy", "MAX_MUTANTS", "Mutant", "MutationResult",
            "generate_mutants", "mutation_outcome", "SEEDING_METHODS", "SuiteCandidate", "VerifierValidation",
            "derive_verifier_validation", "tally", "isolation", "EvidenceFact", "HeldEvidence", "JudgeJob", "RubricScorer",
-           "ScoreRecord", "rubric_digest", "rubric_problems", "threat_model", "test_plan", "cxx_profile"]
+           "ScoreRecord", "rubric_digest", "rubric_problems", "threat_model", "test_plan", "cxx_profile", "gate_checks", "trace_facts"]
 
-from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  # noqa: E402
+from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence, tree_subject,  # noqa: E402
                                          criterion_requirement)
 
-__all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
+__all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement", "tree_subject"]
 
 from asmh.verify.flow import ENQUEUE_EFFECT, REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
 from asmh.verify.service import VerificationStopped, drop_protected_copies  # noqa: E402,F401

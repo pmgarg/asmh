@@ -23,6 +23,8 @@ from tests.dev import signed_approvals as SA
 from tests.dev import test_verify_service as TVS
 from tests.dev import zone_services as Z
 from tests.dev.test_controller_authority import OLIVIA, _session, admit, approval, checked, signature
+from tests.dev.test_controller_constraints import asked, constraint  # noqa: F401 (fixture)
+from tests.dev.test_controller_gates import decision, gate  # noqa: F401 (fixture)
 from tests.dev.test_controller_service import CRIT, NOW, PRJ, RUN, TASKS, product, verified, zone  # noqa: F401 (fixtures)
 
 WHO = ({"id": "olivia-owner", "kind": "human"}, "as the controller or the evaluation operator only")
@@ -160,6 +162,21 @@ TABLE: dict[str, dict[str, object]] = {
         "repository": NO_REPOSITORY, "old": NO_COMMIT, "new": NO_COMMIT, "interface_id": "SHOWN: the record names it", "at": "SHOWN: the plane's time, in the record",
         **dict.fromkeys(("old_manifest", "new_manifest"), "SHOWN: the approved designs' build of each side; the ledger's line names both commits and the verdict")},
     "abi_qualification": {"at": "SHOWN: the plane's time, in the record"},
+    "gate_evidence": {                                              # and tests/dev/test_controller_gates.py, by gate what `about` names
+        "gate": ("RELEASE", "evaluates no gate"), "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
+        "task": (new_id("tsk"), "none of the build tasks"), "tasks": (None, "none of the build tasks"), "about": ({"outcome": "PASS"}, "asked about with exactly"),
+        "environment_digest": ("sha256:0", "the verification environment here is"), "phase": (1, "the verification environment here is"),
+        "native": "SHOWN: the toolchain stands in the environment digest",
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for the gate"), "created_at": "SHOWN: as for publish"},
+    "constraint_evidence": {                                        # and tests/dev/test_controller_constraints.py
+        "repository": NO_REPOSITORY, "commit": ("0" * 40, "was not handed over"), "target": ("0" * 40, "was not handed over"), "tree": ("0" * 40, "is the tree .* here, not"),
+        "task": (new_id("tsk"), "none of the build tasks"), "accepted": ([], "were accepted and are not shown"),
+        "tasks": "SHOWN: how the build is cut into tasks is signed by nobody; the signed text names every constraint in force that does not apply by it",
+        "checks": ([{"packet": {}, "signed": {}}], "does not count"), "evaluated": ([], "apply to this task and were not evaluated"),
+        "calls": "SHOWN: what the task's runs called is known to the control plane alone; the signed text says so and names them by digest",
+        "said": ({"outcome": "FAIL", "suite": {}, "details": ""}, "this service finds PASS"), "environment_digest": ("sha256:0", "the verification environment here is"),
+        "phase": (2, "the verification environment here is"), "native": "SHOWN: the toolchain stands in the environment digest",
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for these constraints"), "created_at": "SHOWN: as for publish"},
 }
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "record_qualification_evidence"})
 
@@ -307,7 +324,7 @@ def test_a_false_value_for_any_other_call_is_refused(zone):  # noqa: F811
             "check_context": {"run": new_id("run"), "task": new_id("tsk"), "items": {"objective": "Add two numbers."}}}
     admit(zone.service.store())
     left = {c for c in TABLE if _false(c) and not c.startswith("store.")} - {"verify", "verify.plan", "vacuity", "publish", "product", "publish_journey", "commit",
-                                                                                 "profile_checks", "repository_commands", "library_change"}
+                                                                                 "profile_checks", "repository_commands", "library_change", "constraint_evidence", "gate_evidence"}
     assert left == {*good, "candidate"}
     with pytest.raises(AsmhError, match=TABLE["candidate"]["pack"][1]):
         zone.service.candidate(TABLE["candidate"]["pack"][0])
@@ -330,3 +347,27 @@ def test_a_false_value_for_a_job_of_phase_2_is_refused(zone, tmp_path):  # noqa:
             with pytest.raises((AsmhError, ExecutorUnavailable), match=why):
                 zone.service.job(call, {**base, arg: false})
     assert not [e for e in zone.controller.entries(PRJ) if e["kind"] in ("PROFILE", "COMMANDS", "LIBRARY_CHANGE")]
+
+
+def test_a_false_value_for_the_evidence_of_constraints_is_refused(zone, asked, monkeypatch):  # noqa: F811
+    seen, job = [], zone.service.job
+    monkeypatch.setattr(zone.service, "job", lambda kind, args, **kw: seen.append((kind, dict(args))) or job(kind, args, **kw))
+    assert asked([constraint()])["result"]["outcome"] == "PASS"
+    ((kind, base),) = seen
+    before = [e for e in zone.controller.entries(PRJ) if e["kind"] in ("EVIDENCE", "CONSTRAINTS")]
+    for arg, false, why in _false(kind):
+        with pytest.raises((AsmhError, ExecutorUnavailable), match=why):
+            job(kind, {**base, arg: false})
+    assert [e for e in zone.controller.entries(PRJ) if e["kind"] in ("EVIDENCE", "CONSTRAINTS")] == before
+
+
+def test_a_false_value_for_the_evidence_of_a_gate_is_refused(zone, gate, monkeypatch):  # noqa: F811
+    seen, job = [], zone.service.job
+    monkeypatch.setattr(zone.service, "job", lambda kind, args, **kw: seen.append((kind, dict(args))) or job(kind, args, **kw))
+    assert gate.architecture(gate.candidate(), decision())["outcomes"]["ARC-1"] == "PASS"
+    ((kind, base),) = seen
+    before = [e for e in zone.controller.entries(PRJ) if e["kind"] in ("EVIDENCE", "GATE")]
+    for arg, false, why in _false(kind):
+        with pytest.raises((AsmhError, ExecutorUnavailable), match=why):
+            job(kind, {**base, arg: false})
+    assert [e for e in zone.controller.entries(PRJ) if e["kind"] in ("EVIDENCE", "GATE")] == before

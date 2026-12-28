@@ -15,6 +15,8 @@ asks over it (asmh/verify/controller_client.py):
 * **holdings**, **end_scope**: what is kept of a project, and its end after the retention period (asmh/verify/controller_retention.py).
 * **deletion_records** and its three writers: what was deleted, revoked or held, for a restoration (asmh/verify/controller_records.py).
 * **project_key**, **revoke_evidence**: what only the owner's signed operation orders, verified here (asmh/verify/controller_orders.py).
+* **constraint_evidence**: the accepted constraints of a merge tree, evaluated and signed here (asmh/verify/controller_constraints.py).
+* **gate_evidence**: the architecture, quality and trace items of a tree, evaluated and signed here (asmh/verify/controller_gates.py).
 * **publish**: evidence only for such a number, once, against the store's own suite and requirement versions. No call signs a record or
   a result that the caller sends.
 
@@ -59,7 +61,9 @@ from asmh.security import api as S
 from asmh.thread.api import EvidenceProducer
 from asmh.verify import controller_acceptance as acceptance
 from asmh.verify import controller_approved as approvals
+from asmh.verify import controller_constraints as constraints
 from asmh.verify import controller_contexts as contexts
+from asmh.verify import controller_gates as gates
 from asmh.verify import controller_orders as orders
 from asmh.verify import controller_phase2 as phase2
 from asmh.verify import controller_product as product
@@ -67,11 +71,13 @@ from asmh.verify import controller_records as records
 from asmh.verify import controller_retention as retention
 from asmh.verify import controller_reviews as reviews
 from asmh.verify import wire
+from asmh.verify.attempts import attempt_tests
 from asmh.verify.build_jobs import stated_contracts
 from asmh.verify.controller_bodies import BODY_CALLS
 from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
-from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.failure_route import DISPUTE_AFTER
+from asmh.verify.own_coverage import attempt_coverage
+from asmh.verify.product_vm import PlaneEngine
 from asmh.verify.protected_persist import access_entries, persistent_protected_store
 from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR
 from asmh.verify.service import ExecutorUnavailable, VerificationRun, VerificationStopped, VerifierService
@@ -89,7 +95,7 @@ STORE = PURE | {"admit", "record_review", "analyse_test", "dispute", "usable_tes
 CALLS: dict[str, Callable[..., Any]] = {"product_environment": product.environment, "commit": product.commit, "publish_journey": product.publish_journey,
                                     "acceptance": acceptance.suite, "qa_answer": acceptance.answer, **BODY_CALLS, **retention.CALLS, **approvals.CALLS,
                                     **orders.CALLS, **records.CALLS, **phase2.CALLS}
-JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS}
+JOBS: dict[str, Callable[..., Any]] = {"product": product.run, **phase2.JOBS, **constraints.JOBS, **gates.JOBS}
 JOBS_AT_ONCE, POLL_S, ANSWER_S = 4, 1.0, 600.0
 KEPT_RUNS = 512
 REOPEN_S = 30.0                                                      # how long the signer may take to answer after a new start
@@ -428,10 +434,12 @@ class ControllerSession:
         executed, omitted = executed_tests(run, before, after, f"run {number}, plan {plan_digest}")
         versions = {}
         for r in run.results:
-            if r.level == 2 and r.obligation_id:
+            if is_test(r):
                 q = self.store.record_of(CONTROLLER, r.check, purpose="the requirement of an executed test")["requirement"]
                 versions[q["id"]] = self.store.current_requirement_version(q["id"], q["version"])
-        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "results": [
+        tree = None if repository is None else constraints.git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
+        self.service.details.append(self.project, {"run": number, "candidate": commit, "plan": json.loads(wire.encode(plan)), "tree": tree, "task": plan.task_id,
+                                                   "outcome": run.outcome, "observed": attempt_tests(run), "coverage": attempt_coverage(run) or {}, "results": [
             {"level": r.level, "check": r.check, "outcome": r.outcome, "detail": r.detail} for r in run.results if r.detail and r.level in (2, 3)]})
         self.service.ledger(self.project, {"kind": "RUN", "session": self.id, "run": number, "candidate": commit, "outcome": run.outcome, "suite": suite,
                                            "plan": plan_digest, "verifying_run": verifying_run, "phase": deployed["phase"], "omitted": omitted,
@@ -479,7 +487,7 @@ class ControllerSession:
         out = [] if kept["plan"].task_kind == approvals.SYSTEM else contexts.unchecked(self, kept["candidate_run"], kept["plan"].task_id)
         out += [f"requirement {r} is not approved at version {v}" for r, v in sorted(named.items()) if what.versions.get(r) != v]
         ran: dict[str, dict[str, str]] = {}
-        level2 = [r for r in kept["run"].results if r.level == 2 and r.obligation_id]
+        level2 = [r for r in kept["run"].results if is_test(r)]
         for r in level2:
             ran.setdefault(r.obligation_id, {})[r.check] = r.criterion
         if any(r.outcome == "PASS" for r in level2):                 # a run in which nothing passed says only that the candidate fails
@@ -597,13 +605,18 @@ def _review_of(handle: str, approval: Mapping[str, Any], *, purpose: str = "", s
     return handle, approval, signed
 
 
+def is_test(r: Any) -> bool:
+    """A protected test ran for this result. One named "<obligation>#<criterion>" says that the obligation has none for the criterion."""
+    return r.level == 2 and bool(r.obligation_id) and "#" not in r.check
+
+
 def executed_tests(run: VerificationRun, before: Mapping[str, Mapping[str, Mapping]], after: Mapping[str, Mapping[str, Mapping]],
                    what: str) -> tuple[dict[str, str], list[str]]:
     """({obligation: what its records say about the tests behind them}, the mandatory tests that did not run). `before`, `after`: the store's
     own parts (suite_parts) around the run; mandatory is every test of a reported obligation that was usable all the time."""
     ran: dict[str, dict[str, Any]] = {}
     for r in run.results:
-        if r.level == 2 and r.obligation_id:
+        if is_test(r):
             ran.setdefault(r.obligation_id, {})[r.check] = r
     usable = {ob: {h for h, t in tests.items() if t["state"] == "USABLE" and before.get(ob, {}).get(h, {}).get("state") == "USABLE"}
               for ob, tests in after.items()}

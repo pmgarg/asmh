@@ -167,6 +167,7 @@ REASON_KINDS: Mapping[str, str] = {
     "ARCHITECTURE_NOT_CHECKED": WAIT,
     "QUALITY_NOT_MEASURED": WAIT,
     "QUALITY_TREE_NOT_MEASURABLE": PLAN,     # S2.2.3: this tree has no value for the target, whoever counts it again
+    "GATE_NOT_SIGNED": WAIT,                 # the verification controller's service signed no evaluation of the merge tree yet
     "EVIDENCE_NOT_PASS": PLAN,
     "NO_EVIDENCE": WAIT,
     "INTENTS_UNRECONCILED": WAIT,
