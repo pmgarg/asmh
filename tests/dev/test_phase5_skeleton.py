@@ -13,7 +13,7 @@ PHASE5 = ["asmh.sched.parallel.workers", "asmh.sched.parallel.integration", "asm
           "asmh.research.deep.adr",
           "asmh.context.optional_strategies"]
 # built, no skeleton any more: S5.3.5 (test_scientific_numeric.py), S5.4.2 (test_paper_contract.py), S5.2.3 and S5.3.4 (test_paper_repair.py),
-# S5.2.4 (test_scientific_replay.py), S5.4.5 and S5.4.6 (test_research_slice.py)
+# S5.2.4 (test_scientific_replay.py), S5.4.5 and S5.4.6 (test_paper_slice.py)
 BUILT = {"S5.3.5", "S5.4.2", "S5.2.3", "S5.2.4", "S5.3.4", "S5.4.5", "S5.4.6"}
 PACKAGES = ["asmh.sched.parallel", "asmh.research.deep"]
 HELPERS = [f"asmh.{p}._skeleton" for p in ("sched", "router", "research", "context", "verify", "evals")]
