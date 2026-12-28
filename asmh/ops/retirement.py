@@ -120,7 +120,7 @@ class Retirement:
         if self.approvals is None or not binds:
             raise PreconditionFailed("an approval of the project's end needs the approval service and the project's binds (fail closed)")
         text = (f"end project {project_id}: take away its credentials and infrastructure and delete its source, tests, traces, memory "
-                f"and customer data for good. Legal holds: {_named(holds) or 'none'}. Reason given: {bounded(reason, 300)}")
+                f"and customer data for good. Kept until their own periods end: its specification and audit trail. Legal holds: {_named(holds) or 'none'}. Reason given: {bounded(reason, 300)}")
         apr = self.approvals.request(project_id=project_id, kind="ESCALATION", subject=("project", project_id), binds=dict(binds),
                                      scope={"action": "approve.ESCALATION", "target": text}, expires_in_s=7 * 86400,
                                      requested_by={"id": ACTOR["id"], "kind": "service"})
