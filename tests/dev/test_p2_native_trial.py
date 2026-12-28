@@ -255,7 +255,7 @@ def test_a_command_that_exits_wrongly_is_refused_by_its_protected_test(store, ev
     files = _cli_files()
     assert files["src/main.cpp"].count("return 2; }") == 1
     files["src/main.cpp"] = files["src/main.cpp"].replace("return 2; }", "return 0; }")
-    p, rec, op, agents = _cli_trial(store, evidence, base_registry, tmp_path, 12, files)
+    p, rec, op, agents = _cli_trial(store, evidence, base_registry, tmp_path, 14, files)
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and "level 1" not in refused[0], (rec.outcome, rec.actions[-12:])
     assert not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"] and rec.outcome != "DONE"

@@ -106,7 +106,7 @@ def test_the_phase_2_turn_raises_an_outage_after_every_step_had_its_turn():
         raise Outage("the index is down")
     me = Phase2.__new__(Phase2)
     me._controllers = {"prj": SimpleNamespace(project_requests=dict)}
-    me.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=trace))
+    me.cp = SimpleNamespace(trace_maintainer=lambda: SimpleNamespace(step=trace), waits=SimpleNamespace(clear=lambda _pid, _key: None))
     me.package = SimpleNamespace(step=lambda pid: done.append(pid) or [])
     with pytest.raises(Outage):
         me.work("prj")

@@ -168,7 +168,7 @@ def test_two_long_lists_of_values_are_compared_in_time(n, verdict):
         assert compare(old, {**old, "enum": old["enum"][::-1]}, "INPUT")[0] == verdict
 
 
-@pytest.mark.parametrize("n,verdict", [(50, "BREAKING"), (1_500, "UNKNOWN")])
+@pytest.mark.parametrize("n,verdict", [(50, "BREAKING"), (1_500, "BREAKING")])       # asmh.arch.compat finds the witness within its work
 def test_two_objects_of_many_fields_are_compared_in_time(n, verdict):
     old = {"type": "object", "properties": {f"p{i}": {"type": "integer"} for i in range(n)}, "required": [f"p{i}" for i in range(n)]}
     with _bounded():

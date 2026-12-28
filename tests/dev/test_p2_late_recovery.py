@@ -119,6 +119,8 @@ def test_a_store_changed_after_the_owner_signed_is_refused(runner, killed, owner
     cut(st)
     with pytest.raises(LR.LateRefused):                                             # between the signature and the entry
         LR.record_late(st, archive, authorization=signed, trust=owner.trust, accepted=off())
+    for d in (st, *(x for x in st.rglob("*") if x.is_dir() and not x.is_symlink())):       # an evidence tree is closed: only root removes it so
+        d.chmod(0o700)
     shutil.rmtree(st)
     shutil.copytree(copy, st)
     st.chmod(0o700)
