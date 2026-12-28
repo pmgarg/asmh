@@ -291,6 +291,15 @@ def qualification_status(result: Any, approvals: Mapping, executor: Any, trust: 
                                                required_isolation=REQUIRED_ISOLATION)
 
 
+def signed_result(path: Path | str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValidationError("no signed qualification result: the held-out suite was not run on this verifier") from None
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"the signed qualification result is unreadable ({type(e).__name__})") from None
+
+
 def qualification_report(result: Path | str, approvals: Path | str | bytes | None, executor: Any, trust: Any, *,
                          now: datetime | None = None) -> dict:
     """:func:`qualification_status` of the owner's result file, for a person or a run's report: ``in_force`` only when nothing
@@ -299,13 +308,7 @@ def qualification_report(result: Path | str, approvals: Path | str | bytes | Non
         if approvals is None:
             raise ValidationError(f"the protected governance ref has no {APPROVALS_GOVERNANCE_PATH}")
         listed = parse_approvals(approvals) if isinstance(approvals, bytes) else load_approvals(approvals)
-        try:
-            signed = json.loads(Path(result).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise ValidationError("no signed qualification result: the held-out suite was not run on this verifier") from None
-        except (OSError, ValueError) as e:
-            raise ValidationError(f"the signed qualification result is unreadable ({type(e).__name__})") from None
-        problems = qualification_status(signed, listed, executor, trust, now=now)
+        problems = qualification_status(signed_result(result), listed, executor, trust, now=now)
     except AsmhError as e:
         return {"in_force": False, "problems": [str(e)]}
     return {"in_force": not problems, "problems": problems}
@@ -368,11 +371,7 @@ def protected_status(result: Path | str, approvals: Path | str, register: Path |
         raise ValidationError(str(e)) from None
     executor = FirecrackerExecutor(Path(artefacts), Path(rootfs))
     if summary is not None:
-        try:
-            signed = json.loads(Path(result).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            raise ValidationError(f"the signed qualification result is unreadable ({type(e).__name__})") from None
-        got = qualification_summary(signed, load_approvals(approvals), executor, trust, harness=harness_commit(checkout))
+        got = qualification_summary(signed_result(result), load_approvals(approvals), executor, trust, harness=harness_commit(checkout))
         with open(summary, "x", encoding="utf-8") as f:
             f.write(json.dumps(got, indent=1) + "\n")
     return qualification_report(result, approvals, executor, trust)
