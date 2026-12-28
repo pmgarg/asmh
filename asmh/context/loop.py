@@ -11,7 +11,9 @@ sees the files. The control plane sees only the calls and judges the change by i
 than blank space and comments, in a file of the work. A change only of docstrings, of numbers in prose or of the run's own notes may
 change an approved contract or what the program does, and may also be a counter ("attempt 7"); nothing in the text tells the two apart.
 It is therefore progress (DEC28), but at most ``PROSE_STEPS`` times while everything else stays as it is, so a counter hides no loop
-(:meth:`LoopDetector._known_state`). Identical changes are counted like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
+(:meth:`LoopDetector._known_state`). That limit is for changes nobody has classified. A change that something other than the agent's word
+shows to be material ends the count and is never discarded: a command that now gives another result (:meth:`LoopDetector.observe_result`), or
+a change of an approved contract that the control plane accepted (:meth:`LoopDetector.established`). Identical changes are counted like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
 malformed model responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is
 deterministic code; no model call decides a loop.
 """
@@ -34,7 +36,10 @@ WINDOW = 20
 WARN_AT = 3
 SUSPEND_AT = 4
 MAX_MALFORMED = 3
-PROSE_STEPS = 3          # new versions of docstrings, prose numbers and notes that are progress while nothing else changes
+PROSE_STEPS = 3          # new versions of docstrings, prose numbers and notes that are progress while nothing shows what they change
+# the proposals whose acceptance changes an approved contract or design of the task: the control plane judged them, not the agent
+CONTRACT_KINDS = frozenset({"interface_contract.update", "constraint.add", "design_compilation.submit", "task_graph.update"})
+PROGRESS_STEP = "loop_progress"                      # the runtime's word to the control plane that a command's result changed
 FILE_CHANGES = frozenset({"write", "edit", "write_file", "edit_file"})     # the runtime's names and the registered ones
 # FR-13-7: a scan stops where its own word stands again, as the search goes on from there: linear, and the same answer
 _SHELL_WRITE = re.compile(
@@ -170,6 +175,33 @@ def change_of(args: Mapping[str, Any], *, exact: bool = False) -> tuple | None:
     return path, canonical_json(dict(args)).decode()
 
 
+# what a command's result says about the program. Times, addresses, digests and names of temporary files change by themselves; a line that the
+# run wrote itself (a traceback shows the docstring of the test) is the agent's word, and so is all that a command shows that only prints files
+_ITSELF = re.compile(r"\b(?:0x)?(?=[0-9a-f]*\d)[0-9a-f]{6,}\b|\btmp\w+|\d+", re.I)
+_TALLY = re.compile(r"\b(\d+) (passed|passing|failed|failing|failures?|errors?|skipped|xfailed|xpassed)\b|\b(failures|errors|fail|pass)[=: ]+(\d+)", re.I)
+_LINE_HEAD = re.compile(r"^(?:[\w./-]{1,200}+:(?:0:)?|0[:|]?(?= )|[>E+| -])*+\s*")
+_ONLY_SHOWS = frozenset("awk cat cd cut diff echo egrep export file find git grep head less ls md5sum more nl od printf pwd rg sed sha1sum sha256sum "
+                        "sort stat strings tail tree true wc xxd".split())
+
+
+def _bare(line: str) -> str:
+    return " ".join(_LINE_HEAD.sub("", _ITSELF.sub("0", line).strip()).split())
+
+
+def _texts(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, tuple, Mapping)):
+        for v in value.values() if isinstance(value, Mapping) else value:
+            yield from _texts(v)
+
+
+def _runs_something(command: str) -> bool:
+    """The command starts a program of its own, not only tools that print what files say."""
+    firsts = (re.match(r"\s*(?:\w+=\S*\s+)*([\w./-]+)", x) for x in re.split(r"&&|\|\||[;\n]", command))
+    return any(m and m[1].rsplit("/", 1)[-1] not in _ONLY_SHOWS for m in firsts)
+
+
 class WorkState:
     """What the files under `roots` say, as two digests in one text: ``<without docstrings, prose numbers and own notes>:<with them>``
     (:func:`meaning`). A file is read again only where it changed. None: too many files to tell."""
@@ -241,6 +273,11 @@ class LoopDetector:
         self._comings: Counter[str] = Counter()      # state -> how often the run came to it
         self._made_at: dict[str, set[int]] = {}      # a call in one state -> at which of its comings it was made
         self._prose: dict[str, list[str]] = {}       # state without prose -> its versions with prose that count as states of their own
+        self._limit: dict[str, int] = {}             # ... and how many of them, raised each time one is shown to be material
+        self._at: tuple[str, str] | None = None      # the state at the last call, as (without prose, with it)
+        self._own: set[str] = set()                  # the lines the run wrote itself, which prove nothing when a command shows them
+        self._results: dict[str, set[str]] = {}      # a command -> the results it has given
+        self._heard: set[str] = set()                # without the files: the results the runtime named
         self._prose_steps = 0                        # without the files: changes of prose alone that were progress since the last other one
         self._again = 0                              # without the files: changes made before that were made again since the last new one
         self.suspended: LoopVerdict | None = None
@@ -251,14 +288,58 @@ class LoopDetector:
 
     def _known_state(self, state: str) -> str:
         """The state that counts. Versions that differ only in docstrings, prose numbers or own notes are states of their own up to
-        ``PROSE_STEPS`` after the first; all further ones are one state together."""
+        ``PROSE_STEPS`` after the first, or after the last one that was shown to be material; all further ones are one state together."""
         core, sep, exact = state.partition(":")
+        self._at = (core, exact) if sep else None
         if not sep:
             return state
-        versions = self._prose.setdefault(core, [])
-        if exact not in versions and len(versions) <= PROSE_STEPS:
+        versions, limit = self._prose.setdefault(core, []), self._limit.get(core, PROSE_STEPS + 1)
+        if exact not in versions and len(versions) < limit:
             versions.append(exact)
-        return f"{core}:{exact if exact in versions else 'more'}"
+        return f"{core}:{exact if exact in versions else f'more than {limit}'}"
+
+    def established(self) -> bool:
+        """Something other than the agent's word shows that the last changes are material: they are progress whatever their number, and the
+        count of unclassified ones starts anew. True when there were such changes."""
+        if self._at is not None:
+            core, exact = self._at
+            versions = self._prose.setdefault(core, [])
+            counted = len(versions) > 1 or exact not in versions
+            if exact not in versions:
+                versions.append(exact)
+            self._limit[core] = len(versions) + PROSE_STEPS
+            return counted
+        counted, self._prose_steps = self._prose_steps > 0, 0
+        if counted:
+            self._new_start()
+        return counted
+
+    def observe_result(self, command: str, output: str, exit_code: int | None) -> str | None:
+        """The result of a command the run made. Its digest when it shows progress the limit must not discard: the same command gave only
+        other results before in this run (:meth:`established`). None: nothing new, or nothing that proves anything."""
+        if self.suspended or not _runs_something(command):
+            return None
+        tally = sorted({" ".join(x for x in m.groups() if x).lower() for m in _TALLY.finditer(output)})
+        lines = sorted({_bare(x) for x in output.splitlines()} - self._own)
+        said = "sha256:" + hashlib.sha256(canonical_json([exit_code, tally, lines])).hexdigest()
+        had = self._results.setdefault(command, set())
+        new = bool(had) and said not in had
+        had.add(said)
+        return said if new and self.established() else None
+
+    def hear_result(self, call: Any, result: Any) -> bool:
+        """Without the files: the runtime says that `call` (a fingerprint) gave a result it had not given before. It counts for a call this
+        detector saw, and each result once."""
+        if self.suspended or call not in self._window or not isinstance(result, str) or result in self._heard:
+            return False
+        self._heard.add(result)
+        return self.established()
+
+    def _new_start(self) -> None:
+        self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
+        self._warned &= self._changes
+        self._again = 0
+        self._made_at.clear()
 
     def _new_change(self, args: Mapping[str, Any]) -> tuple[bool, bool]:
         """(the change is new for the run, it changes more than prose), as far as the call's own text says it."""
@@ -293,6 +374,8 @@ class LoopDetector:
         if by_tool:
             self._changes.add(fp)
         returned = 0
+        if state is not None and (by_tool or by_shell):
+            self._own |= {_bare(x) for text in _texts(args) for x in text.splitlines()}
         if state is not None:
             state = self._known_state(state)
             if state != self._state:
@@ -304,10 +387,7 @@ class LoopDetector:
         else:
             new, ours = self._new_change(args) if by_tool else (False, False)
             if new or (by_shell and fp not in self._shell_writes):
-                self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
-                self._warned &= self._changes
-                self._again = 0
-                self._made_at.clear()
+                self._new_start()
             elif ours or by_shell:
                 self._again += 1
             if not by_tool and not by_shell and self._again:
@@ -383,6 +463,21 @@ class RunLoopMonitor:
         with self._lock:
             d = self._detectors.setdefault(run_id, LoopDetector(window=self._window))
             return d.observe_tool_call(tool, params)
+
+    def telemetry(self, run_id: str, spans: Any) -> None:
+        """The steps by which the run's authenticated runtime says that a command's result changed (:meth:`LoopDetector.hear_result`)."""
+        for s in spans:
+            a = s.get("attributes") or {}
+            if s.get("name") == "asmh.tool" and a.get("asmh.tool.name") == PROGRESS_STEP:
+                with self._lock:
+                    if (d := self._detectors.get(run_id)) is not None:
+                        d.hear_result(a.get(f"{PROGRESS_STEP}.call"), a.get(f"{PROGRESS_STEP}.result"))
+
+    def accepted(self, run_id: str, kind: str) -> None:
+        """The control plane accepted the run's proposal: one that changes an approved contract is established progress."""
+        with self._lock:
+            if kind in CONTRACT_KINDS and (d := self._detectors.get(run_id)) is not None:
+                d.established()
 
     def record(self, v: LoopVerdict, *, run_id: str, task_id: str, project_id: str, tool: str) -> None:
         """The durable effects of a verdict: the WARN record, or the checkpoint and T07 of a LOOP_DETECTED suspension

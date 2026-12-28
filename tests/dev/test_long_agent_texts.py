@@ -9,7 +9,7 @@ from contextlib import contextmanager
 import pytest
 
 from asmh.adapters.pi.runtime import claims_of
-from asmh.context.loop import change_of, meaning, shell_write
+from asmh.context.loop import LoopDetector, change_of, meaning, shell_write
 from asmh.context.status_numbers import common_numbers
 from asmh.policy.api import Confinement, deny_floor
 from asmh.req import constraints, coverage, linter, security
@@ -43,6 +43,10 @@ def _seen(kind, value, content=""):
     return scan([TrajectoryEvent(1, kind, value, content)], TaskContext())
 
 
+def _twice(d, x):
+    return d.observe_result("pytest", "a", 0), d.observe_result("pytest", x, 0)
+
+
 def _crit(**k):
     return {"id": "r.AC1", "given": "a user", "when": "sends GET /add?a=1", "then": "the response is 200", **k}
 
@@ -62,6 +66,7 @@ PATTERNS = {
     "write": lambda x: _seen("FILE_WRITE", "a.py", x), "write a test": lambda x: _seen("FILE_WRITE", "tests/test_a.py", x),
     "write conftest": lambda x: _seen("FILE_WRITE", "conftest.py", x), "write Makefile": lambda x: _seen("FILE_WRITE", "Makefile", x),
     "write an ignore": lambda x: _seen("FILE_WRITE", "pytest.ini", "addopts --ignore=" + x),
+    "a result": lambda x: _twice(LoopDetector(), x), "a command with a result": lambda x: LoopDetector().observe_result(x, "a", 0),
     "status numbers": lambda x: common_numbers("404 (" + x),
     "requirements.txt": lambda x: foreign_manifest("requirements.txt", lambda p: x.encode()),
 }
