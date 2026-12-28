@@ -22,7 +22,7 @@ from asmh.release.api import (CONTROLLER, DatasetBook, DeployDoor, DeploymentVer
 from asmh.release.api import merge_licences
 from asmh.arch.api import manual_design_reviewed
 from asmh.sched.design_stage import compilation_of, current_design_record
-from asmh.sched.integration.source_signing import SourceSigning
+from asmh.sched.integration.source_signing import SourceSigning, statements
 from asmh.sched.release_gates import ReleaseGates
 from asmh.sched.release_tree import manifest_of, order_problem, releases, sequence_of, serving_release
 from asmh.verify.api import CONTROLLER as VERIFIER, SourceSigner, evidence_tests, product_guards, release_run
@@ -125,12 +125,28 @@ class ReleasePath:
             **release_guards(verifier=self.verifier, evidence_of=self._evidence, current_of=gates.current, rule=rule, clock=clock),
             **product_guards(lambda pid: cp.products[pid].service(pid), self._product_inputs)}, verifier=self.verifier)
         machine.level5, machine.deciding = self._level5, self._deciding
+        if getattr(build, "packed", False):
+            build.proof = self.source_proof
         self.store, self.producer, self.file, self.envelope = store, producer, build.file, envelope
         self.copy = lambda: DrillCopy(project_id, manifest=self._manifest_of, file=build.file, design=self._approved_design)
 
     def _sign_merge(self, claim: Mapping[str, Any]) -> Mapping[str, Any]:
         ports = self.gates._ports(self.project_id)
         return (ports["publisher"].sign_merge if self._signs_itself is None else self._signs_itself.merge)(ports["host"].repo, claim)
+
+    def source_proof(self) -> dict[str, Any]:
+        """For the build service under its own user (CR-0130): the owner's trust record and the signed statements of the merges, as they are stored, and the verification
+        service's fresh answer about the newest one. It checks all of them itself."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            row = view.projection("record:project_trust", self.project_id)
+            merges = statements(view, self.project_id)
+        if row is None:
+            raise PolicyDenied(f"OWNER: {self.project_id} has no signed trust record, so nothing says which source its releases are built from")
+        newest = max(self.sources.signed(), key=lambda r: r["sequence"], default=None) if merges else None
+        ask = getattr(self.gates._ports(self.project_id)["publisher"], "latest_merge", None)
+        latest = None if newest is None or ask is None else ask(newest["branch"], newest["observed"]["repository"])
+        return {"trust": thaw(row.data), "merges": merges, "latest": latest}
 
     @staticmethod
     def _looks() -> dict[str, Any]:

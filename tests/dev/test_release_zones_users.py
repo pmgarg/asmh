@@ -8,7 +8,7 @@ NOT shown where this computer has no Docker without root rights: that the contro
 that these two and the controller cannot use each other's is not, because they then share the computer's own.
 
 Probed by the control plane's user: the builder's certificate at the signer, the folders, keys, files and configuration of both accounts, their processes and their
-engine, a release file that nobody signed, a request for the customers' data. By the builder's: deploying and signing as somebody else. By the deployer's: signing."""
+engine, a release file that nobody signed, a commit that nobody accepted, a request for the customers' data. By the builder's: deploying and signing as somebody else. By the deployer's: signing."""
 from __future__ import annotations
 
 import base64
@@ -23,6 +23,7 @@ import pytest
 from asmh.release import scanners
 from tests.dev import release_world as W
 from tests.dev import signed_approvals as SA
+from tests.dev import source_words
 from tests.dev import test_zones_users as U
 from tests.dev.release_files import data_statement
 from tests.dev.test_controller_release_data import RUNTIME, SALES
@@ -48,8 +49,10 @@ def keys():
     d = json.loads(Path(doc["signer"]["register"]).read_text())
     return d["keys"] if isinstance(d, dict) else d
 records, store = BuildRecords(W.TRUST, LiveKeyRegister(keys), require_project_keys=True), W.ArtifactStore(at / "artifacts")
-def builds(repository, install=None):
-    return zoned_build(PRJ, deployment=lambda: doc, store=store, records=records, repository=repository, install=install)
+def builds(repository, install=None, proof=None):
+    made = zoned_build(PRJ, deployment=lambda: doc, store=store, records=records, repository=repository, install=install)
+    made.proof = proof and (lambda: proof)
+    return made
 def door(made, proofs):
     # `proofs`: {"release environment": the signed evidence that is handed over}
     refs, of = {m["artifacts"][0]["digest"]: p for m, p in made.values()}, {m["artifacts"][0]["digest"]: m for m, _p in made.values()}
@@ -129,16 +132,40 @@ def world(host):  # noqa: F811
 
 @pytest.fixture(scope="module")
 def made(world):
-    """Two releases of a storing shop, built and signed by the builder's program on the control plane's word."""
-    return world.plane("""
-product, made = W.Product(at), {}
-service = builds(product.host, product.install)
-for n, (name, migrate) in enumerate((("first", "SELECT 1"), ("good", "ALTER TABLE sale ADD COLUMN note TEXT")), 1):
-    commit = product.commit(name, files={"shop/server.py": STORING.format(version=name, migrate=migrate)})
-    got = service.build(product.composition(commit, n), RUNTIME)
+    """Two releases of a storing shop, built and signed by the builder's program. The signer is a program of its own and holds version 3 of the trust policy, so
+    each commit is a source baseline that the owner signs (outside the control plane); a third commit is one that nobody accepted."""
+    commits = world.plane("""
+import pickle
+product, commits = W.Product(at), {}
+for name, migrate in (("first", "SELECT 1"), ("good", "ALTER TABLE sale ADD COLUMN note TEXT"), ("unmerged", "SELECT 1")):
+    commits[name] = product.commit(name, files={"shop/server.py": STORING.format(version=name, migrate=migrate)})
+Path(at / "product.pickle").write_bytes(pickle.dumps(product))
+print(json.dumps(commits))
+""")
+    said = {name: source_words.baseline(commits[name], n, project=PRJ) for n, name in enumerate(("first", "good"), 1)}
+    return world.plane(f"commits, said = json.loads({json.dumps([commits, said])!r})\n" + """
+import pickle
+from asmh.core.api import PolicyDenied
+product, made = pickle.loads(Path(at / "product.pickle").read_bytes()), {}
+def refused(name, proof, why):
+    try:
+        builds(product.host, product.install, proof).build(product.composition(commits[name], 3), RUNTIME)
+    except PolicyDenied as e:
+        assert why in str(e), e
+    else:
+        raise AssertionError("built " + name)
+refused("unmerged", None, "was only named")
+for n, name in enumerate(("first", "good"), 1):
+    commit = commits[name]
+    refused("unmerged", said[name], "not the baseline that the owner authorised")
+    changed = json.loads(json.dumps(said[name]))
+    changed["trust"]["record"]["source_baseline"] = commits["unmerged"]
+    refused("unmerged", changed, "signature invalid")
+    got = builds(product.host, product.install, said[name]).build(product.composition(commit, n), RUNTIME)
     a = got.artifacts[0]
     made[name] = ({"release_id": "rel_" + name, "project_id": PRJ, "source_commit": commit, "source_tree": got.source_tree, "changes_data": True,
                    "artifacts": [{"name": a.name, "digest": a.digest}]}, json.loads(store.get(a.provenance_ref)))
+refused("first", said["first"], "version 2 of the owner")
 print(json.dumps(made))
 """)
 
