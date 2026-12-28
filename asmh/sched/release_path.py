@@ -366,11 +366,17 @@ def compose(cp: Any, project_id: str, **parts: Any) -> ReleasePath:
     return path
 
 
+def services_of(cp: Any, project_id: str) -> tuple[str, ...]:
+    """The services outside the plane that hold an access of the project: its repository host (S3.1.1) and its issue tracker (S3.1.2)."""
+    return tuple(what for what, of in (("repository host", cp.repository_hosts), ("issue tracker", cp._trackers)) if project_id in of)
+
+
 def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path, repository: Path, keys: Callable[[], Sequence[Mapping[str, Any]]],
                        verify: Callable[[Mapping[str, Any]], bytes | None], credentials: Sequence[Any] = ()) -> Any:
     """The end of a project (S6.1.5) as the job "retirement" of the plane runs it, once. `archives`: the folder that outlives the project; `state`:
     a folder of the plane; `repository`: the project's host repository; `keys()`: the public register of the signer; `verify(envelope)`: the payload that
-    the lifecycle manager's key signed, or None; `credentials`: what else of the project works outside the plane (asmh.release.api Credential)."""
+    the lifecycle manager's key signed, or None; `credentials`: what else of the project works outside the plane (asmh.release.api Credential), one
+    for each name in `services_of` at least: without it the retirement waits, because nobody could say that the access has ended."""
     from asmh.ops.api import RetirementRound, WorkFolders
     from asmh.release.api import ProjectEnd
     path, dp = cp.release_paths.get(project_id), cp.data_protection
@@ -384,7 +390,7 @@ def compose_retirement(cp: Any, project_id: str, *, archives: Path, state: Path,
         raise Conflict("the retirement is already composed on this control plane")
     end = ProjectEnd(cp.engine, project_id, target=path.target, archives=archives, repository=repository, file=path.file, envelope=path.envelope,
                      evidence=path.store, keys=keys, holds=lambda pid: [h["scope"] for h in dp.store.holds(pid)], proofs=dp.store,
-                     signer=dp.lifecycle.signer, state=state, credentials=credentials)
+                     signer=dp.lifecycle.signer, state=state, credentials=credentials, services=lambda: services_of(cp, project_id))
 
     def end_of(pid: str) -> Any:
         if pid != project_id:
@@ -462,4 +468,4 @@ class ObligationTests:
         return {"commit": commit, "outcome": "PASS" if said == {"PASS"} else "FAIL" if "FAIL" in said else "UNVERIFIABLE", "evidence": ids, "tests": tests}
 
 
-__all__ = ["DEPLOYS", "Deployer", "ObligationTests", "ReleasePath", "VerifiedEvidence", "compose", "compose_retirement"]
+__all__ = ["DEPLOYS", "Deployer", "ObligationTests", "ReleasePath", "VerifiedEvidence", "compose", "compose_retirement", "services_of"]

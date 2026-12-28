@@ -7,8 +7,9 @@ classes that are kept. What is deleted by class (prompts, memory, test and custo
 cannot be read stops the archive: the owner may then decline one.
 
 CREDENTIALS are those that work now, by the word of whoever would accept them: the signer's public register for the project's signing keys, the
-event log for the runs that hold a lease, and each `Credential` the plane was composed with for a service elsewhere. The plane cannot destroy a
-signing key, by design: it names the command of the signer's operator and waits.
+event log for the runs that hold a lease, and each `Credential` the plane was composed with for a service elsewhere. A service that the project
+uses elsewhere and for which no `Credential` was given counts as one that still accepts it. The plane cannot destroy a signing key, by design: it
+names the command of the signer's operator and waits.
 
 INFRASTRUCTURE: what serves is taken down through a ROLLBACK intent to nothing, for the project itself (CR-0134; without that rule the intent
 is refused and the step waits). Then the empty places are removed. Asked of the container engine by the project's label, not of our own notes.
@@ -39,11 +40,13 @@ NOTE = "deletion.json"
 
 @dataclass(frozen=True)
 class Credential:
-    """Something a service elsewhere accepts for this project. `works` asks that service now; `revoke` None: a person ends it, `how` says it."""
+    """Something a service elsewhere accepts for this project. `works` asks that service now; `revoke` None: a person ends it, `how` says it.
+    `service`: which of the project's services (`ProjectEnd.services`) accepts it."""
     name: str
     works: Callable[[], bool]
     revoke: Callable[[], None] | None
     how: str = ""
+    service: str = ""
 
 
 def end_refusal(view: Any, intent: Mapping[str, Any]) -> str | None:
@@ -63,14 +66,16 @@ def end_refusal(view: Any, intent: Mapping[str, Any]) -> str | None:
 class ProjectEnd:
     """`archives`: the folder for the archive; `repository`: the project's host repository; `envelope(ref)`, `file(digest)`: the plane's stores;
     `evidence`: the project's evidence store; `keys()`: the public register of the signer; `holds(project)`: its legal holds in force;
-    `proofs`: asmh.security ProtectedStore, `signer`: the lifecycle manager's; `state`: a folder of the plane outside the target."""
+    `proofs`: asmh.security ProtectedStore, `signer`: the lifecycle manager's; `state`: a folder of the plane outside the target;
+    `services()`: the names of the services elsewhere that the project uses now."""
 
     def __init__(self, engine: Any, project_id: str, *, target: Any, archives: Path, repository: Path, file: Callable[[str], bytes],
                  envelope: Callable[[str], bytes], evidence: Any, keys: Callable[[], Sequence[Mapping[str, Any]]], holds: Callable[[str], Sequence[str]],
-                 proofs: Any, signer: Any, state: Path, credentials: Sequence[Credential] = ()):
+                 proofs: Any, signer: Any, state: Path, credentials: Sequence[Credential] = (),
+                 services: Callable[[], Sequence[str]] = tuple):
         self.engine, self.project_id, self.target, self.archives, self.repository = engine, project_id, target, Path(archives), Path(repository)
         self.file, self.envelope, self.evidence, self.keys, self.holds, self.proofs, self.signer = file, envelope, evidence, keys, holds, proofs, signer
-        self.others, self.state = tuple(credentials), Path(state)
+        self.others, self.state, self.services = tuple(credentials), Path(state), services
         self._rounds: dict[str, int] = {}                  # since the last order to take a place down
 
     def _mine(self, project_id: str) -> None:
@@ -161,6 +166,8 @@ class ProjectEnd:
             raise Unavailable("the key register names no key of the project, which signed its releases: it is not the register in use")
         out = [f"signing key {k['identity']} v{k['version']} (the signer's operator: signer_deploy retire-project)" for k in known if k["status"] == "ACTIVE"]
         out += [f"token of run {r}" for r in runs]
+        asked = {c.service for c in self.others}
+        out += [f"access to the {s}: this plane was given no way to ask whether it still works" for s in self.services() if s not in asked]
         for c in self.others:
             try:
                 if c.works():
@@ -209,7 +216,8 @@ class ProjectEnd:
         mine = self._intents(environment)
         with self.engine.store.read() as u:
             view = ReadView(u)
-            refused = [f" (intent {p.entity_id} to take it down was refused: {end_refusal(view, p.data) or 'no rule allows it, see CR-0134'})"
+            refused = [f" (intent {p.entity_id} to take it down " + ("broke off, and a look at the place shows that nothing was done)" if p.data.get("receipts") else
+                                                                     f"was refused: {end_refusal(view, p.data) or 'no rule allows it, see CR-0134'})")
                        for p in mine if p.state == "ABORTED"][-1:]
         return "".join(refused + [f" (intent {p.entity_id} is {p.state})" for p in mine[-1:] if p.state != "ABORTED"])
 

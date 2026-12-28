@@ -113,9 +113,24 @@ def test_a_retiring_project_gives_its_archive_and_loses_its_keys_and_its_place(t
             run.work()
         assert run.target.running("PRODUCTION")                                        # the project is in operation
         project(run, RETIRED)
-        for _ in range(17):
+        # the first try breaks off before anything is done, the second loses its answer: looking at the target settles both, and the
+        # product is taken down once
+        real, tries = run.adapters["ROLLBACK"].perform, []
+
+        def breaks_off(intent, *, idempotency_key):
+            tries.append(intent["target"].partition("/")[0])
+            if tries.count(tries[-1]) > 1:
+                real(intent, idempotency_key=idempotency_key)
+            raise TimeoutError
+        monkeypatch.setattr(run.adapters["ROLLBACK"], "perform", breaks_off)
+        for _ in range(56):                                                             # after five orders that ended nothing it asks anew in round 32
             end.decommission(W.PROJECT)
             run.work()
+            run.reconciler.reconcile_pending()
+        carried = [(p.state, {r["observed"] for r in p.data["receipts"] if r["kind"] == "OBSERVATION"}) for p in end._intents("PRODUCTION") if p.data.get("receipts")]
+        assert sorted(carried) == [("ABORTED", {"ABSENT"}), ("CONFIRMED", {"PRESENT"})]
+        assert sorted(tries) == ["production"] * 2 + ["staging"] * 2
+        assert "nothing was done" in end._why("PRODUCTION")
         assert end.resources(W.PROJECT) == [] and end.data_left(W.PROJECT) == []
         assert run.target._ok("ps", "-aq", "--filter", f"label=asmh.project={W.PROJECT}") == ""
         with pytest.raises(ValidationError, match="not of"):
