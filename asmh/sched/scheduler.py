@@ -379,8 +379,10 @@ class Scheduler:
                  on_leased: Callable[[str], object] | None = None, max_live: int | None = None,
                  call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
                  hold: Callable[[], Any] | None = None, run_stands: Callable[[str], bool | None] | None = None,
-                 experiment_over: Callable[[ReadView, Any], str | None] | None = None):
+                 experiment_over: Callable[[ReadView, Any], str | None] | None = None,
+                 first: Callable[[str], object] | None = None):
         self.engine, self.project_id = engine, project_id
+        self.first = first                     # phase 5 (S5.3.1): what plans the project's tasks anew before they are looked at, by project id
         self.experiment_over = experiment_over # phase 2 (asmh.sched.experiments): why a research experiment ends now; None: it goes on
         self.run_stands = run_stands           # phase 2 (S2.7.2): may what the task's runs did stand; None: a person decides first
         self.max_live, self.call_reservation, self.hold = max_live, call_reservation, hold
@@ -397,7 +399,7 @@ class Scheduler:
         except (AsmhError, OSError, subprocess.SubprocessError) as e:
             # absent record: its readers fail closed (an unproven start tree holds a failing task, never an ordinary
             # repair: asmh.verify.failure_route, checkpoint 27 cold review); logged, never silent
-            _LOG.warning("scheduler port %s for task %s failed: %s: %s", getattr(port, "__name__", port), task_id,
+            _LOG.warning("scheduler port %s for %s failed: %s: %s", getattr(port, "__name__", port), task_id,
                          type(e).__name__, e)
 
     def _cmd(self, p, tid: str, key: str) -> Command:
@@ -407,6 +409,7 @@ class Scheduler:
         """One scheduler pass (LLD C03.2). Returns the task ids moved per transition."""
         moved: dict[str, list[str]] = {"T01": [], "T02": [], "T03": [], "T14": [], "T15": [], "T16": [], "T18": [],
                                        "T21": []}
+        self._port(self.first, self.project_id)
         with self.engine.store.read() as u:
             project = u.projections.get("project", self.project_id)
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]

@@ -343,6 +343,22 @@ def test_work_on_a_lesser_one_starts_in_time_and_not_at_once(w):
     assert len(w.proj("record:maintenance_item", iid).data["tasks"]) == 1
 
 
+def test_an_item_whose_repair_was_in_a_release_that_ended_badly_gets_another_task(w):
+    r1, iid, _ = _seeded(w)
+    w.tick()
+    task = w.proj("record:maintenance_item", iid).data["tasks"][-1]
+    fix = w.new("task", "SUCCEEDED", kind="REPAIR", role="builder", created_by={"id": task, "kind": "agent_role"})
+    w.set("task", task, "SUCCEEDED")
+    r = w.new("release", "CANARY")
+    w.facts.merged[r] = {fix: new_id("int")}
+    w.tick()
+    assert len(w.proj("record:maintenance_item", iid).data["tasks"]) == 1
+    w.set("release", r, "ROLLED_BACK")
+    w.tick()
+    tasks = w.proj("record:maintenance_item", iid).data["tasks"]
+    assert len(tasks) == 2 and "another repair is needed" in w.proj("task", tasks[-1]).data["objective"]
+
+
 def test_an_item_whose_tasks_end_without_a_repair_goes_to_the_owner(w):
     _, iid, _ = _seeded(w)
 

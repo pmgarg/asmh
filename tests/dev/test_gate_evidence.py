@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -178,13 +178,16 @@ def test_an_open_scan_stands_and_one_that_did_not_run_is_asked_for_again(built, 
     had = [r["id"] for r in built.run.evidence.all_evidence() if r["test_suite"]["suite_id"] in (G.SUITE + "SEC-1", G.SUITE + "QLT-2")]
     monkeypatch.setattr(built.run.evidence, "revoked_ids", lambda real=built.run.evidence.revoked_ids: {*real(), *had})
     monkeypatch.setattr(built.service, "judge", judge(G.LATER + "away"))
-    built.service.security(built.rid)
-    built.service.security(built.rid)
-    assert len(asked) == 2
+    for after, times in ((0, 1), (30, 1), (65, 2), (100, 2), (200, 3), (-600, 4)):       # a pause that doubles; a clock set back is none
+        monkeypatch.setattr(built.service, "clock", lambda after=after: datetime.now(timezone.utc) + timedelta(seconds=after))
+        built.service.security(built.rid)
+        assert len(asked) == times, after
+    assert [G.pause_s(n) for n in (1, 2, 6, 7, 1000)] == [60, 120, 1920, 3600, 3600]
+    monkeypatch.setattr(built.service, "clock", lambda: datetime.now(timezone.utc) + timedelta(hours=2))
     monkeypatch.setattr(built.service, "judge", judge("no answer for: x.go"))
     built.service.security(built.rid)
     built.service.security(built.rid)
-    assert len(asked) == 3
+    assert len(asked) == 5
 
 
 def level5(built, check, outcome="PASS", *, at=0, project=W.PROJECT, scope="STAGING_LEVEL5", **subject):

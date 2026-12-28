@@ -311,7 +311,7 @@ class Resilience:
             if missing := sorted(uses - set(t["dependencies"])):
                 out.append(f"C16.6: the product depends on {', '.join(missing)}, about which the operations declaration says nothing")
         serving = self.facts.serving(view, project_id)
-        if serving is not None and serving != release_id:
+        if serving is not None and serving != release_id and serving in self.facts.exposed(view, project_id):   # replaced: nobody can look any more
             status, why = self.log.last(view, project_id, serving)
             if status in (None, UNKNOWN):
                 out.append(f"C16.6: how much of the error budget is used is not known: of the serving release {serving}, {why}")
