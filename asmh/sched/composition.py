@@ -1202,10 +1202,10 @@ class ControlPlane:
             self.requirements.constraint_intake = self.phase2.constraints.propose
             self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
-        if self.engine.enabled_phase >= 3:
+        if (enabled_phase := self.engine.enabled_phase) >= 3:
             self.late = LatePhases(self)
-        if self.engine.enabled_phase >= 5:
-            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=self.engine.enabled_phase,              # the owner's signed yes to two
+        if enabled_phase >= 5:
+            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=enabled_phase,              # the owner's signed yes to two
                                      approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
