@@ -302,7 +302,7 @@ class Runtime:
             self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
             self._answers.notify_all()
         error, status = call.get("error"), call.get("status")
-        if error in FINAL_ERRORS or call.get("lost") or error and is_overflow(call):  # RUN-01: asking again cannot help; a lost answer is booked at the maximum
+        if error in FINAL_ERRORS or call.get("lost") or error and self.guarded() and is_overflow(call):  # RUN-01: asking again cannot help; a lost answer is booked at the maximum
             self._kill_pi()                            # (V-RA-01: the tap says so) and nothing more is paid for until it is resolved
         elif not error and status == 200:              # RUN-12 (LLD C12.3): the limit on malformed answers
             with self._lock:
@@ -311,6 +311,9 @@ class Runtime:
                     self.suspended = v.reason
             if v.action == "SUSPEND":
                 self._kill_pi()
+
+    def guarded(self) -> bool:
+        return self.context is not None and self.context.on
 
     def next_request(self, messages: Any) -> dict[str, Any]:
         """FR-CX-02: what stands for the older messages of the request Pi is about to send (`RunContext.request`), or `stop`: a run
@@ -376,8 +379,8 @@ class Runtime:
         return {**out, "reminders": reminders} if reminders else out
 
     def repository_files(self, paths: list[str]) -> list[str]:
-        """A-P26-2: the repository's own context files for the folders this call was the first to touch."""
-        if self.repository is None:
+        """A-P26-2: the repository's own context files for the folders this call was the first to touch. Part of FR-CX-02, off with the guard."""
+        if self.repository is None or not self.guarded():
             return []
         with self._lock:
             before = dict(self.repository.shown)

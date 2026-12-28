@@ -53,7 +53,7 @@ ROLE = {"ELICITATION": "planner", "RESEARCH": "research", "DESIGN": "planner", "
 PROFILE = {"RESEARCH": "research", "TEST_AUTHORING": "test_author"}      # Z4 profile when it is not the role
 K1_KIND = {"TEST_AUTHORING": "VERIFICATION_JOB"}
 RUN_TIMEOUT_S = 240                             # a stage run not ended by then is a hang (each takes ~3 s)
-FIRST_THRESHOLD = 0.70                         # of the window: the first compaction stage (asmh.context.strategy)
+PI_RESERVE_TOKENS = 16384                       # Pi 0.73 compaction reserveTokens (compaction/compaction.js)
 BYTES_PER_TOKEN = 4                             # the usual request bytes per input token (prose and JSON)
 PROJECT_BUDGET = {"tokens": 40_000_000, "cost_usd": 10.0, "wall_seconds": 36000}   # the paid run's (PiRuntime)
 TASK_SHARE = 0.6        # a control-plane task's share of the paid run's budget (PiRuntime.TASK_BUDGET, run 43)
@@ -656,7 +656,7 @@ def test_the_sandbox_command_lines_never_carry_the_prompt(project, tmp_path, pi_
 def test_a_request_over_the_gateway_size_limit_ends_the_run_failed_with_the_reason(tmp_path, pi_image):  # noqa: F811
     """B's gateway refuses a request body over max_request_bytes (2,000,000 bytes on the paid route). Pi then ends
     with the gateway's error and the run ends FAILED with the reason in its K1 result, in seconds: never a silent hang.
-    The report also says whether the run's context window (from the pinned profile, as the adapter configured it) lets it
+    The report also says whether Pi's context window (from the pinned profile, as the adapter configured it) lets Pi
     compact before a growing conversation reaches that limit (pi_context_window_vs_gateway)."""
     env = StageRun(tmp_path, [{"text": "never reached"}])
     try:
@@ -669,26 +669,26 @@ def test_a_request_over_the_gateway_size_limit_ends_the_run_failed_with_the_reas
         over = [c for c in env.calls if c["gateway_bytes"] > cap]
         assert over and all(c["status"] in (403, 413) and re.search(r"request[ _]too[ _]large", c["answer"])
                             for c in over), env.calls
-        # nothing over the limit reached the model; the run compacts on such a refusal and asks twice more
+        # nothing over the limit reached the model; a runtime that compacts on a 413 may make smaller calls first
         assert all(c["status"] == 200 for c in env.calls if c not in over)
         assert all(len(json.dumps(r).encode()) < cap for r in env.model.requests)
         (res,) = env.recorder.results
         assert res["status"] == "FAILED" and res["failure"]["class"] in ("POLICY", "UNKNOWN"), res.get("failure")
         assert re.search(r"request[ _]too[ _]large", res["final_message"]), res["final_message"][-500:]
         window = got["config"]["context_window"]
-        compacts_at = int(window * FIRST_THRESHOLD)
+        compacts_at = window - PI_RESERVE_TOKENS
         REPORT["boundaries"]["gateway_request_size"] = {
             "limit_bytes": cap, "refused_bytes": env.calls[0]["bytes"], "answer_status": env.calls[0]["status"],
             "outcome": f"FAILED {res['failure']['class']} (request too large)", "refusal_s": got["elapsed_s"],
             "pi_calls": len(env.calls), "pi_compaction_calls": len(env.calls) - len(over)}
-        # the run compacts from 70 % of its window on (LLD C12.2). At the usual ~4 bytes
+        # Pi compacts when its context passes contextWindow - reserveTokens (Pi 0.73: 16,384). At the usual ~4 bytes
         # per token a request reaches the gateway's byte limit near cap / 4 tokens; a window above that lets a long
         # run fail at the gateway instead of compacting
         REPORT["boundaries"]["pi_context_window_vs_gateway"] = {
             "pi_context_window_tokens": window, "profile_context_window_tokens": paid_profile()["context_window"],
             "pi_compacts_above_tokens": compacts_at, "gateway_max_request_bytes": cap,
             "gateway_limit_near_tokens": cap // BYTES_PER_TOKEN,
-            "finding": ("a long run fails at the gateway's byte limit before it ever compacts"
+            "finding": ("a long run fails at the gateway's byte limit before Pi ever compacts"
                         if compacts_at > cap // BYTES_PER_TOKEN else "ok")}
     finally:
         env.close()
@@ -697,7 +697,7 @@ def test_a_request_over_the_gateway_size_limit_ends_the_run_failed_with_the_reas
 def test_a_first_prompt_over_the_model_channel_limit_ends_the_run_and_its_outcome_is_recorded(tmp_path,
                                                                                          pi_image):  # noqa: F811
     """A prompt over the model channel's MAX_BODY (8,000,000 bytes; C) is answered 413 request_too_large before the
-    gateway sees it. The run takes that for a context overflow, compacts and asks twice more. The run must end and report a
+    gateway sees it. Pi takes that for a context overflow, compacts once and retries. The run must end and report a
     K1 result (never a hang). Its outcome is recorded: Pi 0.73 exits 0 with no output after a failed overflow
     recovery, so today's runtime reports COMPLETED with "(no output)" (report: model_channel_overflow). The channel
     also keeps the connection open after the 413 and reads the unread body as a next request (answered 414). The fix

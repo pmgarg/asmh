@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import PolicyDenied, ReadView, Unavailable, ValidationError, new_id
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id
 from asmh.evals.reviewers import ReviewerRegister
 from asmh.sched import phase2_product as PP
 from asmh.verify import controller_phase2 as C2
@@ -387,11 +387,9 @@ def signed_no_defect(tmp_path, request):
 
 
 def _service(w, entries):
-    """The service's side: its own copy of the reviewer register."""
-    f = w.tmp / "service-reviewers.json"
-    f.write_text(json.dumps(ReviewerRegister(entries).dump()))
+    """The service's side: its own copy of the reviewer register, from its deployment file."""
     w.ledger = []
-    return SimpleNamespace(service=SimpleNamespace(reviewers=f, entries=lambda _pid: w.ledger), project=w.p.prj)
+    return SimpleNamespace(service=SimpleNamespace(reviewers=tuple(entries), entries=lambda _pid: w.ledger), project=w.p.prj)
 
 
 def _decisions(w, s, plan):
@@ -434,7 +432,7 @@ def test_the_service_counts_only_what_it_checked_itself(signed_no_defect):
     assert "revoked" in refused(service=_service(w, revoked.entries))
     s = _service(w, entries)
     assert "for other requirements" in C2.decisions(s, w.plan, "sha256:" + "0" * 64)["not_counted"][w.sid]      # V-WDD-02: they changed since
-    s.service.reviewers = None
+    s.service.reviewers = ()
     assert "no reviewer register" in refused(service=s)
 
 
@@ -506,12 +504,10 @@ def test_one_decision_that_counts_is_enough_whatever_its_name_is(signed_no_defec
     assert suite.no_defects({"design": 1}) == {"sha256:o": ["RT-pvs-10-1", "RT-pvs-9-1"]} and suite.no_defects(None) == {}
 
 
-def test_a_register_the_service_cannot_read_is_an_outage(signed_no_defect):
+def test_a_register_the_service_cannot_read_counts_nobody(signed_no_defect):
     w = signed_no_defect
-    s = _service(w, [])
-    s.service.reviewers.write_text("{")
-    with pytest.raises(Unavailable, match="reviewer register"):
-        _decisions(w, s, w.plan)
+    with pytest.raises(AsmhError):
+        _decisions(w, _service(w, [{"identity": "somebody"}]), w.plan)
 
 
 def test_a_reported_crash_counts_only_with_the_owners_key(signed_no_defect, monkeypatch):

@@ -6,6 +6,7 @@ what stands for the oldest of them: ``{"from": n, "message": m}`` means send ``[
 
 * The pressure is the PROVIDER's count of the last answered request (`answered`), an estimate only while there is none. A provider's
   refusal for the length of the request (`overflow`) forces the full stage.
+* Only with `"guard": True` in the strategy's record (the setting `context.guard`): the owner deferred the guard, so it is off (CR-0102).
 * `continue`: nothing is replaced. `compact`: staged, `asmh.context.strategy.compact`. `reset`: at the first threshold the session
   starts again from the handoff template. Both archive the whole uncompacted history and the files touched first (`.asmh/history/<n>.jsonl`).
 * The task (the first message: instructions, objective, criteria, constraints) is kept byte for byte, first in the new message; the
@@ -173,6 +174,7 @@ class RunContext:
                  criteria: Sequence[str] = (), on_compaction: Callable[[Mapping[str, Any]], None] = lambda _r: None):
         """`files_root`: where the run can write; `files_prefix`: how the model names that place."""
         self.name, self.criteria, self.on_compaction = str(strategy["strategy"]), list(criteria), on_compaction
+        self.on = strategy.get("guard") is True      # off (CR-0102): the runtime's session is as Pi keeps it, and nothing here looks at it
         self.files_root, self.files_prefix = Path(files_root), files_prefix
         self.guard = ContextGuard(window_tokens, tuple(strategy["thresholds"]))
         self.full = len(self.guard.thresholds)
@@ -196,13 +198,15 @@ class RunContext:
 
     def overflow(self, call: Mapping[str, Any] | None) -> bool:
         """The run's last call failed for its length: whether another try, on a compacted context, may follow."""
-        if self.name == "continue" or not is_overflow(call) or self.overflows >= OVERFLOWS or not self._can_shorten:
+        if not self.on or self.name == "continue" or not is_overflow(call) or self.overflows >= OVERFLOWS or not self._can_shorten:
             return False
         self.overflows, self._forced = self.overflows + 1, True
         return True
 
     # ------------------------------------------------------------------------------------------- the next request
     def request(self, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        if not self.on:
+            return {}
         if not messages:
             raise ValueError("a request without messages")
         task = _digest(messages[:1])

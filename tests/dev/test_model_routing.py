@@ -240,7 +240,7 @@ def test_the_context_strategy_arm_identity_separates_f_from_f_minus_and_refuses_
                                     task_kinds=kinds, model_ids=models)
     assert mixed["strategies"][f"{MODEL['model_id']}/IMPLEMENTATION"] != mixed["strategies"][f"{MODEL['model_id']}/DESIGN"]
     with pytest.raises(LaunchRefused, match="CONTEXT_STRATEGY_UNSUPPORTED"):
-        context_config_identity({"context.strategy": {"default": "compact", "per_task_kind": {"DESIGN": "summarise"}}},
+        context_config_identity({"context.strategy": {"default": "compact", "per_task_kind": {"DESIGN": "reset"}}},
                                 task_kinds=kinds, model_ids=models)
 
 

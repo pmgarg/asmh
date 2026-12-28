@@ -278,7 +278,7 @@ def test_no_caller_names_the_tests(zone, verified):  # noqa: F811
     with pytest.raises(AsmhError, match="unexpected keyword argument 'protected_handles'"):
         zone.service.job("verify", {"repository": repo, "commit": verified.commit, "plan": TVS.plan(project_id=PRJ), "builder": TVS.BUILDER,
                                     "candidate_run": "a", "verifying_run": "v", "impact_report": None, "test_components": None,
-                                    "protected_handles": ["t"], "release_scope": False, "refused": None})
+                                    "protected_handles": ["t"], "release_scope": False, "refused": None, "deployed": {"phase": 1}})
 
 
 def PC_pack(verified):  # noqa: F811

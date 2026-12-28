@@ -127,13 +127,19 @@ def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any
             "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
 
 
-# S1.8.2 (FR-CX-02): the strategies the Pi runtime applies to its session, all of them by asmh.context.run_context (C12.2) in the
-# runtime. Pi's own auto-compaction is off for each: it keeps no archive, looks only when a prompt ends, and leaves older turns with
-# their thinking behind a new beginning, which the provider refuses.
-PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": False}, "reset": {"enabled": False}}
-PI_MECHANISM = {"continue": "the session only grows; a request that is too long fails the run",
-                "compact": "C12.2 staged deterministic compaction on the provider's token count or refusal; history archived",
-                "reset": "C12.2 fresh session from the handoff template at the first threshold; history archived"}
+# S1.8.2 (FR-CX-02): the strategies the Pi runtime can apply to its own session. `continue`: Pi's auto-compaction off
+# (the session grows; an overflow fails the run). `compact`: Pi's auto-compaction on (Pi 0.73 summarises older turns
+# with the run's own model, through the same gateway and budget; NOT the deterministic C12.2 compaction).
+PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": True}}
+PI_MECHANISM = {"continue": "pi session continued, auto-compaction off",
+                "compact": "pi auto-compaction (model-written summary of older turns; not C12.2 deterministic)"}
+# The context guard (asmh.context.run_context, C12.2), deferred by the owner on 2026-12-28 (CR-0102) and therefore OFF: only a run whose
+# configuration says `"context.guard": True` has it, and with it the archived compaction, `reset` and nested context files. Pi's own
+# auto-compaction is off then: it keeps no archive and leaves older turns with their thinking behind a new beginning.
+GUARD_SETTING = "context.guard"
+GUARD_MECHANISM = {"continue": "the session only grows; a request that is too long fails the run",
+                   "compact": "C12.2 staged deterministic compaction on the provider's token count or refusal; history archived",
+                   "reset": "C12.2 fresh session from the handoff template at the first threshold; history archived"}
 DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}
 # request bytes per input token at most (prose and JSON run ~3.5-4.5; escaping adds more): Pi's context window is
 # capped at the gateway's max_request_bytes / this, so the run compacts before the gateway refuses the request
@@ -143,12 +149,21 @@ GATEWAY_BYTES_PER_TOKEN = 5
 def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
     """The run's context strategy: asmh.context.api.select_strategy over the configuration, plus how Pi applies it.
     A strategy the runtime cannot apply refuses the start (never silently replaced)."""
+    guard = config.get(GUARD_SETTING, False)
+    if not isinstance(guard, bool):
+        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: {GUARD_SETTING} is true or false, not {guard!r}")
+    applied = GUARD_MECHANISM if guard else PI_MECHANISM
     try:
         rec = select_strategy(config, model_id=model_id, task_kind=task_kind)
+        if rec["strategy"] not in applied:
+            raise ValidationError(f"the pi runtime cannot apply context strategy {rec['strategy']!r} without the context guard")
     except ValidationError as e:
-        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: {e} (supported: {sorted(PI_STRATEGIES)})") from e
-    return {**rec, "runtime": "pi", "mechanism": PI_MECHANISM[rec["strategy"]],
-            "pi_settings": {"compaction": dict(PI_STRATEGIES[rec["strategy"]])}}
+        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: {e} (supported: {sorted(applied)})") from e
+    if guard:
+        rec = {**{k: v for k, v in rec.items() if k != "digest"}, "guard": True}
+        rec["digest"] = record_digest(rec)
+    return {**rec, "runtime": "pi", "mechanism": applied[rec["strategy"]],
+            "pi_settings": {"compaction": {"enabled": False} if guard else dict(PI_STRATEGIES[rec["strategy"]])}}
 
 
 def context_config_identity(config: Mapping[str, Any], *, task_kinds: Sequence[str],
