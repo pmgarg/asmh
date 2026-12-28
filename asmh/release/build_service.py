@@ -84,7 +84,7 @@ class Builder:
         (self.state / "sboms").mkdir(parents=True, exist_ok=True)
         self._slots = threading.BoundedSemaphore(BUILDS_AT_ONCE)
         self.workflow, self.workflow_digest = workflow()
-        if self.workflow["scanners"] != {n: p.version for n, p in scanners.PINS["linux-amd64"].items()}:
+        if self.workflow["scanners"] != {n: scanners.PINS["linux-amd64"][n].version for n in (scanners.SYFT, scanners.TRIVY)}:
             raise ValidationError("the workflow names other scanners than this checkout pins")
 
     def call(self, name: str, body: bytes) -> bytes:

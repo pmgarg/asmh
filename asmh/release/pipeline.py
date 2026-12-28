@@ -99,6 +99,7 @@ class ReleasePipeline:
         if p.state in ("PRE_STAGING_CHECKS", "STAGING_VERIFIED"):
             if self.gate_evidence is not None:
                 self.gate_evidence.supply_chain(release_id)
+                self.gate_evidence.security(release_id)
                 if p.state == "STAGING_VERIFIED":
                     self.gate_evidence.staging(release_id)
             self.evaluate_gates(release_id)
