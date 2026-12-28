@@ -29,7 +29,7 @@ from asmh.verify.abi_analyzer import ABI_IMAGE
 from asmh.verify.acceptance_suite import without_answers, withheld_ids
 from asmh.verify.cli_runtime import CXX_IMAGE
 from asmh.verify.controller_acceptance import full
-from asmh.verify.controller_phase2 import decisions, handed
+from asmh.verify.controller_phase2 import decisions, handed, product_timings
 from asmh.verify.controller_reviews import person_verdict, scope_problems, time_of as _time
 from asmh.verify.manifest import digest as record_of, runs_cli_then_file
 from asmh.verify.native_verify import NATIVE_IMAGE
@@ -38,6 +38,7 @@ from asmh.verify.oracles import words_of
 from asmh.verify.phase2_product import Phase2Session, deciders, session_identity
 from asmh.verify.product_loop import docker_image_id, product_environment
 from asmh.verify.product_runtime import BROWSER_IMAGE
+from asmh.verify.product_timing import none_in_force, timed_checks
 from asmh.verify.product_validation import digest, run_product
 from asmh.verify.qa_signers import PROJECT_FORMAT, QaSignerRegister, template_digest, verify_attestation
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, VerificationStopped, freeze
@@ -115,6 +116,9 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
         raise ValidationError("a product is run under a registered manifest of this session's project")
     record, hidden = {**record, "manifest": full(session, record["manifest"])}, withheld_ids(record["manifest"])
     use = None if replay else signed_use(session, record, signed)
+    timings = product_timings(session, phase2 or {})
+    if phase2 is not None and timed_checks(record["manifest"]):      # which records are in force this service finds itself: the plan's word counts for nothing
+        phase2 = {**phase2, "timings": none_in_force(record["manifest"]) if timings is None else timings.in_force(record["manifest"])}
     env = digest({**environment(session, browser=browser), **({"phase2": session_identity(record["manifest"], phase2)} if phase2 else {})})
     names = _names(session)
     if phase2:                                       # the environment names the decisions that were handed over, the ledger those that counted
@@ -125,7 +129,7 @@ def run(session: Any, job: Any, *, repository: str, commit: str, record: Mapping
             "judged", check=check, observations=observations))) if judged else None
         got = run_product(candidate, record["manifest"], packaged, replay, engine=session.service.product_engine, judge=judge,
                           browser_image=BROWSER_IMAGE if browser else None, dependencies=handed(job, "install") if installs else None,
-                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store), names=names)
+                          phase2=None if phase2 is None else Phase2Session(session.project, phase2, session.store, timings), names=names)
     if job.stop.is_set():
         raise VerificationStopped("product validation stopped by the controller")
     obs, verdict = got[0], got[1]

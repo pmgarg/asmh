@@ -38,6 +38,7 @@ from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnv
 from asmh.verify.own_coverage import COLLECTOR_DIGEST
 from asmh.verify.performance_calibration import PerformanceCalibrations
 from asmh.verify.qa_signers import QaSignerRegister
+from asmh.verify import product_timing as PT
 from asmh.verify.phase2_product import deciders
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.regression_scenarios import DECIDABLE_FINDINGS, OWNERS_FINDINGS, seen
@@ -126,6 +127,14 @@ class _HandedHttp(_Handed, HttpTimingCalibrations):
     pass
 
 
+class _HandedProductCalls(_Handed, PT.ProductCalls):
+    pass
+
+
+class _HandedProductAnswers(_Handed, PT.ProductAnswers):
+    pass
+
+
 def _envelopes(rows: Any) -> list[Mapping]:
     ok = isinstance(rows, (list, tuple)) and all(
         isinstance(e, Mapping) and isinstance(b := e.get("body"), Mapping) and all(isinstance(b.get(k), str) for k in ("calibrated_at", "workload"))
@@ -178,6 +187,22 @@ def timed(session: Any, handed_over: Mapping) -> tuple[Any, Any]:
     if calls is not None:
         calls.http = answers
     return calls, answers
+
+
+def session_digests(session: Any) -> dict[str, str]:
+    """asmh.verify.product_timing.session_digests of this service."""
+    return PT.session_digests(session.service.product_engine)
+
+
+def product_timings(session: Any, plan: Mapping) -> PT.ProductTimings | None:
+    """The time calibrations of a product session (CR-0105): the signed records that came with its plan, by this service's own register, machine and
+    sandbox; None where none came."""
+    rows = plan.get("timing")
+    if rows is None:
+        return None
+    of = lambda cls, key, kind: _calibrations(session, cls, rows.get(key) or [], rows.get("use"),  # noqa: E731
+                                              lambda: session_digests(session)[kind])
+    return PT.ProductTimings(of(_HandedProductCalls, "calibrations", "calls"), of(_HandedProductAnswers, "http_calibrations", "answers"))
 
 
 def signers(session: Any) -> Any:
@@ -333,7 +358,8 @@ def library_change(session: Any, job: Any, *, repository: str, old: str, new: st
     return out
 
 
-CALLS: dict[str, Callable[..., Any]] = {"native_identity": native_identity, "repository_toolchain": repository_toolchain, "abi_identity": abi_identity}
+CALLS: dict[str, Callable[..., Any]] = {"native_identity": native_identity, "repository_toolchain": repository_toolchain, "abi_identity": abi_identity,
+                                          "session_digests": session_digests}
 JOBS: dict[str, Callable[..., Any]] = {"profile_checks": profile_checks, "repository_commands": repository_commands, "library_change": library_change,
                                        "abi_qualification": abi_qualification}
-__all__ = ["CALLS", "JOBS", "handed", "native_identity", "phase_of", "recorders", "toolchain", "verifier"]
+__all__ = ["CALLS", "JOBS", "handed", "native_identity", "phase_of", "product_timings", "recorders", "session_digests", "toolchain", "verifier"]

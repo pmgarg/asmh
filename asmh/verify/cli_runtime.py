@@ -516,13 +516,13 @@ def cli_isolated(sep: Mapping) -> list[str]:
     return p
 
 
-def cli_runner(image: str | None = None, judge=None, extend=None, engine=None, names=None):
+def cli_runner(image: str | None = None, judge=None, extend=None, engine=None, names=None, timing=None):
     """``ProductValidationService(runner=cli_runner())``: one session of a CLI product -> (obs, verdict, separation, artifact, log)."""
     def run(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
         kw = {**({"image": image} if image else {}), **({"engine": engine} if engine is not None else {})}
         with CliSandbox(snapshot, manifest, packaged=packaged, **kw) as sb:
             t0 = time.monotonic()
-            obs = J.validate(manifest, sb.act, judge, names=names)
+            obs = J.validate(manifest, sb.act, judge, names=names, timing=None if timing is None else timing(snapshot, manifest))
             if extend is not None:                    # phase 2: exploratory job and regression replay on the same product
                 extend(obs, sb.act, manifest)
             v = J.derive_product_verdict(obs, manifest)

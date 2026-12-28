@@ -172,7 +172,8 @@ class ProductValidation:
 
     def registry(self, project_id: str) -> RuntimeManifestRegistry:
         return RuntimeManifestRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine,
-                                       owner_entries=lambda who: self.owner_entries(who))
+                                       owner_entries=lambda who: self.owner_entries(who),
+                                       timing=None if self.phase2 is None else self.phase2.timing_problems(project_id))
 
     def requirements(self, project_id: str) -> RequirementsView:
         return replace(self._view(lambda v: requirements_view(v, project_id)), cli_checks=self.phase2 is not None)
@@ -240,7 +241,8 @@ class ProductValidation:
             return {}
         ma = self.registry(project_id).active(self.requirements(project_id).digest)
         return {"phase2": self.phase2.identity(None if ma is None else ma.manifest, self.phase2.withdrawn(project_id),
-                                               deciders(self.phase2.no_defects(project_id)))}
+                                               deciders(self.phase2.no_defects(project_id)),
+                                               {} if ma is None else self.phase2.timings_in_force(project_id, ma.manifest))}
 
     def service(self, project_id: str, repo: Any = None) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)

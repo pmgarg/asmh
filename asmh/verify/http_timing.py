@@ -92,15 +92,18 @@ def _derived(runs: Sequence[Mapping[str, Sequence[float]]]) -> dict:
 
 
 def calibration_body(*, machine: Mapping, executor: str, runs: Sequence[Mapping[str, Sequence[float]]], now: datetime, qa_identity: str,
-                     key_id: str, use: str, valid_days: int = PC.MAX_VALID_DAYS) -> dict:
-    """The record to sign. Refused when the samples do not show a harness that sees the time a service takes."""
+                     key_id: str, use: str, valid_days: int = PC.MAX_VALID_DAYS, harness: str | None = None, workload: str = WORKLOAD,
+                     runs_in: str | None = None) -> dict:
+    """The record to sign. Refused when the samples do not show a harness that sees the time a service takes. ``harness``, ``workload``,
+    ``runs_in``: of another sandbox (asmh.verify.product_timing)."""
     if why := _run_problems(runs):
         raise ValidationError("calibration refused: " + why)
-    body = {"format": FORMAT, "machine": dict(machine), "image_id": executor, "harness": harness_digest(), "workload": WORKLOAD,
+    body = {"format": FORMAT, "machine": dict(machine), "image_id": executor, "harness": harness or harness_digest(), "workload": workload,
             "runs": [{k: list(r[k]) for k in ("at_once", "delayed")} for r in runs], **_derived(runs),
             "calibrated_at": now.strftime(PC._TIME), "valid_until": (now + timedelta(days=valid_days)).strftime(PC._TIME),
-            "qa": {"identity": qa_identity, "kind": "human", "role": "QA", "key_id": key_id}, "use": use}
-    if probs := body_problems(body):
+            "qa": {"identity": qa_identity, "kind": "human", "role": "QA", "key_id": key_id}, "use": use,
+            **({"runs_in": runs_in} if runs_in is not None else {})}
+    if probs := body_problems(body, workload):
         raise ValidationError("calibration refused: " + "; ".join(probs))
     return body
 
@@ -116,13 +119,13 @@ def _run_problems(runs: Any) -> str | None:
     return None
 
 
-def body_problems(b: Any) -> list[str]:
+def body_problems(b: Any, workload: str = WORKLOAD) -> list[str]:
     """Whether the record is complete and its derived values follow from its own samples (empty: yes)."""
-    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) != _KEYS:
+    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) - {"runs_in"} != _KEYS:
         return [f"not a {FORMAT} record with exactly the keys {sorted(_KEYS)}"]
     if why := PC.machine_problem(b["machine"]):
         return [why]
-    if b["workload"] != WORKLOAD or not all(isinstance(b[k], str) and b[k] for k in ("image_id", "harness")):
+    if b["workload"] != workload or not all(isinstance(b[k], str) and b[k] for k in ("image_id", "harness")):
         return ["the executor, the harness and this version's reference service must be named"]
     if why := _run_problems(b["runs"]):
         return [why]
@@ -170,9 +173,11 @@ def limit_of(contract: Any) -> tuple[float, Mapping] | None:
 class HttpTimingCalibrations(PC.PerformanceCalibrations):
     """The HTTP timing calibrations of one project in committed state. ``image_of()``: :func:`executor_digest` of the plane's executor."""
     record = RECORD
+    workload = WORKLOAD
 
     def _envelope_problems(self, env: Any) -> list[str]:
-        return PC.envelope_problems(env, self.register_of(), problems=body_problems, namespace=NAMESPACE, require_use=self._use())
+        return PC.envelope_problems(env, self.register_of(), problems=lambda b: body_problems(b, self.workload), namespace=NAMESPACE,
+                                    require_use=self._use(), runs_in=self.runs_in)
 
     def _harness(self) -> str:
         return harness_digest()
@@ -185,7 +190,7 @@ class HttpTimingCalibrations(PC.PerformanceCalibrations):
         limit = limit_of(obligation.get("contract"))
         if limit is None:
             return "the contract does not state one longest time for the answer to one named HTTP message"
-        env, why = self.current(WORKLOAD)
+        env, why = self.current(self.workload)
         if env is None:
             return why
         least = env["body"]["min_limit_ms"]
@@ -196,7 +201,7 @@ class HttpTimingCalibrations(PC.PerformanceCalibrations):
         whatever its status; only answers with the status the limit is for make up the least number."""
         limit = limit_of(contract)
         why = self.timing_problem({"contract": contract}, {})
-        env = None if why else self.current(WORKLOAD)[0]
+        env = None if why else self.current(self.workload)[0]
         if env is None:
             return "UNKNOWN", f"the time limit is not judged (CR-0022): {why or 'the calibration ended'}"
         got = BEHAVIOUR.answers_to(limit[1], exchanges or ())

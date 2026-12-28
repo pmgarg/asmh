@@ -34,7 +34,7 @@ from asmh.verify.api import (CONTROLLER, NATIVE_PHASE, Deployed, EnvironmentChan
                              RemoteVerifier, SystemVerification, VerifierEnvironment, VerifierService, build_jobs, cxx_profile, discovery_toolchains,
                              product_qualification, recorders, system_evidence, system_jobs, test_plan, verification_config, verification_versions)
 from asmh.verify.api import HttpTimingCalibrations, executor_digest
-from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine, live_tasks, plane_timings, session_digests
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -222,6 +222,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any = None, workdi
         if service is None:
             native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=skip_trust, protected_tests=traced, calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), qualified_of=qualified)
+        calibrations.product = plane_timings(cp.engine, project_id, qa_signers, qualified_of=qualified, digests_of=lambda: (      # CR-0105
+            session_digests(runs_on) if service is None else RemoteProduct(service).session_digests()))
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds

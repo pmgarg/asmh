@@ -173,6 +173,7 @@ COMPARATORS = {
     "verify.cxx_profile:run_check": "outcome PASS",
     "verify.performance_calibration:PerformanceCalibrations.judge": "PASS",
     "verify.http_timing:HttpTimingCalibrations.judge_answers": "PASS",
+    "verify.product_timing:ProductAnswers.judge_requests": "PASS",
     "gates.evaluator:evaluate_gate": "PASS",
     "gates.evaluator:guard_facts": "gate_items_pass",
     "gates.evaluator:transition_for": "to PASS",

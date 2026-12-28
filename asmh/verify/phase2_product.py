@@ -29,6 +29,7 @@ from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX
                                       job_inputs)
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs, with_design)
+from asmh.verify.product_timing import none_in_force, timed_checks, undecided
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.regression_scenarios import (DECIDABLE_FINDINGS, RegressionSuite, observations, replay, replay_native, seen,
                                              with_observations)
@@ -66,7 +67,34 @@ class Phase2Product:
     versions_of: Callable[[str], Mapping | None] = lambda _pid: None       # the design and requirement versions in force (CR-0077)
     design_review_of: Callable[[str], Mapping | None] = lambda _pid: None  # the signed approval of the design in force, with its packet
 
+    timings_of: Callable[[str], Any] = lambda _pid: None       # the project's asmh.verify.performance_calibration.PerformanceCalibrations (CR-0105)
+
     # ------------------------------------------------------------------ composition
+    def _timings(self, project_id: str) -> Any:
+        return getattr(self.timings_of(project_id), "product", None)
+
+    def timing_problems(self, project_id: str) -> Callable[[Mapping], list[str]]:
+        """``timing`` port of the manifest register: why the PERFORMANCE checks of a manifest cannot be judged here."""
+        def problems(manifest: Mapping) -> list[str]:
+            own = self._timings(project_id)
+            return own.problems(manifest) if own is not None else [
+                "FR-VR-36 (CR-0022): the PERFORMANCE oracle is refused: this deployment has no register of signed calibrations"]
+        return problems
+
+    def timings_in_force(self, project_id: str, manifest: Mapping) -> dict[str, str | None]:
+        """The calibration that covers each PERFORMANCE check of the manifest now."""
+        if not timed_checks(manifest):
+            return {}
+        own = self._timings(project_id)
+        return none_in_force(manifest) if own is None else own.in_force(manifest)
+
+    def timing_plan(self, project_id: str, manifest: Mapping) -> dict:
+        """What a session of this manifest is handed for its PERFORMANCE checks: the signed records, and which of them are in force."""
+        if not timed_checks(manifest):
+            return {}
+        own = self.timings_of(project_id)
+        return {"timings": self.timings_in_force(project_id, manifest), **({"timing": own.handed()} if own is not None else {})}
+
     def withdrawn(self, project_id: str) -> list[str]:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
@@ -83,12 +111,13 @@ class Phase2Product:
             ". The review of such a test was a rejection; when what it acts on is gone for good, a person ends it: "
             f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
 
-    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = (), no_defects: Iterable[str] = ()) -> dict:
+    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = (), no_defects: Iterable[str] = (),
+                 timings: Mapping[str, str | None] | None = None) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
-        budget, in another native toolchain image, before a regression test was withdrawn or under another set of findings a person
-        called no defect is not current."""
+        budget, in another native toolchain image, before a regression test was withdrawn, under another set of findings a person
+        called no defect or under other time calibrations is not current."""
         return session_identity(manifest, {"explore_budget": self.explore_budget, "native_budget": self.native_budget, "withdrawn": withdrawn,
-                                           "no_defects": {"all": list(no_defects)}})
+                                           "no_defects": {"all": list(no_defects)}, "timings": timings})
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
@@ -104,7 +133,7 @@ class Phase2Product:
                             and (e.status == "ADMITTED" or e.status not in ("REJECTED", "WITHDRAWN") and sid in wanted)]}
 
     def session(self, project_id: str, plan: Mapping) -> "Phase2Session":
-        return Phase2Session(project_id, plan, self.protected_store_of(project_id))
+        return Phase2Session(project_id, plan, self.protected_store_of(project_id), self._timings(project_id))
 
     def extend(self, project_id: str, open_tests: Iterable[str], obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
         self.session(project_id, self.plan(project_id, open_tests)).extend(obs, act, manifest)
@@ -137,7 +166,8 @@ def session_identity(manifest: Mapping | None, plan: Mapping) -> dict:
     return {"exploration": EXPLORATION_FORMAT, "explore_budget": plan.get("explore_budget"), "native_budget": plan.get("native_budget"),
             "adapter": native, "native_image": CXX_IMAGE if native else None,
             **({"withdrawn": sorted(gone)} if (gone := plan.get("withdrawn")) else {}),
-            **({"no_defects": said} if (said := deciders(plan.get("no_defects"))) else {})}
+            **({"no_defects": said} if (said := deciders(plan.get("no_defects"))) else {}),
+            **({"timings": dict(timings)} if (timings := plan.get("timings")) else {})}
 
 
 def deciders(no_defects: Mapping[str, Iterable[str]] | None) -> list[str]:
@@ -145,18 +175,24 @@ def deciders(no_defects: Mapping[str, Iterable[str]] | None) -> list[str]:
     return sorted({sid for sids in (no_defects or {}).values() for sid in sids})
 
 
-def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None, names: Any = None) -> Callable | None:
+def native_runner(manifest: Mapping, *, judge: Any = None, extend: Any = None, engine: Any = None, names: Any = None, timing: Any = None) -> Callable | None:
     a = native_adapter(manifest)
-    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine, names=names) if a else None
+    return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine, names=names, timing=timing) if a else None
 
 
 @dataclass(frozen=True)
 class Phase2Session:
     """The phase 2 part of one product session. ``plan``: :meth:`Phase2Product.plan`, with ``design`` the approved interfaces the exploration
-    reads its rules from, or {"refused": why}; ``store``: the protected store that holds the admitted scenarios."""
+    reads its rules from, or {"refused": why}; ``store``: the protected store that holds the admitted scenarios; ``timings``: the time
+    calibrations of the project's product sessions (asmh.verify.product_timing.ProductTimings)."""
     project_id: str
     plan: Mapping
     store: Any
+    timings: Any = None
+
+    def timing(self, candidate: Any, manifest: Mapping) -> Callable:
+        """What judges the PERFORMANCE checks of this session; without calibrations they are UNVERIFIABLE."""
+        return undecided() if self.timings is None else self.timings.judge(candidate.digest, manifest)
 
     def extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
         """Run the exploratory job and the regression replays on the started product; ``obs`` is updated in place."""
