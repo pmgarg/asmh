@@ -139,7 +139,7 @@ class StagingController:
                    stated: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         def rev(of: Mapping[str, Any], key: str, percent: int) -> Revision:
             return Revision(key, of["release_id"], tuple(a["digest"] for a in of["artifacts"]), percent)
-        copy, whence = None, "nothing is stored yet"
+        copy, whence = None, _no_data(runtime)
         for environment in (PRODUCTION, STAGING):                                # the production-like copy: production's own where it has one
             copy = copy or self.target.export(environment, runtime)
             if copy:
@@ -154,7 +154,7 @@ class StagingController:
         self._healthy(place, m["release_id"], PRODUCTION)
         said = f"the release started on {whence}"
         found[MIGRATION] = Checked(MIGRATION, "PASS", said, {"previous": old["release_id"] if old else None})
-        found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime)))
+        found[RECONCILIATION] = self._checked(RECONCILIATION, lambda: self._reconciled(start, place.export(PRODUCTION, runtime), runtime))
         found[BACKUP_RESTORE] = self._checked(BACKUP_RESTORE, lambda: self._restored(place, runtime))
         found[PRIVACY] = self._checked(PRIVACY, lambda: self._privacy(m, place.export(PRODUCTION, runtime), stated))
         if m["changes_data"] is False:
@@ -175,9 +175,9 @@ class StagingController:
             measured["stored"] = self._same(start, place.export(PRODUCTION, runtime), "the rollback")
         return f"{old['release_id']} served again after {took} s; {said}", {**measured, "seconds": took, "previous": old["release_id"]}
 
-    def _reconciled(self, before: bytes | None, after: bytes | None) -> tuple[str, dict[str, Any]]:
+    def _reconciled(self, before: bytes | None, after: bytes | None, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         if before is None:
-            return "nothing was stored before this release", {"tables": {}}
+            return f"before this release there was {_no_data(runtime)}", {"tables": {}}
         got = self._same(before, after, "the new release started")
         return "every row that was stored is there with its values", got
 
@@ -199,7 +199,7 @@ class StagingController:
     def _restored(self, place: ContainerTarget, runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         backup = place.export(PRODUCTION, runtime)
         if backup is None:
-            return "the product stores nothing, so there is nothing to back up", {}
+            return f"no backup was looked at, because there was {_no_data(runtime)}", {}
         place.load(STAGING, runtime, backup)                                     # an empty environment beside the rehearsed one
         got = self._same(backup, place.export(STAGING, runtime), "the restore")
         return f"a backup of {len(backup)} bytes was restored and is complete", {"backup": bytes_digest(backup), **got}
@@ -297,6 +297,14 @@ class StagingChecks:
 
     def _file(self, m: Mapping[str, Any]) -> bytes:
         return self.file(m["artifacts"][0]["digest"])
+
+
+def _no_data(runtime: Mapping[str, Any]) -> str:
+    """Why there is no stored data to look at: what the manifest says, never that the product keeps nothing (CR-0133: the restore drill decides that)."""
+    where = stored_data.store_of(runtime)
+    if where is None:
+        return "no store that the manifest declares (whether the product keeps nothing is decided by the restore drill before production)"
+    return f"nothing in {where} yet"
 
 
 def _member(file: bytes, name: str) -> bytes:

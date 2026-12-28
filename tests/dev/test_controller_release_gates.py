@@ -80,7 +80,7 @@ def zone(built, monkeypatch):
 
     def publish(**what):
         return publisher.publish_gate(**{"repo": built.world.product.host, "environment_digest": pinned, "native": None, **what})
-    it = SimpleNamespace(controller=controller, kept=kept, publish=publish, judge=ServiceJudge(publish, profile="COMMERCIAL_SAAS", clock=lambda: datetime.now(timezone.utc)))
+    it = SimpleNamespace(controller=controller, service=cz.service, kept=kept, publish=publish, judge=ServiceJudge(publish, profile="COMMERCIAL_SAAS", clock=lambda: datetime.now(timezone.utc)))
 
     def items(handed, what="supply_chain"):
         before = {r["id"] for r in kept.all_evidence()}
