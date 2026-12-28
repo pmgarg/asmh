@@ -98,7 +98,7 @@ ORG = OrgContext(approved_registries={"other": frozenset({"github.com"})}, regis
 
 def _controller(registry, host, tmp_path, org=ORG, doc=None):
     w = World(InMemoryStateStore(), registry=registry)
-    pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock), approvals=w.svc)
+    pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock, query_timeout_s=5.0), approvals=w.svc)     # not a test of the 250 ms: a loaded machine denied by time
     return w, SourceArchiveController(
         w.engine, project_id=PRJ, pep=pep, approvals=w.svc, registry=host.source(w.clock), org=org, admission_policy=doc or admission_v5(),
         wheelhouse=tmp_path / "archives", clock=w.clock,
