@@ -1,0 +1,75 @@
+# The 15 steps of the harness's path, on a machine of GitHub that exists only for this run. Only a person starts it, by hand, from main.
+# rehearsal: with a stand-in of GitHub, no key. real: on this repository, with the key of the harness's App. That key is a secret of the environment
+# path-run, which only main may use, and no job gets it before the code owner has approved that run.
+name: path-run
+run-name: "${{ inputs.what }} with asmh ${{ inputs.commit }}"
+on:
+  workflow_dispatch:
+    inputs:
+      what: { type: choice, options: [rehearsal, real], default: rehearsal, description: "rehearsal needs no key; real works on this repository" }
+      commit: { type: string, required: true, description: "The full commit id of pmgarg/asmh that was named to you" }
+permissions:
+  contents: read
+concurrency:
+  group: path-run
+  cancel-in-progress: false
+env:
+  COMMIT: ${{ inputs.commit }}
+  SHARED: claude/project-thread-6zlozj
+jobs:
+  rehearsal:
+    if: inputs.what == 'rehearsal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - &full
+        name: The commit is a full id
+        shell: bash
+        run: '[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+      - &get
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: pmgarg/asmh, ref: "${{ inputs.commit }}", fetch-depth: 0, persist-credentials: false }
+      - &known
+        name: The commit is on the shared branch of asmh
+        shell: bash
+        run: |
+          git merge-base --is-ancestor "$COMMIT" "origin/$SHARED" && test "$(git rev-parse HEAD)" = "$COMMIT"
+      - &uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - &needs
+        name: What the run needs
+        shell: bash
+        run: |
+          uv sync --frozen
+          bash tools/build_runner_image.sh
+          uv run --frozen python -m asmh.release.scanners
+      - name: The path with a stand-in of GitHub
+        run: uv run --frozen pytest -q tests/dev/test_p3_path_on_github.py
+  real:
+    if: inputs.what == 'real' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: path-run
+    timeout-minutes: 350
+    steps:
+      - *full
+      - *get
+      - *known
+      - *uv
+      - *needs
+      # the key stands in the environment of this one step only, and in a file that no container gets to see
+      - name: The key into its file
+        shell: bash
+        env:
+          APP_KEY: ${{ secrets.ASMH_APP_KEY }}
+        run: |
+          [ -n "$APP_KEY" ] || { echo "::error::The environment path-run has no secret ASMH_APP_KEY"; exit 1; }
+          umask 077; mkdir "$RUNNER_TEMP/app-key"; printf '%s\n' "$APP_KEY" > "$RUNNER_TEMP/app-key/app.pem"
+      - name: The path (watch for the lines WAITING FOR YOU)
+        shell: bash
+        run: |
+          uv run --frozen python -u -m tests.dev.path_on_github --app-id 6428713 --key "$RUNNER_TEMP/app-key/app.pem" \
+            --state "$RUNNER_TEMP/path-state" --wait-hours 3 --start-over
+      - name: The key is taken away
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/app-key"
