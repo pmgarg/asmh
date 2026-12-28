@@ -483,6 +483,8 @@ def _requests(when: str) -> list[list[tuple[str, tuple[str, ...]]]]:
             leaves(v, "", out[-1])
         except ValueError:
             pos = m.end()
+        except RecursionError:                                    # nested thousands deep: no request that a test could send
+            break
     out.append([(m.group(1), (m.group(2).strip('"'),)) for m in _STATED.finditer(when)])
     real = [[(k, v) for k, v in r if (v[0].strip() or k and v[0] == "") and not re.search(r"[<{…]|\.\.\.", v[0])] for r in out]
     return [r for r in real if r]

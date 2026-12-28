@@ -1,0 +1,138 @@
+{
+ "carried": [
+  [
+   "/items",
+   "GET /items"
+  ],
+  [
+   "/items",
+   "GET /items?limit=2"
+  ],
+  [
+   "/items",
+   "\"/items\""
+  ],
+  [
+   "/items",
+   "`/items`, sorted"
+  ],
+  [
+   "/items",
+   "GET /items."
+  ],
+  [
+   "/items",
+   "GET /items/ answers"
+  ],
+  [
+   "/items",
+   "http://localhost:8080/items"
+  ],
+  [
+   "/items",
+   "localhost:8080/items"
+  ],
+  [
+   "/items",
+   "http://example.test/items"
+  ],
+  [
+   "/items",
+   "http://[::1]:8080/items"
+  ],
+  [
+   "/items",
+   "GET /items/7 and GET /items"
+  ],
+  [
+   "/data",
+   "the path /data/a.txt"
+  ],
+  [
+   "$HOST",
+   "${HOST} is read"
+  ],
+  [
+   "$HOST",
+   "http://$HOST:80"
+  ],
+  [
+   "$HOST",
+   "on $HOST."
+  ],
+  [
+   "-5",
+   "the total is -5."
+  ],
+  [
+   "-5",
+   "total=-5"
+  ],
+  [
+   "/",
+   "GET / shows the page"
+  ],
+  [
+   "--help",
+   "app --help prints"
+  ],
+  [
+   ".env",
+   "reads .env"
+  ]
+ ],
+ "not_carried": [
+  [
+   "/items",
+   "GET /items/7"
+  ],
+  [
+   "/items",
+   "GET /items/<id>"
+  ],
+  [
+   "/items",
+   "GET /api/items"
+  ],
+  [
+   "/items",
+   "GET /items-old"
+  ],
+  [
+   "/items",
+   "GET /items_old"
+  ],
+  [
+   "/add",
+   "GET /address"
+  ],
+  [
+   "/health",
+   "GET /healthz"
+  ],
+  [
+   "$HOST",
+   "reads $HOSTNAME"
+  ],
+  [
+   "-5",
+   "the total is -50"
+  ],
+  [
+   "-5",
+   "the total is -5.5"
+  ],
+  [
+   "-5",
+   "5-5 is empty"
+  ],
+  [
+   "/",
+   "GET /items"
+  ],
+  [
+   "--help",
+   "app --help-all"
+  ]
+ ]
+}

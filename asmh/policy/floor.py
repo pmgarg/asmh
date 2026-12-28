@@ -155,7 +155,8 @@ def _unwrap(words: list[Word]) -> list[Word]:
         if words[0] == "function":                               # `function f { ..`
             words = words[2:]
         elif words[0] != "time" and words[0] in KEYWORDS or _ASSIGN.match(words[0]):
-            words = words[1:]
+            words = words[next((k for k, w in enumerate(words) if w in ("time", "function") or w not in KEYWORDS and not _ASSIGN.match(w)),
+                               len(words)):]
         elif name in WRAPPERS and (name != "busybox" or len(words) > 1):
             args = words[1:]
             if name == "command" and args and args[0] in ("-v", "-V"):
@@ -656,7 +657,8 @@ def _named_paths(command: str, depth: int = 0, outer: _Written | None = None) ->
         fed = fed if c.piped else []
         written.note(c, name, args, fed)
         fed = fed + [*([Word(" ".join(args))] if name in ("echo", "printf") else ()), *c.stdin]
-        before = [w for w in c.words if not any(w is x for x in run)]        # assignments, wrappers and their options
+        used = {id(x) for x in run}
+        before = [w for w in c.words if id(w) not in used]        # assignments, wrappers and their options
         posix = _lang(name) in _POSIX_SHELLS
         if name in _GREPS:
             args = _grep_operands(args)

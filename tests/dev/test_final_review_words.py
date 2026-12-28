@@ -1,12 +1,15 @@
-"""Findings of the final full review of 27 December 2026 about what is read from words and texts: FR-08-1, FR-08-3, FR-13-8."""
+"""Findings of the final full review of 27 December 2026 about what is read from words and texts: FR-08-1, FR-08-3, FR-13-8,
+FR-04-4, FR-04-6, FR-04-7 and FR-13-10. FR-01-2, FR-13-7 and FR-14-4 are in test_long_agent_texts.py."""
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
-from asmh.core.api import PolicyDenied, Unavailable, thaw
+from asmh.core.api import Command, PolicyDenied, Unavailable, ValidationError, thaw
 from asmh.evals import operator as O
 from asmh.evals.conductor import HumanDecision
 from asmh.req.api import criterion_facets
@@ -155,3 +158,113 @@ def test_the_public_words_are_those_that_were_approved_once(p):
     rows = [req("APPROVED", 'a "b" c'), req("SUPERSEDED", "old"), req("DRAFT", "draft"), req("PROPOSED", "proposed"), req("WITHDRAWN", "gone"), req("APPROVED", "x", "other")]
     said = p.ctx._approved_text(NS(projections=NS(list=lambda _k: rows)), "prj")
     assert 'a "b" c' in said and "old then" in said and not {"draft", "proposed", "gone", "x"} & set(said)
+
+
+# ------------------------------------------------------------------------------------------------ FR-04-4
+WHOLE = json.loads((Path(__file__).parent / "data" / "whole_values_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("value,text", WHOLE["not_carried"])
+def test_a_longer_path_variable_or_number_is_not_the_requested_one(value, text):
+    from asmh.req.coverage import _carries
+    assert not _carries(text, value)
+
+
+@pytest.mark.parametrize("value,text", WHOLE["carried"])
+def test_the_requested_value_is_found_where_it_stands_whole(value, text):
+    from asmh.req.coverage import _carries
+    assert _carries(text, value)
+
+
+@pytest.mark.parametrize("when,found", [("a client sends GET /items/7", ["MISSING"]), ("a client sends GET /items", [])])
+def test_a_list_endpoint_is_missing_when_only_one_entry_is_specified(when, found):
+    from asmh.req.coverage import coverage_findings
+    from tests.dev.test_request_coverage import cite
+    text = "GET /items lists the items."
+    req = {"id": "r", "statement": "The items can be listed.", "source_refs": cite("S1", text=text),
+           "acceptance_criteria": [{"id": "r.AC1", "given": "items exist", "when": when, "then": "the answer lists the items"}]}
+    assert [f.split(":")[0] for f in coverage_findings(text, [req])] == found
+
+
+# ------------------------------------------------------------------------------------------------ FR-04-6
+@pytest.fixture
+def limited(tmp_path):
+    """A refused constraint that was rewritten as a requirement."""
+    from tests.dev import test_cr0024_constraint_rewrite as CR
+    from asmh.req.api import proposal_committers
+    from tests.dev.test_integration_flow import InMemoryStateStore, Platform
+    q = Platform(InMemoryStateStore())
+    q.c = proposal_committers(q.req)
+    elic = to_requirements(q).entity_id
+    cid = CR.refuse(q, elic)
+    body = CR.draft_body(title="Rate limit", statement="One client is limited to 100 requests per minute.", acceptance_criteria=[CR.rate(100)],
+                         source_refs=CR.cite(cid))
+    rid = q.c["requirement.draft"](CR.ctx(q, elic, "requirement.draft", body, key="d1"))["id"]
+    return NS(p=q, elic=elic, cid=cid, body=body, rid=rid, CR=CR, state=lambda: CR.state(q, cid),
+              revise=lambda key, **over: q.c["requirement.draft"](CR.ctx(q, elic, "requirement.draft", {**body, **over}, key=key)))
+
+
+def test_a_revision_that_leaves_the_citation_out_still_has_to_carry_the_constraint(limited):
+    s = limited
+    every = s.CR.crit("one client", "it sends requests", "every request is answered")
+    with pytest.raises(ValidationError, match=f"no longer carries refused constraint {s.cid}"):
+        s.revise("d2", statement="One client gets an answer to every request.", acceptance_criteria=[every], source_refs=s.CR.SRC)
+    assert s.revise("d3", statement="A client is limited to 100 requests per minute.", source_refs=s.CR.SRC)["id"] == s.rid        # it says it all the same
+    with pytest.raises(ValidationError, match="no longer carries"):                                                              # and has to go on saying it
+        s.revise("d4", acceptance_criteria=[every], source_refs=s.CR.SRC)
+    assert s.state()["status"] == "REWRITTEN" and s.p.req.spec_held(s.p.prj) == []
+
+
+def test_a_constraint_whose_requirement_is_withdrawn_goes_to_the_owner(limited):
+    s = limited
+    q = s.p.proj("requirement", s.rid)
+    s.p.eng.transition(Command("requirement", s.rid, "Q05", q.version, OWNER, "q05", s.p.prj, guard_inputs={"session": True}))
+    (held,) = s.p.req.spec_held(s.p.prj)                          # nothing is submitted before the question is asked
+    assert s.cid in held and "was withdrawn" in held
+    (asked,) = s.p.req.settle_escalated_constraints(s.p.prj)
+    assert "the owner is asked" in asked and s.state()["status"] == "ESCALATED" and s.rid in s.state()["escalation"]["reason"]
+    assert s.p.req.settle_escalated_constraints(s.p.prj) == []       # once
+
+
+# ------------------------------------------------------------------------------------------------ FR-04-7
+ANSWER = {"consultation": "evd_1", "answer": "no, HTTP 400", "text": "A zero amount is refused with HTTP 400.", "by_task": "tsk_1"}
+
+
+def test_an_answer_of_the_owner_stays_on_a_revised_requirement(limited):
+    s = limited
+    crit = s.p.proj("requirement", s.rid).data["criteria"][0]
+    s.p.req._put("requirement", s.rid, {"clarifications": [{**ANSWER, "criterion": crit}]}, "clarification applied")
+    s.revise("d2", statement="A client is limited to 100 requests per minute, all day.")
+    assert thaw(s.p.proj("requirement", s.rid).data["clarifications"]) == [{**ANSWER, "criterion": crit}]
+    s.revise("d3", acceptance_criteria=[s.CR.crit("a client", "it sends 100 requests within one minute", "at most 100 requests per minute are answered with HTTP 200")])
+    assert thaw(s.p.proj("requirement", s.rid).data["clarifications"]) == [{**ANSWER, "criterion": None}]      # another criterion stands there now
+
+
+def test_an_answer_of_the_owner_stays_on_the_owners_next_version(tmp_path):
+    from tests.dev.test_cp33_h2_owner_change import World
+    w = World(tmp_path)
+    old = w.p.proj("requirement", w.old)
+    crit = old.data["criteria"][0]
+    w.p.req._put("requirement", w.old, {"clarifications": [{**ANSWER, "criterion": crit}]}, "clarification applied")
+    assert "applied" in w.change()
+    new = w.next()
+    assert thaw(new.data["clarifications"]) == [{**ANSWER, "criterion": new.data["criteria"][0]}] and new.data["criteria"][0] != crit
+
+
+# ------------------------------------------------------------------------------------------------ FR-13-10
+@pytest.mark.parametrize("sign", ["\u2028", "\u2029", "\x85", " "])
+def test_a_line_separator_inside_a_tool_call_does_not_break_the_call(sign):
+    from asmh.adapters.pi.channel import ModelTap
+    events = [{"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 5, "output_tokens": 1}}},
+              {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "write", "input": {}}},
+              *({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": x}}
+                for x in ('{"path": "a.js", "content": "a' + sign + "b", '"}')),
+              {"type": "content_block_stop", "index": 0}, {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}},
+              {"type": "message_stop"}]
+    calls = []
+    tap = ModelTap(calls.append)
+    tap.request(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+    body = "".join(f"event: {e['type']}\r\ndata: {json.dumps(e, ensure_ascii=False)}\r\n\r\n" for e in events).encode()
+    tap.response(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+    (call,) = calls
+    assert call["error"] is None and call["tools"] == {"toolu_1": True} and call["output_tokens"] == 9

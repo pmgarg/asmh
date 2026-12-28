@@ -167,6 +167,12 @@ def parse(s: str) -> list[Command]:
     docs: list[tuple[Command, str, bool, bool]] = []         # pending here-documents
     last = ""                                                # the last operator read
 
+    def add(text: str) -> None:                              # in place: a copy for each character is quadratic (FR-13-7)
+        nonlocal buf
+        if buf is None:
+            buf = []
+        buf.append(text)
+
     def word() -> None:
         nonlocal buf, subs, target, quoted
         if buf is None:
@@ -205,11 +211,11 @@ def parse(s: str) -> list[Command]:
                 continue
             if i + 1 >= n:
                 raise ValueError("no character after the backslash")
-            buf = (buf or []) + [s[i + 1]]
+            add(s[i + 1])
             quoted, i = True, i + 2
         elif c == "'":
             j = _single(s, i + 1)
-            buf = (buf or []) + [s[i + 1:j]]
+            add(s[i + 1:j])
             quoted, i = True, j + 1
         elif s.startswith("$'", i):
             j = _ansi_c(s, i + 2)
@@ -218,21 +224,21 @@ def parse(s: str) -> list[Command]:
                 raw = raw.encode("latin-1", "backslashreplace").decode("unicode_escape")
             except UnicodeDecodeError as e:
                 raise ValueError("unreadable $'..' text") from e
-            buf = (buf or []) + [raw]
+            add(raw)
             quoted, i = True, j + 1
         elif c == '"' or s.startswith('$"', i):
             i += 1 if c == '"' else 2
             j = _double(s, i, subs)
-            buf = (buf or []) + [re.sub(r"\\([\\\"$`]|\n)", lambda m: "" if m.group(1) == "\n" else m.group(1), s[i:j])]
+            add(re.sub(r"\\([\\\"$`]|\n)", lambda m: "" if m.group(1) == "\n" else m.group(1), s[i:j]))
             quoted, i = True, j + 1
         elif s.startswith(("<(", ">("), i):
             inner: list[str] = []
             j = _close(s, i + 2, ")", inner)
             subs.append(s[i + 2:j])
-            buf = (buf or []) + [s[i:j + 1]]
+            add(s[i:j + 1])
             i = j + 1
         elif c in "$`" and (j := _expansion(s, i, subs)):
-            buf = (buf or []) + [s[i:j]]
+            add(s[i:j])
             i = j
         elif c in "<>" or s.startswith("&>", i):
             op = next(x for x in _REDIRECTS if s.startswith(x, i))
@@ -266,7 +272,7 @@ def parse(s: str) -> list[Command]:
             end(op)
             i += len(op)
         else:
-            buf = (buf or []) + [c]
+            add(c)
             i += 1
     end("")
     if docs:                                                 # a here-document whose text never starts

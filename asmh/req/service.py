@@ -179,7 +179,7 @@ class RequirementsService:
                                   "withdraws this one in the requirement review)")
         # Fruntime-02: the defects of the requirement review that sent it back are answered by this revision; the
         # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
-        data = {**data, "quality_defects": [], "quality_review": None}
+        data = {**data, "quality_defects": [], "quality_review": None, "clarifications": records.kept_clarifications(p.data, data)}
         self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
         old = WD.proposal_id(req_id, int(p.data.get("version") or 1), records.spec_binding(p.data))
         with self.engine.store.read() as u:
@@ -1690,6 +1690,11 @@ class RequirementsService:
         if self.waits is None:
             return []
         out = []
+        with self.engine.store.read() as u:
+            lost = [(p.entity_id, p.data["rewritten_as"]) for p in ReadView(u).projections(f"record:{RC.REFUSED_RECORD}")
+                    if p.data.get("project_id") == project_id and RC.uncarried(ReadView(u), p.data)]
+        for cid, rid in sorted(lost):                           # FR-04-6: withdrawn with its requirement, which named no constraint
+            self.escalate_refused_constraint(cid, f"requirement {rid}, which carried it, was withdrawn", by=ACTOR["id"])
         with self.engine.store.read() as u:
             view = ReadView(u)
             rows = [(p.entity_id, p.version, thaw(p.data)) for p in view.projections(f"record:{RC.REFUSED_RECORD}")
