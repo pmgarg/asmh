@@ -49,10 +49,12 @@ WORKDIR = "/workspace"
 MODES = {"scratch_workspace": "rw", "product_snapshot": "ro", "dataset_registry": "ro"}
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MOUNTS = {"product_snapshot": "/product", "dataset_registry": "/datasets"}
+CANDIDATES = "paper-candidates"     # one repository of the controller for each project: the products of paper contracts (S5.2.3). Never mounted
 NOTE_FILE = "asmh-experiment.json"
 LOCK_FILE = "asmh-experiment.lock.json"
 METRICS_FILE = "metrics.json"
 MAX_METRICS_BYTES = 1 << 20
+UPLOAD = "git -c uploadpack.allowAnySHA1InWant=true upload-pack"
 REPLAY_TIMEOUT_S = 600
 MAX_READ_FILES, MAX_READ_BYTES = 500, 8 << 20                       # committed inputs searched for the reported values
 MAX_INPUTS, MAX_FILE_CHARS, MAX_SHOWN_CHARS = 50, 4000, 24_000     # of them kept for the reviewer
@@ -145,12 +147,58 @@ class ExperimentWorkspaces:
                 "dataset_files": MOUNTS["dataset_registry"]}
         ws = paths["scratch_workspace"]
         ws.mkdir(parents=True)
-        (ws / NOTE_FILE).write_text(json.dumps(note, indent=1, sort_keys=True) + "\n", "utf-8")
-        for a in (("init", "-q", str(ws)), ("-C", str(ws), "add", NOTE_FILE), ("-C", str(ws), "commit", "-q", "-m", "scratch workspace")):
+        _ok(_git("init", "-q", str(ws)), "scratch workspace")
+        if (base := self._base(tid)) is not None:
+            _ok(_git("-C", str(ws), "fetch", "-q", "--no-tags", str(self.candidates(pid)), f"refs/candidates/{base}"), "the product to repair")
+            _ok(_git("-C", str(ws), "reset", "-q", "--hard", base), "the product to repair")
+        at = ws / NOTE_FILE                                  # an earlier run wrote this tree: its link or folder in this place is replaced, never followed
+        shutil.rmtree(at) if at.is_dir() and not at.is_symlink() else at.unlink(missing_ok=True)
+        at.write_text(json.dumps(note, indent=1, sort_keys=True) + "\n", "utf-8")
+        for a in (("-C", str(ws), "add", "-f", NOTE_FILE), ("-C", str(ws), "commit", "-q", "--allow-empty", "-m", "scratch workspace")):
             _ok(_git(*a), "scratch workspace")
         _open_to_run(ws)
         self.engine.put_record(RECORD, tid, {"task_id": tid, **env, "environment_digest": note["environment_digest"]},
                                project_id=pid, actor=ACTOR, idempotency_key=f"experiment:{tid}")
+
+    def _base(self, task_id: str) -> str | None:
+        """The candidate that this task repairs, from the controller's own order on the task."""
+        with self.engine.store.read() as u:
+            t = u.projections.get("task", task_id)
+        return ((t.data.get("paper_order") if t is not None else None) or {}).get("commit")
+
+    def candidates(self, project_id: str) -> Path:
+        """The controller's repository of the products that the runs of this project wrote for paper contracts."""
+        if not isinstance(project_id, str) or not TASK_ID.fullmatch(project_id):
+            raise PolicyDenied(f"not a project id: {project_id!r}")
+        repo = self.root / CANDIDATES / project_id
+        if not (repo / "HEAD").is_file():
+            repo.mkdir(parents=True, exist_ok=True)
+            _ok(_git("init", "-q", "--bare", str(repo)), "repository of the paper candidates")
+        return repo
+
+    def take(self, task_id: str, commit: Any) -> str | None:
+        """Fetch the commit an ended run named from its scratch workspace into `candidates`. None: it is there now; else why not. Only objects
+        cross, as in `_clone`."""
+        rec = self.record(task_id)
+        if rec is None:
+            return "the task has no recorded workspace"
+        if not isinstance(commit, str) or len(commit) != 40 or set(commit) - set("0123456789abcdef"):
+            return "the run ended without a committed result"
+        with self.engine.store.read() as u:
+            repo = self.candidates(str(u.projections.get("task", task_id).data["project_id"]))
+        ref = f"refs/candidates/{commit}"
+        if _git("-C", str(repo), "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode == 0:
+            return None
+        ws = store_paths(self.root, task_id)["scratch_workspace"]
+        if ws.is_symlink() or not ws.is_dir():
+            return "the scratch workspace of the run is gone"
+        open_to_owner(ws)
+        try:
+            with agent_repository(ws) as own:
+                r = _git("-C", str(repo), "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--upload-pack", UPLOAD, "--", str(own.dir), f"{commit}:{ref}")
+        except TreeRefused as exc:
+            return f"the scratch workspace of the run is no repository that can be read: {exc}"
+        return None if r.returncode == 0 else f"commit {commit[:12]} is not in the scratch workspace of the run"
 
     def _product(self, project_id: str, target: Path) -> str | None:
         target.mkdir(parents=True)
@@ -270,10 +318,9 @@ class ExperimentWorkspaces:
         """The run's committed tree in a repository the controller made: only objects cross, so no configuration, hook or
         filter program of the agent's repository applies."""
         _ok(_git("init", "-q", str(clone)), "replay clone")
-        upload = "git -c uploadpack.allowAnySHA1InWant=true upload-pack"
         try:
             with agent_repository(source) as own:
-                r = _git("-C", str(clone), "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--upload-pack", upload, "--",
+                r = _git("-C", str(clone), "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--upload-pack", UPLOAD, "--",
                          str(own.dir), commit)
         except TreeRefused as exc:
             return f"the scratch workspace of the experiment run is no repository that can be read: {exc}"

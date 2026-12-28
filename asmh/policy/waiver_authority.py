@@ -312,6 +312,7 @@ RESEARCH_ROUTE = "RESEARCH_ROUTE"            # phase 5 (S5.3.6, FR-SM-14): one d
 DATASET = "DATASET"                          # phase 4 (S4.5.3, FR-OP-08): what one data set of the product holds and derives from
 PROJECT_TRUST = "PROJECT_TRUST"              # phase 4 (FR-RL-04): who builds the project's releases, from where and how
 NVERSION = "NVERSION"                        # phase 5 (FR-TG-11, LLD C03.8): several versions of a critical part may be built, at several times the cost
+PROJECT_END = "PROJECT_END"                  # phase 6 (S6.1.5, FR-OP-05): the plane asks the owner whether a project in operation ends
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
@@ -324,7 +325,7 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    RISK_ASSESSMENT: ("record", "accept"), KNOWLEDGE: ("promote", "retire"),
                                                    VALIDATION: ("reading",), RESEARCH_ROUTE: ("expert", "automated"),
                                                    DATASET: ("declare",), PROJECT_TRUST: ("record",),
-                                                   NVERSION: ("approve", "withdraw"), **PLANE_OPERATIONS}
+                                                   NVERSION: ("approve", "withdraw"), PROJECT_END: ("ask",), **PLANE_OPERATIONS}
 
 
 # SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs

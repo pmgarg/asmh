@@ -1,0 +1,243 @@
+{
+  "cr": "CR-0141",
+  "status": "PROPOSED, not approved. Applied only on a plane whose enabled phase is 6; no deployed plane has it",
+  "decision": "none yet",
+  "contract": "K4 control-plane API (openapi.yaml)",
+  "base": "asmh/policy/contracts/openapi.yaml",
+  "base_version": "1.0.0-draft.3",
+  "base_sha256": "a701381cf34b639c4b13c6838d8e3f27024ff4b0afeda12f9fe30b57c6fa8ff0",
+  "add_paths": {
+    "/v1/projects/{projectId}/feedback": {
+      "post": {
+        "summary": "A person of the project gives structured feedback on one run or release (FR-EV-18, C17.9); the tag alone decides its backlog",
+        "tags": [
+          "feedback"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "contributor",
+            "operator",
+            "owner",
+            "product_owner",
+            "release_manager",
+            "reviewer",
+            "security_approver",
+            "waiver_authority"
+          ],
+          "scope": "project",
+          "mutating": true
+        },
+        "responses": {
+          "201": {
+            "description": "{feedback_id, backlog}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/feedback-create.cr-0141.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/feedback/{feedbackId}:review": {
+      "post": {
+        "summary": "A reviewer, never the author, says once whether the feedback is fair (FR-EV-18, C17.9)",
+        "tags": [
+          "feedback"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "reviewer"
+          ],
+          "scope": "project",
+          "mutating": true,
+          "separation_of_duties": true
+        },
+        "responses": {
+          "202": {
+            "description": "{feedback_id, fair}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "name": "feedbackId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/feedback-review.cr-0141.schema.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "add_request_schemas": {
+    "api/feedback-create.cr-0141.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/feedback-create.cr-0141.schema.json",
+      "title": "API request: create engineer feedback (CR-0141)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "tag",
+        "polarity",
+        "cited_words",
+        "reason_category"
+      ],
+      "properties": {
+        "subject": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "RUN",
+                "RELEASE"
+              ]
+            },
+            "id": {
+              "$ref": "../common.schema.json#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "enum": [
+            "MISUNDERSTOOD_REQUIREMENT",
+            "OVER_COMPLICATED_DESIGN",
+            "INCONVENIENT_RESULT",
+            "UNNECESSARY_QUESTIONS",
+            "TOO_SLOW",
+            "HUMAN_REPAIR_NEEDED"
+          ]
+        },
+        "polarity": {
+          "type": "string",
+          "enum": [
+            "POSITIVE",
+            "NEGATIVE"
+          ]
+        },
+        "cited_words": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "reason_category": {
+          "type": "string",
+          "enum": [
+            "EXECUTION",
+            "MISUNDERSTANDING",
+            "OMISSION",
+            "COMMUNICATION",
+            "OTHER"
+          ]
+        }
+      }
+    },
+    "api/feedback-review.cr-0141.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/feedback-review.cr-0141.schema.json",
+      "title": "API request: review engineer feedback (CR-0141)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fair"
+      ],
+      "properties": {
+        "fair": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import NotFound, PreconditionFailed, ValidationError, canonical_json, record_digest, thaw
 from asmh.ops.interface import (ESCALATE, HEALTH_FAILURE, HEALTH_UNOBSERVED, MONITORING_ALERT, RELEASE_REFUSED,
                                 ROLLBACK_FAILED, SEVERITIES, SUSPENDING, WATCH, Alert, Incident, IncidentRef, OpsPolicy, ReleaseFacts)
-from asmh.ops.records import (ACTOR, CLASS, ENDED, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live,
+from asmh.ops.records import (ACTOR, CLASS, ENDED, ENDING, TURN, Records, bounded, bounded_repair, derived, grant_in_force, iso, live,
                               operations_task, repair_lost, repairs_by, when)
 
 INCIDENT = "incident"
@@ -212,8 +212,11 @@ class IncidentBook:
 
     def ingest(self, project_id: str, alert: Alert) -> IncidentRef:
         self.r.require_phase()
-        if self.r.read(lambda v: v.projection("project", project_id)) is None:
+        p = self.r.read(lambda v: v.projection("project", project_id))
+        if p is None:
             raise NotFound(f"no project {project_id}")
+        if p.state in ENDING:
+            raise PreconditionFailed(f"project {project_id} is {p.state}: its owner ended it, and nobody works on its alerts any more")
         a = checked(alert)
         radius = max((_count(a.labels.get(k)) for k in ("affected_components", "affected_users", "affected_tenants")), default=0)
         fault = {"kind": MONITORING_ALERT, "required_action": WATCH, "service": a.service, "signal": a.signal, "source": a.source,

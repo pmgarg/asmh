@@ -1007,6 +1007,8 @@ class ControlPlane:
             self.subject_binds = {**phase2_binds(self), **self.subject_binds}
         self.late: LatePhases | None = None     # phases 3 and 6, from enabled phase 3 (composed below)
         self.subject_binds = {**late_binds(self), **self.subject_binds}
+        if self._paper is not None:
+            self.subject_binds = {**self._paper.subject_binds(), **self.subject_binds}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=(_run_profile if self.phase2_research is None else
@@ -3911,6 +3913,8 @@ class ControlPlane:
             rel = ctx.view.projection("release", origin.split(":", 1)[1])          # only the release machine records these (intent.create)
             if rel is not None and rel.data.get("project_id") == pid:
                 subject = self.release_machine.subject()
+        elif data.get("kind") == "ROLLBACK" and origin == f"project:{pid}" and end_refusal(ctx.view, data) is None:    # CR-0134
+            subject = self.release_machine.subject()
         elif data.get("kind") == "TICKET" and origin.startswith("issue-request:") and pid in self._trackers:
             subject = {"principal": "asmh-issue-tracker", "kind": "service", "role": "issue_tracker"}
         part = self._project_decision_part(ctx.view, pid) if isinstance(pid, str) else None
@@ -4607,6 +4611,7 @@ class ControlPlane:
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),
+                            *((("D", self._paper.committers()),) if self._paper is not None else ()),      # phase 5 (S5.2.3)
                             *((("B", self.phase2.trace.committers()),) if self.phase2 is not None else ()),     # S2.5.1
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
@@ -4620,6 +4625,8 @@ class ControlPlane:
                     raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
                 committers[kind], offered[kind] = fn, owner
         self.proposal_owners = offered
+        if self._paper is not None:
+            committers["rubric_score.submit"] = self._paper.score_committer(committers.get("rubric_score.submit"))
         if "protected_test.submit" in committers:
             # checkpoint 30 (D7, FR-SM-07): an admitted protected test is a new version of the project's protected suite;
             # it is announced (fan-out) as soon as D's committer returns, outside the protected store's call
@@ -4649,6 +4656,11 @@ class ControlPlane:
                 self.announce_test_suite(pid)
             return out
         return submit
+
+    @property
+    def _paper(self) -> Any:
+        """Paper-to-code on this plane (asmh.sched.paper_plane), or None below phase 5."""
+        return None if self.phase2_research is None else self.phase2_research.paper
 
     # ------------------------------------------------------------------------------------------- D rubric scoring
     def judge_registry(self, project_id: str) -> JudgeRegistry:
@@ -4732,6 +4744,8 @@ class ControlPlane:
             raise NotFound(f"verification job {job_id} not found")
         if self.phase2_research is not None and t.data.get("assurance_type") == "CLAIM_CHECK":
             return self.phase2_research.decide(t, verdict, rationale, actor)
+        if self._paper is not None and t.data.get("paper_order"):
+            return self._paper.decide(t, verdict, rationale, actor)
         pid = t.data.get("project_id")
         scorer = self.rubric_scorer(pid)
         found = self.judge_job_of({"id": job_id, "project_id": pid})
@@ -5487,6 +5501,7 @@ class ControlPlane:
             if run_identity is None:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
+        from asmh.evals.api import FeedbackBook                          # evals imports this package
         # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
         # checkpoint 30 (owner decision 5, FR-VR-28; CR-0040 K4 overlay): threat-models submit / {id}:review -> D's
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
@@ -5498,6 +5513,8 @@ class ControlPlane:
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self),
                                     "trace_validation": self.phase2.trace.latest_report} if self.phase2 is not None else {}),
+                                **({"feedback": FeedbackBook(self.engine, lambda _pid, who: self.directory.human_roles(who), self.clock.dt)}
+                                   if self.engine.enabled_phase >= 6 else {}),             # S6.2.1; its routes exist from the same phase (CR-0141)
                                 **dict(extra or {})})
 
     def risk_register(self, project_id: str) -> RiskRegister:
