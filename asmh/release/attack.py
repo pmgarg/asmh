@@ -7,7 +7,6 @@ report that is not there. What it does not see: pages behind a sign-in, and faul
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -16,19 +15,12 @@ from asmh.core.api import Unavailable, documents, new_id, workdirs
 from asmh.release import scanners
 from asmh.release.code_scan import Scan
 from asmh.release.model import STAGING
-from asmh.release.operations import operations, pages, sitemap_path
+from asmh.release.operations import asked_for, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, DeployFailed, Revision
 
 HIGH, NOT_ONE = "3", "0"                       # ZAP's risk "high", and its confidence "false positive"
 MINUTES = 5
 DOM_XSS = 40026                                # needs a browser for every page; ZAP ends without a report where it cannot start one
-
-
-def asked_for(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-    """One request for each page and operation, with a body from the journeys; a record is asked for by the id 1."""
-    out = [{"method": "GET", "path": p} for p in pages(runtime, served)]
-    out += [{**o.request, "path": re.sub(r"\{\w+\}", "1", o.path)} for o in operations(runtime, served)]
-    return [r for n, r in enumerate(out) if r not in out[:n]]
 
 
 def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: str, image: str | None = None) -> Scan:
@@ -47,12 +39,7 @@ def attack(digest: str, file: bytes, runtime: Mapping[str, Any], *, project_id: 
 
 
 def _attacked(target: ContainerTarget, release_id: str, runtime: Mapping[str, Any], at: Path, out: Scan) -> None:
-    said = target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"][0]
-    try:
-        served = json.loads(said["text"]) if said["code"] == 200 else None
-    except ValueError:
-        served = None
-    wanted = asked_for(runtime, served if isinstance(served, dict) else None)
+    wanted = asked_for(runtime, sitemap(target.ask(STAGING, release_id, [{"path": sitemap_path(runtime), "keep": 200_000}])["answers"]))
     before = target.ask(STAGING, release_id, wanted)["answers"]
     if silent := [f"{r['method']} {r['path']}" for r, a in zip(wanted, before, strict=True) if a["code"] is None]:
         out.open.append(f"nobody answered {', '.join(silent[:10])}")

@@ -250,11 +250,19 @@ class ContainerTarget:
 
     def tried(self, environment: str, release_id: str, script: str, *args: str) -> bool:
         """Whether this Python script ends well as the product's user in the product's container."""
+        return self._inside(environment, release_id, script, args).returncode == 0
+
+    def said(self, environment: str, release_id: str, script: str) -> str:
+        if (r := self._inside(environment, release_id, script, ())).returncode:
+            raise Unavailable(f"a look into the product's container failed: {r.stderr.decode(errors='replace')[-300:]}")
+        return r.stdout.decode()
+
+    def _inside(self, environment: str, release_id: str, script: str, args: Sequence[str]) -> Any:
         entry = next((r for r in self._state(environment)["active"] if r["release_id"] == release_id), None)
         r = None if entry is None else self._docker("exec", "--user", PRODUCT_USER, entry["container"], "python", "-I", "-c", script, *args)
         if r is None or r.returncode not in (0, 1):
             raise Unavailable(f"nothing could be tried in the product's container: {'it is not there' if r is None else r.stderr.decode(errors='replace')[-300:]}")
-        return r.returncode == 0
+        return r
 
     @staticmethod
     def _copy_only(environment: str) -> None:

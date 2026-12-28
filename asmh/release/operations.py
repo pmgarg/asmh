@@ -2,8 +2,10 @@
 says at its sitemap (a floor, not a limit: the manifest's own word wins, as in asmh.verify)."""
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 READS = ("list", "get", "read", "search", "health")
 
@@ -54,5 +56,20 @@ def pages(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -
 def sitemap_path(runtime: Mapping[str, Any]) -> str:
     return str((runtime.get("readiness") or {}).get("sitemap_path") or "/sitemap")
 
+def asked_for(runtime: Mapping[str, Any], served: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+    """One request for each page and operation, with a body from the journeys; a record is asked for by the id 1."""
+    out = [{"method": "GET", "path": p} for p in pages(runtime, served)]
+    out += [{**o.request, "path": re.sub(r"\{\w+\}", "1", o.path)} for o in operations(runtime, served)]
+    return [r for n, r in enumerate(out) if r not in out[:n]]
 
-__all__ = ["Operation", "operations", "pages", "sitemap_path"]
+
+def sitemap(answers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the running product answered at its sitemap; nothing where that is no sitemap."""
+    try:
+        said = json.loads(answers[0]["text"]) if answers and answers[0]["code"] == 200 else {}
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+__all__ = ["Operation", "asked_for", "operations", "pages", "sitemap", "sitemap_path"]

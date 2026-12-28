@@ -52,8 +52,8 @@ TARGETS = {"interval_days": 90, "rto_s": 60, "rpo_s": 60}
 def copies(tmp_path, monkeypatch):
     made = []
 
-    def make(*, failing=503, keep=False, asks=False, services=None, journal="DELETE", **runtime):
-        text = SERVER.replace("{failing}", str(failing)).replace("{keep}", str(keep)).replace("{asks}", str(asks)).replace(
+    def make(*, failing=503, keep=False, asks=False, services=None, journal="DELETE", source=SERVER, **runtime):
+        text = source.replace("{failing}", str(failing)).replace("{keep}", str(keep)).replace("{asks}", str(asks)).replace(
             "{journal}", journal).replace("{kind}", "HTTPServer" if keep else "ThreadingHTTPServer")
         monkeypatch.setattr(W, "SERVER", text)
         monkeypatch.setattr(W, "MANIFEST", {**RUNTIME, **runtime})
@@ -152,3 +152,34 @@ def test_a_product_that_shows_nothing_it_stored_cannot_be_drilled(copies):
     """AT-FR-OP-06, negative: the drill breaks off, and that is no PASS."""
     outcome, details = drilled(copies(interfaces={"api": [RUNTIME["interfaces"]["api"][0]]}), {})
     assert set(outcome.values()) == {"ERROR"} and "nobody can see" in details[RESTORE]
+
+
+STATELESS = '''import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        {keeps}
+        body = json.dumps({{"version": "{version}"}}).encode()
+        self.send_response(200 if self.path in ("/ready", "/health", "/", "/rates") else 404); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'''
+NO_STORE = {"environment": {}, "journeys": [], "interfaces": {"api": [{"name": "rates", "kind": "list", "http": {"method": "GET", "path": "/rates"}}]}}
+
+
+@W.needs_grader
+def test_a_product_that_stores_nothing_loses_only_its_place(copies, monkeypatch):
+    """AT-FR-OP-06 for a product without data (CR-0133): that it stores nothing is seen, and its place comes back."""
+    c = copies(source=STATELESS.replace("{keeps}", "pass"), **NO_STORE)
+    c.start("rel_1")
+    assert not c.stores() and c.ask() == WORKS
+    with pytest.raises(ValidationError, match="stores nothing"):
+        c.lose(False)
+    c.lose(True)
+    assert c.ask() == DEAD
+    c.restore()
+    assert c.ask() == WORKS
+    # negative: it says it stores nothing, and a file of it grows
+    c = copies(source=STATELESS.replace("{keeps}", "open('/tmp/product/seen', 'a').write(self.path)"), **NO_STORE)
+    with pytest.raises(ValidationError, match="keeps something in /tmp/product/seen"):
+        c.start("rel_1")

@@ -4,7 +4,9 @@ A `ContainerTarget` in a folder of its own: its network leads nowhere, its store
 and all of it is taken away afterwards. The copy runs the release file itself, opened by its digest.
 
 What a drill sees is asked of the product now. A marker is written through an operation the product declares (or its sitemap names) and read
-back through another; a product with no such pair cannot show that a restore brought anything back, and the drill breaks off with that reason.
+back through another. A product with no such pair is one of two: it stores nothing (`stores` is False), which is seen and not believed: no
+store in its manifest, and no file in its container changed while every declared operation was asked. Or it stores something nobody can see
+come back, and then the drill breaks off with that reason.
 A backup is a consistent copy of the store that the harness keeps outside the place; the restore puts it into a new place and starts the
 release there, which is what the harness would do for production.
 
@@ -21,7 +23,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import Unavailable, ValidationError, new_id, workdirs
 from asmh.release import bundle, stored_data
 from asmh.release.model import STAGING
-from asmh.release.operations import Operation, operations, sitemap_path
+from asmh.release.operations import Operation, asked_for, operations, sitemap, sitemap_path
 from asmh.release.targets import ContainerTarget, Revision
 
 WORKS, REFUSES, DEAD = "WORKS", "REFUSES", "DEAD"
@@ -33,6 +35,22 @@ try:
     c = sqlite3.connect("file:" + sys.argv[1] + "?mode=rw", uri=True, timeout=2)
     c.execute("BEGIN IMMEDIATE"); c.execute("SELECT count(*) FROM sqlite_master").fetchone(); c.rollback()
 except sqlite3.Error: sys.exit(1)
+"""
+# every file the product's user may have written, wherever it is, by content
+FILES = """
+import hashlib, json, os, stat
+out = {}
+for top in sorted(os.listdir("/")):
+    if top in ("proc", "sys", "src", "artifact"): continue
+    for at, dirs, files in os.walk("/" + top):
+        for n in files + [d for d in dirs if os.path.islink(os.path.join(at, d))]:
+            p = os.path.join(at, n)
+            try:
+                s = os.lstat(p)
+                if s.st_uid != os.getuid(): continue
+                out[p] = hashlib.sha256(open(p, "rb").read()).hexdigest() if stat.S_ISREG(s.st_mode) else str(s.st_mode)
+            except OSError as e: out[p] = type(e).__name__
+print(json.dumps(out))
 """
 PATIENCE_S = 12                                # SQLite itself tries for ten seconds to read a store in WAL mode it cannot lock
 KEEP = 2_000_000                               # of an answer that lists what is stored
@@ -50,6 +68,8 @@ class DrillCopy:
         self._pair: tuple[Operation, str, Operation] | None = None
         self._n, self._cut = 0, False
         self._release: tuple[str, str] = ("", "")
+        self._wanted: list[dict[str, Any]] = []
+        self._usual: list[Any] = []
 
     # ------------------------------------------------------------------------------------------------ the place
     def start(self, release_id: str) -> None:
@@ -60,7 +80,33 @@ class DrillCopy:
         self._release = (release_id, m["artifacts"][0]["digest"])
         self._work = workdirs.make("release-drill")
         self._begin(None)
-        self._pair = self._operations()
+        self._pair = None
+        said = sitemap(self._asked({"path": sitemap_path(self._runtime())}))
+        self._wanted = asked_for(self._runtime(), said)
+        self._pair = self._operations(said)
+        if self._pair is None:
+            self._stores_nothing()
+
+    def stores(self) -> bool:
+        """False: this product stores nothing, so a drill has no data to lose and to restore, only the place itself."""
+        self._here()
+        return self._pair is not None
+
+    def _stores_nothing(self) -> None:
+        """Every operation is asked twice, and what it leaves behind the second time is data (the first time may also fill caches)."""
+        if stored_data.store_of(self._runtime()) is not None:
+            raise ValidationError("the product declares a store, and no operation of it stores a text that another one shows, so nobody can see whether a restore worked")
+        self._usual = [a["code"] for a in self._asked(*self._wanted)]
+        if not any(c is not None and 200 <= c < 300 for c in self._usual) or any(c is None or c >= 500 for c in self._usual):
+            raise ValidationError(f"the product does not answer what it declares: {self._usual}")
+        before = self._files()
+        self._asked(*self._wanted)
+        after = self._files()
+        if changed := sorted(k for k in after.keys() | before.keys() if after.get(k) != before.get(k)):
+            raise ValidationError(f"the product declares no store and yet it keeps something in {', '.join(changed[:5])}, so a restore would lose it unseen")
+
+    def _files(self) -> dict[str, str]:
+        return json.loads(self._here().said(STAGING, self._release[0], FILES))
 
     def _begin(self, stores: bytes | None) -> None:
         """A new place with this stored data and the release in it."""
@@ -99,15 +145,9 @@ class DrillCopy:
     def _asked(self, *requests: Mapping[str, Any]) -> list[dict[str, Any]]:
         return self._here().ask(STAGING, self._release[0], [{"timeout": PATIENCE_S, "keep": KEEP, **r} for r in requests])["answers"] or [{"code": None}] * len(requests)
 
-    def _operations(self) -> tuple[Operation, str, Operation]:
+    def _operations(self, said: Mapping[str, Any]) -> tuple[Operation, str, Operation] | None:
         """(what writes, the field for the marker, what shows it), found by trying: only a pair that works is taken."""
-        runtime = self._runtime()
-        said = self._asked({"path": sitemap_path(runtime)})[0]
-        try:
-            served = json.loads(said["text"]) if said["code"] == 200 else {}
-        except ValueError:
-            served = {}
-        known = operations(runtime, served if isinstance(served, dict) else {})
+        known = operations(self._runtime(), said)
         shows = [o for o in known if o.reads and "{" not in o.path]
         for w in known:
             for name in [k for k, v in (w.body or {}).items() if isinstance(v, str)] if not w.reads and "{" not in w.path else []:
@@ -117,7 +157,7 @@ class DrillCopy:
                 for r in shows:
                     if marker in (self._asked(r.request)[0].get("text") or ""):
                         return w, name, r
-        raise ValidationError("no operation of the product stores a text that another one shows, so nobody can see whether a restore worked")
+        return None
 
     @staticmethod
     def _written(op: Operation, name: str, marker: str) -> dict[str, Any]:
@@ -127,19 +167,28 @@ class DrillCopy:
     def _ok(answer: Mapping[str, Any]) -> bool:
         return answer["code"] is not None and 200 <= answer["code"] < 300
 
+    @staticmethod
+    def _refusal(code: int) -> bool:
+        return 400 <= code < 500 or code == 503
+
     def _known(self) -> tuple[Operation, str, Operation]:
         if self._pair is None:
-            raise Unavailable("the copy of the release does not run")
+            raise ValidationError("the product stores nothing, so nothing can be written to it")
         return self._pair
 
     def ask(self) -> str:
-        """Storing and showing, both now. A refusal is an answer of 4xx or 503; 500 and the like, silence and a late answer are none."""
-        w, name, r = self._known()
+        """Storing and showing, both now; for a product that stores nothing every page and operation, which must answer as they did at the start.
+        A refusal is an answer of 4xx or 503; 500 and the like, silence and a late answer are none."""
+        self._here()
+        if self._pair is None:
+            now = [a["code"] for a in self._asked(*self._wanted)]
+            return WORKS if now == self._usual else REFUSES if all(n == u or n is not None and self._refusal(n) for n, u in zip(now, self._usual, strict=True)) else DEAD
+        w, name, r = self._pair
         marker = f"drill-{new_id('evt')}"
         wrote, shown = self._asked(self._written(w, name, marker), r.request)
         if self._ok(wrote) and self._ok(shown):
             return WORKS if marker in (shown.get("text") or "") else DEAD
-        return REFUSES if all(self._ok(a) or a["code"] is not None and (400 <= a["code"] < 500 or a["code"] == 503) for a in (wrote, shown)) else DEAD
+        return REFUSES if all(self._ok(a) or a["code"] is not None and self._refusal(a["code"]) for a in (wrote, shown)) else DEAD
 
     def write(self, marker: str) -> None:
         w, name, _ = self._known()
@@ -173,11 +222,13 @@ class DrillCopy:
         place = self._here()
         if everything:
             place.remove()                                      # containers, network, stored data and files of the place; not the backup
+        elif self._pair is None:
+            raise ValidationError("the product stores nothing, so there is no stored data to lose")
         else:
             place.destroy_data(STAGING)
 
     def restore(self) -> None:
-        if self._stores is None:
+        if self._stores is None and self._pair is not None:
             raise ValidationError("there is no backup to restore from")
         self._here().remove()
         self._begin(self._stores)
