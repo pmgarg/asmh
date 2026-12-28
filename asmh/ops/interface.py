@@ -133,6 +133,17 @@ class EvidenceReader(Protocol):
         # its outcome: the latest one decides, so a failure must not be left out
 
 
+class ProtectedTests(Protocol):
+    """The protected tests of a project and what the verification controller signed about them (no bodies, no names)."""
+
+    def obligation(self, view: Any, project_id: str, obligation_id: str) -> Mapping[str, Any] | None: ...
+        # {design: {id, version}, digest: of the obligation's text, tests: body digests of those that decide it now} of the approved design in
+        # force; None = that design has no such obligation
+    def ran(self, view: Any, project_id: str, release_id: str, obligation_id: str) -> Mapping[str, Any] | None: ...
+        # {commit, outcome, evidence: ids, tests: {body digest: outcome}}: the controller's latest signed, unrevoked evidence of exactly this
+        # obligation at exactly the commit this release was built from; None = there is none
+
+
 @dataclass(frozen=True)
 class OpsPolicy:
     """The values the LLD marks TBC, with the LLD's own numbers."""

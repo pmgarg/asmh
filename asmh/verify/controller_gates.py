@@ -20,12 +20,15 @@ import json
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence
 
 from asmh.arch.api import compile_adr_checks, design_record_digest
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, thaw, tree_archive, workdirs
 from asmh.thread.api import EvidenceProducer, TraceBaseline, TraceValidator, trace_builder
 from asmh.verify import gate_checks as G
+from asmh.verify import controller_release_data as D
+from asmh.verify import controller_release_gates as R
+from asmh.verify import controller_release_staging as P
 from asmh.verify import trace_facts as T
 from asmh.verify.controller_approved import approved
 from asmh.verify.controller_constraints import git, merged_tree, person_decided
@@ -280,22 +283,18 @@ def _provenance(session: Any, a: Asked, version_of: Callable, commit: str) -> li
             *trace_builder.from_trailers(session.project, [{"sha": commit, "message": commit_message(a.repo, commit) or ""}], version_of, at=a.at)]
 
 
-def _verified(session: Any, a: Asked, shown: Sequence[Any], integrated: str, kinds: Mapping[str, str], obligations: dict[str, list[dict]], version_of: Callable
-              ) -> tuple[list[tuple[dict, str, str]], list[dict]]:
-    """(for each PASS record: its `verifies` link, its obligation, what was seen of the stated behaviour; `implements` links of the commits). Each record is
-    one that this service signed for a commit that the integrated one holds, under what is approved and in force now, and that nobody revoked."""
+def own_evidence(session: Any, a: Asked, shown: Sequence[Any], integrated: str, version_of: Callable) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """(record, line of the ledger) of each envelope: a PASS that this service signed about a criterion for a commit that ``integrated`` holds, under what is
+    approved and in force now, and that nobody revoked. Any other one is refused."""
     lines = session.service.entries(session.project)
     signed = {e["envelope"]: e for e in lines if e["kind"] == "EVIDENCE"}
     revoked = {e["evidence"] for e in lines if e["kind"] == REVOCATION}
-    observed = {e["run"]: e["observed"] for e in session.service.details.read(session.project) if "observed" in e}
-    by_id = {o["id"]: o for o in a.what.design.get("test_obligations") or ()}
-    rows, links = [], []
     for envelope in shown:
         line = signed.get(record_digest(envelope))
         if line is None or line["evidence"] in revoked:
             raise PolicyDenied("a criterion rests on evidence that this service signed and that nobody revoked, never on another record")
         rec = json.loads(base64.b64decode(envelope["payload"]))["predicate"]          # its digest is that of one signed here
-        req, commit, ob = rec["subject"].get("requirement") or {}, rec["subject"]["source_commit"], rec.get("obligation_id")
+        req, commit = rec["subject"].get("requirement") or {}, rec["subject"]["source_commit"]
         crit, own_product = req.get("criterion_id"), rec["test_suite"]["suite_id"] == PRODUCT_SUITE_ID
         why = [w for w, bad in (
             ("it is no PASS", rec["result"]["outcome"] != "PASS"), ("its requirement is not approved at that version", version_of("CRITERION", str(crit)) != str(req.get("version"))),
@@ -304,6 +303,19 @@ def _verified(session: Any, a: Asked, shown: Sequence[Any], integrated: str, kin
             ("its commit is not part of what was integrated", git(a.repo, "merge-base", "--is-ancestor", commit, integrated).returncode != 0)) if bad]
         if why:
             raise PolicyDenied(f"the evidence {rec['id']} does not show {str(crit)[:60]} for what is approved and integrated now: {'; '.join(why)}")
+        yield rec, line
+
+
+def _verified(session: Any, a: Asked, shown: Sequence[Any], integrated: str, kinds: Mapping[str, str], obligations: dict[str, list[dict]], version_of: Callable
+              ) -> tuple[list[tuple[dict, str, str]], list[dict]]:
+    """(for each PASS record: its `verifies` link, its obligation, what was seen of the stated behaviour; `implements` links of the commits). Each record is
+    one that this service signed for a commit that the integrated one holds, under what is approved and in force now, and that nobody revoked."""
+    observed = {e["run"]: e["observed"] for e in session.service.details.read(session.project) if "observed" in e}
+    by_id = {o["id"]: o for o in a.what.design.get("test_obligations") or ()}
+    rows, links = [], []
+    for rec, line in own_evidence(session, a, shown, integrated, version_of):
+        req, commit, ob = rec["subject"].get("requirement") or {}, rec["subject"]["source_commit"], rec.get("obligation_id")
+        crit = req.get("criterion_id")
         ref = [{"method": "TEST_RESULT", "ref": rec["id"]}]
         about = dict(origin="STRUCTURAL_ANALYSIS", at=a.at, commit=commit, digest=rec["subject"]["artifact_digests"][0], evidence=ref)
         lk = trace_builder.link(session.project, "verifies", ("EVIDENCE", rec["id"], str(rec["version"])), ("CRITERION", crit, version_of("CRITERION", crit)), **about)
@@ -318,16 +330,20 @@ def _verified(session: Any, a: Asked, shown: Sequence[Any], integrated: str, kin
 
 class Gate(NamedTuple):
     """One row: `find` evaluates; `about`: what the control plane names for it, by type; `merges`: the tree is that of the candidate merged into
-    ``about["target"]`` here, not yet integrated."""
+    ``about["target"]`` here, not yet integrated; `of_task`: it is about the work of one build task. A release is about none."""
     find: Callable[[Any, Any, Asked], Found]
     about: Mapping[str, type | tuple]
     merges: bool = False
+    of_task: bool = True
 
 
 GATES = {
     "ARCHITECTURE": Gate(architecture, {"target": str, "decisions": (list, tuple), "rules": Mapping, "ended": Mapping}, merges=True),
     "QUALITY": Gate(quality, {"target": str, "dated": Mapping}, merges=True),
-    "TRACE": Gate(trace, {"integrated": str, "design": Mapping, "mapping": (list, tuple), "evidence": (list, tuple), "stated": (list, tuple), "report": Mapping})}
+    "TRACE": Gate(trace, {"integrated": str, "design": Mapping, "mapping": (list, tuple), "evidence": (list, tuple), "stated": (list, tuple), "report": Mapping}),
+    "RELEASE_PRODUCT": Gate(R.product, R.PRODUCT, of_task=False),
+    "RELEASE_SUPPLY": Gate(R.supply, R.SUPPLY, of_task=False), "RELEASE_SECURITY": Gate(R.security, R.SECURITY, of_task=False),
+    "RELEASE_DATA": Gate(D.data, D.DATA, of_task=False), "RELEASE_STAGING": Gate(P.staging, P.STAGING, of_task=False)}                             # CR-0137, proposed
 
 
 def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit: str, tree: str, task: str, tasks: Mapping[str, Mapping[str, Any]] | None,
@@ -341,7 +357,9 @@ def gate_evidence(session: Any, job: Any, *, gate: str, repository: str, commit:
     if problems := scope_problems(session, policy_bundle):
         raise PolicyDenied(f"no evidence for the gate {gate}: " + "; ".join(problems), issues=problems)
     what = approved(session, design=True)
-    if not isinstance(tasks, Mapping) or task not in tasks:
+    if not row.of_task and task != "":
+        raise ValidationError(f"the gate {gate} is about no build task")
+    if row.of_task and (not isinstance(tasks, Mapping) or task not in tasks):
         raise PolicyDenied(f"task {str(task)[:80]} is none of the build tasks that were shown")
     if (env := record_digest(session.verification_identity(phase, native))) != environment_digest:
         raise PolicyDenied(f"the verification environment here is {env}, not {str(environment_digest)[:80]}")

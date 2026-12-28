@@ -71,7 +71,7 @@ class Run:
         self.owner_key = at / "owner"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(self.owner_key)], check=True)
         entry = ssh_register_entry(self.owner_key.with_suffix(".pub").read_text().strip(), "owner-1", "OWNER_APPROVER", now="2026-12-01T00:00:00Z")
-        self.key_id = entry["key_id"]
+        self.owner_entry, self.key_id = entry, entry["key_id"]
         self.tree_problems: list[str] = []
         self.operations = Operations()
         self.validated: list[str] = []

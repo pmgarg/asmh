@@ -66,7 +66,7 @@ TABLE: dict[str, dict[str, object]] = {
     "store.dispute": {
         "principal": WHO, "obligation_id": "SHOWN: only tests that failed here go; the details count those set aside",
         "reason": ({"candidates": ["a" * 40, "b" * 40]}, "did not fail here"), "criteria": ([TVS.C1], "did not fail here")},
-    "approved_now": {},
+    "approved_now": {}, "staging_way": {},
     "approve_requirements": {
         "packet": ({"format": "x"}, "comes as the packet"), "signed": ({}, "decision|signed|signature"),
         "derived": "SHOWN: what stays within a signed requirement by this service's own check, and is then fixed; it takes no test away "
@@ -196,7 +196,8 @@ TABLE: dict[str, dict[str, object]] = {
         "calls": "SHOWN: what the task's runs called is known to the control plane alone; the signed text says so and names them by digest",
         "said": ({"outcome": "FAIL", "suite": {}, "details": ""}, "this service finds PASS"), "environment_digest": ("sha256:0", "the verification environment here is"),
         "phase": (2, "the verification environment here is"), "native": "SHOWN: the toolchain stands in the environment digest",
-        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for these constraints"), "created_at": "SHOWN: as for publish"},
+        "policy_bundle": ({"version": "1.0.0", "digest": "sha256:" + "0" * 64}, "no evidence for these constraints"), "created_at": "SHOWN: as for publish",
+        "shipped": ("0" * 40, "was not handed over")},
 }
 SCIENCE = ("calibrate", "paper_runtime", "scientific_replay", "replay_decision")
 READS = sorted(CS.STORE - {"admit", "analyse_test", "record_review", "dispute", "record_qualification_evidence"})

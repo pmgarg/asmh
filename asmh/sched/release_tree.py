@@ -125,7 +125,7 @@ class ReleaseTree:
             problems = [str(p) for p in ctl._dependency_problems(ctl.checks, tasks[-1], tree)[0]]
         else:                                     # as at the merge: a tree that declares none needs no controller
             problems = [f"{p} declares dependencies but no dependency controller is composed" for p in ctl._declarations(tree)]
-        return [f"dependencies: {p}" for p in problems] + self._constraints(project_id, tasks, tree)
+        return [f"dependencies: {p}" for p in problems] + self._constraints(view, tasks, rows)
 
     @staticmethod
     def _tasks(view: Any, rows: list[dict[str, Any]]) -> list[str]:
@@ -138,11 +138,17 @@ class ReleaseTree:
             ids = [t for t in ids if t != mr.data["task"]] + [mr.data["task"]]
         return ids
 
-    def _constraints(self, project_id: str, tasks: list[str], tree: str) -> list[str]:
+    @staticmethod
+    def _shipped(view: Any, task: str, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
+        """(the last of the rows that merged the task, the commit that ships its change); None: that merge's own tree ships."""
+        mine = [r for r in rows if view.projection("record:merge_request", r["merge_request"]).data["task"] == task][-1]
+        return mine, None if mine["tree"] == rows[-1]["tree"] else rows[-1]["commit"]
+
+    def _constraints(self, view: Any, tasks: list[str], rows: list[dict[str, Any]]) -> list[str]:
         if self.cp.phase2 is None:
             return ["no constraint control is composed"]
         return [f"constraints of {t} on the tree that ships: {why}" for t in tasks
-                if (why := self.cp.phase2.constraints.for_merge(t, tree)) is not None]
+                if (why := self.cp.phase2.constraints.decided(t, rows[-1]["tree"], self._shipped(view, t, rows)[1])) is not None]
 
     # ------------------------------------------------------------------------------------------------- the decision
     def problems(self, view: Any, release_id: str, stage: str, *, tree_only: bool = False) -> list[str]:
@@ -209,17 +215,12 @@ class ReleaseTree:
             rows = self._merged(view, project_id)
             commits = {str((manifest_of(view, r.entity_id) or {}).get("source_commit")) for r in releases(view, project_id)
                        if r.state not in ("FAILED", "ROLLED_BACK")}
-            trees = [(rows[:i + 1], self._tasks(view, rows[:i + 1])) for i, r in enumerate(rows)
+            trees = [(r["tree"], [self._shipped(view, t, rows[:i + 1]) for t in self._tasks(view, rows[:i + 1])]) for i, r in enumerate(rows)
                      if i == len(rows) - 1 or r["commit"] in commits]
-            of_task = {}
-            for r in rows:
-                of_task.setdefault(view.projection("record:merge_request", r["merge_request"]).data["task"], []).append(r)
-        for shipped, tasks in trees:
-            tree = shipped[-1]["tree"]
-            for t in tasks:
-                mine = [r for r in of_task[t] if r["sequence"] <= shipped[-1]["sequence"]][-1]
+        for tree, asked in trees:
+            for mine, shipped in asked:
                 got = p2.constraints.check(project_id, ctl._get(mine["merge_request"]), ctl.host, p2.files(ctl.host, tree),
-                                           publish=p2.gates.publish, tree=tree)
+                                           publish=p2.gates.publish, tree=tree, shipped=shipped)
                 if got and not got.get("unchanged"):
                     out.append({**got, "tree": tree})
         return out

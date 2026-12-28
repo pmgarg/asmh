@@ -125,6 +125,18 @@ def merged_tree(repo: Path, target: str, commit: str) -> str:
     return r.stdout.split(b"\0")[0].decode().strip()
 
 
+def _holds(repo: Path, shipped: Any, tree: str, target: str, own: str) -> None:
+    """``shipped`` has the tree ``tree`` and holds the merge of the candidate: a commit on its first-parent history has this service's own merge tree ``own``
+    and ``target`` as its first parent, so nobody can name another target under which less would have changed."""
+    if not isinstance(shipped, str) or len(shipped) != 40 or git(repo, "cat-file", "-e", f"{shipped}^{{commit}}").returncode:
+        raise ValidationError(f"the commit {str(shipped)[:60]} was not handed over")
+    if (has := git(repo, "rev-parse", f"{shipped}^{{tree}}").stdout.decode().strip()) != tree:
+        raise PolicyDenied(f"the commit {shipped[:12]} holds the tree {has[:12]}, not {str(tree)[:12]}")
+    r = git(repo, "log", "--first-parent", "--format=%T %P", shipped)
+    if r.returncode or not any(line.split()[:2] == [own, target] for line in r.stdout.decode().splitlines()):
+        raise PolicyDenied(f"no merge into {target[:12]} with the tree {own[:12]} is in the history of {shipped[:12]}")
+
+
 def _calls(calls: Any) -> dict[str, list]:
     ok = isinstance(calls, Mapping) and set(calls) == {"runs", "commands", "network"} and all(isinstance(calls[k], (list, tuple)) for k in calls) and all(
         isinstance(c, Mapping) and isinstance(c.get("seq"), int) for k in ("commands", "network") for c in calls[k]) and all(isinstance(r, str) for r in calls["runs"])
@@ -135,10 +147,11 @@ def _calls(calls: Any) -> dict[str, list]:
 
 def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str, target: str, tree: str, task: str, tasks: Mapping[str, Mapping[str, Any]] | None,
                         accepted: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str, Any]], evaluated: Sequence[str], calls: Mapping[str, Any],
-                        said: Mapping[str, Any], environment_digest: str, phase: int, native: Any, policy_bundle: Mapping[str, str], created_at: str) -> dict[str, Any]:
+                        said: Mapping[str, Any], environment_digest: str, phase: int, native: Any, policy_bundle: Mapping[str, str], created_at: str, shipped: str | None = None) -> dict[str, Any]:
     """The signed CONSTRAINTS evidence of the merge tree ``tree`` of ``commit`` into ``target`` for the build task ``task``.
     ``accepted``, ``checks``: {packet, signed} of the owner's acceptances and of the persons' checks. ``evaluated``: the constraints that the control plane
-    evaluated; ``said``: the {outcome, suite, details} it asks evidence for."""
+    evaluated; ``said``: the {outcome, suite, details} it asks evidence for. ``shipped``: a later commit that holds this merge; then ``tree`` is its tree, the
+    change is still that of this service's own merge, and the evidence says so and is no evidence of a merge (R31 P13-c)."""
     from asmh.req import api as RQ
     if problems := scope_problems(session, policy_bundle):
         raise PolicyDenied("no evidence for these constraints: " + "; ".join(problems), issues=problems)
@@ -154,16 +167,19 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
         raise PolicyDenied(f"the constraints {left[:5]} apply to this task and were not evaluated")
     constraints = sorted((in_force[k] for k in set(evaluated)), key=lambda c: (c["id"], c["version"]))
     repo, facts = session.repository(repository), _calls(calls)
-    if (own := merged_tree(repo, target, commit)) != tree:
+    own = merged_tree(repo, target, commit)
+    if shipped is not None:
+        _holds(repo, shipped, tree, target, own)
+    elif own != tree:
         raise PolicyDenied(f"the candidate merged into {target[:12]} is the tree {own[:12]} here, not {str(tree)[:12]}")
     recorded = _checks(session, checks, {_key(c): c for c in constraints}, commit, tree)
     with workdirs.held("constraints", session._sub("verify")) as d:
         root = Path(d) / "tree"
         root.mkdir()
         extract_tree(tree_archive(repo, tree)[0], root, outside=False)
-        evidence = RQ.checked_evidence(repo, target=target, tree=tree, commit=commit, files=RQ.tree_texts(root), **facts)
+        evidence = RQ.checked_evidence(repo, target=target, tree=own, commit=commit, files=RQ.tree_texts(root), **facts, on=tree)
     found = RQ.constraint_evaluation(constraints, evidence, recorded)
-    mine_said = RQ.constraint_statement(found, constraints, commit=commit, tree=tree)
+    mine_said = RQ.constraint_statement(found, constraints, commit=commit, tree=tree, shipped=shipped)
     if mine_said["outcome"] == "UNVERIFIABLE":
         raise PolicyDenied(f"these constraints are undecided here: {RQ.constraint_verdict(found, constraints)}"[:1000])
     if {k: said.get(k) for k in ("outcome", "suite", "details")} != {k: mine_said[k] for k in ("outcome", "suite", "details")}:
@@ -172,18 +188,20 @@ def constraint_evidence(session: Any, job: Any, *, repository: str, commit: str,
     if (env := record_digest(session.verification_identity(phase, native))) != environment_digest:
         raise PolicyDenied(f"the verification environment here is {env}, not {str(environment_digest)[:80]}")
     number, called = "cons_" + secrets.token_hex(12), bytes_digest(wire.encode(facts))
+    later = "" if shipped is None else f", as the later commit {shipped} ships it, which is no evidence for a merge"
     aside = sorted(set(in_force) - set(evaluated))
-    text = (f"{len(constraints)} accepted constraints on the merge into {target}; not of task {task} as the control plane cut the build: "
+    text = (f"{len(constraints)} accepted constraints on the merge into {target}{later}; not of task {task} as the control plane cut the build: "
             f"{', '.join(aside) or 'none'}; tool calls as the control plane's log has them ({len(facts['commands'])} "
             f"commands of {len(facts['runs'])} runs, {called}): ")
     session.service.ledger(session.project, {
         "kind": "CONSTRAINTS", "session": session.id, "run": number, "candidate": commit, "target": target, "tree": tree, "task": task, "set": mine_said["suite"]["digest"],
-        "constraints": [_key(c) for c in constraints], "outcome": mine_said["outcome"], "aside": aside, "calls": called, "persons": {k: r["ref"] for k, r in recorded.items()}})
+        "constraints": [_key(c) for c in constraints], "outcome": mine_said["outcome"], "aside": aside, "calls": called, "persons": {k: r["ref"] for k, r in recorded.items()},
+        **({} if shipped is None else {"shipped": shipped})})
     publisher = EvidencePublisher(EvidenceProducer(session.signing), None, session.project, lambda: created_at, dict(policy_bundle), session.harness_version)
     envelope = publisher.producer.produce(publisher.tree_record(
         scope=mine_said["scope"], commit=commit, tree=tree, outcome=mine_said["outcome"], suite=mine_said["suite"], environment_digest=env,
         details=text + mine_said["details"], logs_digest=bytes_digest(mine_said["details"].encode())))
-    session.signed_evidence(run=number, attempt=number, key=f"CONSTRAINTS#{tree}", candidate=commit, envelope=envelope, bundle=policy_bundle, created_at=created_at)
+    session.signed_evidence(run=number, attempt=number, key=f"CONSTRAINTS#{tree}" if shipped is None else f"CONSTRAINTS-SHIPPED#{tree}", candidate=commit, envelope=envelope, bundle=policy_bundle, created_at=created_at)
     return envelope
 
 

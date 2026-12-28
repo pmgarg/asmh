@@ -1,0 +1,200 @@
+"""AT-FR-RL-03, AT-FR-RL-04, AT-FR-AD-05 in the verification controller's service (asmh/verify/controller_release_gates.py): SUP-1, SUP-2, SEC-1 and QLT-2 of
+a release are computed and signed there, and the control plane can neither state a result nor hand over another release than the build service signed.
+
+Real: the build service and its signer, the scanners, the sandbox, the owner's signature, the service's own code. The zones run under this test's own user.
+Trusts: the signer's published keys, the owners of the deployment, both approved policies in the service's own code, the service's clock and ledger.
+Probed: another file, commit, tree and project; altered and exchanged statements; a trust record that is absent, altered, of another owner or older than one shown
+before; an old report; nothing admitted; every argument of a row with a false value."""
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest
+from asmh.evals.reviewers import ssh_sign
+from asmh.release.api import ServiceJudge, signed_body
+from asmh.security import zones
+from asmh.verify.api import RemotePublisher
+from asmh.verify.controller_gates import GATES
+from asmh.verify.controller_phase2 import recorders
+from asmh.verify.env_currency import DEFAULT_LOCKFILE, environment_identity, verification_config
+from tests.dev import protected_composition as PC
+from tests.dev import release_world as W
+from tests.dev import signed_approvals as SA
+from tests.dev import zone_services as Z
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+from tests.dev.release_run import Run
+from tests.dev.test_controller_service import PRJ, project_of
+
+REQ = "req_01J00000000000000000000001"
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """A real release, and what the control plane has in hand for its judge."""
+    at, patch = tmp_path_factory.mktemp("rg"), pytest.MonkeyPatch()
+    use_phase1_data_profile_for_later_phases(patch)
+    patch.setattr(W, "PROJECT", PRJ)                                           # the project that the zone's owner signed the trial for
+    world = W.Zones(at, W.Product(at))
+    (at / "run").mkdir()
+    run, seen = Run(at / "run", world), {}
+    judge = run.pipeline.gate_evidence.judge
+    real = judge.supply_chain
+    patch.setattr(judge, "supply_chain", lambda **handed: seen.setdefault("handed", handed) and real(**handed))
+    rid = run.merged("1")
+    while "handed" not in seen:
+        run.pipeline.step(rid)
+    yield SimpleNamespace(world=world, run=run, rid=rid, handed=seen["handed"])
+    patch.undo()
+    run.target.remove()
+    world.close()
+
+
+@pytest.fixture
+def zone(built, monkeypatch):
+    root = Path(tempfile.mkdtemp(prefix="rg-"))                               # short: Unix sockets
+    path = Z.deployment(root)
+    doc = json.loads(path.read_text())
+    owner = built.run.owner_entry
+    for who in ("owners", "reviewers"):
+        doc["controller"][who].append(owner)
+    path.write_text(json.dumps(doc))
+    monkeypatch.setattr(zones, "DEPLOYMENT", path)
+    signer, controller = Z.start_signer(path), Z.start_controller(path)
+    controller.key_register = built.world.register
+    sz = PC.SignerZone(project=PRJ, operations=new_id("prj"))
+    cz = PC.ControllerZone(project=PRJ, signer=sz, harness_version="0.1.0", **Z.under_protocol())
+    from asmh.thread.api import EvidenceStore
+    SA.keep_shown(cz.service, SA.requirement(REQ), obligations={"TO-ADD": [f"{REQ}.AC1"], "TO-MUL": [f"{REQ}.AC2"]})
+    pinned = record_digest(environment_identity(cz.service.executor, DEFAULT_LOCKFILE, lambda: {**verification_config("0.1.0"), **recorders(2)}))
+    kept = EvidenceStore(root / "evidence.sqlite", sz.verifier, project_id=PRJ)
+    publisher = RemotePublisher(cz.service, kept, PRJ, lambda: "2026-12-28T00:00:00.000Z", Z.BUNDLE, "0.1.0", phase=2)
+
+    def publish(**what):
+        return publisher.publish_gate(**{"repo": built.world.product.host, "environment_digest": pinned, "native": None, **what})
+    it = SimpleNamespace(controller=controller, kept=kept, publish=publish, judge=ServiceJudge(publish, profile="COMMERCIAL_SAAS", clock=lambda: datetime.now(timezone.utc)))
+
+    def items(handed, what="supply_chain"):
+        before = {r["id"] for r in kept.all_evidence()}
+        assert getattr(it.judge, what)(**handed) == []                         # nothing for the plane to sign or to keep: it is stored already
+        return {r["subject"]["gate_item"]["item"]: r for r in kept.all_evidence() if r["id"] not in before}
+    it.items = items
+    yield it
+    for x in (cz, sz, controller, signer):
+        x.close()
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def outcomes(got):
+    return {i: r["result"]["outcome"] for i, r in got.items()}
+
+
+def change(built, how=lambda h: None):
+    handed = copy.deepcopy(built.handed)
+    how(handed)
+    return handed
+
+
+@W.needs_build
+def test_the_service_computes_and_signs_the_items_of_an_honest_release(built, zone):
+    """The records are about this commit, its tree and the file; the control plane finds them again as its answer; the ledger holds each one."""
+    got = {**zone.items(built.handed), **zone.items({k: built.handed[k] for k in ("manifest", "file", "inputs")}, "security")}
+    assert outcomes(got) == {"SUP-1": "PASS", "SUP-2": "PASS", "SEC-1": "PASS", "QLT-2": "PASS"}, {i: r["result"]["details"] for i, r in got.items()}
+    m = built.handed["manifest"]
+    assert {tuple(r["subject"]["artifact_digests"]) for r in got.values()} == {tuple(sorted([m["artifacts"][0]["digest"], record_digest({"git_tree": m["source_tree"]})]))}
+    assert all(got[i]["result"]["details"].startswith(built.handed["inputs"]) for i in ("SUP-1", "SUP-2"))      # ReleaseGateEvidence._held reads it so
+    assert "by the control plane: 1 packages admitted now" in got["SUP-2"]["result"]["details"]
+    signed = [e for e in zone.controller.entries(PRJ) if e["kind"] == "EVIDENCE"]
+    assert {e["evidence"] for e in signed} == {r["id"] for r in got.values()}
+
+
+def tampered(h):
+    ref = h["manifest"]["artifacts"][0]["provenance_ref"]
+    h["envelopes"] = {**h["envelopes"], ref: {**h["envelopes"][ref], "payload": h["envelopes"][ref]["payload"][:-8] + "AAAA" + h["envelopes"][ref]["payload"][-4:]}}
+
+
+def exchanged(h):
+    x = h["manifest"]["artifacts"][0]
+    h["envelopes"] = {**h["envelopes"], x["provenance_ref"]: h["envelopes"][x["sbom_ref"]]}
+
+
+@W.needs_build
+@pytest.mark.parametrize("how, first, second", [
+    (tampered, "UNVERIFIABLE", "UNVERIFIABLE"), (exchanged, "FAIL", "UNVERIFIABLE"), (lambda h: h.update(envelopes={}), "FAIL", "UNVERIFIABLE"),
+    (lambda h: h.update(trust_record={}), "FAIL", "UNVERIFIABLE"), (lambda h: h["trust_record"]["record"].update(release_branch="other"), "FAIL", "UNVERIFIABLE"),
+    (lambda h: h.update(reports={}), "PASS", "FAIL"), (lambda h: h.update(admitted=[]), "PASS", "UNVERIFIABLE")],
+    ids=["altered provenance", "another statement", "no statements", "no trust record", "altered trust record", "no report", "nothing admitted"])
+def test_what_does_not_hold_is_signed_as_it_is(built, zone, how, first, second):
+    got = outcomes(zone.items(change(built, how)))
+    assert (got["SUP-1"], got["SUP-2"]) == (first, second)
+    kept = [e["record"] for e in zone.controller.entries(PRJ) if e["kind"] == "RELEASE_TRUST"]
+    assert kept in ([], [record_digest(built.handed["trust_record"]["record"])])  # never one that its owner did not sign
+
+
+@W.needs_build
+@pytest.mark.parametrize("how, why", [
+    (lambda h: h.update(file=h["file"] + b"x"), "another project, commit, tree or file"), (lambda h: h["manifest"].update(project_id="prj_01J00000000000000000000099"), "another project"),
+    (lambda h: h["manifest"]["artifacts"][0].update(digest="sha256:" + "0" * 64), "or file"), (lambda h: h["manifest"].update(source_tree="0" * 40), "tree"),
+    (lambda h: h["manifest"].update(artifacts=[]), "its one file")], ids=["another file", "another project", "another digest", "another tree", "no file"])
+def test_another_release_than_the_one_handed_over_is_judged_by_nobody(built, zone, how, why):
+    with pytest.raises((PolicyDenied, ValidationError), match=why):
+        zone.items(change(built, how))
+    assert not zone.kept.all_evidence()
+
+
+def resigned(built, **over):
+    data = copy.deepcopy(built.handed["trust_record"])
+    data["record"].update(over)
+    return {**data, "signature": ssh_sign(built.run.owner_key, signed_body(data["record"]))}
+
+
+@W.needs_build
+def test_an_older_trust_record_does_not_come_back(built, zone):
+    """The control plane says which trust record is in force. One that this service saw replaced is refused, although its signature is right."""
+    assert outcomes(zone.items({**built.handed, "trust_record": resigned(built, version=2)}))["SUP-1"] == "PASS"
+    with pytest.raises(PolicyDenied, match="version 2 was shown before; this one is version 1"):
+        zone.items(built.handed)
+    with pytest.raises(PolicyDenied, match="does not replace it"):             # the same number, other words
+        zone.items({**built.handed, "trust_record": resigned(built, version=2, release_branch="other")})
+    assert outcomes(zone.items({**built.handed, "trust_record": resigned(built, version=2)}))["SUP-1"] == "PASS"
+
+
+@W.needs_build
+def test_the_age_of_a_report_is_measured_by_the_services_own_clock(built, zone):
+    zone.controller.clock = lambda: time.time() + 30 * 86400
+    assert outcomes(zone.items(built.handed))["SUP-2"] == "UNVERIFIABLE"
+
+
+@W.needs_build
+def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
+    """Every argument of the two rows with a false value, a result that the caller sends along, and a build task where there is none."""
+    h = built.handed
+    m = h["manifest"]
+    good = {"manifest": m, "file": h["file"], "trust": h["trust_record"], "envelopes": h["envelopes"], "reports": h["reports"], "admitted": [list(x) for x in h["admitted"]],
+            "profile": "COMMERCIAL_SAAS"}
+    assert set(good) == set(GATES["RELEASE_SUPPLY"].about)
+
+    def ask(gate="RELEASE_SUPPLY", about=good, **over):
+        return zone.publish(**{"gate": gate, "commit": m["source_commit"], "other": m["source_commit"], "tree": m["source_tree"], "task": "", "about": about, **over})
+    for name in good:
+        with pytest.raises(ValidationError, match="asked about with exactly"):
+            ask(about={**good, name: 7})
+    for about in ({**good, "outcome": "PASS"}, {}, None):
+        with pytest.raises(ValidationError, match="asked about with exactly"):
+            ask(about=about)
+    with pytest.raises(ValidationError, match="named by its name"):
+        ask(about={**good, "admitted": [7]})
+    for gate in ("RELEASE_SUPPLY", "RELEASE_SECURITY"):
+        with pytest.raises(ValidationError, match="about no build task"):
+            ask(gate, {k: good[k] for k in GATES[gate].about}, task="tsk_1")
+    assert ask(about={**good, "profile": "NOBODY"})["outcomes"]["SUP-2"] != "PASS"
+    kept = zone.kept.all_evidence()
+    assert zone.judge.staging(manifest=m, envelopes=[], inputs="") == [] and zone.kept.all_evidence() == kept      # signed with the checks they rest on

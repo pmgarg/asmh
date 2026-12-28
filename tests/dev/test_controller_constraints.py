@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, new_id, record_digest
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id, record_digest
 from asmh.evals import approval_review as AR
 from asmh.req import api as RQ
 from asmh.security import zones
@@ -243,3 +243,93 @@ def test_no_evidence_without_the_owners_scope(zone, asked):  # noqa: F811
     session.protocol = protocol
     assert asked([constraint()])["result"]["outcome"] == "PASS"
 
+
+
+# ------------------------------------------------------------------------------------------- the tree of a later commit (R31 P13-c)
+@pytest.fixture
+def ships(asked):
+    """ships(constraints, later=...) -> the record about a commit that ships the merge of a good candidate with the later files ``later``."""
+    git = lambda *a: TVS.git(asked.repo, "-c", "user.name=b", "-c", "user.email=b@x", *a)  # noqa: E731
+    commit, own = asked.candidate({"calc/store.py": "import json\n"})
+
+    def made(later=None, *, first=None, merged=None):
+        """(the commit that ships, its tree): the merge into the target, and one more commit on it."""
+        merge = git("commit-tree", merged or own, "-p", first or asked.target, "-p", commit, "-m", "merge")
+        git("checkout", "-q", "--detach", merge)
+        for name, text in (later or {"calc/later.py": "import os\n"}).items():
+            (asked.repo / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", "a later change")
+        return git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+
+    def ask(constraints, later=None, *, ship=None, checks=(), plain=False, **lies):
+        shipped, tree = ship or made(later)
+        files = {n: git("show", f"{tree}:{n}") + "\n" for n in git("ls-tree", "-r", "--name-only", tree).splitlines()}
+        calls = {"runs": ["run_a"], "commands": [], "network": []}
+        evidence = RQ.checked_evidence(asked.repo, target=asked.target, tree=own, commit=commit, files=files, on=tree, **calls)
+        mine = sorted(constraints, key=lambda c: c["id"])
+        said = RQ.constraint_statement(RQ.constraint_evaluation(mine, evidence, {}), mine, commit=commit, tree=tree, shipped=None if plain else shipped)
+        eid = asked.publisher.publish_constraints(**{
+            "repo": asked.repo, "commit": commit, "target": asked.target, "tree": tree, "shipped": shipped, "task": TASK, "accepted": [accepted(c) for c in constraints],
+            "checks": checks, "evaluated": [f"{c['id']}@1" for c in mine], "calls": calls, "said": {k: said[k] for k in ("outcome", "suite", "details")},
+            "environment_digest": asked.environment, "native": None, **lies})
+        return asked.publisher.store.get(eid), shipped, tree
+    ask.made, ask.commit, ask.own, ask.git = made, commit, own, git
+    return ask
+
+
+def test_the_tree_that_ships_is_evaluated_for_a_change_merged_before(zone, ships):  # noqa: F811
+    """The later commit brings what the constraint of the earlier task forbids: the merge was good, what ships is not. The record says what it is."""
+    c = constraint()
+    good, shipped, tree = ships([c])
+    assert good["result"]["outcome"] == "PASS" and good["subject"] == {"source_commit": ships.commit, "artifact_digests": [record_digest({"git_tree": tree})]}
+    assert good["test_suite"]["suite_id"] == "asmh-constraints-shipped"
+    assert f"as the later commit {shipped} ships it, which is no evidence for a merge" in good["result"]["details"]
+    bad, *_ = ships([c], {"calc/later.py": "import pickle\n"})
+    assert bad["result"]["outcome"] == "FAIL"
+    assert [(e["outcome"], e["shipped"] == shipped) for e in lines(zone, "CONSTRAINTS")] == [("PASS", True), ("FAIL", False)]
+
+
+def test_nobody_chooses_the_target_or_the_commit_that_ships(zone, ships, asked):  # noqa: F811
+    c = constraint()
+    elsewhere = ships.git("commit-tree", f"{asked.target}^{{tree}}", "-m", "another start")
+    beside = ships.git("commit-tree", f"{asked.target}^{{tree}}", "-p", asked.target, "-m", "a later target")
+    tree_of = lambda x: (x, ships.git("rev-parse", f"{x}^{{tree}}"))  # noqa: E731
+    for ship in (ships.made(first=elsewhere), ships.made(first=beside),        # the same tree, merged into another commit than the target that is named
+                 ships.made(merged=ships.git("rev-parse", f"{asked.target}^{{tree}}")),       # a merge that left the change out
+                 tree_of(asked.target),                                        # the target alone
+                 tree_of(ships.git("commit-tree", ships.made()[1], "-p", beside, "-p", ships.made()[0], "-m", "turned around"))):    # only by its second parent
+        with pytest.raises(PolicyDenied, match="no merge into .* is in the history of"):
+            ships([c], ship=ship)
+    shipped, tree = ships.made()
+    with pytest.raises(PolicyDenied, match="holds the tree"):
+        ships([c], ship=(shipped, ships.own))
+    for false in ("0" * 40, "HEAD", ""):
+        with pytest.raises((ValidationError, PolicyDenied, Unavailable), match="commit"):
+            ships([c], ship=(shipped, tree), shipped=false)
+    assert not lines(zone, "CONSTRAINTS")
+
+
+def test_what_ships_never_answers_for_a_merge_and_a_merge_not_for_what_ships(ships):
+    """The other tree without `shipped`, and the statement of a merge with it: both are refused."""
+    c = constraint()
+    with pytest.raises(PolicyDenied, match="merged into .* is the tree"):
+        ships([c], shipped=None)
+    with pytest.raises(PolicyDenied, match="with other results than the control plane"):
+        ships([c], plain=True)
+
+
+def test_the_evidence_of_a_merge_is_worded_as_before(zone, asked):  # noqa: F811
+    """Without `shipped` nothing of the signed text, the suite, the key or the ledger line is new."""
+    c = constraint()
+    got = asked([c])
+    (line,), (signed_line,) = lines(zone, "CONSTRAINTS"), [e for e in lines(zone, "EVIDENCE")]
+    commit, tree = asked.candidate({"calc/store.py": "import json\n"})
+    result = RQ.constraint_statement({"strict_all_mandatory": "PASS", "constraint_set_digest": line["set"], "results": [
+        {"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}]}, [c], commit=commit, tree=tree)
+    assert result == {"scope": "CONSTRAINTS", "commit": commit, "tree": tree, "outcome": "PASS", "suite": {"suite_id": "asmh-constraints", "digest": line["set"]},
+                      "details": json.dumps([{"constraint": {"id": c["id"], "version": 1}, "verdict": "PASS", "evidence": ["X"]}], sort_keys=True)}
+    assert got["test_suite"]["suite_id"] == "asmh-constraints" and "ships" not in json.dumps(got) and "shipped" not in line
+    assert got["result"]["details"].startswith(f"1 accepted constraints on the merge into {asked.target}; not of task {TASK} as the control plane cut the build: none; "
+                                               f"tool calls as the control plane's log has them (0 commands of 1 runs, {line['calls']}): [")
+    assert signed_line["key"] == f"CONSTRAINTS#{tree}"

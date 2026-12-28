@@ -42,7 +42,7 @@ import xml.etree.ElementTree as ET
 from functools import partial
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from asmh.core.api import Conflict, PolicyDenied, TreeRefused, ValidationError, agent_repository, bytes_digest, extract_tree, hand_back, \
     record_digest, shown_path, tree_archive
@@ -872,7 +872,11 @@ def semantic_check(view: Any, project_id: str, commit: str) -> dict:
     """FUN-2: the same question about a release, for every approved criterion of its product on the integrated commit (a task's review saw only
     that task's candidate)."""
     from asmh.verify.system import in_scope_criteria
-    criteria = in_scope_criteria(view, project_id)[0]
+    return release_check(commit, in_scope_criteria(view, project_id)[0])
+
+
+def release_check(commit: str, criteria: Sequence[str]) -> dict:
+    """The question itself, for the control plane that asks it and the verification controller's service that checks the signed answer to it."""
     return {"id": f"level4:release:{commit}", "criteria": list(criteria),
             "oracle": {"family": LEVEL4_FAMILY, "checklist": [
                 {"item": c, "critical": True, "text": f"the released product, built and run, meets acceptance criterion {c} as the approved "

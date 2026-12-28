@@ -47,7 +47,8 @@ PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
 BODY_AT = "body_at"                      # on the runner's computer; the person reads it with asmh.verify.controller_reading
-SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
+SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,),
+           "qa": (INDEPENDENT_VERIFIER, OWNER_APPROVER)}
 # required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
          "expires_at", "required_acknowledgements")
@@ -58,7 +59,8 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
 STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
                                       "NOT_A_DEFECT": ("reason", "basis")},
-              "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
+              "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)},
+              "REPORTED_VULNERABILITY_TEST": {"STATE": ("obligation_id", "reason")}}
 # every kind of a person's work that is no open approval -> how it is answered in the signing round: the item of tools/owner_round.py; or
 # ENDS: only a change of the project itself answers it (the requirement change path), never a decision about a packet;
 # API: no item of the round, the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083);
@@ -87,6 +89,8 @@ EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you:
            "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",
            ("ENVIRONMENT_REGISTRY", "environment_registry"): "STATE records the project's environments; with no production environment: "
            '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
+           ("REPORTED_VULNERABILITY_TEST", "reported_vulnerability_test"): "STATE says, as you in the role qa, that the protected tests of the obligation you name "
+           "show that this reported vulnerability is gone; the item then closes when they pass on the release that serves",
            ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
            "start. Leave it unsigned to keep it held"}
 BUDGET_STOPS = ("BUDGET_EXHAUSTED", "budget.exhausted")
@@ -151,6 +155,8 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
         return f"{body['verdict']} states exactly {list(need)}"
     if "criterion" in need and {k: said[k] for k in ("criterion", "obligation_id")} not in list((packet.get("content") or {}).get("bindings") or ()):
         return "the criterion and obligation are none of the packet's bindings"
+    if "obligation_id" in need and "criterion" not in need and {"obligation_id": said["obligation_id"]} not in list((packet.get("content") or {}).get("bindings") or ()):
+        return "the obligation is none of the packet's bindings"
     if "basis" in need:
         n = (packet.get("content") or {}).get("no_defect") or {}
         if not n.get("possible"):

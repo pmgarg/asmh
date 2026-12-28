@@ -526,6 +526,79 @@ def test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_s
         "gate_item": {"gate": "ARCHITECTURE", "item": "ARC-1"}}}) == []
 
 
+def _verified_baseline(p, ev, proj, repo):
+    """The project's own product repository with a verified baseline, recorded as its integration controller records it."""
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
+    commit = IF._baseline_repo(repo)
+    (repo / "owner.txt").write_text(f"product of {proj.prj}\n")
+    commit = _git_in(repo, "add", "-A") or _git_in(repo, "commit", "-qm", "own") or _git_in(repo, "rev-parse", "HEAD")
+    rid = proj.task()["requirement_refs"][0]["id"]
+    ev.current[proj.prj] = {"requirements": {rid: 1}, "commit": commit}
+    eid = ev.append(proj.prj, rid, commit, "PASS", IF.CONTROLLER_OBSERVED)
+    p.eng.put_record("verified_baseline", new_id("art"), {
+        "project_id": proj.prj, "commit": commit, "tree": _git_in(repo, "rev-parse", f"{commit}^{{tree}}"),
+        "verified_commit": commit, "target_branch": "main", "merge_request": "mr-1", "intent": "int_1",
+        "config_digest": "sha256:" + "1" * 64, "evidence": [eid], "integration": None,
+        "build_artifacts": {f"candidate:{commit}": IF.ART}, "capability_register_digest": "sha256:" + "4" * 64, "sequence": 1},
+        project_id=proj.prj, actor=INTEGRATION_CONTROLLER, idempotency_key=f"b1-{proj.prj}")
+    return commit
+
+
+def _git_in(cwd, *a):
+    import subprocess
+    return subprocess.run(["git", "-c", "user.name=b", "-c", "user.email=b@example.invalid", *a], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_at_nfr_se_02_a_run_never_gets_the_working_folder_of_another_project(two_projects, tmp_path):  # noqa: F811
+    """AT-NFR-SE-02, workspaces (independent review, 28 December 2026, question 3): two projects A and B on one composed plane, their
+    working folders side by side under one root. What a run mounts (k1_workspace_of over the plane's own IncrementWorkspaces, the port
+    the sandbox manager reads) is its own task's folder with its own product. A's run does not get B's folder by a path in the
+    task id, by a checkout record that names B's folder, by a link its builder left where its own folder was, or by B's folder
+    moved into its place; B's folder and record stay as they were."""
+    from asmh.adapters.workspaces import ACTOR, RECORD, k1_workspace_of
+    from asmh.core.api import PolicyDenied, PreconditionFailed
+    p, ev, _ids, _b2, a, b = two_projects
+    root = tmp_path / "workspaces"
+    commits = {x.prj: _verified_baseline(p, ev, x, tmp_path / f"repo-{n}") for n, x in (("a", a), ("b", b))}
+    ports = {x.prj: p.cp.increment_workspaces(repo=tmp_path / f"repo-{n}", root=root) for n, x in (("a", a), ("b", b))}
+    mount = k1_workspace_of(p.store, workspace=lambda task: ports[task["project_id"]](task))
+    got = {x.prj: mount(x.run) for x in (a, b)}
+    assert got == {a.prj: {"ref": f"inc/{a.impl}", "mode": "rw"}, b.prj: {"ref": f"inc/{b.impl}", "mode": "rw"}}  # AT-NFR-SE-02: POSITIVE each-run-gets-its-own-tasks-working-folder
+    own, other = root / got[a.prj]["ref"], root / got[b.prj]["ref"]
+    assert (own / "owner.txt").read_text() == f"product of {a.prj}\n" and (other / "owner.txt").read_text() == f"product of {b.prj}\n"
+    import subprocess
+    assert subprocess.run(["git", "cat-file", "-e", commits[b.prj]], cwd=own, capture_output=True).returncode != 0  # AT-NFR-SE-02: NEGATIVE own-folder-holds-no-object-of-the-other-project
+    before = {str(f.relative_to(other)): f.read_bytes() for f in other.rglob("*") if f.is_file()}
+    # A's project has no baseline of B: B's product cannot be checked out for A's task either
+    with pytest.raises(PolicyDenied):  # AT-NFR-SE-02: NEGATIVE path-to-the-other-folder-as-task-id-refused
+        ports[a.prj]({**a.task(), "id": f"../inc/{b.impl}"})
+    # the builder of A replaces its folder by a link to B's, or by a copy of B's
+    kept = root / "kept-a"
+    own.rename(kept)
+    own.symlink_to(other)
+    with pytest.raises(PreconditionFailed, match="gone or not a self-contained"):  # AT-NFR-SE-02: NEGATIVE link-to-the-other-folder-refused
+        mount(a.run)
+    own.unlink()
+    import shutil
+    shutil.copytree(other, own)
+    with pytest.raises(PreconditionFailed):  # AT-NFR-SE-02: NEGATIVE the-other-projects-tree-in-the-own-place-refused
+        mount(a.run)
+    shutil.rmtree(own)
+    kept.rename(own)
+    assert mount(a.run) == got[a.prj]
+    # a rewritten checkout record that names B's folder as the folder of A's task
+    with p.store.read() as u:
+        checkout_version = u.projections.get(f"record:{RECORD}", a.impl).version
+    p.eng.put_record(RECORD, a.impl, {"task_id": a.impl, "ref": f"inc/{b.impl}", "staging": ".staging-x", "mode": "rw",
+                                      "baseline_digest": "sha256:" + "0" * 64, "workspace_commit": commits[b.prj], "evidence": []},
+                     project_id=a.prj, actor=ACTOR, idempotency_key="forged-checkout", expected_version=checkout_version)
+    with pytest.raises(PreconditionFailed, match="not handed out"):  # AT-NFR-SE-02: NEGATIVE rewritten-record-that-names-the-other-folder-refused
+        mount(a.run)
+    assert mount(b.run) == got[b.prj]
+    assert {str(f.relative_to(other)): f.read_bytes() for f in other.rglob("*") if f.is_file()} == before
+
+
 # ====================================================================================== AT-FR-VR-39 (COMPOSED)
 def _product_modules():
     import sys

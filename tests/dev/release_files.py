@@ -28,11 +28,12 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 '''
 
 
-def release_file(at: Path, version: str, *, stores: bool = False, migrate: str = "SELECT 1") -> tuple[str, bytes]:
+def release_file(at: Path, version: str, *, stores: bool = False, migrate: str = "SELECT 1", file: str = "shop.db") -> tuple[str, bytes]:
     """(digest, bytes) of a release of the small shop. `version` "broken" answers its home page with 500, "dead" does not start.
-    `migrate`: the SQL a storing release runs over its data when it starts."""
+    `migrate`: the SQL a storing release runs over its data when it starts, `file`: the name of its store."""
     server = (STORING if stores else W.SERVER).format(version=version, migrate=migrate) if version != "dead" else "raise SystemExit('no such module')\n"
-    manifest = {**W.MANIFEST, **({"environment": {"store": {"kind": "sqlite", "path": STORE, "entities": {"sale": {"table": "sale", "id": "id"}}}}} if stores else {})}
+    server = server.replace("data/shop.db", f"data/{file}")
+    manifest = {**W.MANIFEST, **({"environment": {"store": {"kind": "sqlite", "path": STORE.replace("shop.db", file), "entities": {"sale": {"table": "sale", "id": "id"}}}}} if stores else {})}
     tree = at / "tree"
     for name, text in {"src/shop/server.py": server, "src/install.sh": W.INSTALL, "deps/0/greeting.py": f"TEXT = 'hello {version}'\n"}.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)

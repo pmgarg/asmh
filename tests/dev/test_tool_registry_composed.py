@@ -16,12 +16,12 @@ from asmh.security.api import ToolRegistry
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (RUN_KEYS, Clock, Platform, _b2_call, _policy_engine, run_task,
                                              to_implementation)
+from tests.dev.timely import needs_timely_decisions
 
 WORK = "/work/repo"
 
 
-@pytest.fixture
-def run(base_registry):
+def make_run(base_registry):
     store = InMemoryStateStore()
     p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
     _, impl = to_implementation(p)
@@ -37,6 +37,11 @@ def run(base_registry):
     return p, rid, bearer, b2
 
 
+@pytest.fixture
+def run(base_registry):
+    return make_run(base_registry)
+
+
 def ask(p, b2, rid, bearer, tool, params):
     return _b2_call(p, b2, "permission", rid, bearer, {"tool": tool, "params": params,
                                                         "params_digest": record_digest(params)})
@@ -47,9 +52,10 @@ def decisions(p):
             and e.payload.get("action_type") == "tool.call"]
 
 
-def test_the_plane_allows_only_registered_tools_and_logs_every_decision(run):
+@needs_timely_decisions
+def test_the_plane_allows_only_registered_tools_and_logs_every_decision(base_registry):
     """Proves AT-NFR-SE-04 (unregistered tools, composed plane): a run's calls to tools the registry does not list are DENY, each logged with the run id."""
-    p, rid, bearer, b2 = run
+    p, rid, bearer, b2 = make_run(base_registry)
     registered = ToolRegistry.packaged().policy_tool_names()
     assert {"read_file", "write_file", "shell"} <= set(registered)
     r = ask(p, b2, rid, bearer, "read_file", {"path": "src/app.py"})
