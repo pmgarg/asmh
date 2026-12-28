@@ -22,9 +22,9 @@ class RemoteScience:
     """`repo_of(project)`: where the candidates' commits lie; `bundle_of()`: the policy bundle in force; `free()`: a block in which the plane's
     lock is open, for a run of the service takes long and touches no state of the plane."""
 
-    def __init__(self, service: VerificationService, *, repo_of: Callable[[str], Any], bundle_of: Callable[[], Mapping[str, str] | None], phase: int,
+    def __init__(self, service: VerificationService, *, repo_of: Callable[[str], Any], bundle_of: Callable[[], Mapping[str, str] | None],
                  free: Callable[[], ContextManager[Any]] = nullcontext):
-        self.service, self.repo_of, self.bundle_of, self.phase, self.free = service, repo_of, bundle_of, phase, free
+        self.service, self.repo_of, self.bundle_of, self.free = service, repo_of, bundle_of, free
 
     def _job(self, kind: str, held: Mapping[str, Any], commit: str, datasets: Sequence[Dataset], timeout_s: int, **more: Any) -> Any:
         files = {d.digest: d.path for d in datasets if d.path is not None}
@@ -32,7 +32,7 @@ class RemoteScience:
             return self.service.job(kind, {
                 "repository": packed(self.service, self.repo_of(self.service.project), commit), "commit": commit, "held": {k: thaw(held[k]) for k in HELD},
                 "datasets": [{"name": d.name, "digest": d.digest, "substituted": d.substituted, "there": d.path is not None} for d in datasets],
-                "timeout_s": timeout_s, "deployed": {"phase": self.phase}, **more},
+                "timeout_s": timeout_s, **more},
                 answer=lambda q: Path(files[q["digest"]]).read_bytes() if q["kind"] == "dataset" and q["digest"] in files else None)
 
     def runtime(self, held: Mapping[str, Any], commit: str, datasets: Sequence[Dataset], timeout_s: int) -> list[dict[str, Any]]:
@@ -42,7 +42,7 @@ class RemoteScience:
         return self._job("scientific_replay", held, commit, datasets, timeout_s, contract_id=contract_id, units=dict(units), policy_bundle=self._bundle())
 
     def decide(self, signed: Mapping[str, Any]) -> dict[str, Any]:
-        return self.service.ask("replay_decision", envelope=thaw(signed), deployed={"phase": self.phase}, policy_bundle=self._bundle())
+        return self.service.ask("replay_decision", envelope=thaw(signed), policy_bundle=self._bundle())
 
     def _bundle(self) -> dict[str, str]:
         return dict(self.bundle_of() or {})
@@ -98,7 +98,7 @@ def remote_calibration(service: VerificationService, registry: Any, *, family: s
     provider, no budget) ends the run there and here, without a report."""
     got = service.job("calibrate", {
         "family": family, "examples": thaw(examples), "files": [thaw(f) for f in files], "item_sets": list(item_sets), "judge": thaw(judge), "thresholds": dict(thresholds),
-        "deployed": {"phase": registry.enabled_phase}, "policy_bundle": dict(policy_bundle or {})},
+        "policy_bundle": dict(policy_bundle or {})},
         answer=lambda q: str(ask(q["content"])) if q["kind"] == "judge_item" else None)
     return registry.adopt(got["report_id"], got["report"], got["envelope"])
 

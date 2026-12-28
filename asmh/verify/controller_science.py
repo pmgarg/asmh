@@ -29,7 +29,6 @@ from asmh.policy.api import CALIBRATION_LABELS, REPLAY_DECISION, operation_claim
 from asmh.schemas import k5
 from asmh.verify import scientific
 from asmh.verify.calibration import load_examples, register_labels, rounds, run_calibration, sheet_answers
-from asmh.verify.controller_phase2 import phase_of
 from asmh.verify.controller_reviews import scope_problems, trust
 from asmh.verify.judges import CALIBRATED_JUDGE_FROM_PHASE, JudgeRegistry, family_key, judge_identity
 from asmh.verify.qa_signers import persons_problem
@@ -49,10 +48,11 @@ def _in_scope(session: Any, policy_bundle: Any) -> None:
         raise PolicyDenied("no record is signed here: " + "; ".join(problems), issues=problems)
 
 
-def _phase(deployed: Any, since: int) -> int:
-    phase = phase_of(deployed)
+def _phase(session: Any, since: int) -> int:
+    """The phase that this service itself runs, never one that the caller names: no word of the control plane opens a later phase here."""
+    phase = session.service.enabled_phase
     if phase < since:                                       # a refusal for good, not an outage that the control plane would try again
-        raise PolicyDenied(f"this service does that from phase {since} on; the deployed phase is {phase}")
+        raise PolicyDenied(f"this service does that from phase {since} on; it runs phase {phase}")
     return phase
 
 
@@ -116,11 +116,11 @@ def _kept(session: Any, line: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any], files: Sequence[Any], item_sets: Sequence[str], judge: Mapping[str, Any],
-              thresholds: Mapping[str, float], deployed: Mapping, policy_bundle: Mapping[str, str]) -> dict[str, Any]:
+              thresholds: Mapping[str, float], policy_bundle: Mapping[str, str]) -> dict[str, Any]:
     """{report_id, report, envelope}. `item_sets`: under which names the plane registered the two halves of the labels; what is in them is computed
     here. The same question again gets the same report, without asking the judge."""
     _in_scope(session, policy_bundle)
-    phase = _phase(deployed, CALIBRATED_JUDGE_FROM_PHASE)
+    enabled_phase = _phase(session, CALIBRATED_JUDGE_FROM_PHASE)
     service, project = session.service, session.project
     if not isinstance(item_sets, (list, tuple)) or not all(isinstance(i, str) and i for i in item_sets) or len(set(item_sets)) != 2 or len(item_sets) != 2 or not isinstance(judge, Mapping):
         raise ValidationError("a calibration names a judge and the two item sets of the plane's register")
@@ -152,7 +152,7 @@ def calibrate(session: Any, job: Any, *, family: str, examples: Mapping[str, Any
             return envelope
     refuse_used()
     names = iter(item_sets)
-    registry = JudgeRegistry(project, lambda: _iso(service), human_roles=lambda who: ("reviewer",) if who in labels["answers"] else (), enabled_phase=phase,
+    registry = JudgeRegistry(project, lambda: _iso(service), human_roles=lambda who: ("reviewer",) if who in labels["answers"] else (), enabled_phase=enabled_phase,
                              id_of=lambda kind: next(names) if kind == "item_set" else new_id("art"),
                              seal=seal, seal_ok=lambda *_: False)                  # nothing here asks whether the judge is qualified
     register_labels(registry, labels["examples"], [({"id": who, "kind": "human"}, said) for who, said in labels["answers"].items()])
@@ -243,9 +243,8 @@ def _seconds(timeout_s: Any) -> int:
     return timeout_s
 
 
-def paper_runtime(session: Any, job: Any, *, repository: str, commit: str, held: Mapping[str, Any], datasets: Sequence[Mapping[str, Any]], timeout_s: int,
-                  deployed: Mapping) -> list[dict[str, Any]]:
-    phase, c = _phase(deployed, PHASE), _contract(held)
+def paper_runtime(session: Any, job: Any, *, repository: str, commit: str, held: Mapping[str, Any], datasets: Sequence[Mapping[str, Any]], timeout_s: int) -> list[dict[str, Any]]:
+    phase, c = _phase(session, PHASE), _contract(held)
     with workdirs.held("paper", session._sub("verify")) as d:
         tree, seconds = freeze(session.repository(repository), commit, d / "tree"), _seconds(timeout_s)
         out = scientific.validate_runtime(Path(tree.root), tree.files, contract=c["contract"], executor=session.service.executor, timeout_s=seconds,
@@ -257,7 +256,8 @@ def paper_runtime(session: Any, job: Any, *, repository: str, commit: str, held:
 
 def _service_of(session: Any, kept: _Replays, *, phase: int, held: Mapping[str, Any], **ports: Any) -> Any:
     service = session.service
-    said = {"from_control_plane": ["the approval of the contract", "the verdicts of the requirement review"]}
+    said = {"from_control_plane": ["the approval of the contract", "the verdicts of the requirement review",
+                                   "which datasets are approved, and whether one stands in for the paper's"]}
     return scientific.ScientificReplays(
         kept, **{"executor": service.executor, "candidate_of": _none, "unit_verdicts": _none, **ports}, contract_of=lambda _p, _c: held,
         clock=lambda: datetime.fromtimestamp(service.clock(), timezone.utc), phase=phase,
@@ -269,10 +269,10 @@ def _none(*_: Any) -> Any:
 
 
 def scientific_replay(session: Any, job: Any, *, repository: str, commit: str, contract_id: str, held: Mapping[str, Any], units: Mapping[str, str],
-                      datasets: Sequence[Mapping[str, Any]], timeout_s: int, deployed: Mapping, policy_bundle: Mapping[str, str]) -> dict[str, Any]:
+                      datasets: Sequence[Mapping[str, Any]], timeout_s: int, policy_bundle: Mapping[str, str]) -> dict[str, Any]:
     """{replay_id, data}: as ScientificReplays.replay gives it, from this service's own runs."""
     _in_scope(session, policy_bundle)
-    phase, c, seconds = _phase(deployed, PHASE), _contract(held, units), _seconds(timeout_s)
+    phase, c, seconds = _phase(session, PHASE), _contract(held, units), _seconds(timeout_s)
     with workdirs.held("paper", session._sub("verify")) as d:
         tree = freeze(session.repository(repository), commit, d / "tree")
         sets = _datasets(job, datasets, d)
@@ -281,10 +281,10 @@ def scientific_replay(session: Any, job: Any, *, repository: str, commit: str, c
     return {"replay_id": rid, "data": data}
 
 
-def replay_decision(session: Any, *, envelope: Mapping[str, Any], deployed: Mapping, policy_bundle: Mapping[str, str]) -> dict[str, Any]:
+def replay_decision(session: Any, *, envelope: Mapping[str, Any], policy_bundle: Mapping[str, str]) -> dict[str, Any]:
     """{replay_id, data} after the expert's signed decision. The same file again gets the same answer."""
     _in_scope(session, policy_bundle)
-    phase = _phase(deployed, PHASE)
+    phase = _phase(session, PHASE)
     target, grant = _signed(session, envelope, REPLAY_DECISION, "decide")
     said, kept = decision_of(target), _Replays(session, authorization=grant["authorization"])
     last = kept.last(said["replay_id"])

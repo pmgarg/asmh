@@ -30,6 +30,7 @@ from tests.dev import zone_services as Z
 from tests.dev.owner_signing import owner_key, signed_operation
 from tests.dev.paper_world import FILES, ChildProcess
 from tests.dev.policy_fixtures import ensure_tools
+from tests.dev.test_controller_false_values import _false
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_judge_calibration_cases import FAM, truth
 from tests.dev.test_judges import JUDGE
@@ -56,6 +57,7 @@ def zone(monkeypatch):
         path = Z.deployment(root)
         signer_, controller = Z.start_signer(path), Z.start_controller(path, ChildProcess())
         monkeypatch.setattr(zones, "DEPLOYMENT", path)
+        controller.enabled_phase = 5                                         # a contract test: what is installed runs phase 2
         if clock:
             controller.clock = clock
         keys = [{**owner_key(p)[0], "person": f"{p} person"} for p in people]
@@ -97,7 +99,7 @@ def desk(zone):
             z.asked.append(q["content"])
             return say(q["content"])
         return z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": z.files(), "item_sets": list(SETS), "judge": JUDGE, "thresholds": {},
-                                           "deployed": {"phase": 4}, "policy_bundle": BUNDLE, **change}, answer=answer)
+                                           "policy_bundle": BUNDLE, **change}, answer=answer)
     z.calibrate = calibrate
     return z
 
@@ -145,6 +147,11 @@ def _revoked(z):
     z.people({**e, "status": "REVOKED"} if e["identity"] == "quinn" else e for e in z.controller.reviewers)
 
 
+def _runs(z, phase):
+    z.controller.enabled_phase = phase
+    return {}
+
+
 def _one_person(z):
     z.people({**e, "person": "the same"} for e in z.controller.reviewers)
 
@@ -165,7 +172,8 @@ REST = {k: v for n, (k, v) in enumerate(TRUTH.items()) if n}
     (lambda z: {"examples": {**DOC, "question": "Another one?"}}, None, "other examples"), (lambda z: {"family": "requirement_review"}, None, "are of claim_check"),
     (lambda z: {"files": z.files(said=REST)}, None, "1 examples are not answered by both"),
     (lambda z: {"files": [z.files()[0], answers(z.project, "olivia", flip(FIRST), at=z.at)]}, None, "1 are asked once more"),
-    (lambda z: {"item_sets": ["art_one", "art_one"]}, None, "two item sets"), (lambda z: {"deployed": {"phase": 3}}, None, "from phase 4 on"),
+    (lambda z: {"item_sets": ["art_one", "art_one"]}, None, "two item sets"), (lambda z: {}, lambda z: _runs(z, 3), "from phase 4 on"),
+    (lambda z: {"deployed": {"phase": 5}}, None, "no such call"),
     (lambda z: {"policy_bundle": {**BUNDLE, "digest": "sha256:" + "0" * 64}}, None, "policy bundle")])
 def test_at_fr_vr_18_nothing_is_asked_or_signed_without_two_peoples_labels(desk, change, before, says):
     """AT-FR-VR-18: every refusal comes before the first question, which would cost money."""
@@ -197,8 +205,7 @@ def test_no_call_takes_a_result_or_works_without_the_owners_scope(desk, zone):
     assert desk.signed() == 0
     z = zone(PRJ, scope=False)
     with pytest.raises(PolicyDenied, match="no execution scope"):
-        z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [], "item_sets": list(SETS), "judge": JUDGE, "thresholds": {}, "deployed": {"phase": 4},
-                                    "policy_bundle": BUNDLE})
+        z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [], "item_sets": list(SETS), "judge": JUDGE, "thresholds": {}, "policy_bundle": BUNDLE})
 
 
 def test_a_run_that_breaks_leaves_no_report_but_is_counted(desk):
@@ -307,7 +314,7 @@ def lab(zone, tmp_path):
 
         def replay(name="scientific_replay", datasets=(), data=None, **change):
             args = {"repository": packed(x.z.service, x.repo, x.commit), "commit": x.commit, "contract_id": x.w.cid, "held": x.held, "units": x.verdicts, "datasets": list(datasets),
-                    "timeout_s": 60, "deployed": {"phase": 5}, "policy_bundle": BUNDLE, **change}
+                    "timeout_s": 60, "policy_bundle": BUNDLE, **change}
             if name == "paper_runtime":
                 [args.pop(k) for k in ("contract_id", "units", "policy_bundle")]
             return x.z.service.job(name, args, answer=lambda q: (data or {}).get(q["digest"]))
@@ -318,7 +325,7 @@ def lab(zone, tmp_path):
                                      "granted_at": granted.isoformat(), "expires_at": (granted + timedelta(hours=1)).isoformat()}, key=key or owner_key(who))
 
         def decide(env, **change):
-            return x.z.service.ask("replay_decision", **{"envelope": env, "deployed": {"phase": 5}, "policy_bundle": BUNDLE, **change})
+            return x.z.service.ask("replay_decision", **{"envelope": env, "policy_bundle": BUNDLE, **change})
         x.replay, x.decision, x.decide, x.at = replay, decision, decide, at
         return x
     return make
@@ -337,7 +344,7 @@ def test_at_fr_vr_20_the_service_runs_the_replay_and_signs_the_experts_decision(
     rec = out["data"]["record"]
     assert (out["data"]["status"], rec["verdict"], rec["expert_review"]["reviewer"]["id"]) == ("FINAL", "REPRODUCED", "erin")
     said, b, _ = verify_typed_record(out["data"]["envelope"], x.z.sz.verifier, CR.REPLAY_SCHEMA)
-    assert said == rec and (b["project_id"], b["contract_digest"], b["source_commit"]) == (x.w.prj, x.held["digest"], x.commit) and len(b["from_control_plane"]) == 2
+    assert said == rec and (b["project_id"], b["contract_digest"], b["source_commit"]) == (x.w.prj, x.held["digest"], x.commit) and len(b["from_control_plane"]) == 3
     assert x.decide(env) == out and x.replay() == out and x.z.signed() == 1
     with pytest.raises(AsmhError, match="no review is asked for"):
         x.decide(x.decision(got, decision="REJECT"))
@@ -364,7 +371,7 @@ def test_at_fr_vr_20_a_decision_that_is_not_the_experts_on_this_record_is_refuse
         x.decide(x.decision(got, **change))
     good = x.decision(got)
     for env, kw, why in ((None, {}, "signed file"), ({**good, "body": {**good["body"], "decided_by": "olivia"}}, {}, "different decider|signature"),
-                         (x.decision(got, granted=x.at + timedelta(hours=1)), {}, "dated ahead"), (good, {"deployed": {"phase": 2}}, "from phase 5"),
+                         (x.decision(got, granted=x.at + timedelta(hours=1)), {}, "dated ahead"), (good, {"deployed": {"phase": 5}}, "no such call"),
                          (good, {"policy_bundle": {}}, "policy bundle"), (good, {"record": {}}, "record")):
         with pytest.raises(AsmhError, match=why):
             x.decide(env, **kw)
@@ -382,7 +389,7 @@ def _held(x, change):
     (lambda x: {"held": _held(x, lambda h: h["rubric"][0].update(weight=0.5))}, "rubric is not the one"),
     (lambda x: {"held": {**x.held, "verdict": "REPRODUCED"}}, "its text, its rubric"), (lambda x: {"units": {"unit_001": "PASS"}}, "one verdict on each unit"),
     (lambda x: {"units": {**x.verdicts, "unit_009": "PASS"}}, "one verdict on each unit"), (lambda x: {"commit": "0" * 40}, "."),
-    (lambda x: {"timeout_s": 10 ** 6}, "at most 3600"), (lambda x: {"deployed": {"phase": 4}}, "from phase 5"), (lambda x: {"policy_bundle": {}}, "policy bundle"),
+    (lambda x: {"timeout_s": 10 ** 6}, "at most 3600"), (lambda x: _runs(x.z, 4), "from phase 5"), (lambda x: {"deployed": {"phase": 5}}, "no such call"), (lambda x: {"policy_bundle": {}}, "policy bundle"),
     (lambda x: {"seeds": [1, 2, 3]}, "seeds"), (lambda x: {"record": {}}, "record"),
     (lambda x: {"datasets": [{"name": "d", "digest": "sha256:" + "0" * 64, "substituted": False, "there": True}], "data": {"sha256:" + "0" * 64: b"other"}}, "not the registered content"),
     (lambda x: {"datasets": [{"name": "d", "digest": "sha256:" + "0" * 64, "substituted": False, "there": True}]}, "did not hand over")])
@@ -392,6 +399,44 @@ def test_at_fr_vr_20_what_does_not_belong_together_is_not_run(lab, change, says)
     with pytest.raises(AsmhError, match=says):
         x.replay(**change(x))
     assert x.z.signed() == 0 and x.z.controller.executor.calls == []
+
+
+def test_a_false_value_is_refused_and_nothing_is_signed(desk):
+    """DEC28-01, DEC28-02: the rows of tests/dev/test_controller_false_values.py for a calibration; the honest question is answered afterwards."""
+    for arg, false, why in _false("calibrate"):
+        with pytest.raises(AsmhError, match=why):
+            desk.calibrate(**{arg: false})
+        assert desk.signed() == 0 and not [e for e in desk.ledger() if e["kind"] == CR.CALIBRATION], arg
+    assert desk.calibrate(lambda c: "PASS", thresholds={"max_fpr": 0.9})["report"]["status"] == "NOT_CALIBRATED"          # a looser bound is not taken
+
+
+@pytest.mark.parametrize("call", ["paper_runtime", "scientific_replay", "replay_decision"])
+def test_a_false_value_for_a_paper_is_refused_and_nothing_is_signed(lab, call):
+    """DEC28-01, DEC28-02: as above, for the checks of a paper's product, its replay and the expert's decision."""
+    x = lab()
+    env = x.decision(x.replay()) if call == "replay_decision" else None
+    before = len(x.z.ledger())
+
+    def ask(**change):
+        return x.decide(change.pop("envelope", env), **change) if env else x.replay(call, **change)
+    for arg, false, why in _false(call):
+        with pytest.raises(AsmhError, match=why):
+            ask(**{arg: false})
+        assert x.z.signed() == 0 and len(x.z.ledger()) == before, arg
+    assert ask() and len(x.z.ledger()) > before
+
+
+def test_the_installed_service_opens_no_later_phase(lab, desk):
+    """No word of the control plane opens phase 4 or 5 in a service whose code runs phase 2."""
+    from asmh.core.api import RUNTIME_PHASE
+    x = lab()
+    for z in (desk, x.z):
+        del z.controller.enabled_phase
+        assert z.controller.enabled_phase == RUNTIME_PHASE
+    for ask in (desk.calibrate, x.replay, lambda: x.replay("paper_runtime"), lambda: x.decide({})):
+        with pytest.raises(PolicyDenied, match=f"it runs phase {RUNTIME_PHASE}"):
+            ask()
+    assert desk.asked == [] and x.z.controller.executor.calls == []
 
 
 def test_an_older_copy_of_a_replay_does_not_count(lab):
@@ -419,7 +464,7 @@ def test_at_fr_vr_20_an_experts_own_key_decides_on_a_replay_and_signs_nothing_el
             x.decide(x.decision(got, key=own[role]))
     with pytest.raises(PolicyDenied, match="not 'EXPERT'"):
         x.z.service.job("calibrate", {"family": FAM, "examples": DOC, "files": [answers(x.w.prj, "n", at=x.at, key=own["EXPERT"])], "item_sets": list(SETS), "judge": JUDGE,
-                                      "thresholds": {}, "deployed": {"phase": 5}, "policy_bundle": BUNDLE}, answer=lambda q: pytest.fail("asked"))
+                                      "thresholds": {}, "policy_bundle": BUNDLE}, answer=lambda q: pytest.fail("asked"))
     assert x.z.signed() == 0
     rec = x.decide(x.decision(got, key=own["EXPERT"]))["data"]["record"]
     assert (rec["verdict"], rec["expert_review"]["reviewer"]["id"]) == ("REPRODUCED", "nadia-expert")
