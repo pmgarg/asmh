@@ -65,6 +65,7 @@ class DeployTarget(Protocol):
 
 
 # by name; `docker volume ls` and `network ls` name them by default
+LAST_WORDS = "last-words.log"                   # of a release that did not start in production
 LISTINGS = {"container": ("ps", "-a", "--format", "{{.Names}}"), "network": ("network", "ls", "--format", "{{.Name}}"), "volume": ("volume", "ls", "--format", "{{.Name}}")}
 
 
@@ -404,7 +405,14 @@ class ContainerTarget:
                 up = time.monotonic()
             if not seen.get("Running") or seen["RestartCount"] or time.monotonic() - (up or begun) > (entry["timeout_s"] if up else INSTALL_LIMIT_S + 30):
                 tail = self._docker("logs", "--tail", "20", entry["container"])
-                raise DeployFailed(f"the product does not answer {entry['ready_path']}: {(tail.stdout + tail.stderr).decode(errors='replace')[-400:]}")
+                said = tail.stdout + tail.stderr
+                if environment == PRODUCTION:                    # it can hold a customer's record: it stays with who runs production, and is not in the message
+                    kept = self._at(environment) / LAST_WORDS
+                    kept.unlink(missing_ok=True)
+                    with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                        f.write(said[-20_000:])
+                    said = f"(what it wrote itself is in {kept} on the computer of production)".encode()
+                raise DeployFailed(f"the product does not answer {entry['ready_path']}: {said.decode(errors='replace')[-400:]}")
             time.sleep(0.2)
 
     def _asked(self, environment: str, entry: Mapping[str, Any], requests: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
