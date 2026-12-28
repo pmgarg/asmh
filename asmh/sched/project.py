@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from asmh.verify.api import not_selected
 from asmh.core.api import Command, EffectContext, GuardContext, PolicyDenied, TransitionEngine, new_id, thaw
 from asmh.sched.scheduler import task_kinds
 

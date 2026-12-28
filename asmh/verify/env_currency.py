@@ -329,6 +329,7 @@ def recover_environment(currency: EnvironmentCurrency, principal: Mapping, reaso
                         human_roles: Callable[[str], Any]) -> dict:
     """The bounded manual recovery after a verification environment change (module doc). Returns what it did."""
     from asmh.core.api import ReadView
+    from asmh.verify.not_selected import not_selected
     from asmh.verify.obligations import BUILD_TASK_KINDS
     from asmh.verify.system import REQUEST_RECORD, SYSTEM_RECORD
     pin = currency.repin(principal, reason, human_roles=human_roles)

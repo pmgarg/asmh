@@ -938,7 +938,6 @@ class ControlPlane:
         self._trackers: dict[str, Any] = {}                    # project -> its issue tracker (S3.1.2)
         self.operations: Any = None                            # asmh.ops.api.Operations: incidents, repairs, retirement
         self.worker_isolation: Callable[[Any, Any], Mapping[str, str] | None] | None = None       # asmh.sched.parallel.api.container_isolation
-        self.nversion_approved: Callable[[str], bool] | None = None                               # the owner's yes to the N-fold cost; None: built once
         self.nversion: NVersion | None = None
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
                                         enabled_phase=enabled_phase, nversion=lambda view, task: self.nversion.waits(view, task)) if enabled_phase >= 5 else None
@@ -1204,8 +1203,8 @@ class ControlPlane:
         if self.engine.enabled_phase >= 3:
             self.late = LatePhases(self)
         if self.engine.enabled_phase >= 5:
-            self.nversion = NVersion(self.engine, clock=self.clock.dt, approved=lambda pid: self.nversion_approved is not None
-                                     and self.nversion_approved(pid) is True, enabled_phase=self.engine.enabled_phase)
+            self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=self.engine.enabled_phase,              # the owner's signed yes to two
+                                     approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
         self.lapsed_questions = LapsedQuestions(
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,

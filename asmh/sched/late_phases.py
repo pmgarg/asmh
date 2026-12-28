@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, ReadView, thaw
-from asmh.discovery.api import CHECK, SUBJECT, ProductValidation, review_report
+from asmh.discovery.api import SUBJECT, ProductValidation, review_report
 from asmh.discovery.api import CAPABILITY as VALIDATION
 from asmh.knowledge.api import CAPABILITY as KNOWLEDGE
 from asmh.knowledge.api import CITATIONS, KnowledgeService, approved_names, context_entries, stack_text
