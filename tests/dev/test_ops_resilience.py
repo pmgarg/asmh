@@ -13,7 +13,7 @@ import pytest
 
 from asmh.core.api import PreconditionFailed, Unavailable, ValidationError, record_digest, thaw
 from asmh.ops.drills import DEAD, REFUSES, WORKS
-from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, fault_obligation
+from asmh.ops.resilience import INTAKE, RECOVERY, RESTORE, checked_declaration, fault_obligation
 from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
 from tests.dev.ops_world import SVC, World
 
@@ -329,6 +329,22 @@ def test_a_failure_that_the_health_question_does_not_show_needs_an_alert_that_ar
     assert _ops3(w)[0] == "FAIL"
     w.ops.ingest_alert(w.prj, alert(w.clock, service="db"))
     assert _ops3(w)[0] == "PASS" and _ops3(w)[2]["seen_by"]["db"] == "alert"
+
+
+def test_the_same_decision_from_what_another_verifier_read_itself():
+    """`watch_answer` without the plane's records, as the separate verification service asks it; the tests above ask it through `watched`."""
+    from asmh.ops.api import watch_answer
+    runtime = {"readiness": {"ready_path": "/ready"}, "dependencies": [{"name": "mail"}, {"name": "db"}]}
+    text, both = checked_declaration(DECL), {"expenses": "health question", "db": "health question"}
+    for did in (REFUSES, DEAD):
+        said, why, facts = watch_answer(runtime, text, {"db": (did, None)}, ())
+        assert said == "PASS" and facts == {"components": ["expenses", "db"], "seen_by": both}
+    assert watch_answer(runtime, text, {"db": (WORKS, None)}, {"mail"})[0] == "FAIL"
+    assert watch_answer(runtime, text, {"db": (WORKS, None)}, {"db"})[2]["seen_by"]["db"] == "alert"
+    for without in ({}, {"db": (None, "it was never done on this release")}, {"db": (None, None)}):          # NEGATIVE: no drill, and an alert is none
+        assert watch_answer(runtime, text, without, {"db"})[0] is None
+    assert watch_answer({**runtime, "readiness": None}, text, {"db": (REFUSES, None)}, ())[0] == "FAIL"
+    assert watch_answer(runtime, {**text, "runbook": {"expenses": text["runbook"]["expenses"]}}, {}, ())[0] == "FAIL"          # what is known to lack wins
 
 
 # ------------------------------------------------------------------------------------------------ the drills
