@@ -31,8 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, record_digest, workdirs
-from asmh.release import bundle, scanners
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, bounded, bytes_digest, canonical_json, documents, record_digest, workdirs
+from asmh.release import bundle, licensing, scanners
 from asmh.release.statements import BUILD_IDENTITY, INVOCATION, PROVENANCE, SBOM, VULNERABILITIES, statement
 from asmh.security.api import CallServer, RemoteSigner, SignerCa, place_wheels
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE
@@ -133,6 +133,7 @@ class Builder:
                  "artifact": {"name": artifact.name, "digest": "sha256:" + bounded.sha256(artifact).hexdigest()},
                  "dependencies": [{"name": n, "version": v, "sha256": h} for n, v, h in packages]}
         bundle.described(tree, about, runtime)
+        (tree / bundle.NOTICE).write_bytes(licensing.notice(tree / bundle.DEPENDENCIES))
         file = work / "release.tar"
         digest = bundle.pack(tree, file)
         name = f"{project_id}-{commit[:12]}.tar"
@@ -236,7 +237,7 @@ class Builder:
         """A new report for a release file this service built, over the SBOM it kept of it."""
         self._project(project_id)
         file = self.state / "sboms" / f"{digest.removeprefix('sha256:')}.json" if is_digest(digest) else None
-        doc = json.loads(file.read_bytes()) if file is not None and file.is_file() else {}
+        doc = documents.read(file, "the SBOM this service kept", refuse=Unavailable) if file is not None and file.exists() else {}
         if doc.get("project_id") != project_id:
             raise ValidationError(f"this service built no {digest} for {project_id}")
         return {"vulnerabilities": self._report(project_id, doc["name"], digest, doc["sbom"])}

@@ -68,6 +68,14 @@ print(json.dumps({"tables": out, "new_tables": sorted(set(after) - set(before)),
                   "sound": [c.execute("PRAGMA integrity_check").fetchone()[0] for c in (a, b)]}))
 """
 
+_COLUMNS = r"""
+import json, sqlite3
+c = sqlite3.connect("file:/in/store?mode=ro&immutable=1", uri=True)
+c.text_factory = lambda b: b.decode("utf-8", "surrogateescape")
+names = [t for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+print(json.dumps({t: [r[1] for r in c.execute('PRAGMA table_xinfo("' + t.replace('"', '""') + '")')] for t in names}))
+"""
+
 
 def store_of(runtime: Mapping[str, Any]) -> str | None:
     """The path of the product's store in its own container, or None for a product that declares none."""
@@ -99,16 +107,7 @@ def loaded(volume: str, name: str, data: bytes, *, image: str = RUNNER_IMAGE) ->
 def compared(before: bytes, after: bytes, *, image: str = RUNNER_IMAGE) -> dict[str, Any]:
     """Every table of `before` against `after`: row counts, a checksum over the columns both have, rows that are missing or changed, and
     sampled rows. `why`: what of the stored data did not survive, [] when all of it did. New rows, tables and columns are reported only."""
-    with tempfile.TemporaryDirectory(prefix="asmh-data-") as d:
-        for name, data in (("before", before), ("after", after)):
-            (Path(d) / name).write_bytes(data)
-            (Path(d) / name).chmod(0o644)
-        Path(d).chmod(0o755)
-        r = _run(["-v", f"{d}:/in:ro"], image, _COMPARE)
-    try:
-        got = json.loads(r.stdout)
-    except ValueError:
-        raise Unavailable(f"the stored data could not be compared: {r.stderr.decode(errors='replace')[-300:]}") from None
+    got = _read(image, _COMPARE, before=before, after=after)
     why = [] if got["sound"] == ["ok", "ok"] else [f"SQLite finds a store damaged: {got['sound']}"]
     for t, x in got["tables"].items():
         if x.get("gone"):
@@ -116,6 +115,24 @@ def compared(before: bytes, after: bytes, *, image: str = RUNNER_IMAGE) -> dict[
         elif x["missing"] or x["changed"] or x["columns_gone"] or x["samples_equal"] != x["sampled"]:
             why.append(f"table {t}: {x['missing']} rows missing, {x['changed']} changed, columns gone {x['columns_gone']}")
     return {**got, "why": why}
+
+
+def columns(store: bytes, *, image: str = RUNNER_IMAGE) -> dict[str, list[str]]:
+    """{table: its columns, the generated and hidden ones too}."""
+    return _read(image, _COLUMNS, store=store)
+
+
+def _read(image: str, script: str, **files: bytes) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="asmh-data-") as d:
+        for name, data in files.items():
+            (Path(d) / name).write_bytes(data)
+            (Path(d) / name).chmod(0o644)
+        Path(d).chmod(0o755)
+        r = _run(["-v", f"{d}:/in:ro"], image, script)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise Unavailable(f"the stored data could not be read: {r.stderr.decode(errors='replace')[-300:]}") from None
 
 
 def _run(mounts: list[str], image: str, script: str, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
@@ -126,4 +143,4 @@ def _run(mounts: list[str], image: str, script: str, *args: str, stdin: bytes = 
         raise Unavailable(f"the container engine did not answer: {type(e).__name__}") from None
 
 
-__all__ = ["DATA", "compared", "exported", "loaded", "store_of"]
+__all__ = ["DATA", "columns", "compared", "exported", "loaded", "store_of"]

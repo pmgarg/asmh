@@ -32,9 +32,10 @@ from asmh.security.telemetry import Redactor, RedactingSink, canary_hits  # noqa
 from asmh.security.telemetry import redact as telemetry_redact  # noqa: F401,E402
 
 __all__ += ["REDACTION_MARK", "TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
-from asmh.security.admission import Admission, OrgContext, admit, admit_closure, verified_policy  # noqa: F401,E402
+from asmh.security.admission import (Admission, OrgContext, admit, admit_closure, licence_outcome, licence_terms,  # noqa: F401,E402
+                                     verified_policy)
 
-__all__ += ["Admission", "OrgContext", "admit", "admit_closure", "verified_policy"]
+__all__ += ["Admission", "OrgContext", "admit", "admit_closure", "licence_outcome", "licence_terms", "verified_policy"]
 from asmh.security.source_track import (INTEGRATION_CONTROLLER, ProtectedBranchGuard,  # noqa: F401,E402
                                         SourceProvenanceLog, guarded_update)
 
@@ -122,12 +123,12 @@ __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS"
             "IsolationRecorder", "MicrovmRuntime", "MicrovmSandboxBackend", "TRIAL_STOPPED", "execution_isolation_problems",
             "isolation_problems", "killed_by_the_plane"]
 from asmh.security.dep_controller import (FOREIGN_MANIFESTS, DependencyController, DependencyOutcome,  # noqa: F401,E402
-                                         PypiRegistry, _is_accepted as is_accepted_file, foreign_manifest)
+                                         PypiRegistry, _is_accepted as is_accepted_file, _stated_licence as stated_licence, foreign_manifest)
 from asmh.security.dep_install import admitted_wheels  # noqa: F401,E402
 from asmh.security.source_archives import (GITHUB, VIEW_RECORD, GithubArchives, SourceArchiveController,  # noqa: F401,E402
                                            folder_tree)
 
-__all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "PypiRegistry", "admitted_wheels", "foreign_manifest", "is_accepted_file"]
+__all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "PypiRegistry", "admitted_wheels", "foreign_manifest", "is_accepted_file", "stated_licence"]
 from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]
