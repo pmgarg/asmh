@@ -71,6 +71,7 @@ class ProjectEnd:
         self.engine, self.project_id, self.target, self.archives, self.repository = engine, project_id, target, Path(archives), Path(repository)
         self.file, self.envelope, self.evidence, self.keys, self.holds, self.proofs, self.signer = file, envelope, evidence, keys, holds, proofs, signer
         self.others, self.state = tuple(credentials), Path(state)
+        self._rounds: dict[str, int] = {}                  # since the last order to take a place down
 
     def _mine(self, project_id: str) -> None:
         if project_id != self.project_id:
@@ -185,7 +186,11 @@ class ProjectEnd:
         serving = {e: sorted(r.key for r in self.target.running(e)) for e in ENVIRONMENTS}
         for environment, keys in serving.items():
             if keys:
-                refused = sum(p.state == "ABORTED" for p in self._intents(environment))                 # a refused one is asked anew, any other is waited for
+                refused = sum(p.state == "ABORTED" for p in self._intents(environment))
+                self._rounds[environment] = self._rounds.get(environment, 0) + 1
+                if refused and self._rounds[environment] < min(2 ** refused, 256):          # a refused one is asked anew after 2, 4, 8 rounds and so on
+                    continue
+                self._rounds[environment] = 0
                 submit_intent(self.engine, "ROLLBACK", self._place(environment), {"restores": None, "ends": keys, "reason": "the project is retired"},
                               project_id=project_id, actor=CONTROLLER, origin=f"project:{project_id}", idempotency_key=f"end:{environment}:{','.join(keys)}:{refused}")
         if not any(serving.values()):
@@ -200,8 +205,13 @@ class ProjectEnd:
                            and p.data.get("target") == self._place(environment)), key=lambda p: p.entity_id)
 
     def _why(self, environment: str) -> str:
-        """What became of the last intent that takes it down."""
-        return "".join(f" (intent {p.entity_id} to take it down is {p.state})" for p in self._intents(environment)[-1:])
+        """What became of taking it down: the last refusal with its reason stays said while the next try is under way."""
+        mine = self._intents(environment)
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            refused = [f" (intent {p.entity_id} to take it down was refused: {end_refusal(view, p.data) or 'no rule allows it, see CR-0134'})"
+                       for p in mine if p.state == "ABORTED"][-1:]
+        return "".join(refused + [f" (intent {p.entity_id} is {p.state})" for p in mine[-1:] if p.state != "ABORTED"])
 
     # ------------------------------------------------------------------------------------------------ what the product had stored
     def data_left(self, project_id: str) -> list[str]:
