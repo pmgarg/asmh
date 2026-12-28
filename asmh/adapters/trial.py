@@ -434,7 +434,8 @@ class PiTrial:
                                    baseline_index=getattr(cp, "baseline_index", None),        # phase 2 (C08)
                                    hints_version=optional.get("hints_version"),               # phase 5 (S5.1.5): off unless configured
                                    memory_entries=getattr(getattr(cp, "late", None), "memory_entries", None),       # phase 3 (S3.3.1)
-                                   approved_stack=getattr(getattr(cp, "late", None), "stack_text", None))           # phase 3 (S3.2.2)
+                                   approved_stack=getattr(getattr(cp, "late", None), "stack_text", None),           # phase 3 (S3.2.2)
+                                   notices=getattr(cp, "coordination", None))                 # phase 5 (S5.4.3, CR-0150)
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,

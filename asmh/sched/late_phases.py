@@ -108,6 +108,8 @@ class LatePhases:
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
         jobs.register("knowledge", every, lambda: len(self.knowledge.round(project_id)) + self.cite(project_id))
         jobs.register("increment_acceptance", every, lambda: len(self.validation.ask(project_id)))
+        if self.phase >= 5:                                     # S5.4.3 (CR-0150): change requests that are answered, notices nobody waits for
+            jobs.register("coordination", every, lambda: len(self.cp.coordination.step(project_id)))
         if self.phase >= 6:                                     # composed with the release path, which may come after the jobs
             jobs.register("operations_look", every, lambda: self.cp.operations and self.cp.operations.operations_look(project_id))
             jobs.register("retirement", every, lambda: self.retirement and self.retirement.turn(project_id))

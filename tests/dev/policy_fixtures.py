@@ -55,12 +55,14 @@ OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bund
 
 def copy_phase4(dest: Path) -> Path:
     """The base bundle with the PROPOSED rules of the later phases, unsigned (the tests sign with synthetic keys; the owner's bundle in force
-    denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident."""
+    denies every deploy): CR-0112, who deploys and with which approval; CR-0110, who plans the repair of an incident; CR-0150, that a
+    builder may send a coordination notice."""
     copy_base(dest)
     shutil.copy(PROPOSED / "policy-phase4" / "deploy.rego", dest / "policy" / "deploy.rego")
     data = json.loads((dest / "data.json").read_text())
     data["config"]["services"]["release_controller"] = "asmh-release-controller"
     data["config"]["proposal_kinds"]["task_graph.update"]["task_kinds"].append("OPERATIONS")
+    data["config"]["proposal_kinds"]["coordination_notice.submit"] = {"roles": ["builder"], "task_kinds": ["IMPLEMENTATION", "REPAIR"]}
     (dest / "data.json").write_text(json.dumps(data, indent=1, sort_keys=True))
     cases = json.loads((dest / "examples" / "decisions.json").read_text())
     for case in cases:

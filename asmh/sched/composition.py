@@ -74,7 +74,7 @@ from asmh.research.api import proposal_committers as research_committers, resear
 from asmh.sched.code_host import HostedMerge, Tickets, authorisation
 from asmh.sched.late_phases import LatePhases, subject_binds as late_binds
 from asmh.sched.nversion import NVersion
-from asmh.sched.parallel.api import ParallelWriters
+from asmh.sched.parallel.api import Coordination, ParallelWriters, coordination_committers
 from asmh.sched.phase2_research import compose_research
 from asmh.sched.tree_imports import checked_imports
 from asmh.release.api import end_refusal
@@ -943,6 +943,7 @@ class ControlPlane:
         self.nversion: NVersion | None = None
         self.parallel = ParallelWriters(isolation=lambda view, task: self.worker_isolation(view, task) if self.worker_isolation else None,
                                         enabled_phase=enabled_phase, nversion=lambda view, task: self.nversion.waits(view, task)) if enabled_phase >= 5 else None
+        self.coordination: Coordination | None = None                                             # S5.4.3 (CR-0150): from enabled phase 5
         self.phase2_research = compose_research(self)
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
@@ -1205,6 +1206,7 @@ class ControlPlane:
         if (enabled_phase := self.engine.enabled_phase) >= 3:
             self.late = LatePhases(self)
         if enabled_phase >= 5:
+            self.coordination = Coordination(self.engine, clock=self.clock.iso, now=self.leases.now, enabled_phase=enabled_phase)   # CR-0150
             self.nversion = NVersion(self.engine, clock=self.clock.dt, n=2, enabled_phase=enabled_phase,              # the owner's signed yes to two
                                      approved=lambda pid: self.owner_operations is not None and self.owner_operations.nversion_approved(pid, 2))
         # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
@@ -4612,6 +4614,7 @@ class ControlPlane:
                             # DependencyController (admission, never installation); none composed: fail closed
                             ("B", dependency_committers(self._dependencies.get)),
                             ("C", req_committers(self.requirements)),
+                            *((("A", coordination_committers(self.coordination)),) if self.coordination is not None else ()),   # S5.4.3 (CR-0150)
                             ("D", verify_committers(**ports)),
                             *sorted((owners or {}).items())):
             for kind, fn in part.items():
@@ -5462,7 +5465,7 @@ class ControlPlane:
                                                     "reads it): %s", e)
         # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
         return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
-                                      clock=self.clock.dt, runs=runs, rejection=rejection)
+                                      clock=self.clock.dt, runs=runs, rejection=rejection, phase=self.engine.enabled_phase)
 
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
