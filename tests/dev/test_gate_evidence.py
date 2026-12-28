@@ -102,11 +102,13 @@ def of_other_project(h):
     (lambda h: h["manifest"].update(source_commit="9" * 40), "FAIL", "UNVERIFIABLE"),
     (swap("sbom_ref", "provenance_ref"), "PASS", "FAIL"), (lambda h: h["reports"].clear(), "PASS", "FAIL"),
     (lambda h: h.update(file=h["file"] + b"x"), "PASS", "FAIL"), (lambda h: h.update(file=b""), "PASS", "FAIL"),
-    (lambda h: h.update(admitted=[]), "PASS", "UNVERIFIABLE"), (lambda h: h.update(admitted=[["greeting", "1.0.0", "sha256:" + "0" * 64]]), "PASS", "UNVERIFIABLE")],
+    (lambda h: h.update(admitted=[]), "PASS", "UNVERIFIABLE"), (lambda h: h.update(admitted=[["greeting", "1.0.0", "sha256:" + "0" * 64]]), "PASS", "UNVERIFIABLE"),
+    (lambda h: h.update(copied={"open": "the content of a page is gone"}), "PASS", "UNVERIFIABLE"), (lambda h: h["copied"].update(compared=0), "PASS", "UNVERIFIABLE"),
+    (lambda h: h.update(copied={}), "PASS", "FAIL"), (lambda h: h["copied"].update(found=[{"work": "x", "licence": "MIT", "texts": [], "files": []}]), "PASS", "FAIL")],
     ids=["altered provenance", "another statement", "no trust record", "trust record of another project", "altered trust record", "no statements",
-         "another commit", "SBOM replaced", "no report", "another file", "empty file", "nothing admitted", "another build admitted"])
+         "another commit", "SBOM replaced", "no report", "another file", "empty file", "nothing admitted", "another build admitted", "the comparison cannot be made", "compared with nothing", "no comparison", "a copy in no file"])
 def test_what_does_not_hold_passes_no_item(built, change, first, second):
-    """AT-FR-RL-03, AT-FR-RL-04: a statement absent, altered, of another project or about something else."""
+    """AT-FR-RL-03, AT-FR-RL-04: a statement absent, altered, of another project or about something else. AT-FR-AD-05: a source that was compared with nothing."""
     got = judged(built, change)
     assert (got["SUP-1"][0], got["SUP-2"][0]) == (first, second), got
 
@@ -142,6 +144,19 @@ def test_the_plane_asks_once_for_one_state_and_again_when_something_changed(buil
         assert run.gates.evaluate(built.rid, "SUPPLY_CHAIN").state != "PASS"
     finally:
         s.admitted = real
+    s.supply_chain(built.rid)
+    assert run.gates.evaluate(built.rid, "SUPPLY_CHAIN").state == "PASS"
+
+    def gone(_tree):
+        raise Unavailable("a page that research read is gone")
+    real, s.copied = s.copied, gone
+    try:
+        s.supply_chain(built.rid)
+        assert run.gates.evaluate(built.rid, "SUPPLY_CHAIN").state != "PASS"
+    finally:
+        s.copied = real
+    s.supply_chain(built.rid)
+    assert run.gates.evaluate(built.rid, "SUPPLY_CHAIN").state == "PASS"
 
 
 @W.needs_build

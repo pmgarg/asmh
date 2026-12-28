@@ -2,7 +2,7 @@
 and the release machine of the control plane (asmh.sched.release_machine) with its guards, intents and rollback target. STAND-INS, named here
 because they count for no acceptance: the release decision about the merged tree (`tree_problems`), the seven gates about the source, OPS-3 and APV-3
 (`_gates`: signed evidence, no gate rule; SUPPLY_CHAIN, DATA and OPERATIONS are evaluated by the real gate service on real evidence), the people who approve (`approve`), operations (`Operations`), the attack
-on the running product unless a test asks for it (`attacked`) and the product validation session (`validated`)."""
+on the running product unless a test asks for it (`attacked`), what the plane fetched for the project (`known`: the one package, and no copy of it) and the product validation session (`validated`)."""
 from __future__ import annotations
 
 import json
@@ -75,6 +75,7 @@ class Run:
         self.tree_problems: list[str] = []
         self.operations = Operations()
         self.validated: list[str] = []
+        self.known = {"compared": 1, "works": record_digest({"greeting 1.0.0": "MIT"}), "found": []}
         self.now = lambda: datetime.now(timezone.utc)
         self.evidence = EvidenceStore(at / "evidence.sqlite", zones.records, project_id=W.PROJECT)
         self.producer = EvidenceProducer(zones.signer.client(VERIFIER))
@@ -110,11 +111,13 @@ class Run:
                              profile="COMMERCIAL_SAAS", environment=lambda: GATE_ENV, policy_bundle=BUNDLE, clock=lambda: self.now(),
                              **({} if attacked else {"attack": lambda *a, **k: Scan(tools={"zap": "stand-in"})}))
         judged = ReleaseGateEvidence(self.engine, judge=judge, envelope=lambda ref: json.loads(zones.store.get(ref)), file=zones.service.file,
-                                     evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], current=self.current)
+                                     evidence=lambda pid: self.evidence, admitted=lambda m: [w[0] for w in self.product.wheels.values()], copied=lambda tree: self.known,
+                                     current=self.current)
         self.pipeline = ReleasePipeline(
             self.engine, gate_evidence=judged, build=zones.service, runtime_manifest=lambda c: (1, W.MANIFEST), verifier=self.verifier, watch=self.watch,
             staging=StagingChecks(self.engine, controller=controller.run, file=zones.service.file, evidence=lambda pid: self.evidence, serving=self.serving),
-            validate_staging=self.validated.append, evidence=lambda pid: self.evidence, current=self.current, clock=lambda: self.now())
+            validate_staging=self.validated.append, evidence=lambda pid: self.evidence, current=self.current, copied=lambda tree: self.known,
+            clock=lambda: self.now())
         self.outbox = OutboxDispatcher(self.store, clock=lambda: 1e12, enabled_phase=6)
         self.executor = SideEffectExecutor(self.engine, self.adapters)
         self.reconciler = Reconciler(self.engine, self.adapters, clock=lambda: 1e12)

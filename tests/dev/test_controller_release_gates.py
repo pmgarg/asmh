@@ -179,7 +179,7 @@ def test_a_row_is_asked_with_what_it_names_and_nothing_else(built, zone):
     h = built.handed
     m = h["manifest"]
     good = {"manifest": m, "file": h["file"], "trust": h["trust_record"], "envelopes": h["envelopes"], "reports": h["reports"], "admitted": [list(x) for x in h["admitted"]],
-            "profile": "COMMERCIAL_SAAS"}
+            "copied": h["copied"], "profile": "COMMERCIAL_SAAS"}
     assert set(good) == set(GATES["RELEASE_SUPPLY"].about)
 
     def ask(gate="RELEASE_SUPPLY", about=good, **over):
