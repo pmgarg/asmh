@@ -129,11 +129,37 @@ def test_a_release_that_stores_in_another_file_leaves_the_customers_data_behind_
     assert outcomes(controller.run(*release("3"), previous=first, stated=stated()))["rollback_rehearsal"] == "FAIL"          # it stores nothing any more
 
 
+@W.needs_grader
+def test_the_backup_check_passes_without_a_store_only_by_the_design_and_a_look(staged, monkeypatch):
+    """AT-FR-RL-07 (CR-0133): a manifest declaration alone does not establish a passing backup-restore check."""
+    _target, controller, release = staged
+    m, file = release("1")
+    m["changes_data"] = True
+    got = controller.run(m, file)
+    assert outcomes(got)["backup_restore"] == "UNVERIFIABLE" and "no approved design" in said(got, "backup_restore")["said"]
+    for commands, outcome in ((("install.sh",), "PASS"), (("install.sh", "report"), "UNVERIFIABLE")):          # nobody says how to run `report`
+        controller.design = lambda commands=commands: W.design(*commands)
+        got = controller.run(m, file)
+        assert outcomes(got)["backup_restore"] == outcome, said(got, "backup_restore")
+        assert outcome != "PASS" or said(got, "backup_restore")["measured"]["nothing"]["design"] == W.design()["digest"]
+    monkeypatch.setattr(W, "SERVER", W.SERVER.replace("        body =", "        open('/tmp/product/visits', 'a').write('x')\n        body ="))
+    controller.design = lambda: W.design("install.sh")
+    m, file = release("2")
+    m["changes_data"] = True
+    got = controller.run(m, file)                               # it keeps something that neither the design nor the manifest names
+    assert outcomes(got)["backup_restore"] != "PASS" and "keeps something in /tmp/product/visits" in said(got, "backup_restore")["said"]
+
+
 def test_a_manifest_without_a_store_is_never_said_to_be_a_product_that_keeps_nothing():
     """AT-FR-RL-07 (CR-0133): these checks see the manifest alone; what the product really keeps is the restore drill's question."""
+    from asmh.release.stateless import NotSeen
     checks, place = object.__new__(StagingController), SimpleNamespace(export=lambda *_: None)
-    said = [checks._restored(place, {})[0], checks._reconciled(None, None, {})[0]]
-    assert all("the manifest declares" in x and "decided by the restore drill" in x and "stores nothing" not in x for x in said)
+    checks.design = lambda: None
+    place.ask = lambda *_: {"answers": [{"code": 404}]}
+    with pytest.raises(NotSeen, match="no approved design"):                     # CR-0133: the manifest alone is no passing backup check
+        checks._restored(place, "rel_1", {})
+    said = [checks._reconciled(None, None, {})[0]]
+    assert all("the manifest declares" in x and "decided by the backup check and by the restore drill" in x and "stores nothing" not in x for x in said)
     store = {"environment": {"store": {"kind": "sqlite", "path": "/tmp/product/data/shop.db"}}}
-    said = [checks._restored(place, store)[0], checks._reconciled(None, None, store)[0]]
+    said = [checks._restored(place, "rel_1", store)[0], checks._reconciled(None, None, store)[0]]
     assert all("nothing in /tmp/product/data/shop.db yet" in x for x in said)

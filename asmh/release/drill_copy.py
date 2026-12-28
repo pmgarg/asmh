@@ -5,9 +5,9 @@ and all of it is taken away afterwards. The copy runs the release file itself, o
 
 What a drill sees is asked of the product now. A marker is written through an operation the product declares (or its sitemap names) and read
 back through another. A product with no such pair is one of two: it stores nothing (`stores` is False), which needs three (asmh.release.stateless):
-the approved design says so, its manifest and sitemap say nothing else, and no file in its container changed while everything that design and
-manifest name was asked and answered. Or it stores something nobody can see come back, or the look was not complete, and then the drill breaks
-off with that reason: it is no PASS.
+the approved design says so, its manifest, sitemap and reported services say nothing else, and no file in its container changed while every page,
+operation and command was at work. Or it stores something nobody can see come back, or the look was not complete (`stores` is None): then the drill
+is UNVERIFIABLE with that reason, which is no PASS.
 A backup is a consistent copy of the store that the harness keeps outside the place; the restore puts it into a new place and starts the
 release there, which is what the harness would do for production.
 
@@ -15,10 +15,8 @@ Dependencies: the product's own store is cut by taking the rights to its folder 
 (`services`, trusted configuration), cut by taking it off the network. Any other declared dependency cannot be cut here, and says so."""
 from __future__ import annotations
 
-import json
 import re
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -26,6 +24,7 @@ from asmh.core.api import Unavailable, ValidationError, new_id, workdirs
 from asmh.release import bundle, stateless, stored_data
 from asmh.release.model import STAGING
 from asmh.release.operations import Operation, asked_for, operations, sitemap, sitemap_path
+from asmh.release.stateless import KEEP, PATIENCE_S
 from asmh.release.targets import ContainerTarget, Revision
 
 WORKS, REFUSES, DEAD = "WORKS", "REFUSES", "DEAD"
@@ -38,31 +37,6 @@ try:
     c.execute("BEGIN IMMEDIATE"); c.execute("SELECT count(*) FROM sqlite_master").fetchone(); c.rollback()
 except sqlite3.Error: sys.exit(1)
 """
-# every file and folder the product's user made or may write to, wherever it is, by content; what of it cannot be read is named and not passed over
-FILES = """
-import hashlib, json, os, stat
-out, unread, me = {}, [], os.getuid()
-def closed(e):
-    try:
-        if os.lstat(e.filename).st_uid == me or os.access(e.filename, os.W_OK): unread.append(e.filename)
-    except FileNotFoundError: pass
-for top in sorted(os.listdir("/")):
-    if top in ("proc", "sys", "src", "artifact"): continue
-    for at, dirs, files in os.walk("/" + top, onerror=closed):
-        for n in files + dirs:
-            p = os.path.join(at, n)
-            try:
-                s = os.lstat(p)
-                if s.st_uid != me and (stat.S_ISLNK(s.st_mode) or not os.access(p, os.W_OK)): continue
-                if stat.S_ISREG(s.st_mode): out[p] = hashlib.sha256(open(p, "rb").read()).hexdigest()
-                else: out[p] = os.readlink(p) if stat.S_ISLNK(s.st_mode) else str(s.st_mode)
-            except FileNotFoundError: pass
-            except OSError: unread.append(p)
-print(json.dumps({"files": out, "unread": unread}))
-"""
-SETTLE_S = 2                                   # what a product writes after it answered is written by then
-PATIENCE_S = 12                                # SQLite itself tries for ten seconds to read a store in WAL mode it cannot lock
-KEEP = 2_000_000                               # of an answer that lists what is stored
 
 
 class DrillCopy:
@@ -92,45 +66,31 @@ class DrillCopy:
         self._release = (release_id, m["artifacts"][0]["digest"])
         self._work = workdirs.make("release-drill")
         self._begin(None)
-        self._pair = None
+        self._pair, self._nothing = None, {}
         said = sitemap(self._asked({"path": sitemap_path(self._runtime())}))
         self._wanted = asked_for(self._runtime(), said)
         self._pair = self._operations(said)
         if self._pair is None:
-            self._stores_nothing(said)
+            self._stores_nothing()
 
-    def stores(self) -> bool:
-        """False: this product stores nothing, so a drill has no data to lose and to restore, only the place itself."""
+    def stores(self) -> bool | None:
+        """False: this product stores nothing, so a drill has no data to lose and to restore, only the place itself. None: neither was shown."""
         self._here()
-        return self._pair is not None
+        return True if self._pair is not None else False if "problem" not in self._nothing else None
 
     def nothing(self) -> dict[str, Any]:
-        """What it rests on that this product stores nothing, for the record of the drill."""
+        """For the record of the drill: what it rests on that this product stores nothing; with `problem` why that was not shown, and with
+        `keeps` that the opposite was."""
         return dict(self._nothing)
 
-    def _stores_nothing(self, served: Mapping[str, Any]) -> None:
-        """Everything is asked twice, and what it leaves behind the second time is data (the first time may also fill caches)."""
-        design, runtime = self.design(), self._runtime()
-        if design is None or (why := stateless.kept(design, runtime, served)) is not None:
-            raise ValidationError(f"{'no approved design says that the product keeps nothing' if design is None else why}, and no operation of it stores a text that another one shows, "
-                                  "so nobody can see whether a restore worked")
-        self._wanted = [*self._wanted, *stateless.also_asked(design, self._wanted)]
+    def _stores_nothing(self) -> None:
+        design = self.design()
         self._usual = [a["code"] for a in self._asked(*self._wanted)]
-        if missed := stateless.unseen(design, runtime, served, list(zip(self._wanted, self._usual, strict=True))):
-            raise ValidationError(f"that the product keeps nothing was not seen, because these did not work when they were asked: {', '.join(missed[:5])}")
-        before = self._files()
-        self._asked(*self._wanted)
-        time.sleep(SETTLE_S)
-        after = self._files()
-        if changed := sorted(k for k in after.keys() | before.keys() if after.get(k) != before.get(k)):
-            raise ValidationError(f"the product declares no store and yet it keeps something in {', '.join(changed[:5])}, so a restore would lose it unseen")
-        self._nothing = {"design": design["digest"], "asked": len(self._wanted), "files_seen": len(after)}
-
-    def _files(self) -> dict[str, str]:
-        got = json.loads(self._here().said(STAGING, self._release[0], FILES))
-        if got["unread"]:
-            raise ValidationError(f"the product has files that the harness cannot read, so nobody can see whether it keeps something: {', '.join(got['unread'][:5])}")
-        return dict(got["files"])
+        try:
+            self._nothing = stateless.look(self._here(), STAGING, self._release[0], self._runtime(), design)
+        except (stateless.NotSeen, stateless.Keeps) as e:
+            self._nothing = {"design": (design or {}).get("digest"), "problem": f"{e.detail}; and no operation stores a text that another one shows, so nobody can see "
+                             "whether a restore worked", **({"keeps": True} if isinstance(e, stateless.Keeps) else {})}
 
     def _begin(self, stores: bytes | None) -> None:
         """A new place with this stored data and the release in it."""

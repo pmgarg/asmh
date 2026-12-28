@@ -532,7 +532,7 @@ def test_only_the_taking_down_of_a_retiring_project_has_a_subject_for_the_policy
     from asmh.sched.composition import ControlPlane
     machine = SimpleNamespace(subject=lambda: {"principal": "asmh-release-controller"})
     cp = SimpleNamespace(release_machine=machine, _trackers={}, _project_decision_part=lambda view, pid: {"project": pid})
-    good = {"project_id": "prj_1", "origin": "project:prj_1", "kind": "ROLLBACK", "target": "production/prj_1", "params": {"restores": None}}
+    good = {"project_id": "prj_1", "origin": "project:prj_1", "kind": "ROLLBACK", "target": "production/prj_1", "params": {"restores": None, "ends": [], "removes": ["network n"]}}
 
     def said(state="RETIRING", **changed):
         view = SimpleNamespace(projection=lambda kind, i: SimpleNamespace(state=state) if (kind, i) == ("project", "prj_1") else None)

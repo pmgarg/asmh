@@ -102,7 +102,8 @@ class Run:
                     "intent_authorization_current": self.machine.claim, "approval_current": lambda ctx: self._approved(ctx, ctx.arg)})
         self.engine.state_recorders.update(self.machine.recorders())
         self.watch = HealthWatch(self.engine, self.target, rule=RULE)
-        controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp)
+        controller = StagingController(self.target, producer=self.producer, policy_bundle=BUNDLE, clock=stamp,
+                                       design=lambda: W.design("build.sh", "install.sh"))
         self.adapters = release_adapters(self.engine, self.target, self.verifier, self.watch)
         self.gates = GateService(self.engine, core_catalogue(), W.PROJECT, inputs=self._inputs, evidence=StoreEvidence(self.evidence, evidence_status),
                                  current_binds=lambda view, subject: None, clock=lambda: self.now())

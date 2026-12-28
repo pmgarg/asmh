@@ -40,9 +40,9 @@ class _Handed:
 class DataRehearsal(StagingController):
     """`door`: the way to staging. `records.verify_evidence(envelope)` opens the evidence of a deletion test."""
 
-    def __init__(self, door: StagingDoor, *, records: Any, image: str = RUNNER_IMAGE):
+    def __init__(self, door: StagingDoor, *, records: Any, image: str = RUNNER_IMAGE, design: Any = lambda: None):
         self.door, self.records, self.image = door, records, image
-        super().__init__(_Handed(None, image), producer=None, policy_bundle={}, clock=lambda: "", records=records)   # type: ignore[arg-type]
+        super().__init__(_Handed(None, image), producer=None, policy_bundle={}, clock=lambda: "", records=records, design=design)   # type: ignore[arg-type]
 
     def rehearse(self, m: Mapping[str, Any], file: bytes, previous: tuple[Mapping[str, Any], bytes] | None, stated: Mapping[str, Any]
                  ) -> tuple[list[Checked], str, str | None]:

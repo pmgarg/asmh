@@ -149,17 +149,17 @@ def test_what_was_stored_comes_back_only_from_the_backup(copies):
 
 @W.needs_grader
 def test_a_product_that_shows_nothing_it_stored_cannot_be_drilled(copies):
-    """AT-FR-OP-06, negative: the drill breaks off, and that is no PASS."""
+    """AT-FR-OP-06, negative: nobody can say whether a restore works, and that is no PASS."""
     outcome, details = drilled(copies(interfaces={"api": [RUNTIME["interfaces"]["api"][0]]}), {})
-    assert set(outcome.values()) == {"ERROR"} and "nobody can see" in details[RESTORE]
+    assert outcome == {RESTORE: "UNVERIFIABLE", RECOVERY: "UNVERIFIABLE", INTAKE: "PASS"} and "nobody can see" in details[RESTORE]
 
 
 STATELESS = '''import http.server, json
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         {keeps}
-        body = json.dumps({{"version": "{version}"}}).encode()
-        self.send_response(200 if self.path in ("/ready", "/health", "/", "/rates") else 404); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        body = json.dumps({{"version": "{version}", "dependencies": {reports}}} if self.path == "/dependencies" else {{"version": "{version}"}}).encode()
+        self.send_response(200 if self.path in ("/dependencies", "/ready", "/health", "/", "/rates") else 404); self.send_header("Content-Length", str(len(body))); self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
@@ -169,11 +169,15 @@ NO_STORE = {"environment": {}, "journeys": [], "interfaces": {"api": [{"name": "
 
 
 
-def designed(*ops, **changed):
-    """What the approved design says: these operations, and the two commands that build and install the product."""
+def stateless(keeps="pass", reports="{{}}"):
+    return STATELESS.replace("{keeps}", keeps).replace("{reports}", reports)
+
+
+def designed(*ops, commands=("install.sh",), **changed):
+    """What the approved design says: these operations, and these commands (the installer of the release is one)."""
     return {"digest": "sha256:" + "d" * 64, "interfaces": [
         *({"id": f"IF-{n}", "kind": "API_OPERATION", "signature": {"operation": op}, "semantics": {"state_effects": [], **changed}} for n, op in enumerate(ops)),
-        {"id": "IF-BUILD", "kind": "CLI_COMMAND", "signature": {"command": "build.sh"}, "semantics": {"state_effects": []}}]}
+        *({"id": f"IF-C{n}", "kind": "CLI_COMMAND", "signature": {"command": c}, "semantics": {"state_effects": []}} for n, c in enumerate(commands))]}
 
 
 RATES = designed("GET /rates", "GET /health")
@@ -182,9 +186,10 @@ RATES = designed("GET /rates", "GET /health")
 @W.needs_grader
 def test_a_product_that_stores_nothing_loses_only_its_place(copies):
     """AT-FR-OP-06 for a product without data (CR-0133): the approved design says that it stores nothing, that is seen, and its place comes back."""
-    c = copies(design=RATES, source=STATELESS.replace("{keeps}", "pass"), **NO_STORE)
+    c = copies(design=RATES, source=stateless(), **NO_STORE)
     c.start("rel_1")
     assert not c.stores() and c.ask() == WORKS
+    assert c.nothing()["commands"] == ["install"]
     assert c.nothing()["design"] == RATES["digest"] and c.nothing()["asked"] == 3          # /, /rates, and /health, which only the design names
     with pytest.raises(ValidationError, match="stores nothing"):
         c.lose(False)
@@ -195,9 +200,9 @@ def test_a_product_that_stores_nothing_loses_only_its_place(copies):
     # negative: it says it stores nothing, and a file of it grows, also a while after its answer
     for keeps in ("open('/tmp/product/seen', 'a').write(self.path)",
                   "import threading; threading.Timer(1, lambda: open('/tmp/product/seen', 'a').write('x')).start()"):
-        c = copies(design=RATES, source=STATELESS.replace("{keeps}", keeps), **NO_STORE)
-        with pytest.raises(ValidationError, match="keeps something in /tmp/product/seen"):
-            c.start("rel_1")
+        c = copies(design=RATES, source=stateless(keeps), **NO_STORE)
+        c.start("rel_1")
+        assert c.stores() is None and c.nothing()["keeps"] and "keeps something in /tmp/product/seen" in c.nothing()["problem"]
         place = c._place
         c.stop()
         assert place._ok("ps", "-aq", "--filter", f"label={targets.LABEL}={place.id}") == ""
@@ -222,8 +227,44 @@ HIDES = "import os; os.makedirs('/tmp/product/kept', exist_ok=True); os.chmod('/
     (RATES, HIDES, "cannot read")])
 def test_neither_the_products_word_nor_an_incomplete_look_makes_a_product_one_without_data(copies, design, keeps, said):
     """AT-FR-OP-06, negative (CR-0133): the restore drill is not left out; it breaks off, which is no PASS."""
-    outcome, details = drilled(copies(design=design, source=STATELESS.replace("{keeps}", keeps), **NO_STORE), {})
-    assert outcome[RESTORE] == outcome[RECOVERY] == "ERROR" and said in details[RESTORE], details
+    outcome, details = drilled(copies(design=design, source=stateless(keeps), **NO_STORE), {})
+    assert outcome[RESTORE] == outcome[RECOVERY] == "UNVERIFIABLE" and said in details[RESTORE], details
+
+
+def with_command(argv, name="convert"):
+    return {**NO_STORE, "interfaces": {**NO_STORE["interfaces"], "cli": [{"name": name, "argv": argv}]}}
+
+
+@W.needs_grader
+@pytest.mark.parametrize("argv, outcome, said", [
+    (["python", "-c", "print(1)"], "PASS", '"commands": ["convert", "install"]'),
+    (["sh", "-c", "date +%N >> /tmp/product/history"], "FAIL", "keeps something in /tmp/product/history"),          # the requests alone never show it
+    (["python", "-c", "raise SystemExit(3)"], "UNVERIFIABLE", "command convert (it ended with 3)")])
+def test_a_command_is_observed_like_every_other_interface(copies, argv, outcome, said):
+    """CR-0133: independent observations cover every applicable interface, including command-line operations."""
+    got, details = drilled(copies(design=designed("GET /rates", commands=("install.sh", "convert")), source=stateless(), **with_command(argv)), {})
+    assert got[RESTORE] == got[RECOVERY] == outcome and said in details[RESTORE], details
+
+
+@W.needs_grader
+@pytest.mark.parametrize("more, reports, said", [
+    ({}, '{{"ledger": "UP"}}', "reports a service of which nobody says that it keeps nothing for it: ledger"),                          # seen, and in no manifest
+    ({"dependencies": [{"name": "ledger", "kind": "http", "role": "EXTERNAL_READWRITE"}]}, "{{}}", "a dependency that keeps something")])
+def test_what_a_service_keeps_for_the_product_is_durable_state(copies, more, reports, said):
+    """CR-0133: state declared through external services is treated as durable state, whatever the design and the files say."""
+    got, details = drilled(copies(design=RATES, source=stateless(reports=reports), **NO_STORE, **more), {})
+    assert got[RESTORE] == got[RECOVERY] == "UNVERIFIABLE" and said in details[RESTORE], details
+
+
+@W.needs_grader
+def test_only_a_product_shown_to_keep_nothing_has_no_recovery_point(copies):
+    """CR-0133: NOT_APPLICABLE is recorded for it, and never for one whose look was incomplete."""
+    import json
+    got, details = drilled(copies(design=RATES, source=stateless(), **NO_STORE), {})
+    assert got[RESTORE] == got[RECOVERY] == "PASS" and [json.loads(details[ob])["rpo_s"] for ob in (RESTORE, RECOVERY)] == ["NOT_APPLICABLE"] * 2
+    assert isinstance(json.loads(details[RECOVERY])["rto_s"], float)                               # the recovery time stays measured
+    got, details = drilled(copies(design=None, source=stateless(), **NO_STORE), {})
+    assert got[RECOVERY] == "UNVERIFIABLE" and "NOT_APPLICABLE" not in "".join(details.values())
 
 
 def test_what_says_that_a_product_keeps_something():
@@ -256,3 +297,13 @@ def test_an_operation_that_gave_no_clean_answer_was_not_seen():
             assert name in unseen(design, runtime, {}, [(r, code if k == n else 200) for k, r in enumerate(asked)])
     job = {"id": "IF-JOB", "kind": "JOB", "signature": {}, "semantics": {"pure": True, "state_effects": []}}
     assert unseen({**design, "interfaces": [*design["interfaces"], job]}, runtime, {}, [(r, 200) for r in asked]) == ["IF-JOB of the design"]
+    library = {"id": "IF-LIB", "kind": "LIBRARY_API", "signature": {}, "semantics": {"pure": True, "state_effects": []}}            # nothing calls it here
+    assert unseen({**design, "interfaces": [*design["interfaces"], library]}, runtime, {}, [(r, 200) for r in asked]) == ["IF-LIB of the design"]
+
+
+def test_a_command_of_the_design_that_nobody_says_how_to_run_was_not_seen():
+    from asmh.release.stateless import commands
+    runtime = {**W.MANIFEST, "interfaces": {"cli": [{"name": "c1", "argv": ["{target}/units", "convert", "5"]}]}}
+    runs, missed = commands(designed(commands=("build.sh", "install.sh", "units convert", "units import")), runtime)
+    assert set(runs) == {"c1", "install", "build"} and missed == ["IF-C3 of the design"]           # `units convert` says nothing about `units import`
+    assert runs["build"] == (["sh", "build.sh"], "{source}") and runs["install"][0][-1] == "{new}"

@@ -111,7 +111,8 @@ class World:
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects, enabled_phase=phase)
         self.waits = WaitBounds(self.eng, clock=self.clock.dt)
         self.approvals = ApprovalService(self.eng, clock=self.clock.dt)
-        self.ops = ops.Operations(self.eng, facts=self.facts, evidence=self.evidence, clock=self.clock, waits=self.waits,
+        self.design = "sha256:" + "d" * 64                       # of the approved design in force
+        self.ops = ops.Operations(self.eng, design=lambda view, project_id: self.design, facts=self.facts, evidence=self.evidence, clock=self.clock, waits=self.waits,
                                   approvals=self.approvals, policy=policy, tests=self.tests,
                                   roles=lambda who: frozenset(self.roles.get(who, ())))
         self.eng.effects.update(self.ops.effects())

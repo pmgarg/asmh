@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, PreconditionFailed, ValidationError
 from asmh.ops.interface import ProtectedTests
-from asmh.ops.records import bounded, iso
+from asmh.ops.records import bounded, iso, told
 
 ROLE = "qa"
 FIELDS = frozenset({"obligation_id", "reason"})
@@ -42,7 +42,7 @@ class ShownByTest:
         if now is None or not now["tests"]:
             raise PreconditionFailed(f"{bounded(said['obligation_id'], 200)} is no test obligation of the design in force with a protected test that counts")
         new = {"obligation": said["obligation_id"], "digest": now["digest"], "tests": sorted(now["tests"]), "design": dict(now["design"]),
-               "reason": bounded(said["reason"], 2000), "by": {"id": who, "kind": "human"}, "at": iso(self.clock.dt())}
+               "reason": told(said["reason"], 2000), "by": {"id": who, "kind": "human"}, "at": iso(self.clock.dt())}
         self._before(view, project_id, item, new)
         return new
 
